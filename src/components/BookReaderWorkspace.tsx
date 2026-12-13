@@ -1,12 +1,12 @@
 /**
- * [INPUT]: Popup 承载阅读和朗读菜单。SelectionTools 控制查词、翻译、海报。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
- * [OUTPUT]: exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored 4-color selection toolbar, WordCard and inline translation, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
+ * [INPUT]: Popup 承载阅读和朗读菜单。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
+ * [OUTPUT]: exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
  * [POS]: Dedicated reading workspace mounted inside SipShell when activeChannel().mode === "book-reader"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Popup, popupAnchor } from "./Popup";
-import { translateTool, posterTool } from "./SelectionTools";
-import { wordCardsEnabled, openWordCard, englishTerm } from "./WordCard";
+import { SelectionBar } from "./SelectionTools";
+import { bookPassage } from "../store/selection";
 import {
   AudioPlayer,
   Clipboard,
@@ -18,7 +18,7 @@ import {
   Text,
   View,
   WebView,
-  type WebViewRef,
+  type WebViewRef,type ViewRef,type Bounds,Overlay,
 } from "nsh";
 import { SIP_ACCENT } from "../utils/tokens";
 import { Input } from "nsh/base";
@@ -176,15 +176,13 @@ export function BookReaderWorkspace() {
 
   // ── Anchored Selection Toolbar & Lookup/Translate Card ─────────────────────
   const selection = signal<SelectionPayload | null>(null);
-  const noteInputOpen = signal(false);
-  const noteDraft = signal("");
-  const noteColor = signal("amber");
-  const lookupOpen = signal(false);
-  const lookupLoading = signal(false);
-  const lookupResult = signal<BookLookupResponse | null>(null);
-  const lookupEngine = signal<"google" | "ai">("google");
-  const lookupTarget = signal("zh-CN");
-  let translationRequest = 0;
+  const held=signal(false);
+  const selectionBounds=signal<Bounds|null>(null);
+  let canvas:ViewRef|undefined;
+  function clearSelection(){
+    held.set(false);selection.set(null);selectionBounds.set(null);
+    postToCanvas({type:"clearSelection"});
+  }
 
   // ── Read-Aloud TTS Transport State ─────────────────────────────────────────
   const ttsOpen = signal(false);
@@ -253,11 +251,9 @@ export function BookReaderWorkspace() {
     totalPages.set(d.book.totalPages || 0);
     currentFraction.set(d.book.progressFraction || 0);
     currentChapter.set(d.book.currentChapter || "");
-    lookupEngine.set(d.appearance.translateEngine || "google");
-    lookupTarget.set(d.appearance.translateTo || "zh-CN");
     sessionSeconds.set(0);
     selection.set(null);
-    lookupOpen.set(false);
+    held.set(false);
     returnPoint.set(null);
     aiContext.set(null);
 
@@ -344,8 +340,7 @@ export function BookReaderWorkspace() {
       ttsVoicePopoverOpen.set(false);
       ttsSpeedPopoverOpen.set(false);
       selection.set(null);
-      lookupOpen.set(false);
-      noteInputOpen.set(false);
+      held.set(false);
       postToCanvas({ type: "clearSelection" });
     }
   });
@@ -502,10 +497,13 @@ export function BookReaderWorkspace() {
       };
       if (!sel.text) return;
       selection.set(sel);
-      noteInputOpen.set(false);
-      lookupOpen.set(false);
-      lookupResult.set(null);
-      translationRequest++;
+      held.set(false);
+      selectionBounds.set(null);
+      void canvas?.measure().then(bounds=>{
+        if(selection()!==sel||!bounds)return;
+        const {x,y,width,height}=sel.rect;
+        selectionBounds.set({origin:{x:bounds.pagePosition.x+x,y:bounds.pagePosition.y+y},size:{width,height}});
+      });
 
       // If AI sidebar is already open, silently replace pending context (never auto-send!)
       if (inspectorVisible() && inspectorTab() === "ai") {
@@ -521,7 +519,7 @@ export function BookReaderWorkspace() {
       return;
     }
     if (type === "selectionCleared") {
-      if (!noteInputOpen() && !lookupOpen()) {
+      if (!held()) {
         selection.set(null);
       }
       return;
@@ -607,61 +605,17 @@ export function BookReaderWorkspace() {
     else if (rp.page) postToCanvas({ type: "navigate", action: "gotoPage", target: rp.page });
   }
 
-  // ── Selection Actions: Highlight / Note / Lookup / AI / Poster / ReadAloud ─
-  async function saveSelectionHighlight(colorId: string, customNote = "") {
-    const sel = selection();
-    const b = book();
-    if (!sel || !b) return;
-    const deepLink = `sip://book/${encodeURIComponent(b.id)}?cfi=${encodeURIComponent(sel.cfi)}&page=${sel.page}`;
-    const colDef = HIGHLIGHT_PALETTE.find((p) => p.id === colorId) ?? HIGHLIGHT_PALETTE[0];
-    const created = await saveHighlight({
-      sourceKind: "book",
-      sourceId: b.id,
-      sourceTitle: b.title,
-      sourceAuthor: b.author || "电子书",
-      sourceUrl: deepLink,
-      quoteOrig: sel.text,
-      quoteZh: "",
-      note: customNote.trim(),
-      color: colDef.id,
-      timeLabel: currentChapter() ? `${currentChapter()} · 第 ${sel.page} 页` : `第 ${sel.page} 页`,
-    });
-    if (created) {
-      books.update((list) =>
-        list.map((x) => (x.id === b.id ? { ...x, highlightCount: x.highlightCount + 1 } : x))
-      );
-      noteInputOpen.set(false);
-      noteDraft.set("");
-      selection.set(null);
-      postToCanvas({ type: "clearSelection" });
-    }
+  function selectedPassage(){
+    const b=book()!,sel=selection()!,prefs=bookAppearance();
+    return {...bookPassage(b,sel,currentChapter()),engine:prefs.translateEngine,target:prefs.translateTo,
+      onSaved:()=>books.update(list=>list.map(x=>x.id===b.id?{...x,highlightCount:x.highlightCount+1}:x))};
   }
-
-  async function runLookup(overrideEngine?: "google" | "ai", overrideTarget?: string) {
-    const sel = selection();
-    if (!sel || !translateTool.enabled()) return;
-    const ticket = ++translationRequest;
-    const eng = overrideEngine ?? lookupEngine();
-    const tgt = overrideTarget ?? lookupTarget();
-    lookupEngine.set(eng);
-    lookupTarget.set(tgt);
-    lookupOpen.set(true);
-    noteInputOpen.set(false);
-    lookupLoading.set(true);
-    lookupResult.set(null);
-    try {
-      const res = await sipApi.bookLookup({
-        text: sel.text,
-        translateOnly: true,
-        target: tgt,
-        engine: eng,
-      });
-      if(ticket === translationRequest) lookupResult.set(res);
-    } catch (e) {
-      if(ticket === translationRequest) notify("暂时无法翻译，请重试", "error");
-    } finally {
-      if(ticket === translationRequest) lookupLoading.set(false);
-    }
+  function askAboutSelection(){
+    const sel=selection();
+    if(!sel)return;
+    aiContext.set({kind:"selection",label:"选文 · 第 "+sel.page+" 页",text:sel.text,
+      sourceChars:sel.text.length,cfi:sel.cfi,page:sel.page});
+    inspectorTab.set("ai");inspectorVisible.set(true);clearSelection();
   }
 
   // ── Read-Aloud TTS Transport Controller ────────────────────────────────────
@@ -1205,7 +1159,7 @@ export function BookReaderWorkspace() {
         </If>
 
         {/* Native WKWebView Book Rendering Canvas */}
-        <View class="flex-1 relative overflow-hidden">
+        <View class="flex-1 relative overflow-hidden" ref={r=>{canvas=r;}}>
           <If
             when={Boolean(detail()?.engineUrl) && !activeBookLoading()}
             else={
@@ -1225,265 +1179,13 @@ export function BookReaderWorkspace() {
             />
           </If>
 
-          {/* Anchored Selection Toolbar & In-Place Lookup/Translate Card */}
-          <If when={selection()}>
-            {(sel) => {
-              const top = () => Math.max(12, Math.min(440, sel().rect.y > 140 ? sel().rect.y - 54 : sel().rect.y + sel().rect.height + 12));
-              const left = () => Math.max(16, Math.min(460, sel().rect.x));
-              return (
-                <View
-                  class="absolute rounded-xl border border-black/[0.09] dark:border-white/[0.11] bg-white/92 dark:bg-[#1B1A18]/92 shadow-2xl"
-                  style={{
-                    top: top(),
-                    left: left(),
-                    maxWidth: lookupOpen() ? 420 : 460,
-                    minWidth: lookupOpen() ? 340 : 280,
-                    zIndex: 30,
-                  }}
-                >
-                  {/* Default Selection Toolbar */}
-                  <If when={!lookupOpen()}>
-                    <View class="p-2 gap-2">
-                      <View class="flex-row items-center gap-1.5 flex-wrap">
-                        {HIGHLIGHT_PALETTE.map((c) => (
-                          <View
-                            onPress={() => void saveSelectionHighlight(c.id)}
-                            role="button"
-                            style={{
-                              cursor: "pointer",
-                              width: 22,
-                              height: 22,
-                              borderRadius: 99,
-                              backgroundColor: c.dot,
-                            }}
-                            class="hover:opacity-85 active:opacity-65"
-                          />
-                        ))}
-                        <View class="w-[1px] h-4 bg-[#E6E2D9] dark:bg-[#32302B] mx-0.5" />
-                        <View
-                          onPress={() => noteInputOpen.update((v) => !v)}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F3F1EC] dark:hover:bg-[#262522]"
-                        >
-                          <Ico icon={PenLine} size={12} class="text-[#35332E] dark:text-[#D4D0C8]" />
-                          <Text class="text-[11.5px] text-[#35332E] dark:text-[#D4D0C8]">批注</Text>
-                        </View>
-                        <If when={wordCardsEnabled() && !!englishTerm(sel().text)}>
-                          <View role="button" testID="book-word" style={{cursor:"pointer"}}
-                            class="rounded-lg px-2 py-1 hover:bg-[#F3F1EC] dark:hover:bg-[#262522]"
-                            onPress={()=>{
-                              const item = sel(), b = book();
-                              if(!b)return;
-                              openWordCard({episodeId:"",episodeTitle:`《${b.title}》`,local:true,
-                                showTitle:`sip://book/${encodeURIComponent(b.id)}?cfi=${encodeURIComponent(item.cfi)}&page=${item.page}`,
-                                sentence:item.sentence||item.text,start:0,end:0},item.text);
-                              selection.set(null);
-                              postToCanvas({type:"clearSelection"});
-                            }}>
-                            <Text class="text-[11.5px] text-[#AF490C] dark:text-[#FFA45C]">查词</Text>
-                          </View>
-                        </If>
-                        <If when={translateTool.enabled()}>
-                        <View testID="book-translate"
-                          onPress={() => void runLookup()}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F3F1EC] dark:hover:bg-[#262522]"
-                        >
-                          <Ico icon={Languages} size={12} class="text-[#35332E] dark:text-[#D4D0C8]" />
-                          <Text class="text-[11.5px] text-[#35332E] dark:text-[#D4D0C8]">翻译</Text>
-                        </View>
-                        </If>
-                        <View
-                          onPress={() => {
-                            aiContext.set({
-                              kind: "selection",
-                              label: `选文 · 第 ${sel().page} 页`,
-                              text: sel().text,
-                              sourceChars: sel().text.length,
-                              cfi: sel().cfi,
-                              page: sel().page,
-                            });
-                            inspectorTab.set("ai");
-                            inspectorVisible.set(true);
-                            selection.set(null);
-                          }}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F3F1EC] dark:hover:bg-[#262522]"
-                        >
-                          <Ico icon={Feather} size={12} class={SIP_ACCENT.icon} />
-                          <Text class="text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">问 AI</Text>
-                        </View>
-                        <If when={posterTool.enabled()}>
-                        <View testID="book-poster"
-                          onPress={() => {
-                            openPosterForQuote({
-                              quoteOrig: sel().text,
-                              quoteZh: "",
-                              showTitle: book()?.author || "Sip · 细品",
-                              episodeTitle: `《${book()?.title || ""}》`,
-                              timeLabel: currentChapter() || `第 ${sel().page} 页`,
-                              shareUrl: "",
-                            });
-                            selection.set(null);
-                          }}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F3F1EC] dark:hover:bg-[#262522]"
-                        >
-                          <Ico icon={ImageIcon} size={12} class="text-[#35332E] dark:text-[#D4D0C8]" />
-                          <Text class="text-[11.5px] text-[#35332E] dark:text-[#D4D0C8]">海报</Text>
-                        </View>
-                        </If>
-                        <View
-                          onPress={() => {
-                            startReadAloud("selection");
-                            selection.set(null);
-                          }}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="p-1.5 rounded-lg hover:bg-[#F3F1EC] dark:hover:bg-[#262522]"
-                        >
-                          <Ico icon={Volume2} size={12} class="text-[#35332E] dark:text-[#D4D0C8]" />
-                        </View>
-                        <View
-                          onPress={() => {
-                            void Clipboard.write({ text: sel().text });
-                            notify("已复制选文");
-                            selection.set(null);
-                          }}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="p-1.5 rounded-lg hover:bg-[#F3F1EC] dark:hover:bg-[#262522]"
-                        >
-                          <Ico icon={Copy} size={12} class="text-[#35332E] dark:text-[#D4D0C8]" />
-                        </View>
-                      </View>
-
-                      <If when={noteInputOpen()}>
-                        <View class="flex-row items-center gap-2 pt-1.5 border-t border-[#EFECE7] dark:border-[#2A2825]">
-                          <View class="flex-1">
-                            <Input
-                              value={noteDraft()}
-                              onChange={(e) => { const v = e.value; noteDraft.set(v) }}
-                              onSubmit={() => void saveSelectionHighlight(noteColor(), noteDraft())}
-                              placeholder="写下你的批注想法，回车保存…"
-                              class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#32302B] bg-[#FAF9F7] dark:bg-[#131211] px-2.5 text-[12px] text-[#181715] dark:text-[#F5F4F0]"
-                            />
-                          </View>
-                          <SipButton
-                            label="保存"
-                            variant="primary"
-                            onPress={() => void saveSelectionHighlight(noteColor(), noteDraft())}
-                          />
-                        </View>
-                      </If>
-                    </View>
-                  </If>
-
-                  {/* In-Place Vercel-Neutral Lookup & Translation Card */}
-                  <If when={lookupOpen()}>
-                    <View class="p-4 gap-3">
-                      <View class="flex-row items-center justify-between gap-2">
-                        <View class="flex-row items-baseline gap-2 flex-1 min-w-0">
-                          <Text class="line-clamp-1 text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
-                            {sel().text.slice(0, 28)}
-                          </Text>
-                        </View>
-                        <View class="flex-row items-center gap-1.5">
-                          <View
-                            onPress={() =>
-                              void runLookup(
-                                lookupEngine(),
-                                lookupTarget() === "zh-CN" ? "en" : "zh-CN"
-                              )
-                            }
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="rounded-md border border-[#E4E0D8] dark:border-[#32302B] px-2 py-0.5 hover:bg-[#F3F1EC]"
-                          >
-                            <Text class="text-[11px] text-[#55524C] dark:text-[#B5B1AA]">
-                              → {lookupTarget() === "zh-CN" ? "中文" : "EN"}
-                            </Text>
-                          </View>
-                          <View
-                            onPress={() => {
-                              lookupOpen.set(false);
-                              selection.set(null);
-                            }}
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="p-1"
-                          >
-                            <Ico icon={X} size={13} class="text-[#8E8A84]" />
-                          </View>
-                        </View>
-                      </View>
-
-                      <If when={lookupLoading()}>
-                        <View class="py-4 flex-row items-center gap-2">
-                          <SipSpinner size={14} />
-                          <Text class="text-[12px] text-[#8E8A84]">正在翻译…</Text>
-                        </View>
-                      </If>
-
-                      <If when={!lookupLoading() ? lookupResult() : null}>
-                        {(res) => (
-                          <View class="gap-2">
-                            <If when={res().mode === "translate"}>
-                              <Text class="text-[13px] leading-[21px] text-[#181715] dark:text-[#F5F4F0]">
-                                {res().translation}
-                              </Text>
-                            </If>
-
-                            {/* Footer */}
-                            <View class="flex-row items-center justify-between pt-2.5 border-t border-[#EFECE7] dark:border-[#2A2825] gap-2">
-                              <View class="flex-row items-center gap-2">
-                                <Text class="text-[11px] text-[#8E8A84]">{res().engineLabel}</Text>
-                                <View
-                                  onPress={() =>
-                                    void runLookup(lookupEngine() === "google" ? "ai" : "google")
-                                  }
-                                  role="button"
-                                  style={{ cursor: "pointer" }}
-                                >
-                                  <Text class="text-[11px] font-medium text-[#55524C] dark:text-[#B5B1AA]">
-                                    换{lookupEngine() === "google" ? " AI" : " Google"}
-                                  </Text>
-                                </View>
-                              </View>
-                              <View class="flex-row items-center gap-1.5">
-                                <If when={res().mode === "translate"}>
-                                  <SipButton
-                                    label="存笔记"
-                                    variant="primary"
-                                    onPress={() =>
-                                      void saveSelectionHighlight("sage", res().translation || "")
-                                    }
-                                  />
-                                </If>
-                                <SipButton
-                                  label="复制"
-                                  variant="secondary"
-                                  onPress={() => {
-                                    void Clipboard.write({
-                                      text: res().translation || res().meaning || "",
-                                    });
-                                    notify("已复制译文");
-                                  }}
-                                />
-                              </View>
-                            </View>
-                          </View>
-                        )}
-                      </If>
-                    </View>
-                  </If>
-                </View>
-              );
-            }}
+          <If when={selection() && selectionBounds() && book()}>
+            <Overlay anchor={selectionBounds()} placement="top" align="center" offset={8} margin={12}
+              onPressOutside={clearSelection} onCancel={clearSelection}>
+              <SelectionBar prefix="book" passage={selectedPassage} close={clearSelection} hold={v=>held.set(v)}
+                ask={askAboutSelection} read={()=>{startReadAloud("selection");selection.set(null);held.set(false);}}
+                canLookup={/[a-zA-Z]/.test(selection()?.text??"")}/>
+            </Overlay>
           </If>
 
           {/* Popover: Aa Appearance & 12 Reading Themes (Native Popover Vibrancy) */}

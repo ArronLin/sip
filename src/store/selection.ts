@@ -48,30 +48,42 @@ export type Passage={
   target?:string;
   onSaved?:()=>void;
 };
-export function articlePassage(art:RssArticle,title:string,text:string,sentence:string,start?:number):Passage{
+export function articlePassage(art:RssArticle,title:string,text:string,sentence:string,start?:number,version="original"):Passage{
   return {sentence,quote:{sourceKind:art.origin==="obsidian"?"obsidian":"article",
-    sourceId:art.id,sourceTitle:title||art.title,sourceAuthor:art.sourceName,sourceUrl:art.link,
-    quoteOrig:text,positionOrder:Math.max(0,start??(art.contentHtml||art.summary||"").indexOf(text))}};
+    sourceId:art.id,sourceTitle:art.title||title,sourceAuthor:art.sourceName,sourceUrl:art.link,
+    anchorJson:JSON.stringify({version,title,start}),quoteOrig:text,positionOrder:Math.max(0,start??(art.contentHtml||art.summary||"").indexOf(text))}};
 }
 export function bookPassage(book:BookItem,sel:{text:string;sentence:string;cfi:string;page:number},chapter:string):Passage{
-  const page=sel.page>0?"第 "+sel.page+" 页":"";
+  const epub=sel.cfi.startsWith("epubcfi(");
+  const page=sel.page>0&&!(epub&&chapter)?"第 "+sel.page+(epub?" 节":" 页"):"";
   return {sentence:sel.sentence||sel.text,quote:{sourceKind:"book",sourceId:book.id,sourceTitle:book.title,
     sourceAuthor:book.author||"电子书",sourceUrl:`sip://book/${encodeURIComponent(book.id)}?cfi=${encodeURIComponent(sel.cfi)}&page=${sel.page}`,
     quoteOrig:sel.text,timeLabel:[chapter,page].filter(Boolean).join(" · "),positionOrder:sel.page}};
 }
+function episodeSource(d:EpisodeDetail){
+  const ep=d.episode;
+  return {sourceKind:"media" as const,sourceId:ep.id,sourceTitle:ep.title,
+    sourceAuthor:d.show?.title||ep.showTitle||"播客",
+    sourceUrl:ep.videoId?"https://www.youtube.com/watch?v="+ep.videoId:ep.link||""};
+}
+export function companionPassage(d:EpisodeDetail,section:string,text:string,sentence:string,start?:number|null):Passage{
+  return {sentence,quote:{...episodeSource(d),quoteOrig:text,timeLabel:section,
+    anchorJson:JSON.stringify({section,offset:start}),positionOrder:start??0}};
+}
 export function mediaPassage(d:EpisodeDetail,i:number,text:string):Passage{
   const s=d.transcript!.segments[i],ep=d.episode,at=playbackTime(s.start,d.study);
-  return {sentence:s.text,end:s.end,quote:{sourceKind:"media",sourceId:ep.id,sourceTitle:ep.title,
-    sourceAuthor:d.show?.title||ep.showTitle||"播客",
-    sourceUrl:ep.videoId?`https://www.youtube.com/watch?v=${ep.videoId}&t=${Math.floor(at)}s`:ep.link||"",
+  const source=episodeSource(d);
+  return {sentence:s.text,end:s.end,quote:{...source,
+    sourceUrl:ep.videoId?source.sourceUrl+"&t="+Math.floor(at)+"s":source.sourceUrl,
     quoteOrig:text,quoteZh:text===s.text?d.zh?.[i]||"":"",timeLabel:formatClock(at),timestampSec:at,
-    anchorJson:JSON.stringify({index:i,start:s.start,end:s.end}),positionOrder:s.start}};
+    anchorJson:JSON.stringify({index:i,start:s.start,end:s.end,original:text===s.text?undefined:s.text}),positionOrder:s.start}};
 }
 export function wordSource(p:Passage,zh=p.quote.quoteZh){
   const q=p.quote,book=q.sourceKind==="book",media=q.sourceKind==="media";
   return {sentence:p.sentence,sentenceZh:q.quoteOrig===p.sentence?zh||undefined:undefined,
     episodeId:book?"":media?q.sourceId:"article:"+q.sourceId,
-    episodeTitle:book?"《"+q.sourceTitle+"》":q.sourceTitle,
+    episodeTitle:book?["《"+q.sourceTitle+"》",q.timeLabel].filter(Boolean).join(" · "):
+      media&&!p.end?q.sourceTitle+" · "+q.timeLabel:q.sourceTitle,
     showTitle:book?q.sourceUrl:q.sourceAuthor,local:book||q.sourceKind==="obsidian",
-    start:media?q.positionOrder??q.timestampSec??0:0,end:p.end??0};
+    start:media&&p.end?q.positionOrder??q.timestampSec??0:0,end:p.end??0};
 }

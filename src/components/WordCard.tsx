@@ -1,10 +1,10 @@
 /**
- * [INPUT]: 文章、书籍、字幕和漫步选词。SelectionTools 控制可用性。sipApi 共用 SubCast 的词典与生词本。
- * [OUTPUT]: LookupSentence 复用原文排版并反馈拖选。PronounceButton 朗读英文或回放节目原声。点遮罩关闭词卡。 LookupSentence 提供逐词点查。WordCard、openWordCard、closeWordCard 与选词偏好。
+ * [INPUT]: 文章、书籍、字幕和漫步选词。selection 控制可用性。sipApi 共用 SubCast 的词典与生词本。
+ * [OUTPUT]: 选词时保留原句和可选词范围。LookupSentence 复用原文排版并反馈拖选。PronounceButton 朗读英文或回放节目原声。点遮罩关闭词卡。 LookupSentence 提供逐词点查。WordCard、openWordCard、closeWordCard 与选词偏好。
  * [POS]: SipShell 挂载一个词卡。按用户请求查询，确认收藏时才写入。书籍支持直送 Anki。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { AudioPlayer, cleanup, colorScheme, computed, Scroll, signal, Text, View } from "nsh";
+import { type Bounds, AudioPlayer, cleanup, colorScheme, computed, Scroll, signal, Text, View } from "nsh";
 import { Dialog, Input, TextView, type TextViewInline } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify, vocabBook } from "../store/appStore";
@@ -13,9 +13,10 @@ import { formatDuration } from "../utils/format";
 import { SIP_ACCENT } from "../utils/tokens";
 import { Volume2, Square } from "./Icons";
 import { SipButton } from "./SipButton";
-import { lookupTool } from "./SelectionTools";
+import { lookupTool } from "../store/selection";
 
 type Source = Pick<VocabWord,"sentence"|"episodeId"|"episodeTitle"|"start"|"end"> & {
+  choices?:string;
   sentenceZh?:string;
   showTitle?:string;
   local?:boolean;
@@ -39,9 +40,9 @@ export function sentenceFor(text:string, selection:string, start?:number|null) {
   return (left+selection+right).replace(/\s+/g," ").trim();
 }
 
-export function vocabSource(w: Pick<VocabWord,"episodeId"|"episodeTitle"|"showTitle"|"start">) {
+export function vocabSource(w: Pick<VocabWord,"episodeId"|"episodeTitle"|"showTitle"|"start"|"end">) {
   const show=w.showTitle?.startsWith("sip://") ? "" : w.showTitle;
-  const time=w.episodeId && !w.episodeId.startsWith("article:") ? formatDuration(w.start) : "";
+  const time=w.episodeId && !w.episodeId.startsWith("article:") && w.end>w.start ? formatDuration(w.start) : "";
   return [show,w.episodeTitle,time].filter(Boolean).join(" · ");
 }
 
@@ -94,7 +95,7 @@ export function openWordCard(src:Source, selected="") {
 }
 
 // 以原生段落保留标点、换行和选区。点词只在应用内报告字符位置。
-export function LookupSentence(p:{text:string; source:Source; focus?:string; fontSize?:number; family?:string; testID?:string; onSelecting?:()=>void; onSelected?:(t:string)=>void}) {
+export function LookupSentence(p:{text:string; source:Source; focus?:string; fontSize?:number; family?:string; testID?:string; onSelecting?:()=>void; onSelected?:(t:string,bounds?:Bounds|null)=>void}) {
   const rich=computed(()=>{
   const parts:TextViewInline[]=[];
   const words=new Map<string,string>();
@@ -117,7 +118,7 @@ export function LookupSentence(p:{text:string; source:Source; focus?:string; fon
     selectable={true} links="report"
     styles={{root:{fontSize:p.fontSize??18,lineHeight:p.fontSize?Math.round(p.fontSize*1.55):32,fontFamily:p.family,color:ink()},paragraph:{marginBottom:0},
       link:{color:ink(),textDecorationLine:"none"},strong:{color:SIP_ACCENT.link(colorScheme())}}}
-    onSelectionChange={e=>{if(e.dragging)p.onSelecting?.();else if(e.text.trim())p.onSelected?.(e.text.trim());}}
+    onSelectionChange={e=>{if(e.dragging)p.onSelecting?.();else if(e.text.trim())p.onSelected?.(e.text.trim(),e.pageBounds);}}
     onLinkPress={event=>{
       const term=rich().words.get(event.url);
       if(term)openWordCard(p.source,term);
@@ -185,7 +186,7 @@ export function PronounceButton(p:{word:string; testID?:string;clip?:Pick<Source
 }
 
 export function WordCard(){
-  const options=computed(()=>Array.from(new Set(source()?.sentence.match(/[a-z]+(?:['’-][a-z]+)*/gi)??[])));
+  const options=computed(()=>Array.from(new Set((source()?.choices||source()?.sentence)?.match(/[a-z]+(?:['’-][a-z]+)*/gi)??[])));
   const sentence=()=>{const text=source()?.sentence||"";return word() && text.includes("\n") ? sentenceFor(text,word()) : text;};
   const lemma=()=>result()?.word || word();
   const saved=computed(()=>!!word() && !!vocabBook()?.words.some(w=>w.word.toLowerCase()===lemma().toLowerCase()));
@@ -206,7 +207,7 @@ export function WordCard(){
     if(!src || !word() || saving() || saved() || loading())return;
     saving.set(true);
     try{
-      const {local,...context}=src;
+      const {local,choices,...context}=src;
       const entry=result();
       const book=await sipApi.addVocabWord({
         ...context, sentence:sentence(), word:lemma(), ipa:entry?.ipa, tag:entry?.tag, meaning:meaning().trim() || "待补充释义",

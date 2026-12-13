@@ -1,12 +1,15 @@
 /**
- * [INPUT]: study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
+ * [INPUT]: SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
  * [OUTPUT]: 精读正文与朗读模式互切。exports MediaCompanionPanel SubCast-style right panel (.ep-right) with clean underline tabs (字幕/导读/问答), Aa popover, and collapse toggle
  * [POS]: Resizable right companion column of MediaWorkspace paired with MediaWorkspace's left player stage via Splitter
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { DeepReader, readSentences, resumeLine } from "./DeepReader";
 import { Popup, popupAnchor } from "./Popup";
-import { colorScheme } from "nsh";
+import { colorScheme,Overlay,type Bounds } from "nsh";
+import {SelectionBar} from "./SelectionTools";
+import {companionPassage,type Passage} from "../store/selection";
+import {sentenceFor} from "./WordCard";
 import { SIP_ACCENT } from "../utils/tokens";
 import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
 import { citeTimes,hasCue,playbackTime } from "../store/study";
@@ -78,6 +81,15 @@ export interface MediaCompanionPanelProps {
 }
 
 export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
+  const selected=signal<{passage:Passage;bounds:Bounds}|null>(null);
+  const closeSelection=()=>selected.set(null);
+  effect(()=>{props.detail().episode.id;props.activeTab();closeSelection();});
+  function selectText(section:string,content:string,e:{dragging:boolean;text:string;start?:number|null;pageBounds?:Bounds|null}){
+    const text=e.text.trim();
+    if(e.dragging||!text||!e.pageBounds)return;
+    const sentence=sentenceFor(content,text,e.start);
+    selected.set({passage:companionPassage(props.detail(),section,text,sentence,e.start),bounds:e.pageBounds});
+  }
   function jumpToCue(e:{url:string}){
     const match=/^#sip-jump-(\d+)$/.exec(e.url);
     const d=props.detail();
@@ -341,6 +353,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       class="bg-white dark:bg-[#141413] flex-col overflow-hidden relative"
       style={{ width: panelW(), flexShrink: 0 }}
     >
+      <If when={selected()}>{sel=>
+        <Overlay anchor={sel().bounds} placement="top" offset={8} margin={12} onCancel={closeSelection} onPressOutside={closeSelection}>
+          <SelectionBar prefix="companion" passage={()=>sel().passage} close={closeSelection}
+            canLookup={/[a-zA-Z]/.test(sel().passage.quote.quoteOrig)}/>
+        </Overlay>}
+      </If>
       {/* SubCast-Style Right Panel Header: Clean Underline Tabs (字幕 | 精读 | 导读 | 问答) + Aa + Collapse */}
       <View
         desktop={{ windowDrag: true }}
@@ -1188,6 +1206,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   </If>
 
                   <TextView
+                    onSelectionChange={e=>selectText("AI 精读",article(),e)}
                     markdown={citeTimes(cleanLeadingTitle(article()),props.detail())} onLinkPress={jumpToCue}
                     streamingCaret={isStreamingNow() ? <AiStreamCaret /> : undefined}
                     selectable
@@ -1304,6 +1323,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   </If>
 
                   <TextView
+                    onSelectionChange={e=>selectText("AI 导读",guide(),e)}
                     markdown={citeTimes(guide(),props.detail())} onLinkPress={jumpToCue}
                     streamingCaret={isStreamingGuide() ? <AiStreamCaret /> : undefined}
                     selectable
@@ -1364,6 +1384,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                     }
                   >
                     <TextView
+                      onSelectionChange={e=>selectText(turn().role==="user"?"我的提问":"AI 回答",turn().content,e)}
                       markdown={turn().role==="user"?turn().content:citeTimes(turn().content,props.detail())} onLinkPress={jumpToCue}
                       selectable
                       styles={{
@@ -1427,6 +1448,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                 >
                   <View class="self-start rounded-2xl bg-white dark:bg-[#1E1D1A] border border-[#ECEAE5] dark:border-[#2A2825] px-3.5 py-3 max-w-[96%]">
                     <TextView
+                      onSelectionChange={e=>selectText("AI 回答",stream().text,e)}
                       markdown={citeTimes(stream().text,props.detail())} onLinkPress={jumpToCue}
                       streamingCaret={<AiStreamCaret />}
                       selectable

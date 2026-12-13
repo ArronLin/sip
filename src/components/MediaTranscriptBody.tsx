@@ -1,15 +1,17 @@
 /**
- * [INPUT]: List 回收字幕行。study 共享查找、校准、跟读与循环。restoreTranscript 交换两版字幕。TranscriptionControls 提供换引擎重转和任务操作。recognition 读取模型、语言和可用引擎。SelectionTools 控制选段操作。WordCard 保存字幕原句、译文和起止时间。SIP_ACCENT 提供品牌橙。使用 Clipboard、signal、Text、View, appStore, types, utils/format, Icons, SipPixelFriend
+ * [INPUT]: List 回收字幕行。study 共享查找、校准、跟读与循环。restoreTranscript 交换两版字幕。TranscriptionControls 提供换引擎重转和任务操作。recognition 读取模型、语言和可用引擎。SelectionBar 显示整句与选段工具。WordCard 保存字幕原句、译文和起止时间。SIP_ACCENT 提供品牌橙。使用 Overlay、signal、Text、View, appStore, types, utils/format, Icons, SipPixelFriend
  * [OUTPUT]: exports MediaTranscriptBody reusable synced bilingual transcript view with progressive-disclosure transcription & quote actions
  * [POS]: Shared transcript view mounted inside MediaCompanionPanel (side mode) or directly below player (below mode)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { EngineDialog, TranscriptionProgress } from "./TranscriptionControls";
 import { recognition } from "../store/transcription";
-import { translateSelection, translateTool, posterTool } from "./SelectionTools";
-import { LookupSentence,englishTerm, openWordCard, wordCardsEnabled } from "./WordCard";
+import { SelectionBar } from "./SelectionTools";
+import { mediaPassage,translateTool } from "../store/selection";
+import { parseHighlightColor } from "../utils/textHighlights";
+import { LookupSentence, wordCardsEnabled } from "./WordCard";
 import { SIP_ACCENT } from "../utils/tokens";
-import { Clipboard, computed, List, signal, Text, View,effect,untracked,type ListRef } from "nsh";
+import { Overlay,type Bounds, computed, List, signal, Text, View,effect,untracked,type ListRef } from "nsh";
 import {Input} from "nsh/base";
 import {finding,findTick,playbackTime,loopLine,shadowMode,matches,pane,editLine,missing} from "../store/study";
 import {Search,ChevronUp,ChevronDown,X} from "./Icons";
@@ -20,9 +22,8 @@ import {
   companionPrefs,
   notify,
   openSettingsPage,
-  openPosterForQuote,
+  highlights,
   retranslateEpisodeLine,
-  saveHighlight,
   sipSettings,
   startEpisodeTranscribe,
   translateActiveEpisode,
@@ -57,6 +58,18 @@ export interface MediaTranscriptBodyProps {
 export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   // 点操作按钮会先清空系统选区。保留明确可见的选段，直到用户切换或改用整句。
   const excerpt = signal<{episode:string;index:number;text:string}|null>(null);
+  const anchor=signal<Bounds|null>(null);
+  const savedColors=computed(()=>{
+    const id=props.detail().episode.id;
+    const result=new Map<number,string>();
+    for(const h of highlights()){
+      if(h.sourceKind==="media"&&h.sourceId===id&&h.timestampSec!=null){
+        const start=h.anchorJson?.includes('"start"')?h.positionOrder:h.timestampSec;
+        if(start!=null&&!result.has(start))result.set(start,parseHighlightColor(h.color,h.note).dot);
+      }
+    }
+    return result;
+  });
   const selectedLineIdx = signal<number | null>(null);
   const current = computed(() => recognition(unifiedSettings()));
   const retranslatingIdx = signal<number | null>(null);
@@ -147,32 +160,39 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   effect(()=>{
     const d=props.detail(),next=d.episode.id+":"+d.study?.revision;
     if(next===key)return;
-    key=next;query.set("");hit.set(0);selectedLineIdx.set(null);excerpt.set(null);loopLine.set(null);follow.set(true);
+    key=next;anchor.set(null);query.set("");hit.set(0);selectedLineIdx.set(null);excerpt.set(null);loopLine.set(null);follow.set(true);
   });
   function renderSegments() {
     const det = props.detail;
     return (
       <List class="flex-1" testID="subtitle-list" contentClass="px-2 py-2 gap-1" ref={r=>{list=r;}}
         each={det().transcript?.segments??[]} estimatedItemSize={86} keyExtractor={(_,i)=>String(i)}
-        onScrollDragStart={()=>follow.set(false)} onWheel={()=>follow.set(false)}>
+        onScrollDragStart={()=>{follow.set(false);anchor.set(null);}} onWheel={()=>{follow.set(false);anchor.set(null);}}>
           {(seg, idx) => {
             const zhLine = () => det().zh?.[idx()] ?? null;
             const isPlayingLine = () => props.activeSegmentIndex() === idx();
             const isFocused = () => selectedLineIdx() === idx();
             const term = () => {
               const saved = excerpt();
-              return saved?.episode===det().episode.id && saved.index===idx() && seg().text.includes(saved.text)
+              return saved?.episode===det().episode.id && saved.index===idx() && (seg().text.includes(saved.text)||zhLine()?.includes(saved.text))
                 ? saved.text : "";
             };
             const quote = () => term() || seg().text;
-            const paired = () => quote() === seg().text ? zhLine() : null;
+            const select=(text:string,b?:Bounds|null)=>{
+              follow.set(false);
+              excerpt.set({episode:det().episode.id,index:idx(),text});
+              selectedLineIdx.set(idx());anchor.set(b??null);
+            };
+            const close=()=>anchor.set(null);
+            const passage=()=>mediaPassage(det(),idx(),quote());
+            const controls=(inline:boolean)=><SelectionBar inline={inline} prefix={"subtitle-"+idx()} passage={passage}
+              close={close} canLookup={/[a-zA-Z]/.test(quote())}/>;
             const source = () => ({
               sentence:seg().text, sentenceZh:zhLine()||undefined,
               episodeId:det().episode.id,episodeTitle:det().episode.title,
               showTitle:det().show?.title||det().episode.showTitle||"",
               start:seg().start,end:seg().end,
             });
-            const lookup=()=>openWordCard(source(),englishTerm(term()));
             const timeStr = () => formatClock(timeAt(seg().start));
             return (
               <View
@@ -187,7 +207,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                 <View class="flex-row gap-2.5 items-start">
                   <View role="button" testID={`subtitle-line-${idx()}`} accessibilityLabel={"从 "+timeStr()+" 播放"}
                     class="py-1 hover:bg-black/[0.04] rounded" onPress={()=>{
-                      excerpt.set(null);selectedLineIdx.set(idx());props.onSeek(timeAt(seg().start));
+                      anchor.set(null);excerpt.set(null);selectedLineIdx.set(idx());props.onSeek(timeAt(seg().start));
                     }}>
                   <Text
                     class="text-[11px] font-mono text-[#AF490C] dark:text-[#FFA45C] pt-1"
@@ -195,6 +215,9 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   >
                     {timeStr()}
                   </Text>
+                  <If when={savedColors().get(seg().start)}>{color=>
+                    <View class="h-0.5 rounded-full mt-0.5" style={{width:26,backgroundColor:color()}}/>}
+                  </If>
                   </View>
                   <View class="flex-1 gap-1">
                     <If when={Boolean(seg().speaker)}>
@@ -203,7 +226,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       </Text>
                     </If>
 
-                    <If when={zhFirst() && subMode() !== "en" && Boolean(zhLine())}>
+                    <If when={zhFirst() && subMode() !== "en" && Boolean(zhLine())}><View selectable onSelectionChange={e=>{if(e.dragging)follow.set(false);else if(e.text.trim())select(e.text.trim(),e.pageBounds);}}>
                       <Text
                         class="text-[#1C1B18] dark:text-[#F5F2EB]"
                         style={{
@@ -216,17 +239,14 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       >
                         {zhLine()}
                       </Text>
-                    </If>
+                    </View></If>
 
                     <If when={subMode() !== "zh" || !zhLine()}>
                       <If when={wordCardsEnabled() && /[A-Za-z]/.test(seg().text)}
                         else={<View selectable onPress={()=>selectedLineIdx.set(idx())} onSelectionChange={e=>{
                         if(e.dragging){follow.set(false);return;}
                         const text=e.text.trim();
-                        if(text) {
-                          excerpt.set({episode:det().episode.id,index:idx(),text});
-                          selectedLineIdx.set(idx());
-                        }
+                        if(text)select(text,e.pageBounds);
                       }}>
                       <Text
                         class={
@@ -251,11 +271,11 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       </View>}>
                         <LookupSentence testID={"subtitle-words-"+idx()} text={seg().text} source={source()}
                           family={activeFontFamily()} fontSize={zhFirst()&&!!zhLine()?Math.max(12,subFontSize()-2):subFontSize()}
-                          onSelecting={()=>follow.set(false)} onSelected={text=>{excerpt.set({episode:det().episode.id,index:idx(),text});selectedLineIdx.set(idx());}}/>
+                          onSelecting={()=>follow.set(false)} onSelected={select}/>
                       </If>
                     </If>
 
-                    <If when={!zhFirst() && subMode() !== "en" && Boolean(zhLine())}>
+                    <If when={!zhFirst() && subMode() !== "en" && Boolean(zhLine())}><View selectable onSelectionChange={e=>{if(e.dragging)follow.set(false);else if(e.text.trim())select(e.text.trim(),e.pageBounds);}}>
                       <Text
                         class="text-[#66625B] dark:text-[#B5B0A6]"
                         style={{
@@ -268,7 +288,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       >
                         {zhLine()}
                       </Text>
-                    </If>
+                    </View></If>
                   </View>
                 </View>
 
@@ -287,66 +307,6 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       onPress={()=>{if(loopLine()===idx()){loopLine.set(null);return;}shadowMode.set(false);loopLine.set(idx());props.onSeek(timeAt(seg().start));}}/>
                     <SipButton size="xs" label="校订" testID={"edit-"+idx()} onPress={()=>{editLine.set(idx());pane.set("校订");}}/>
                     <SipButton size="xs" label="校准" onPress={()=>{editLine.set(idx());pane.set("校准");}}/>
-                    <If when={wordCardsEnabled() && /[A-Za-z]/.test(quote())}>
-                      <View role="button" testID={`subtitle-word-${idx()}`} onPress={lookup}
-                        style={{cursor:"pointer"}} class="rounded-md bg-[#FFF3E6] dark:bg-[#392716] px-2 py-1">
-                        <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">查词</Text>
-                      </View>
-                    </If>
-                    <If when={translateTool.enabled()}>
-                      <View role="button" testID={`subtitle-translate-${idx()}`}
-                        onPress={()=>void translateSelection(quote(), paired())} style={{cursor:"pointer"}}
-                        class="rounded-md bg-white dark:bg-[#171614] border border-[#E2DFD7] dark:border-[#2E2C28] px-2 py-0.5">
-                        <Text class="text-[11px] text-[#4A4741] dark:text-[#C5C0B6]">翻译</Text>
-                      </View>
-                    </If>
-                    <View
-                      onPress={() =>
-                        void saveHighlight({
-                          sourceKind: "media",
-                          sourceId: det().episode.id,
-                          sourceTitle: det().episode.title,
-                          sourceAuthor: det().show?.title || det().episode.showTitle || "播客",
-                          sourceUrl:
-                            det().episode.link ||
-                            (det().episode.videoId
-                              ? `https://www.youtube.com/watch?v=${det().episode.videoId}&t=${Math.floor(seg().start)}s`
-                              : ""),
-                          quoteOrig: quote(),
-                          quoteZh: paired() ?? "",
-                          timeLabel: timeStr(),
-                          timestampSec: seg().start,
-                        })
-                      }
-                      role="button"
-                      class="flex-row items-center gap-1 rounded-md bg-white dark:bg-[#171614] border border-[#E2DFD7] dark:border-[#2E2C28] px-2 py-0.5"
-                    >
-                      <Ico icon={Highlighter} size={11} class={SIP_ACCENT.icon} />
-                      <Text class="text-[11px] text-[#4A4741] dark:text-[#C5C0B6]">摘录</Text>
-                    </View>
-                    <If when={posterTool.enabled()}>
-                    <View testID={`subtitle-poster-${idx()}`}
-                      onPress={() =>
-                        openPosterForQuote({
-                          showTitle: det().show?.title || det().episode.showTitle || "Sip · 细品",
-                          episodeTitle: det().episode.title,
-                          quoteOrig: quote(),
-                          quoteZh: paired() ?? "",
-                          timeLabel: timeStr(),
-                          shareUrl:
-                            det().episode.link ||
-                            (det().episode.videoId
-                              ? `https://www.youtube.com/watch?v=${det().episode.videoId}&t=${Math.floor(seg().start)}s`
-                              : ""),
-                        })
-                      }
-                      role="button"
-                      class="flex-row items-center gap-1 rounded-md bg-white dark:bg-[#171614] border border-[#E2DFD7] dark:border-[#2E2C28] px-2 py-0.5"
-                    >
-                      <Ico icon={ImageIcon} size={11} class="text-[#6E6B65]" />
-                      <Text class="text-[11px] text-[#4A4741] dark:text-[#C5C0B6]">海报</Text>
-                    </View>
-                    </If>
                     <If when={translateTool.enabled() && !term() && !translateTask() && !transcribeTask()}>
                     <View
                       onPress={async () => {
@@ -367,19 +327,12 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       </Text>
                     </View>
                     </If>
-                    <View
-                      onPress={() => {
-                        const text = paired() ? `${paired()}\n${quote()}` : quote();
-                        void Clipboard.write({ text });
-                        notify("已复制字幕");
-                      }}
-                      role="button"
-                      class="flex-row items-center gap-1 rounded-md bg-white dark:bg-[#171614] border border-[#E6E4DF] dark:border-[#2E2C28] px-2 py-0.5 hover:bg-[#FAF9F7] active:opacity-75"
-                    >
-                      <Ico icon={Copy} size={11} class="text-[#75716B]" />
-                      <Text class="text-[11px] text-[#4B4843] dark:text-[#C5C2BC]">复制</Text>
-                    </View>
                   </View>
+                  <If when={anchor()} else={controls(true)}>
+                    <Overlay anchor={anchor()} placement="top" margin={12} offset={8} onPressOutside={close} onCancel={close}>
+                      {controls(false)}
+                    </Overlay>
+                  </If>
                 </If>
               </View>
             );

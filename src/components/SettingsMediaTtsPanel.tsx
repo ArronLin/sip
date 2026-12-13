@@ -1,11 +1,11 @@
 /**
- * [INPUT]: recognition 读取本机默认模型。SelectionTools 提供三个独立开关。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, cleanup, computed, signal, Text, View), Input from "nsh/base", sipApi, appStore, FONT_OPTIONS, Icons
+ * [INPUT]: SelectionSettings 配置常用、更多和隐藏。 recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, cleanup, computed, signal, Text, View), Input from "nsh/base", sipApi, appStore, FONT_OPTIONS, Icons
  * [OUTPUT]: SettingsReadingSection 集中设置侧栏与选区工具。exports SettingsAsrSection (local + cloud audio recognition models), and SettingsTtsSection (read-aloud TTS engines with live audio preview)
  * [POS]: Reading/Subtitles, ASR Audio Models, and TTS Read-Aloud sections inside standalone SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { COHERE_ID, recognition } from "../store/transcription";
-import { lookupTool, translateTool, posterTool } from "./SelectionTools";
+import { SelectionSettings } from "./SelectionTools";
 import { SIP_ACCENT } from "../utils/tokens";
 import { AudioPlayer, cleanup, computed, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
@@ -227,14 +227,7 @@ export function SettingsReadingSection() {
       </View>
 
       <View class="rounded-2xl border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1A1917] p-5 gap-2">
-        <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">选中文字时显示</Text>
-        <View class="flex-row items-center flex-wrap gap-2">
-          <ToggleChip testID="tool-lookup" label="查词" checked={lookupTool.enabled} onToggle={lookupTool.toggle}/>
-          <ToggleChip testID="tool-translate" label="翻译" checked={translateTool.enabled} onToggle={translateTool.toggle}/>
-          <ToggleChip testID="tool-poster" label="生成海报" checked={posterTool.enabled} onToggle={posterTool.toggle}/>
-        </View>
-        <Text class="text-[12px] leading-[19px] text-[#706B65] dark:text-[#ADA9A2]">适用于文章、电子书和字幕。查词后可收藏到「生词与闪卡」。</Text>
-        <Text class="text-[12px] leading-[19px] text-[#706B65] dark:text-[#ADA9A2]">查词优先用本机词典，查不到时用已配置的 AI。点击翻译时，选中的文字会发给翻译服务。</Text>
+        <SelectionSettings/>
       </View>
 
       {/* Sidebar & Stream Customization */}

@@ -1,10 +1,11 @@
 /**
- * [INPUT]: study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
+ * [INPUT]: 自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
  * [OUTPUT]: L 仅在媒体页快进。 Toast 用底色区分错误。 启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with global keyboard shortcuts and zero redundant top TitleBar
  * [POS]: Top-level UI shell orchestrating full-height 3-pane layout, Knowledge Studio views, global keymap, and modals
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { createMotion, keymap, openUrl, Text, View } from "nsh";
+import { configuringTools } from "../store/selection";
 import { finding,pane } from "../store/study";
 import { playerAction, type PlayerAction } from "../store/playback";
 import {
@@ -80,7 +81,7 @@ export function SipShell(props: PosterOptions = {}) {
   const walking = () => activeChannel().mode === "walk";
   function media(action:PlayerAction){
     if(activeChannel().mode!=="media")return false;
-    if(!translatingSelection() && !wordCardVisible() && !commandOpen() && !posterDraft() &&
+    if(!configuringTools() && !translatingSelection() && !wordCardVisible() && !commandOpen() && !posterDraft() &&
        !settingsOpen() && !searchOpen() && !groupDialogOpen() && !onboardingOpen() && !lightboxActive())playerAction(action);
     return true;
   }
@@ -98,6 +99,7 @@ export function SipShell(props: PosterOptions = {}) {
   keymap.bind(
     "escape",
     () => {
+      if(configuringTools()){configuringTools.set(false);return;}
       if (closeTranslation() || closeWordCard() || dismissFolderDialog()) return;
       if (groupDialogOpen()) { groupDialogOpen.set(false); return; }
       if (onboardingOpen()) {
@@ -216,7 +218,7 @@ export function SipShell(props: PosterOptions = {}) {
         inspectorVisible.set(true);
       },
       space: () => {
-        if (translatingSelection() || wordCardVisible() || commandOpen() || posterDraft() || settingsOpen() || searchOpen() || groupDialogOpen() || onboardingOpen()) return;
+        if (configuringTools() || translatingSelection() || wordCardVisible() || commandOpen() || posterDraft() || settingsOpen() || searchOpen() || groupDialogOpen() || onboardingOpen()) return;
         if (walking()) {
           void walk.next();
           return;

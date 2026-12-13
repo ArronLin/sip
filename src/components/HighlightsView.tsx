@@ -1,6 +1,6 @@
 /**
- * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (Clipboard, openUrl), Input from "nsh/base", sipApi, appStore, fonts, Icons
- * [OUTPUT]: 金句页提供导出和海报操作。 exports HighlightsView unified knowledge notebook for RSS article highlights and SubCast media quotes with one-click Poster Studio launch
+ * [INPUT]: study 校准节目时间。SIP_ACCENT 提供品牌橙。depends on nsh primitives (Clipboard, openUrl), Input from "nsh/base", sipApi, appStore, fonts, Icons
+ * [OUTPUT]: 金句页提供返回节目、原书、原文、导出和海报操作。 exports HighlightsView unified knowledge notebook for RSS article highlights and SubCast media quotes with one-click Poster Studio launch
  * [POS]: Dedicated Knowledge Studio view rendered when activeChannel.mode === "highlights"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,6 +9,11 @@ import { Clipboard, computed, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
+  activeChannel,
+  activeEpisodeDetail,
+  episodes,
+  selectedEpisodeId,
+  openArticle,
   deleteHighlightById,
   highlights,
   highlightsLoading,
@@ -20,6 +25,8 @@ import {
   sidebarVisible,
   sipSettings,
 } from "../store/appStore";
+import type { HighlightItem } from "../types";
+import { playbackTime } from "../store/study";
 import { resolveFontFamily } from "../utils/fonts";
 import { openBookFromDeepLink } from "../store/bookStore";
 import { parseHighlightColor, stripHighlightColorTag } from "../utils/textHighlights";
@@ -42,6 +49,38 @@ import {
 import { SipEmptyState } from "./SipEmptyState";
 
 export function HighlightsView() {
+  let request=0;
+  async function openSource(h:HighlightItem){
+    const ticket=++request,origin=activeChannel();
+    const stillHere=()=>ticket===request&&activeChannel()===origin;
+    if(openBookFromDeepLink(h.sourceUrl))return;
+    if(h.sourceKind==="media"&&h.sourceId){
+      try{
+        const d=await sipApi.getEpisodeDetail(h.sourceId);
+        if(!stillHere())return;
+        let progress=h.timestampSec??d.episode.progress;
+        try{
+          const raw=JSON.parse(h.anchorJson||"{}").start;
+          if(Number.isFinite(raw))progress=playbackTime(raw,d.study);
+        }catch{ /* 旧版摘录只保存播放时间。 */ }
+        const episode={...d.episode,progress};
+        episodes.set([episode]);
+        selectedEpisodeId.set(episode.id);
+        activeEpisodeDetail.set({...d,episode});
+        activeChannel.set({mode:"media",label:h.sourceAuthor||"音视频"});
+        return;
+      }catch{
+        if(!stillHere())return;
+        if(!h.sourceUrl){notify("找不到这期节目","error");return;}
+      }
+    }
+    if(h.sourceKind==="obsidian"&&!h.sourceUrl&&h.sourceId){
+      activeChannel.set({mode:"obsidian",label:h.sourceAuthor||"本地文件夹"});
+      await openArticle(h.sourceId);
+      return;
+    }
+    if(h.sourceUrl)void openUrl(h.sourceUrl);
+  }
   const filterKind = signal<"all" | "article" | "media" | "book" | "obsidian" | "weread">("all");
   const query = signal("");
   const composeOpen = signal(false);
@@ -403,20 +442,16 @@ export function HighlightsView() {
                         <Ico icon={Copy} size={11} class="text-[#5C5952] dark:text-[#A8A39A]" />
                         <Text class="text-[11px] text-[#5C5952] dark:text-[#A8A39A]">复制</Text>
                       </View>
-                      <If when={h().sourceUrl !== ""}>
-                        <View
-                          onPress={() => {
-                            if (!openBookFromDeepLink(h().sourceUrl)) {
-                              void openUrl(h().sourceUrl);
-                            }
-                          }}
+                      <If when={!!h().sourceUrl || (!!h().sourceId && ["media","obsidian"].includes(h().sourceKind))}>
+                        <View testID={"quote-source-"+h().id}
+                          onPress={()=>void openSource(h())}
                           role="button"
                           style={{ cursor: "pointer" }}
                           class="flex-row items-center gap-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] px-2.5 py-1 hover:bg-[#F3F1EC]"
                         >
                           <Ico icon={ExternalLink} size={11} class="text-[#5C5952] dark:text-[#A8A39A]" />
                           <Text class="text-[11px] text-[#5C5952] dark:text-[#A8A39A]">
-                            {h().sourceUrl.startsWith("sip://book/") ? "↩ 返回原书" : "原出处"}
+                            {h().sourceKind==="media"&&h().sourceId?"回到节目":h().sourceUrl.startsWith("sip://book/")?"返回原书":"查看出处"}
                           </Text>
                         </View>
                       </If>

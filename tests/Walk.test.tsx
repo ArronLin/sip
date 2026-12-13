@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Walk.tsx 的合成窗口与 NSH 测试引擎。
- * [OUTPUT]: 验证词卡暂停、原声和关闭后续播。验证字标独立于内容语言、生词点查、点击遮罩关闭、查词、字幕翻译、换书、译文补全、快速切换、回看、金句、单词、阅读返回和键盘切换。
+ * [OUTPUT]: 验证词卡暂停、原声和关闭后续播。验证字标独立于内容语言、生词点查、点击遮罩关闭、工具位置、字幕翻译选词、换书、译文补全、快速切换、回看、金句、单词、阅读返回和键盘切换。
  * [POS]: 在隔离的测试资料中执行，无需登录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -62,15 +62,15 @@ test("四类漫步、回看、键盘和阅读返回", async () => {
   await app.waitFor("text:An old house.");
   await app.keyboard.press("mod+,");
   await app.press("id:settings-nav-reading");
-  await app.press("id:tool-lookup");
-  await app.press("id:tool-poster");
-  await app.press("id:tool-translate");
+  await app.press("id:tool-lookup-off");
+  await app.press("id:tool-poster-off");
+  await app.press("id:tool-translate-off");
   await app.press("text:随机漫步");
   await app.waitFor("id:walk-open");
   expect(app.shows("id:walk-lookup")).toBe(false);
   await app.keyboard.press("mod+,");
   await app.press("id:settings-nav-reading");
-  await app.press("id:tool-lookup");
+  await app.press("id:tool-lookup-more");
   await app.press("text:随机漫步");
   await app.waitFor("id:walk-lookup");
   await app.press("id:walk-lookup");
@@ -99,23 +99,25 @@ test("四类漫步、回看、键盘和阅读返回", async () => {
   await app.waitFor("id:subtitle-line-0");
   await app.waitFor("id:subtitle-words-0");
   await app.press("id:subtitle-line-0");
-  await app.waitFor("id:subtitle-word-0");
-  expect(app.shows("id:subtitle-poster-0")).toBe(false);
-  expect(app.shows("id:subtitle-translate-0")).toBe(false);
+  await app.press("id:subtitle-0-more");
+  await app.waitFor("id:subtitle-0-lookup");
+  expect(app.shows("id:subtitle-0-poster")).toBe(false);
+  expect(app.shows("id:subtitle-0-translate")).toBe(false);
   await app.keyboard.press("mod+,");
   await app.press("id:settings-nav-reading");
-  await app.press("id:tool-poster");
-  await app.press("id:tool-translate");
+  await app.press("id:tool-poster-more");
+  await app.press("id:tool-translate-bar");
   await app.press("text:随机漫步");
   await app.press("id:walk-open");
   await app.press("text:字幕");
   await app.waitFor("id:subtitle-line-0");
   await app.press("id:subtitle-line-0");
-  await app.waitFor("id:subtitle-poster-0");
-  await app.press("id:subtitle-translate-0");
+  await app.press("id:subtitle-0-more");
+  await app.waitFor("id:subtitle-0-poster");
+  await app.press("id:subtitle-0-translate");
   await app.waitFor("id:selection-translation");
-  await app.press("id:translation-close");
-  await app.press("id:subtitle-word-0");
+  await app.waitFor("text:听听河流。");
+  await app.press("id:translation-vocab");
   await app.waitFor("id:word-clip");
   expect(app.audio().filter(c=>c.src.includes("episode.mp3")).pop()?.command).toBe("pause");
   await app.press("id:word-clip");

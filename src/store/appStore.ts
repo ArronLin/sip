@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on signal/computed from "nsh", sipApi from ../api/client, types from ../types
- * [OUTPUT]: 翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [OUTPUT]: 保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1200,7 +1200,7 @@ export async function clearActiveArticleChat() {
 }
 
 // ── Highlights & Quote Poster Actions ─────────────────────────────────────────
-export async function saveHighlight(payload: Parameters<typeof sipApi.addHighlight>[0]) {
+export async function saveHighlight(payload: Parameters<typeof sipApi.addHighlight>[0],message="已保存划线") {
   try {
     const { highlight } = await sipApi.addHighlight(payload);
     highlights.update((list) => [highlight, ...list]);
@@ -1209,7 +1209,7 @@ export async function saveHighlight(payload: Parameters<typeof sipApi.addHighlig
         a.id === payload.sourceId ? { ...a, highlightCount: (a.highlightCount ?? 0) + 1 } : a
       )
     );
-    notify("已保存划线");
+    notify(message);
     return highlight;
   } catch (e) {
     notify(`摘录失败：${String(e)}`, "error");

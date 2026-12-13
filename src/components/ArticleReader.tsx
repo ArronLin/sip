@@ -1,5 +1,5 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SelectionTools 控制选区操作。WordCard 提供选词与语境收藏。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
  * [OUTPUT]: 用收藏夹保存文章。 exports ArticleReader with Readwise-style header, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -19,8 +19,9 @@ import {
   View,
 } from "nsh";
 import { colorScheme } from "nsh";
-import { translateTool, translateSelection, posterTool } from "./SelectionTools";
-import { englishTerm, openWordCard, sentenceFor, wordCardsEnabled } from "./WordCard";
+import { SelectionBar,selectionAction } from "./SelectionTools";
+import {articlePassage,prefs,tools,names,type Tool} from "../store/selection";
+import { sentenceFor } from "./WordCard";
 import { SIP_ACCENT } from "../utils/tokens";
 import { Input, TextView } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -111,12 +112,7 @@ import { SipButton } from "./SipButton";
 import { Splitter } from "./Splitter";
 
 const articleContextMenu = () => [
-  { id: "highlight", label: "高亮摘录" },
-  { id: "note", label: "划词记笔记" },
-  { id: "askAi", label: "向 AI 提问" },
-  ...(translateTool.enabled() ? [{id:"translate",label:"翻译"}] : []),
-  ...(posterTool.enabled() ? [{ id: "poster", label: "生成金句海报" }] : []),
-  { id: "copy", label: "复制" },
+  ...tools.filter(id=>id!=="read"&&prefs[id].enabled()).map(id=>({id,label:names[id]})),
 ];
 
 export function ArticleReader() {
@@ -134,9 +130,7 @@ export function ArticleReader() {
   const selectedText = signal("");
   let wordStart: number | undefined;
   const selectionAnchor = signal<Bounds | null>(null);
-  const highlightColor = signal<string>("amber");
   const selectionNoteOpen = signal(false);
-  const selectionNoteInput = signal("");
   const savingSelection = signal(false);
   const docNoteDraft = signal("");
   const savingDocNote = signal(false);
@@ -203,7 +197,7 @@ export function ArticleReader() {
     selectedText.set("");
     selectionAnchor.set(null);
     selectionNoteOpen.set(false);
-    selectionNoteInput.set("");
+    savingSelection.set(false);
     docNoteDraft.set(art?.docNote ?? "");
     labelInput.set("");
     offlineArchiveUrl.set(null);
@@ -511,42 +505,13 @@ export function ArticleReader() {
     selectedText.set("");
     selectionAnchor.set(null);
     selectionNoteOpen.set(false);
-    selectionNoteInput.set("");
+    savingSelection.set(false);
   }
 
-  async function quickSaveSelection(withNote: boolean, colorOverride?: string) {
-    cancelDismissTimer();
-    const art = activeArticle();
-    const quote = selectedText().trim();
-    if (!art || !quote || savingSelection()) return;
-    if (colorOverride) highlightColor.set(colorOverride);
-    savingSelection.set(true);
-    try {
-      const pickedColor = colorOverride ?? highlightColor();
-      const note = withNote ? selectionNoteInput().trim() : "";
-      const rawBody = art.contentHtml || art.summary || "";
-      const pos = Math.max(0, rawBody.indexOf(quote));
-      const created = await saveHighlight({
-        sourceKind: art.origin === "obsidian" ? "obsidian" : "article",
-        sourceId: art.id,
-        sourceTitle: displayTitle(),
-        sourceAuthor: art.sourceName,
-        sourceUrl: art.link,
-        quoteOrig: quote,
-        note,
-        color: pickedColor,
-        positionOrder: pos,
-      });
-      if (created) {
-        dismissSelection();
-        if (withNote) {
-          inspectorVisible.set(true);
-          inspectorTab.set("notes");
-        }
-      }
-    } finally {
-      savingSelection.set(false);
-    }
+  function passage(){
+    const doc=highlightedDoc(),value=selectedText();
+    const sentence=doc?sentenceFor(TextView.plainText(doc),value,wordStart):value;
+    return articlePassage(activeArticle()!,displayTitle(),value,sentence,wordStart,articleVersion());
   }
 
   function askSelectedText() {
@@ -562,7 +527,7 @@ export function ArticleReader() {
   function handleSelectionChange(e: { text: string; start?: number | null; dragging: boolean; pageBounds?: Bounds | null }) {
     if (e.dragging) return;
     const clean = e.text.trim();
-    if (clean.length >= 2) {
+    if (clean) {
       cancelDismissTimer();
       wordStart = e.start == null ? undefined : e.start + e.text.indexOf(clean);
       selectedText.set(clean);
@@ -579,29 +544,9 @@ export function ArticleReader() {
   }
 
   function handleTextContextMenu(e: { id: string }) {
-    const art = activeArticle();
-    const quote = selectedText().trim();
-    if (!art || !quote) return;
-    if (e.id === "highlight") {
-      void quickSaveSelection(false);
-    } else if (e.id === "note") {
-      selectionNoteOpen.set(true);
-    } else if (e.id === "askAi") {
-      askSelectedText();
-    } else if (e.id === "translate") {
-      dismissSelection();
-      void translateSelection(quote);
-    } else if (e.id === "poster" && posterTool.enabled()) {
-      dismissSelection();
-      openPosterForQuote({
-        quoteOrig: quote,
-        quoteZh: "",
-        showTitle: art.sourceName,
-        episodeTitle: displayTitle(),
-        timeLabel: "",
-        shareUrl: art.link,
-      });
-    }
+    if(!activeArticle()||!selectedText()||!tools.includes(e.id as Tool))return;
+    if(e.id==="note"){selectionNoteOpen.set(true);return;}
+    selectionAction(e.id as Tool,{passage,close:dismissSelection,ask:askSelectedText});
   }
 
   const editorialTextStyles = () => {
@@ -1198,159 +1143,14 @@ export function ArticleReader() {
           </If>
         </Scroll>
 
-        {/* Qiaomu-Reader / Apple Books Anchored Selection Pill (floats right above highlighted text!) */}
         <If when={selectedText().length > 0 && Boolean(activeArticle())}>
-          <Overlay
-            anchor={selectionAnchor()}
-            placement="top"
-            align="center"
-            offset={8}
-            margin={12}
-            onPressOutside={dismissSelection}
-            onCancel={dismissSelection}
-          >
-            <View
-              onMouseEnter={() => {
-                pillHovered = true;
-                cancelDismissTimer();
-              }}
-              onMouseLeave={() => {
-                pillHovered = false;
-              }}
-              onPressDown={() => {
-                pillHovered = true;
-                cancelDismissTimer();
-              }}
-              class="rounded-xl bg-[#181715] dark:bg-[#242320] border border-white/12 px-2 py-1.5 shadow-xl gap-2"
-              style={{ maxWidth: 434 }}
-            >
-              <View class="flex-row flex-wrap items-center gap-1">
-                <If when={translateTool.enabled()}>
-                  <View role="button" testID="article-translate" style={{cursor:"pointer"}}
-                    class="rounded-lg px-1.5 py-1 hover:bg-white/12" onPress={()=>handleTextContextMenu({id:"translate"})}>
-                    <Text class="text-[12px] font-medium text-white">翻译</Text>
-                  </View>
-                </If>
-                <If when={wordCardsEnabled() && !!englishTerm(selectedText())}>
-                  <View role="button" testID="article-word" style={{cursor:"pointer"}}
-                    class="rounded-lg px-2 py-1 hover:bg-white/12"
-                    onPress={()=>{
-                      const art=activeArticle(), doc=highlightedDoc();
-                      if(!art||!doc)return;
-                      const value=selectedText();
-                      const sentence=sentenceFor(TextView.plainText(doc),value,wordStart);
-                      const title=displayTitle();
-                      dismissSelection();
-                      openWordCard({sentence, episodeId:"article:"+art.id,episodeTitle:title,
-                        showTitle:art.sourceName,local:art.origin==="obsidian",start:0,end:0},value);
-                    }}>
-                    <Text class="text-[12px] font-medium text-[#FFA45C]">查词</Text>
-                  </View>
-                </If>
-                <View class="flex-row items-center gap-1.5 px-1.5">
-                  <Each of={[...HIGHLIGHT_PALETTE]}>
-                    {(c) => (
-                      <View
-                        onPressDown={() => {
-                          pillHovered = true;
-                          cancelDismissTimer();
-                        }}
-                        onPress={() => void quickSaveSelection(false, c().id)}
-                        role="button"
-                        style={{
-                          width: 16,
-                          height: 16,
-                          borderRadius: 8,
-                          backgroundColor: c().dot,
-                          cursor: "pointer",
-                        }}
-                        class="active:opacity-70"
-                      />
-                    )}
-                  </Each>
-                </View>
-
-                <View class="bg-white/15 mx-0.5" style={{ width: 1, height: 14 }} />
-
-                <View
-                  onPressDown={() => {
-                    pillHovered = true;
-                    cancelDismissTimer();
-                  }}
-                  onPress={() => selectionNoteOpen.update((v) => !v)}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-white/12 active:opacity-75"
-                >
-                  <Ico icon={Highlighter} size={12} class="text-white/90" />
-                  <Text class="text-[11.5px] font-medium text-white">记笔记</Text>
-                </View>
-
-                <View
-                  onPressDown={() => {
-                    pillHovered = true;
-                    cancelDismissTimer();
-                  }}
-                  onPress={() => askSelectedText()}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-white/12 active:opacity-75"
-                >
-                  <Ico icon={Feather} size={12} class="text-[#FFA45C]" />
-                  <Text class="text-[11.5px] font-medium text-white">问 AI</Text>
-                </View>
-
-                <If when={posterTool.enabled()}>
-                  <View role="button" testID="article-poster" style={{cursor:"pointer"}}
-                    class="rounded-lg px-1.5 py-1 hover:bg-white/12" onPress={()=>handleTextContextMenu({id:"poster"})}>
-                    <Text class="text-[12px] font-medium text-white">海报</Text>
-                  </View>
-                </If>
-
-                <View
-                  onPressDown={() => {
-                    pillHovered = true;
-                    cancelDismissTimer();
-                  }}
-                  onPress={() => {
-                    const q = selectedText().trim();
-                    if (q) {
-                      void Clipboard.write({ text: q });
-                      notify("已复制选中内容");
-                    }
-                    dismissSelection();
-                  }}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class="flex-row items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-white/12 active:opacity-75"
-                >
-                  <Ico icon={Copy} size={12} class="text-white/85" />
-                </View>
-              </View>
-
-              {/* Compact inline note input (appears right beside the selection when clicking 记笔记) */}
-              <If when={selectionNoteOpen()}>
-                <View class="flex-row items-center gap-1.5 pt-1.5 border-t border-white/12">
-                  <View class="flex-1 rounded-lg bg-white/10 px-2.5 py-1">
-                    <Input
-                      value={selectionNoteInput()}
-                      placeholder="写一句批注，回车保存…"
-                      autoFocus
-                      onChange={(e) => selectionNoteInput.set(e.value)}
-                      onSubmit={() => void quickSaveSelection(true)}
-                      class="text-[12px] text-white"
-                    />
-                  </View>
-                  <SipButton
-                    label="保存"
-                    loadingLabel="…"
-                    size="xs"
-                    variant="accent"
-                    loading={savingSelection}
-                    onPress={() => quickSaveSelection(true)}
-                  />
-                </View>
-              </If>
+          <Overlay anchor={selectionAnchor()} placement="top" align="center" offset={8} margin={12}
+            onPressOutside={dismissSelection} onCancel={dismissSelection}>
+            <View onMouseEnter={()=>{pillHovered=true;cancelDismissTimer();}} onMouseLeave={()=>{pillHovered=false;}}>
+              <SelectionBar prefix="article" passage={passage} close={dismissSelection} ask={askSelectedText}
+                noteOpen={selectionNoteOpen} hold={v=>{savingSelection.set(v);if(!v)selectionNoteOpen.set(false);}}
+                afterNote={()=>{inspectorVisible.set(true);inspectorTab.set("notes");}}
+                canLookup={/[a-zA-Z]/.test(selectedText())}/>
             </View>
           </Overlay>
         </If>
