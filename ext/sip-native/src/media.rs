@@ -1,0 +1,1284 @@
+/**
+ * [INPUT]: study 提供时间轴与章节。transcript_history 提供上一版标识。transcription 控制转写。cohere 提供独立模型。depends on subcast_core::{ai, asr, db, llm, model, ops, settings}, state::{SipState, TaskSink}
+ * [OUTPUT]: 按发布时间分页列出订阅和独立单集。校验 SubCast 本机模型 ID。云端服务独立读取模型。exports SubCast media subscription, multi-engine transcription, translation, AI Guide, AI Q&A, Article AI Q&A, and settings handlers
+ * [POS]: Native Rust bridge unifying SubCast's video/podcast/ASR/LLM engine into Sip
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+use crate::state::{SipState, TaskSink};
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use subcast_core::{
+    agents, ai, asr,
+    ctx::{NoopSink, ProgressSink},
+    db, feeds, llm, local_tts, netcheck, ops, picks, settings, speech,
+};
+
+pub fn looks_like_media_input(input: &str) -> bool {
+    let s = input.trim();
+    if s.is_empty() || s.contains(char::is_whitespace) {
+        return false;
+    }
+    let low = s.to_ascii_lowercase();
+    if low.starts_with("http://")
+        || low.starts_with("https://")
+        || low.starts_with("feed://")
+        || low.starts_with("podcast://")
+        || low.starts_with("itpc://")
+        || s.starts_with('@')
+    {
+        return true;
+    }
+    // Accept bare host/path like "youtube.com/@lexfridman" or "weekly.tw93.fun/rss.xml"
+    s.contains('.') && !s.starts_with('.') && !s.ends_with('.')
+}
+
+fn norm_feed_key(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    u.strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+        .unwrap_or(&u)
+        .to_string()
+}
+
+pub async fn search_media(state: &SipState, query: &str, country: Option<&str>) -> Result<Value> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(json!({ "results": [], "warning": null }));
+    }
+    let cc = match country.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => c,
+        None => {
+            if q.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+                "CN"
+            } else {
+                "US"
+            }
+        }
+    };
+
+    // 1. Live SubCast search (YouTube channels + Apple Podcasts)
+    let mut warning: Option<String> = None;
+    let live = match feeds::search_podcasts(q, cc).await {
+        Ok(list) => list,
+        Err(e) => {
+            warning = Some(format!("在线搜索受限，已展示精选匹配（{e}）"));
+            Vec::new()
+        }
+    };
+
+    // 2. Curated SubCast picks fuzzy match (instant, rich Chinese titles & intros)
+    let q_low = q.to_lowercase();
+    let terms: Vec<&str> = q_low.split_whitespace().collect();
+    let curated_hits: Vec<picks::Pick> = picks::all()
+        .into_iter()
+        .filter(|p| {
+            let hay = format!(
+                "{} {} {} {} {} {}",
+                p.title,
+                p.zh,
+                p.by,
+                p.intro,
+                p.topics.join(" "),
+                p.id
+            )
+            .to_lowercase();
+            terms.iter().all(|t| hay.contains(t))
+        })
+        .collect();
+
+    let subscribed_keys: std::collections::HashSet<String> =
+        db::list_shows(&state.subcast.db.lock())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| norm_feed_key(&s.feed_url))
+            .collect();
+
+    let mut results: Vec<Value> = Vec::new();
+    let mut seen_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // Put curated hits first so popular shows (Lex Fridman, Dwarkesh, 张小珺, Next Token, etc.) feel instant & authoritative
+    for p in curated_hits {
+        let key = norm_feed_key(&p.input);
+        if !seen_urls.insert(key.clone()) {
+            continue;
+        }
+        let display_title = if !p.zh.is_empty() && p.zh != p.title {
+            format!("{} · {}", p.zh, p.title)
+        } else {
+            p.title.clone()
+        };
+        results.push(json!({
+            "title": display_title,
+            "origTitle": p.title,
+            "author": p.by,
+            "intro": p.intro,
+            "cover": if p.cover.is_empty() { Value::Null } else { Value::String(p.cover) },
+            "feedUrl": p.input,
+            "genre": p.topics.first().cloned(),
+            "episodes": Value::Null,
+            "source": if p.video { "youtube" } else { "podcast" },
+            "isVideo": p.video,
+            "hasDeep": p.deep,
+            "curated": true,
+            "subscribed": subscribed_keys.contains(&key),
+        }));
+    }
+
+    for r in live {
+        let key = norm_feed_key(&r.feed_url);
+        if !seen_urls.insert(key.clone()) {
+            continue;
+        }
+        let is_video = r.source.as_deref() == Some("youtube")
+            || r.feed_url.contains("youtube.com/");
+        results.push(json!({
+            "title": r.title,
+            "origTitle": r.title,
+            "author": r.author,
+            "intro": r.genre.clone().unwrap_or_default(),
+            "cover": r.cover,
+            "feedUrl": r.feed_url,
+            "genre": r.genre,
+            "episodes": r.episodes,
+            "source": if is_video { "youtube" } else { "podcast" },
+            "isVideo": is_video,
+            "hasDeep": false,
+            "curated": false,
+            "subscribed": subscribed_keys.contains(&key),
+        }));
+    }
+
+    results.truncate(24);
+    Ok(json!({
+        "results": results,
+        "warning": warning,
+    }))
+}
+
+pub async fn preview_media(state: &SipState, input: &str, cached_only: bool) -> Result<Value> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("缺少要预览的频道地址"));
+    }
+    if cached_only {
+        if let Some(p) = ops::cached_show(&state.subcast, trimmed)? {
+            return Ok(json!({
+                "show": p.show,
+                "episodes": p.episodes.into_iter().take(40).collect::<Vec<_>>(),
+                "fetchedAt": p.fetched_at,
+                "cached": true,
+            }));
+        }
+        return Ok(json!({
+            "show": null,
+            "episodes": [],
+            "fetchedAt": 0,
+            "cached": false,
+        }));
+    }
+    let p = ops::preview_show(&state.subcast, trimmed).await?;
+    Ok(json!({
+        "show": p.show,
+        "episodes": p.episodes.into_iter().take(40).collect::<Vec<_>>(),
+        "fetchedAt": p.fetched_at,
+        "cached": false,
+    }))
+}
+
+pub fn list_shows(state: &SipState) -> Result<Value> {
+    let shows = db::list_shows(&state.subcast.db.lock())?;
+    Ok(json!({ "shows": shows }))
+}
+
+pub fn list_episodes(state: &SipState, show_id: Option<&str>, limit: i64, offset:i64) -> Result<Value> {
+    episode_page(&state.subcast.db.lock(),show_id,limit.clamp(1,200),offset.max(0))
+}
+
+// recent_episodes 仅含历史。保留订阅中的新节目和独立单集，跳过已取消订阅的缓存。
+fn episode_page(conn:&rusqlite::Connection, show:Option<&str>, limit:i64, offset:i64)->Result<Value>{
+    let mut stmt=conn.prepare(
+        "SELECT e.id,e.show_id,e.guid,e.title,e.published,e.duration,e.audio_url,e.video_id,e.link,
+         COALESCE(NULLIF(e.cover,''),s.cover),e.transcript_url,e.transcript_type,e.progress,
+         EXISTS(SELECT 1 FROM transcripts t WHERE t.episode_id=e.id),
+         CASE WHEN e.show_id='single' OR s.kind='single' THEN
+           (SELECT b.data FROM blobs b WHERE b.episode_id=e.id AND b.kind='single-author')
+           ELSE s.title END, e.deep, e.watched_override
+         FROM episodes e LEFT JOIN shows s ON s.id=e.show_id
+         WHERE (?1 IS NULL AND (s.id IS NOT NULL OR e.show_id='single')) OR e.show_id=?1
+         ORDER BY e.published DESC,e.rowid DESC LIMIT ?2 OFFSET ?3")?;
+    let mut rows=stmt.query_map(rusqlite::params![show.filter(|s|!s.is_empty()),limit+1,offset],|r|{
+        Ok(subcast_core::model::Episode{
+            id:r.get(0)?, show_id:r.get(1)?, guid:r.get(2)?, title:r.get(3)?, published:r.get(4)?,
+            duration:r.get(5)?, audio_url:r.get(6)?, video_id:r.get(7)?, link:r.get(8)?, cover:r.get(9)?,
+            notes:None,transcript_url:r.get(10)?, transcript_type:r.get(11)?,progress:r.get(12)?,
+            has_transcript:r.get(13)?,show_title:r.get(14)?,deep:r.get(15)?,watched_override:r.get(16)?,
+        })
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let more=rows.len()>limit as usize;
+    rows.truncate(limit as usize);
+    Ok(json!({"episodes":rows,"hasMore":more}))
+}
+
+#[test]
+fn mixed_episode_page_includes_unplayed_and_preserves_ties() -> Result<()> {
+    let conn=db::open(std::path::Path::new(":memory:"))?;
+    conn.execute_batch("INSERT INTO shows(id,kind,title,feed_url) VALUES('a','podcast','A','a'),('b','youtube','B','b');
+        INSERT INTO episodes(id,show_id,guid,title,published) VALUES
+        ('1','a','1','earlier',1),('2','b','2','new video',3),('3','a','3','new podcast',3),
+        ('4','single','4','local',2),('5','removed','5','unsubscribed',4);")?;
+    let first=episode_page(&conn,None,2,0)?;
+    assert_eq!(first["episodes"][0]["id"],"3");
+    assert_eq!(first["episodes"][1]["id"],"2");
+    assert_eq!(first["hasMore"],true);
+    let next=episode_page(&conn,None,2,2)?;
+    assert_eq!(next["episodes"][0]["id"],"4");
+    assert_eq!(next["episodes"][1]["id"],"1");
+    assert_eq!(next["hasMore"],false);
+    assert_eq!(episode_page(&conn,Some("b"),80,0)?["episodes"].as_array().unwrap().len(),1);
+    Ok(())
+}
+
+pub async fn subscribe_media(state: &SipState, input: &str) -> Result<Value> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("请输入 YouTube 频道/视频链接、Apple Podcasts、小宇宙或播客 RSS"));
+    }
+    if !looks_like_media_input(trimmed) {
+        return Err(anyhow!(
+            "「{trimmed}」看起来是搜索词而非链接，请在发现页直接搜索并预览节目后订阅"
+        ));
+    }
+    let added = ops::add_subscription(&state.subcast, trimmed).await?;
+    Ok(json!({
+        "show": added.show,
+        "episode": added.episode,
+    }))
+}
+
+pub async fn refresh_show(state: &SipState, show_id: &str) -> Result<Value> {
+    let show = ops::refresh_show(&state.subcast, show_id).await?;
+    let episodes = db::list_episodes(&state.subcast.db.lock(), Some(show_id), 60)?;
+    Ok(json!({ "show": show, "episodes": episodes }))
+}
+
+pub async fn refresh_all_shows(state: &SipState) -> Result<Value> {
+    let refreshed = ops::refresh_all(&state.subcast).await?;
+    Ok(json!(refreshed))
+}
+
+pub fn delete_show(state: &SipState, show_id: &str) -> Result<Value> {
+    db::delete_show(&state.subcast.db.lock(), show_id, None)?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn get_episode_detail(state: &SipState, episode_id: &str) -> Result<Value> {
+    let (episode, transcript, zh_lines, zh_engine, guide, deep_article, chat, show, previous, study) = {
+        let conn = state.subcast.db.lock();
+        let episode = db::get_episode(&conn, episode_id)?
+            .ok_or_else(|| anyhow!("单集不存在：{episode_id}"))?;
+        let transcript = db::get_transcript(&conn, episode_id)?;
+        let zh_lines: Option<Vec<Option<String>>> = db::get_blob(&conn, episode_id, "zh")?
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let zh_engine = db::get_blob(&conn, episode_id, "zh-engine")?;
+        let guide = db::get_blob(&conn, episode_id, "summary")?;
+        let deep_article = db::get_blob(&conn, episode_id, "qiaomu-deep")?
+            .or_else(|| db::get_blob(&conn, episode_id, "article").ok().flatten());
+        let chat: Vec<ai::ChatTurn> = db::get_blob(&conn, episode_id, "chat")?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let show = db::get_show(&conn, &episode.show_id)?;
+        let study=crate::study::info(&conn,episode_id,episode.video_id.is_some())?;
+        (episode, transcript, zh_lines, zh_engine, guide, deep_article, chat, show, crate::transcript_history::token(&conn,episode_id)?,study)
+    };
+    let mut study=study;
+    if episode.video_id.is_none() {
+        if let Some(saved)=subcast_core::offline::find(&state.subcast.data,episode_id) {
+            study["audioPath"]=json!(saved.path);
+        }
+    }
+    // Lock released before calling ops::favorites_list (which acquires the same Mutex)
+    let favs = ops::favorites_list(&state.subcast).unwrap_or_default();
+    let is_favorite = favs.iter().any(|f| f.id == episode_id);
+
+    Ok(json!({
+        "episode": episode,
+        "show": show,
+        "study":study,
+        "previousTranscript": previous,
+        "transcript": transcript,
+        "zh": zh_lines,
+        "zhEngine": zh_engine,
+        "guide": guide,
+        "deepArticle": deep_article,
+        "chat": chat,
+        "isFavorite": is_favorite,
+    }))
+}
+
+pub async fn resolve_video_stream(state: &SipState, video_id: &str, fresh: bool) -> Result<Value> {
+    let sink = NoopSink;
+    let stream = ops::youtube_stream(&state.subcast, video_id, None, fresh, &sink).await?;
+    Ok(json!(stream))
+}
+
+pub async fn fetch_official_or_shared_transcript(
+    state: &SipState,
+    episode_id: &str,
+) -> Result<Value> {
+    // 1. Prioritize SubCast community shared transcript + shared guide + shared deep-read article!
+    let (shared_tr, shared_g, shared_art) = tokio::join!(
+        ops::shared_transcript(&state.subcast, episode_id, Some("zh-CN")),
+        ops::shared_guide(&state.subcast, episode_id, Some("zh-CN")),
+        ops::shared_article(&state.subcast, episode_id, Some("zh-CN"))
+    );
+    let has_shared_guide = matches!(shared_g, Ok(Some(_)));
+    let has_shared_article = matches!(shared_art, Ok(Some(_)));
+    if let Ok(Some(t)) = shared_tr {
+        return Ok(json!({
+            "transcript": t,
+            "source": "shared",
+            "hasSharedGuide": has_shared_guide,
+            "hasSharedArticle": has_shared_article,
+        }));
+    }
+    // 2. Fallback to official YouTube / Podcast RSS captions
+    if let Ok(Some(t)) = ops::fetch_official_transcript(&state.subcast, episode_id, None).await {
+        return Ok(json!({
+            "transcript": t,
+            "source": "official",
+            "hasSharedGuide": has_shared_guide,
+            "hasSharedArticle": has_shared_article,
+        }));
+    }
+    Ok(json!({
+        "transcript": null,
+        "source": "none",
+        "hasSharedGuide": has_shared_guide,
+        "hasSharedArticle": has_shared_article,
+    }))
+}
+
+fn needs_chinese_title(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.len() < 4 {
+        return false;
+    }
+    let cjk = trimmed
+        .chars()
+        .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+        .count();
+    let latin = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    latin >= 4 && cjk * 3 < latin
+}
+
+/// Translates a batch of English episode/article titles to Chinese with SQLite blob caching (SubCast bilingual list titles).
+pub async fn translate_titles(state: &SipState, items: Vec<(String, String)>) -> Result<Value> {
+    let mut out = serde_json::Map::new();
+    let mut missing: Vec<(String, String)> = Vec::new();
+    {
+        let conn = state.subcast.db.lock();
+        for (id, text) in items.into_iter().take(40) {
+            if !needs_chinese_title(&text) {
+                continue;
+            }
+            if let Ok(Some(cached)) = db::get_blob(&conn, &id, "title-zh") {
+                if !cached.trim().is_empty() {
+                    out.insert(id, Value::String(cached));
+                    continue;
+                }
+            }
+            missing.push((id, text));
+        }
+    }
+
+    if !missing.is_empty() {
+        let texts: Vec<String> = missing.iter().map(|(_, t)| t.clone()).collect();
+        if let Ok(translated) = ops::translate_texts(&state.subcast, &texts, Some("zh-CN")).await {
+            let conn = state.subcast.db.lock();
+            for ((id, orig), zh) in missing.into_iter().zip(translated.into_iter()) {
+                let clean = zh.trim().to_string();
+                if !clean.is_empty() && clean != orig.trim() {
+                    let _ = db::set_blob(&conn, &id, "title-zh", &clean);
+                    out.insert(id, Value::String(clean));
+                }
+            }
+        }
+    }
+
+    Ok(json!({ "titles": Value::Object(out) }))
+}
+
+// SubCast 在云端转写前也会解析本机 ID。云端服务另从 cloudAsr 读取模型。
+fn local_asr_id<'a>(data: &std::path::Path, requested: &'a str) -> Result<&'a str> {
+    let id = match requested.trim() {
+        "" | "qwen3-asr-0.6b" => "qwen3-asr",
+        id => id,
+    };
+    if id==crate::cohere::ID{return Ok(id)}
+    asr::resolve(data, id)
+        .map(|_| id)
+        .ok_or_else(|| anyhow!("找不到所选模型，请在「设置 → 语音识别模型」重新选择"))
+}
+
+fn asr_cloud(state: &SipState, engine: &str) -> Result<Option<subcast_core::cloud::CloudAsr>> {
+    if engine.is_empty() || engine == "local" {
+        return Ok(None);
+    }
+    settings::resolve_cloud_asr(&state.subcast, Some(engine), None)
+}
+
+#[test]
+fn asr_ids_match_subcast_catalog() {
+    let data = std::path::Path::new(".");
+    let defaults = settings::defaults_json();
+    let default = defaults["asrModel"].as_str().unwrap();
+    for id in ["", "qwen3-asr-0.6b", "qwen3-asr"] {
+        assert_eq!(local_asr_id(data, id).unwrap(), default);
+    }
+    assert_eq!(local_asr_id(data, "base").unwrap(), "base");
+    assert!(local_asr_id(data, "missing-model").is_err());
+}
+
+// 本地文件与节目使用同一个任务 ID。重转时从原文件读取，不把本地路径交给下载器。
+pub fn start_local_file_transcribe(
+    state: Arc<SipState>, file_path: String, engine: String, model: String, language: String
+) -> Result<Value> {
+    let path=std::fs::canonicalize(file_path.trim()).map_err(|_|anyhow!("找不到本地音视频文件"))?;
+    if !path.is_file(){return Err(anyhow!("请选择音视频文件"))}
+    let id=subcast_core::model::short_hash(&format!("local:{}",path.display()),20);
+    start_job(state,id,engine,model,language,true,Some(path))
+}
+
+pub fn start_transcribe_job(
+    state: Arc<SipState>, episode_id: String, engine: String, model: String, language: String, skip_shared: bool,
+) -> Result<Value> {
+    let ep=db::get_episode(&state.subcast.db.lock(),&episode_id)?.ok_or_else(||anyhow!("找不到这期节目"))?;
+    let file=if ep.show_id=="single" && ep.guid.starts_with("local:"){
+        let path=std::fs::canonicalize(&ep.guid["local:".len()..]).map_err(|_|anyhow!("找不到原来的音视频文件"))?;
+        if subcast_core::model::short_hash(&format!("local:{}",path.display()),20)!=episode_id {return Err(anyhow!("本地文件位置已改变"))}
+        Some(path)
+    }else{None};
+    start_job(state,episode_id,engine,model,language,skip_shared,file)
+}
+
+fn start_job(
+    state: Arc<SipState>, id: String, engine: String, model: String, language: String,
+    skip_shared: bool, file:Option<PathBuf>,
+) -> Result<Value> {
+    let model = local_asr_id(&state.subcast.data, &model)?.to_owned();
+    let job=crate::transcription::Job::start(&id)?;
+    if state.list_tasks().iter().any(|t|t.id==format!("translate:{id}")&&!t.done){
+        return Err(anyhow!("正在翻译这期字幕，请在翻译完成后重新识别"))
+    }
+    let task_id = format!("transcribe:{id}");
+    state.update_task(&task_id,"transcribe","starting",0.,"正在准备识别…",false,None);
+    let bg=state.clone();
+    let key=task_id.clone();
+    state.rt.spawn(async move {
+        let sink: Arc<dyn ProgressSink> = Arc::new(TaskSink {
+            tasks: bg.tasks.clone(), task_id:key.clone(), kind:"transcribe".into(),
+        });
+        let result=job.run(&bg.subcast,async {
+            let cloud=asr_cloud(&bg,&engine)?;
+            let lang=if language.is_empty() {"auto"} else {&language};
+            if cloud.is_none() && model==crate::cohere::ID {
+                if let Some(path)=file {
+                    return crate::cohere::file(&bg,&path,lang,sink.as_ref()).await.map(|(_,t)|t)
+                }
+                return crate::cohere::episode(&bg,&id,lang,skip_shared,sink.as_ref()).await
+            }
+            if let Some(path)=file {
+                return ops::transcribe_local_file(&bg.subcast,&path,&model,lang,cloud,sink.as_ref()).await.map(|(_,t)|t)
+            }
+            ops::transcribe(&bg.subcast,&id,&model,lang,cloud,false,skip_shared,sink).await
+        }).await;
+        match result {
+            Ok(t)=>bg.update_task(&key,"transcribe","done",1.,format!("识别完成（{} 条字幕）",t.segments.len()),true,None),
+            Err(_) if job.stopped()=>bg.update_task(&key,"transcribe","stopped",0.,"已停止识别",true,None),
+            Err(e)=>bg.update_task(&key,"transcribe","error",0.,format!("识别失败：{e}"),true,Some(e.to_string())),
+        }
+    });
+    Ok(json!({"taskId":task_id}))
+}
+
+/// Starts SubCast's progressive batch subtitle translation (auto / free Google / AI contextual / AI literary polish) in background.
+/// Each completed batch persists immediately into SQLite so the UI streams Chinese subtitles live while watching.
+pub fn start_translate_job(
+    state: Arc<SipState>,
+    episode_id: String,
+    mode: String,
+    quality: Option<String>,
+    force: bool,
+) -> Result<Value> {
+    if crate::transcription::running(&episode_id){
+        return Err(anyhow!("请等字幕识别完成后再翻译"))
+    }
+    let task_id = format!("translate:{episode_id}");
+    // Avoid launching duplicate translation jobs for the same episode
+    if let Some(existing) = state.list_tasks().into_iter().find(|t| t.id == task_id && !t.done) {
+        return Ok(json!({ "taskId": existing.id, "alreadyRunning": true }));
+    }
+
+    let mode_label = match (mode.as_str(), quality.as_deref()) {
+        ("google", _) => "免费极速翻译",
+        ("llm", Some("best")) => "AI 精翻润色（二遍上下文）",
+        ("llm", _) => "AI 语境精翻（含术语上下文）",
+        _ => "智能双语翻译",
+    };
+
+    state.update_task(
+        &task_id,
+        "translate",
+        "starting",
+        0.04,
+        format!("正在启动{mode_label}…"),
+        false,
+        None,
+    );
+
+    let task_id_bg = task_id.clone();
+    let state_bg = Arc::clone(&state);
+    state.rt.spawn(async move {
+        let sink = TaskSink {
+            tasks: Arc::clone(&state_bg.tasks),
+            task_id: task_id_bg.clone(),
+            kind: "translate".to_string(),
+        };
+        let m = if mode.trim().is_empty() { "auto" } else { mode.trim() };
+        let res = ai::translate_episode(
+            &state_bg.subcast,
+            &episode_id,
+            m,
+            quality.as_deref(),
+            None,
+            None,
+            "zh-CN",
+            force,
+            true,
+            &sink,
+        )
+        .await;
+
+        match res {
+            Ok(report) => {
+                let eng = if report.engine == "llm" { "AI 精翻" } else { "字幕翻译" };
+                state_bg.update_task(
+                    &task_id_bg,
+                    "translate",
+                    "done",
+                    1.0,
+                    format!("{eng}完成（{}/{} 句）", report.translated, report.total),
+                    true,
+                    None,
+                );
+            }
+            Err(e) => {
+                state_bg.update_task(
+                    &task_id_bg,
+                    "translate",
+                    "error",
+                    0.0,
+                    format!("翻译失败：{e}"),
+                    true,
+                    Some(e.to_string()),
+                );
+            }
+        }
+    });
+
+    Ok(json!({ "taskId": task_id, "alreadyRunning": false }))
+}
+
+// 只写入本批返回的译文，避免覆盖另一窗口的修改。
+pub async fn retranslate_line(state:&SipState,id:&str,index:usize)->Result<Value>{
+    let _guard=crate::transcription::Job::start(id)?;
+    if state.list_tasks().iter().any(|t|t.id==format!("translate:{id}")&&!t.done){
+        return Err(anyhow!("本集正在翻译"))
+    }
+    translate_selected(state,id,vec![index]).await
+}
+
+pub async fn translate_selected(state:&SipState,id:&str,ids:Vec<usize>)->Result<Value>{
+    let ctx=&state.subcast;
+    let (ep,t,version)={
+        let conn=ctx.db.lock();
+        (db::get_episode(&conn,id)?.ok_or_else(||anyhow!("单集不存在"))?,
+        db::get_transcript(&conn,id)?.ok_or_else(||anyhow!("该单集尚无字幕"))?,
+        crate::study::revision(&conn,id)?)
+    };
+    if ids.is_empty()||ids.len()>16||ids.iter().any(|&i|i>=t.segments.len())||ids.windows(2).any(|w|w[0]>=w[1]){
+        return Err(anyhow!("请重新选择字幕"))
+    }
+    let resolved=settings::resolve_translate_provider(ctx,None,None);
+    let map=if let Some(r)=resolved.as_ref().filter(|r|settings::provider_ready(r)){
+        ai::translate_batch(ctx,r,&t.segments,&ai::Batch{ids:ids.clone()},&ep.title,ep.show_title.as_deref().unwrap_or_default(),None,"zh-CN",true,&NoopSink).await?
+    }else{
+        let texts=ids.iter().map(|&i|t.segments[i].text.clone()).collect::<Vec<_>>();
+        ids.iter().copied().zip(ops::translate_texts(ctx,&texts,Some("zh-CN")).await?).collect()
+    };
+    let mut conn=ctx.db.lock();
+    let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if crate::study::revision(&tx,id)?!=version{return Err(anyhow!("字幕已更新"))}
+    let mut items:Vec<Option<String>>=db::get_blob(&tx,id,"zh")?.and_then(|s|serde_json::from_str(&s).ok()).unwrap_or_default();
+    items.resize(t.segments.len(),None);
+    let mut count=0;
+    for &i in &ids{
+        if let Some(text)=map.get(&i).filter(|x|!x.trim().is_empty()){
+            items[i]=Some(text.clone());count+=1;
+        }
+    }
+    if count==0{return Err(anyhow!("没有收到译文"))}
+    db::set_blob(&tx,id,"zh",&serde_json::to_string(&items)?)?;
+    tx.commit()?;
+    Ok(json!({"index":ids[0],"text":items[ids[0]],"zh":items,"count":count}))
+}
+
+pub async fn generate_episode_article(
+    state: &SipState,
+    episode_id: &str,
+    regenerate: bool,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    stream_key: Option<&str>,
+) -> Result<Value> {
+    if !regenerate {
+        let existing = {
+            let conn = state.subcast.db.lock();
+            db::get_blob(&conn, episode_id, "qiaomu-deep")?
+                .or_else(|| db::get_blob(&conn, episode_id, "article").ok().flatten())
+        };
+        if let Some(art) = existing.filter(|s| !s.trim().is_empty()) {
+            return Ok(json!({ "article": art, "model": "本地缓存" }));
+        }
+        if let Ok(Some(shared)) = ops::shared_article(&state.subcast, episode_id, Some("zh-CN")).await {
+            if !shared.trim().is_empty() {
+                return Ok(json!({ "article": shared, "model": "SubCast 社区共享" }));
+            }
+        }
+    }
+
+    let (ep, t, zh) = {
+        let conn = state.subcast.db.lock();
+        let ep = db::get_episode(&conn, episode_id)?.ok_or_else(|| anyhow!("单集不存在"))?;
+        let t = db::get_transcript(&conn, episode_id)?
+            .ok_or_else(|| anyhow!("该单集尚无字幕，请先获取或识别字幕"))?;
+        let zh: Option<Vec<Option<String>>> = db::get_blob(&conn, episode_id, "zh")?
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        (ep, t, zh)
+    };
+
+    let resolved = settings::resolve_chat_provider(
+        &state.subcast,
+        provider_id.filter(|s| !s.is_empty()),
+        model.filter(|s| !s.is_empty()),
+    )?;
+    if !settings::provider_ready(&resolved) {
+        return Err(anyhow!("请先在设置里连接 AI 模型"));
+    }
+
+    let material = ai::transcript_for_model(&t.segments, zh.as_deref(), 90_000);
+    let show_name = ep.show_title.as_deref().unwrap_or("");
+    let system = format!(
+        "你是一位兼具深度洞察与杂志级中文表达的专栏主编，请把下面这期播客/视频的完整逐字稿改写成一篇结构清晰、可读性极强的中文深度精读长文。\n\
+         节目：{show_name}\n\
+         本期：{}\n\n\
+         写作要求：\n\
+         1. 用自然流畅的简体中文写作，保留专有名词与关键英文术语，拒绝机械翻译腔。\n\
+         2. 开头用 2–3 句话交代本期核心议题与最大亮点，随后按逻辑分章节（使用 ## 小标题）展开深度解读，保留嘉宾的原话观点、关键案例、数据与细节。\n\
+         3. 适当在关键论断后附带原始时间戳（如 [12:34]）方便回听；结尾提炼 3 条值得带走的启发。\n\
+         4. 直接输出 Markdown 正文，不要客套话。",
+        ep.title
+    );
+
+    let sink = state.stream_sink(stream_key);
+    let req_id = format!("deep-article:{}", chrono::Utc::now().timestamp_millis());
+    let article_res = ops::llm_chat(
+        &state.subcast,
+        &req_id,
+        &resolved.provider,
+        &system,
+        &[llm::Message {
+            role: "user".to_string(),
+            content: format!("<transcript>\n{material}\n</transcript>\n\n请写出完整深度精读长文。"),
+        }],
+        Some(8192),
+        None,
+        None,
+        &sink,
+    )
+    .await;
+    if let Some(k) = stream_key {
+        state.clear_stream(k);
+    }
+    let article = article_res?;
+
+    db::set_blob(&state.subcast.db.lock(), episode_id, "article", &article)?;
+    let used_model = resolved.provider.model.clone();
+    let _ = ops::share_article(&state.subcast, episode_id, &article, &used_model, Some("zh-CN")).await;
+    Ok(json!({ "article": article, "model": used_model }))
+}
+
+pub async fn generate_episode_guide(
+    state: &SipState,
+    episode_id: &str,
+    regenerate: bool,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    stream_key: Option<&str>,
+) -> Result<Value> {
+    if !regenerate {
+        let local_guide = db::get_blob(&state.subcast.db.lock(), episode_id, "summary")?;
+        if let Some(g) = local_guide.filter(|s| !s.trim().is_empty()) {
+            return Ok(json!({ "guide": g, "model": "本地缓存" }));
+        }
+        if let Ok(Some(shared)) = ops::shared_guide(&state.subcast, episode_id, Some("zh-CN")).await {
+            if !shared.trim().is_empty() {
+                let _ = db::set_blob(&state.subcast.db.lock(), episode_id, "summary", &shared);
+                return Ok(json!({ "guide": shared, "model": "SubCast 社区共享" }));
+            }
+        }
+    }
+    let sink = state.stream_sink(stream_key);
+    let res = ai::generate_guide(
+        &state.subcast,
+        episode_id,
+        provider_id.filter(|s| !s.is_empty()),
+        model.filter(|s| !s.is_empty()),
+        Some("zh-CN"),
+        regenerate,
+        true,
+        &sink,
+    )
+    .await;
+    if let Some(k) = stream_key {
+        state.clear_stream(k);
+    }
+    let (guide, used_model) = res?;
+    // Two-way community sharing: contribute freshly generated guide back to SubCast
+    let _ = ops::share_guide(&state.subcast, episode_id, &guide, &used_model, Some("zh-CN")).await;
+    Ok(json!({ "guide": guide, "model": used_model }))
+}
+
+pub async fn ask_episode(
+    state: &SipState,
+    episode_id: &str,
+    question: &str,
+    reset: bool,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    stream_key: Option<&str>,
+) -> Result<Value> {
+    let sink = state.stream_sink(stream_key);
+    let res = ai::ask_episode(
+        &state.subcast,
+        episode_id,
+        question,
+        None,
+        provider_id.filter(|s| !s.is_empty()),
+        model.filter(|s| !s.is_empty()),
+        Some("zh-CN"),
+        reset,
+        true,
+        &sink,
+    )
+    .await;
+    if let Some(k) = stream_key {
+        state.clear_stream(k);
+    }
+    let (answer, history) = res?;
+    Ok(json!({ "answer": answer, "chat": history }))
+}
+
+/// Unified AI Q&A / Summary / Translation for any RSS article using the selected LLM provider or local Agent.
+pub async fn ask_article(
+    state: &SipState,
+    article_id: &str,
+    question: &str,
+    history: Vec<llm::Message>,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+    stream_key: Option<&str>,
+) -> Result<Value> {
+    let article = state
+        .rss_db
+        .lock()
+        .get_article(article_id)?
+        .ok_or_else(|| anyhow!("文章不存在：{article_id}"))?;
+    let resolved = settings::resolve_chat_provider(
+        &state.subcast,
+        provider_id.filter(|s| !s.is_empty()),
+        model.filter(|s| !s.is_empty()),
+    )?;
+    if !settings::provider_ready(&resolved) {
+        return Err(anyhow!("当前模型尚未就绪，请在「设置 → AI 模型与本地 Agent」配置密钥或切换为本机 Agent（如 Claude Code / Codex / Gemini）"));
+    }
+    let body_source = article
+        .rewrite_body
+        .as_deref()
+        .or(article.translation_md.as_deref())
+        .or(article.content_html.as_deref())
+        .unwrap_or(&article.summary);
+    let trimmed_body: String = body_source.chars().take(24_000).collect();
+
+    let system = format!(
+        "你是 Sip（细品）AI 阅读学习助手。请基于以下文章内容，用清晰、克制、有深度的中文回答用户问题；不要编造文章中没有的事实。\n\n文章标题：{}\n来源：{}\n\n正文内容：\n{}",
+        article.title_zh.as_deref().unwrap_or(&article.title),
+        article.source_name,
+        trimmed_body
+    );
+
+    let mut msgs = history;
+    msgs.push(llm::Message {
+        role: "user".to_string(),
+        content: question.to_string(),
+    });
+
+    let sink = state.stream_sink(stream_key);
+    let req_id = format!("article-qa:{}", chrono::Utc::now().timestamp_millis());
+    let answer_res = ops::llm_chat(
+        &state.subcast,
+        &req_id,
+        &resolved.provider,
+        &system,
+        &msgs,
+        Some(2048),
+        None,
+        None,
+        &sink,
+    )
+    .await;
+    if let Some(k) = stream_key {
+        state.clear_stream(k);
+    }
+    let answer = answer_res?;
+
+    let display_model = if resolved.provider.protocol == "cli" {
+        let label = agents::Kind::parse(resolved.provider.id.trim_start_matches("cli-"))
+            .map(agents::display)
+            .unwrap_or(&resolved.provider.id);
+        if resolved.provider.model.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} · {}", resolved.provider.model)
+        }
+    } else {
+        resolved.provider.model.clone()
+    };
+
+    let mut persisted_turns = state.rss_db.lock().get_article_chat(article_id);
+    persisted_turns.push(json!({
+        "role": "user",
+        "content": question,
+    }));
+    persisted_turns.push(json!({
+        "role": "assistant",
+        "content": answer,
+        "model": display_model,
+    }));
+    // Keep up to latest 80 turns per article cleanly persisted in sip-rss.db
+    if persisted_turns.len() > 80 {
+        let drain_n = persisted_turns.len() - 80;
+        persisted_turns.drain(0..drain_n);
+    }
+    let _ = state
+        .rss_db
+        .lock()
+        .save_article_chat(article_id, &persisted_turns);
+
+    Ok(json!({
+        "answer": answer,
+        "model": display_model,
+        "chat": persisted_turns,
+    }))
+}
+
+pub async fn detect_local_agents() -> Result<Value> {
+    let found = agents::detect().await;
+    let list: Vec<Value> = found
+        .into_iter()
+        .map(|f| {
+            json!({
+                "id": format!("cli-{}", f.kind.id()),
+                "kind": f.kind.id(),
+                "name": agents::display(f.kind),
+                "path": f.path,
+                "version": f.version,
+                "login": f.login,
+            })
+        })
+        .collect();
+    Ok(json!({ "agents": list }))
+}
+
+pub async fn test_llm_connection(
+    state: &SipState,
+    provider_id: &str,
+    model: Option<&str>,
+) -> Result<Value> {
+    let start = std::time::Instant::now();
+    if let Some(kind_name) = provider_id.strip_prefix("cli-") {
+        let kind = agents::Kind::parse(kind_name).ok_or_else(|| anyhow!("未知的本地 Agent：{provider_id}"))?;
+        let path = agents::path_of(kind).ok_or_else(|| anyhow!("未找到 {} 可执行文件", agents::display(kind)))?;
+        let status = agents::probe(kind, &path).await?;
+        return Ok(json!({
+            "ok": status != "needsLogin",
+            "reply": if status == "needsLogin" { "需先在终端完成登录授权" } else { "本地 Agent 已就绪" },
+            "ms": start.elapsed().as_millis() as u64,
+            "model": agents::display(kind),
+        }));
+    }
+    let resolved = settings::resolve_chat_provider(
+        &state.subcast,
+        Some(provider_id),
+        model.filter(|s| !s.is_empty()),
+    )?;
+    if !settings::provider_ready(&resolved) {
+        return Err(anyhow!("请先填写该模型的 API Key 与模型名"));
+    }
+    let sink = NoopSink;
+    let req_id = format!("ping:{}", chrono::Utc::now().timestamp_millis());
+    let msgs = vec![llm::Message {
+        role: "user".into(),
+        content: "Reply with OK only.".into(),
+    }];
+    let reply = ops::llm_chat(
+        &state.subcast,
+        &req_id,
+        &resolved.provider,
+        "Reply with one short word.",
+        &msgs,
+        Some(32),
+        None,
+        None,
+        &sink,
+    )
+    .await?;
+    Ok(json!({
+        "ok": true,
+        "reply": reply.trim().chars().take(40).collect::<String>(),
+        "ms": start.elapsed().as_millis() as u64,
+        "model": resolved.provider.model,
+    }))
+}
+
+pub async fn tts_preview(state: &SipState, payload: &Value) -> Result<Value> {
+    let engine = payload.get("engine").and_then(Value::as_str).unwrap_or("edge");
+    let preset = settings::TTS_PRESETS.iter().find(|t| t.id == engine);
+    let protocol = payload
+        .get("protocol")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| preset.map(|p| p.protocol))
+        .unwrap_or("edge");
+    let voice = payload
+        .get("voice")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| preset.map(|p| p.voice))
+        .unwrap_or("zh-CN-YunxiNeural");
+    let text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("你好，这是 Sip 细品语音朗读试听，慢下来，细品每一份好内容。");
+    let rate = payload.get("rate").and_then(Value::as_f64).unwrap_or(1.0);
+    let req = speech::TtsRequest {
+        engine: engine.to_string(),
+        protocol: protocol.to_string(),
+        base_url: payload
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or_else(|| preset.map(|p| p.base_url.to_string())),
+        model: payload
+            .get("model")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or_else(|| preset.map(|p| p.model.to_string())),
+        voice: voice.to_string(),
+        resource: payload
+            .get("resource")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .or_else(|| preset.and_then(|p| p.resource.map(String::from))),
+        text: text.to_string(),
+        rate: Some(rate),
+        needs_key: preset.map(|p| p.needs_key),
+    };
+    let res = speech::synthesize(&state.subcast.data, req).await?;
+    Ok(json!({
+        "path": res.path,
+        "seconds": res.seconds,
+    }))
+}
+
+pub async fn run_network_check(state: &SipState) -> Result<Value> {
+    let origin = state.rss_db.lock().get_sip_settings().rss_origin;
+    let rss_url = format!("{}/api/sources", origin.trim_end_matches('/'));
+    let http = state.http.clone();
+    let rss_check = async move {
+        let start = std::time::Instant::now();
+        match http.get(&rss_url).send().await {
+            Ok(r) if r.status().is_success() => json!({
+                "id": "qiaomuRss",
+                "ok": true,
+                "ms": start.elapsed().as_millis() as u64,
+                "detail": "乔木精选 RSS 服务连接正常",
+            }),
+            Ok(r) => json!({
+                "id": "qiaomuRss",
+                "ok": false,
+                "ms": start.elapsed().as_millis() as u64,
+                "detail": format!("HTTP {}", r.status().as_u16()),
+            }),
+            Err(e) => json!({
+                "id": "qiaomuRss",
+                "ok": false,
+                "ms": start.elapsed().as_millis() as u64,
+                "detail": e.to_string(),
+            }),
+        }
+    };
+    let (rss, mut checks) = tokio::join!(rss_check, netcheck::run(&state.subcast.data));
+    let mut out = vec![rss];
+    for c in checks.drain(..) {
+        out.push(serde_json::to_value(c)?);
+    }
+    Ok(json!({ "checks": out }))
+}
+
+pub fn toggle_episode_favorite(state: &SipState, episode_id: &str, fav: bool) -> Result<Value> {
+    if fav {
+        ops::favorites_add(&state.subcast, episode_id)?;
+    } else {
+        ops::favorites_remove(&state.subcast, episode_id)?;
+    }
+    Ok(json!({ "ok": true, "isFavorite": fav }))
+}
+
+pub fn set_episode_progress(state: &SipState, episode_id: &str, seconds: f64) -> Result<Value> {
+    db::set_progress(&state.subcast.db.lock(), episode_id, seconds)?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn list_asr_models(state: &SipState) -> Result<Value> {
+    let models = crate::cohere::catalog(state);
+    Ok(json!({
+        "models": models,
+        "cloudPresets": settings::ASR_PRESETS,
+    }))
+}
+
+pub fn start_model_download(state: Arc<SipState>, model_id: String) -> Result<Value> {
+    let task_id = format!("model:{model_id}");
+    state.update_task(
+        &task_id,
+        "model",
+        "downloading",
+        0.01,
+        format!("准备下载本机识别模型 {model_id}…"),
+        false,
+        None,
+    );
+    let task_id_bg = task_id.clone();
+    let state_bg = Arc::clone(&state);
+    state.rt.spawn(async move {
+        let sink = TaskSink {
+            tasks: Arc::clone(&state_bg.tasks),
+            task_id: task_id_bg.clone(),
+            kind: "model".to_string(),
+        };
+        let is_qwen3 = model_id == "qwen3-asr"
+            || asr::spec(&model_id).is_some_and(|s| s.engine == "qwen3");
+        let download = if model_id == crate::cohere::ID {
+            crate::cohere::download(&state_bg,&sink).await
+        } else {
+            ops::download_model(&state_bg.subcast, &model_id, true, &sink).await
+        };
+        match download {
+            Ok(()) => {
+                // Pre-install CrispASR (~20 MB) alongside Qwen3-ASR so first transcription has zero extra wait
+                if is_qwen3 && asr::find_crispasr(&state_bg.subcast.data).is_none() {
+                    state_bg.update_task(
+                        &task_id_bg,
+                        "model",
+                        "installing",
+                        0.90,
+                        "正在安装 Qwen3-ASR 推理引擎（约 20 MB）…".to_string(),
+                        false,
+                        None,
+                    );
+                    let cancel = std::sync::atomic::AtomicBool::new(false);
+                    let state_prog = Arc::clone(&state_bg);
+                    let tid_prog = task_id_bg.clone();
+                    if let Err(e) = asr::install_crispasr(&state_bg.subcast.data, &cancel, move |got, total| {
+                        let frac = total
+                            .filter(|&t| t > 0)
+                            .map(|t| (got as f64 / t as f64).clamp(0.0, 1.0))
+                            .unwrap_or(0.5);
+                        state_prog.update_task(
+                            &tid_prog,
+                            "model",
+                            "installing",
+                            0.90 + frac * 0.09,
+                            format!("正在安装 Qwen3-ASR 推理引擎 ({:.0}%)…", frac * 100.0),
+                            false,
+                            None,
+                        );
+                    })
+                    .await
+                    {
+                        state_bg.update_task(
+                            &task_id_bg,
+                            "model",
+                            "done",
+                            1.0,
+                            format!("模型 {model_id} 已下载（推理引擎将在首次转写时补装：{e}）"),
+                            true,
+                            None,
+                        );
+                        return;
+                    }
+                }
+                state_bg.update_task(
+                    &task_id_bg,
+                    "model",
+                    "done",
+                    1.0,
+                    format!("本机模型 {model_id} 已全部就绪"),
+                    true,
+                    None,
+                );
+            }
+            Err(e) => state_bg.update_task(
+                &task_id_bg,
+                "model",
+                "error",
+                0.0,
+                format!("模型下载失败：{e}"),
+                true,
+                Some(e.to_string()),
+            ),
+        }
+    });
+    Ok(json!({ "taskId": task_id }))
+}
+
+pub fn get_unified_settings(state: &SipState) -> Result<Value> {
+    let sip = state.rss_db.lock().get_sip_settings();
+    let subcast = settings::load_effective(&state.subcast).unwrap_or_else(|_| settings::defaults_json());
+    let providers: Vec<Value> = settings::PROVIDER_PRESETS
+        .iter()
+        .map(|p| {
+            let saved = &subcast["providers"][p.id];
+            let eff_base = saved["baseUrl"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(p.base_url);
+            let eff_model = saved["model"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(p.model);
+            let eff_models: Vec<String> = if let Some(arr) = saved["models"].as_array() {
+                let mut seen = std::collections::HashSet::new();
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && seen.insert((*s).to_string()))
+                    .map(String::from)
+                    .collect()
+            } else {
+                p.models.iter().map(|s| (*s).to_string()).collect()
+            };
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "group": p.group,
+                "protocol": p.protocol,
+                "baseUrl": eff_base,
+                "model": eff_model,
+                "needsKey": p.needs_key,
+                "models": eff_models,
+                "hasKey": llm::get_key(p.id).is_some(),
+            })
+        })
+        .collect();
+    let asr_presets: Vec<Value> = settings::ASR_PRESETS
+        .iter()
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "name": a.name,
+                "protocol": a.protocol,
+                "baseUrl": a.base_url,
+                "model": a.model,
+                "needsKey": a.needs_key,
+                "models": a.models,
+                "hasKey": llm::get_key(&format!("asr.{}", a.id)).is_some_and(|key| !key.is_empty())
+                    || (a.protocol == "deepseek" && llm::get_key("deepseek").is_some_and(|key| !key.is_empty())),
+            })
+        })
+        .collect();
+    let tts_presets: Vec<Value> = settings::TTS_PRESETS
+        .iter()
+        .map(|t| {
+            let saved = &subcast["ttsServices"][t.id];
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "group": t.group,
+                "protocol": t.protocol,
+                "baseUrl": saved["baseUrl"].as_str().filter(|s| !s.is_empty()).unwrap_or(t.base_url),
+                "model": saved["model"].as_str().filter(|s| !s.is_empty()).unwrap_or(t.model),
+                "voice": saved["voice"].as_str().filter(|s| !s.is_empty()).unwrap_or(t.voice),
+                "resource": saved["resource"].as_str().or(t.resource),
+                "needsKey": t.needs_key,
+                "hasKey": llm::get_key(&format!("tts.{}", t.id)).is_some() || llm::get_key(t.id).is_some(),
+            })
+        })
+        .collect();
+    let local_models = crate::cohere::catalog(state);
+    let local_tts_status = local_tts::status(&state.subcast.data);
+    let crispasr_installed = asr::find_crispasr(&state.subcast.data).is_some();
+
+    Ok(json!({
+        "sip": sip,
+        "subcast": subcast,
+        "providers": providers,
+        "asrPresets": asr_presets,
+        "ttsPresets": tts_presets,
+        "localModels": local_models,
+        "useCohere": state.rss_db.lock().get_kv("use_cohere").as_deref()==Some("1"),
+        "localTts": local_tts_status,
+        "crispasrInstalled": crispasr_installed,
+        "dataDir": state.data_dir.to_string_lossy(),
+        "subcastDataDir": state.subcast.data.to_string_lossy(),
+    }))
+}
+
+pub fn save_unified_settings(state: &SipState, payload: &Value) -> Result<Value> {
+    if let Some(sip_val) = payload.get("sip") {
+        let sip: crate::rss_db::SipSettings = serde_json::from_value(sip_val.clone())?;
+        state.rss_db.lock().save_sip_settings(&sip)?;
+    }
+    if let Some(sub_val) = payload.get("subcast") {
+        ops::set_settings(&state.subcast, sub_val)?;
+    }
+    if let Some(enabled) = payload.get("useCohere").and_then(Value::as_bool) {
+        state.rss_db.lock().set_kv("use_cohere", if enabled {"1"}else{"0"})?;
+    }
+    if let Some(key_obj) = payload.get("apiKey") {
+        if let (Some(provider), Some(key)) = (
+            key_obj.get("provider").and_then(Value::as_str),
+            key_obj.get("key").and_then(Value::as_str),
+        ) {
+            if !provider.is_empty() {
+                // Save to local 0600 keys.local.json + env var so dev/test builds never trigger macOS Keychain prompts
+                state.set_local_api_key(provider, key.trim())?;
+            }
+        }
+    }
+    get_unified_settings(state)
+}

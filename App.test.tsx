@@ -1,0 +1,307 @@
+/**
+ * [INPUT]: depends on open/expect/test from "nsh/test" and App.tsx / tests/Subscriptions.tsx, PixelFriends scene data, Hacker Books 完整或示例快照、相对模块定位的 EPUB
+ * [OUTPUT]: 检查侧栏与设置的现有入口。 验证启动直达阅读、手动指南和弹层拦截。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
+ * [POS]: Automated regression suite run via `nsh test`
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { expect, open, test } from "nsh/test";
+import { friends, blinkEyes } from "./src/components/PixelFriends";
+
+test("18 个空状态分别取图，闭眼帧只覆盖两处复习角色的眼睛", () => {
+  const regions = Object.values(friends);
+  expect(regions.length).toBe(18);
+  expect(new Set(regions.map(rect => rect.join(","))).size).toBe(regions.length);
+  for (const [x, y, w, h] of regions) {
+    expect(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 1402 && y + h <= 1122).toBe(true);
+  }
+  expect(Object.keys(blinkEyes).sort().join(",")).toBe("flash,review");
+  for (const kind of ["flash", "review"] as const) {
+    const [x, y, w, h] = friends[kind];
+    expect(blinkEyes[kind]?.length).toBe(2);
+    for (const { from, to } of blinkEyes[kind]!) {
+      expect(to[0] >= x && to[1] >= y && to[0] + to[2] <= x + w && to[1] + to[3] <= y + h).toBe(true);
+      expect(from[0] + from[2] <= 1402 && from[1] + from[3] <= 1122).toBe(true);
+    }
+  }
+});
+
+test("Sip (细品) E2E 1: Icon-Only Sidebar Chrome, WeChat Channel & Full-Page Discover Search/Preview (lex + Tw93)", async () => {
+  using app = await open("./tests/Subscriptions.tsx", { locale: "zh-CN" });
+  await app.setViewport(1380, 860);
+
+  await app.waitFor("id:brand-zh");
+  expect(app.shows("id:brand-en")).toBe(false);
+  expect(app.shows("id:onboarding-overlay")).toBe(false);
+
+  // 侧栏仅展示导航。栏目开关放在设置中。
+  await app.waitFor("id:sidebar-add-btn");
+  expect(app.shows("id:sidebar-customize-btn")).toBe(false);
+  expect(app.shows("text:⌘,")).toBe(false);
+  expect(app.shows("text:智能视图")).toBe(false);
+  expect(app.shows("text:Obsidian 本地库")).toBe(false);
+  for(const label of ["稍后再读","每日回忆","信息食谱","回顾"]){
+    expect(app.shows("text:"+label)).toBe(false);
+  }
+  await app.waitFor("text:收藏夹");
+  expect(app.texts().includes("电子书架")).toBe(true);
+  expect(app.texts().includes("书架")).toBe(false);
+  expect(app.texts().includes("探索发现")).toBe(true);
+
+  // 2. Expand 乔木精选 -> 微信公众号 and verify real WeChat articles appear (not empty!)
+  await app.press("text:乔木精选");
+  await app.waitFor("text:微信公众号");
+  await app.press("text:微信公众号");
+  await app.waitFor("text:120 篇", { timeout: 10000 }).catch(() => {});
+  expect(app.shows("text:当前频道暂无内容")).toBe(false);
+
+  // 3. Open full-page 发现页, verify 乔木精选推荐栏目 + 视频与播客精选 + 中文精选 RSS
+  await app.press("text:探索发现");
+  await app.waitFor("id:discover-view");
+  await app.waitFor("id:discover-folder");
+  await app.waitFor("text:乔木精选推荐栏目");
+  await app.waitFor("text:视频与播客精选");
+  await app.waitFor("text:潮流周刊 · Tw93");
+
+  // 4. Search "lex" -> MUST run SubCast live+curated search (NEVER fail with tls handshake eof!)
+  await app.type("id:discover-search-input", "lex");
+  await app.waitFor("id:discover-search-results");
+  await app.waitFor("text:Lex Fridman Podcast", { timeout: 45000 });
+  expect(app.shows("text:tls handshake eof")).toBe(false);
+
+  // 5. Clear search and verify 已订阅 tab renders cleanly
+  await app.clear("id:discover-search-input");
+  await app.press("id:discover-tab-manage");
+  await app.waitFor("text:退订");
+  expect(app.shows("text:潮流周刊")).toBe(true);
+
+  // 6. Preview Tw93 RSS feed directly before subscribing
+  await app.press("id:discover-tab-overview");
+  await app.waitFor("text:潮流周刊 · Tw93");
+  await app.press("text:潮流周刊 · Tw93");
+  await app.waitFor("id:discover-preview-panel");
+  await app.waitFor("text:返回探索发现");
+  await app.press("id:preview-back-btn");
+  await app.waitFor("id:discover-view");
+});
+
+test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay, Draggable Splitters, Fullscreen, Knowledge Studio & Cmd+K", async () => {
+  using app = await open("./tests/Subscriptions.tsx");
+  await app.setViewport(1380, 860);
+
+  await app.waitFor("text:频道与播客");
+  expect(app.shows("id:onboarding-overlay")).toBe(false);
+  await app.press("text:频道与播客");
+  await app.press("text:全部音视频");
+
+  // SubCast right companion panel has clean underline tabs: (字幕 if side mode) / 精读 / 导读 / 问答 + Aa
+  await app.waitFor("text:精读");
+  await app.press("id:stream-options");
+  await app.waitFor("id:popup-content");
+  expect(app.shows("text:列表密度")).toBe(true);
+  await app.press("id:popup-dismiss");
+  expect(app.shows("id:popup-content")).toBe(false);
+  await app.press("id:stream-options");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:popup-content")).toBe(false);
+  expect(app.shows("text:导读")).toBe(true);
+  expect(app.shows("text:问答")).toBe(true);
+  expect(app.shows("text:Aa")).toBe(true);
+
+  // Open context-aware Aa popover and verify independent typography controls for active tab
+  await app.press("text:Aa");
+  if (app.shows("text:字幕")) {
+    await app.waitFor("text:字幕排版");
+    expect(app.shows("text:画面叠加双语字幕")).toBe(true);
+    expect(app.shows("text:中文在上")).toBe(true);
+  } else {
+    await app.waitFor("text:精读与导读排版");
+    expect(app.shows("text:暖纸")).toBe(true);
+  }
+  expect(app.shows("text:左播右字幕")).toBe(true);
+  expect(app.shows("text:上播下字幕")).toBe(true);
+  await app.press("id:popup-dismiss");
+
+  // Drag BOTH the StreamList splitter and the Media Companion Panel splitter to verify live resizing
+  await app.drag("id:splitter-stream", { x: 24, y: 0 });
+  await app.drag("id:splitter-media", { x: -48, y: 0 });
+
+  // Test Fullscreen toggle if active episode is a video
+  if (app.shows("text:全屏")) {
+    await app.press("text:全屏");
+    await app.waitFor("text:退出全屏");
+    await app.press("text:退出全屏");
+    await app.waitFor("text:导读");
+  }
+
+  // Switch companion tabs smoothly and test inline Model/Local-Agent switcher inside Q&A
+  await app.press("text:导读");
+  await app.press("text:问答");
+  await app.waitFor("text:发送");
+  if (app.shows("text:字幕")) {
+    await app.press("text:字幕");
+  }
+
+  // Open standalone full-page Settings Center via Cmd+, and verify all redesigned concise sections
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-nav-ai");
+  await app.press("id:settings-nav-reading");
+  await app.waitFor("text:侧栏与列表显示");
+  await app.waitFor("text:显示「生词本」");
+  expect(app.shows("text:显示「稍后再读」")).toBe(false);
+  await app.waitFor("text:选中文字时显示");
+  await app.press("id:settings-nav-ai");
+  await app.waitFor("text:本机 AI Agent");
+  expect(app.shows("text:一键全部改用 DeepSeek")).toBe(true);
+
+  await app.press("id:settings-nav-asr");
+  await app.waitFor("text:本机离线模型");
+  expect(app.shows("text:云端语音识别服务配置")).toBe(true);
+
+  await app.press("id:settings-nav-tts");
+  await app.waitFor("text:朗读引擎");
+  expect(app.shows("text:试听朗读")).toBe(true);
+
+  await app.press("id:settings-nav-mcp");
+  await app.waitFor("text:试试这样问");
+  await app.waitFor("text:搜索阅读记录");
+  expect(app.shows("text:测试 MCP")).toBe(false);
+  await app.press("id:mcp-instructions");
+  expect(app.clipboard()?.includes("mcp-server.json")).toBe(true);
+  expect(app.clipboard()?.includes("Bearer ")).toBe(false);
+  await app.press("id:settings-nav-books");
+  await app.waitFor("id:watch-add");
+  await app.press("id:settings-nav-general");
+  await app.waitFor("text:一键网络诊断");
+
+  await app.press("id:settings-nav-about");
+  await app.waitFor("text:检查增量更新");
+  expect(app.shows("text:关注公众号")).toBe(true);
+  expect(app.shows("text:请我喝杯咖啡")).toBe(true);
+  expect(app.shows("text:使用指南")).toBe(true);
+
+  // 仅手动打开使用指南，直接显示内容。
+  await app.press("id:about-replay-onboarding-btn");
+  await app.waitFor("id:onboarding-overlay");
+  expect(app.shows("id:onboarding-splash")).toBe(false);
+  expect(app.shows("text:离线转写")).toBe(true);
+  await app.press("id:onboarding-skip-btn");
+  await app.waitFor("text:检查增量更新");
+
+  // Open Knowledge Studio views via Sidebar (if visible) or Cmd+K (always accessible)
+  if (app.shows("text:金句")) {
+    await app.press("text:金句");
+  } else {
+    await app.press("id:sidebar-cmd-btn");
+    await app.waitFor("text:打开金句笔记库与海报工坊");
+    await app.press("text:打开金句笔记库与海报工坊");
+  }
+  await app.waitFor("text:金句与海报 · 笔记库");
+  expect(app.shows("text:导出 Markdown")).toBe(true);
+
+  if (app.shows("text:生词本")) {
+    await app.press("text:生词本");
+  } else {
+    await app.press("id:sidebar-cmd-btn");
+    await app.waitFor("text:打开生词本与间隔复习闪卡");
+    await app.press("text:打开生词本与间隔复习闪卡");
+  }
+  await app.waitFor("text:生词与闪卡 · 间隔复习");
+  expect(app.shows("text:导出 Anki (.apkg)")).toBe(true);
+
+  await app.press("id:sidebar-cmd-btn");
+  await app.waitFor("text:前往今日精选（收件箱）");
+});
+
+test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Inspector/Aa, Discover Books, Highlights Book Filter, Vocab AnkiConnect & Settings Books", async () => {
+  using app = await open("./App.tsx", { platform: "macos" });
+  await app.setViewport(1380, 860);
+
+  // 1. Open Bookshelf from Sidebar and verify 6 bundled public-domain starter EPUBs + Finder Drop Zone + Split Import Menu
+  await app.waitFor("text:电子书架");
+  expect(app.shows("id:onboarding-overlay")).toBe(false);
+  await app.press("text:电子书架");
+  await app.waitFor("text:道德经");
+  expect(app.shows("text:唐诗三百首")).toBe(true);
+  expect(app.shows("text:世说新语")).toBe(true);
+  expect(app.shows("text:导入本地书架")).toBe(true);
+  expect(app.shows("id:bookshelf-drop-strip")).toBe(true);
+  await app.press("id:bookshelf-import-more-btn");
+  await app.waitFor("text:从 Calibre 书库导入…");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:popup-content")).toBe(false);
+
+  // 1b. Open "为你推荐" (For You) cross-media recommendation feed and verify local compute finishes, garbled topic chips are removed, and "换一批" rotates cleanly
+  await app.press("text:为你推荐");
+  await app.waitFor("id:for-you-view");
+  await app.waitFor("text:换一批");
+  expect(app.shows("text:全部精选")).toBe(true);
+  expect(app.shows("text:不感兴趣")).toBe(true);
+  expect(app.shows("text:近期关注主题")).toBe(false);
+  await app.press("text:换一批");
+  await app.waitFor("text:全部精选");
+  await app.press("text:电子书架");
+  await app.waitFor("text:道德经");
+
+  // Verify Finder drag-and-drop import handler accepts an EPUB URI cleanly (deduplicated by SHA256)
+  await app.dropFiles("id:bookshelf-view", [
+    new URL("./ext/sip-native/assets/starter-books/7337.epub", import.meta.url).href.replace(/^asset:\//, "file:///"),
+  ]);
+  await app.waitFor("text:道德经");
+
+  // 2. Open《道德经》into BookReaderWorkspace and inspect HUD, Aa 12-theme popover & 4-tab Inspector
+  await app.press("text:道德经 >> nth=0");
+  await app.waitFor("text:Aa");
+  await app.press("text:Aa");
+  await app.waitFor("text:12 套阅读纸张主题");
+  expect(app.shows("text:霞鹜文楷")).toBe(true);
+  expect(app.shows("text:朱雀仿宋")).toBe(true);
+  await app.press("id:popup-dismiss");
+
+  // 3. Return to Bookshelf via BookReader back button and verify Discover › 发现图书
+  await app.press("text:电子书架 >> nth=1");
+  await app.waitFor("text:发现好书");
+  await app.press("id:shelf-sidebar-toggle");
+  await app.press("id:shelf-discover");
+  await app.waitFor("text:Hacker Books 榜单");
+  await app.waitFor("id:hb-book-OL17373843W");
+  await app.press("id:hb-book-OL17373843W");
+  await app.waitFor("id:hb-detail-close");
+  await app.waitUntil(() => app.shows("text:Hacker News 精选书评") || app.shows("text:示例书目，仅含图书信息。"));
+  await app.press("id:hb-detail-close");
+  expect(app.shows("id:hb-detail-close")).toBe(false);
+  expect(app.shows("text:Hacker News 精选书评")).toBe(false);
+  expect(app.shows("text:公开书源 · Gutenberg")).toBe(true);
+  expect(app.shows("text:乔木书库")).toBe(true);
+
+  await app.keyboard.press("escape");
+  await app.waitFor("id:bookshelf-view");
+  expect(app.shows("id:shelf-discovery")).toBe(false);
+  await app.press("id:shelf-sidebar-toggle");
+
+  // 4. Verify Settings › 书籍与设备 (Storage copy/link, AnkiConnect, Calibre, Kindle)
+  await app.press("text:设置");
+  await app.waitFor("id:settings-nav-books");
+  await app.press("id:settings-nav-books");
+  await app.waitFor("text:书籍存储");
+  expect(app.shows("text:同步生词到 Anki")).toBe(true);
+  expect(app.shows("text:从 Calibre 导入")).toBe(true);
+
+  // 5. Verify Highlights book filter & Vocab AnkiConnect sync button (via Sidebar or Cmd+K)
+  if (app.shows("text:金句")) {
+    await app.press("text:金句");
+  } else {
+    await app.press("id:sidebar-cmd-btn");
+    await app.waitFor("text:打开金句笔记库与海报工坊");
+    await app.press("text:打开金句笔记库与海报工坊");
+  }
+  await app.waitFor("text:书籍划线");
+
+  if (app.shows("text:生词本")) {
+    await app.press("text:生词本");
+  } else {
+    await app.press("id:sidebar-cmd-btn");
+    await app.waitFor("text:打开生词本与间隔复习闪卡");
+    await app.press("text:打开生词本与间隔复习闪卡");
+  }
+  await app.waitFor("text:同步 AnkiConnect");
+});

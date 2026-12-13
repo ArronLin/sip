@@ -1,0 +1,1779 @@
+/**
+ * [INPUT]: depends on card_art, tiny_skia, image, reqwest, regex, base64, dirs, bundled CJK fonts (LXGW WenKai, Noto Serif SC, Noto Sans CJK SC, Smiley Sans), subcast_core::{ai, db, llm, ops, settings, ctx::NoopSink}, state::SipState
+ * [OUTPUT]: exports blazing-fast Joka-grade 3:4 Xiaohongshu unlimited multi-slide deck generator for both Episodes and RSS Articles (with embedded article photos), cached-stage 1080×1440 renderer, parallel batch exporter, and Finder opener
+ * [POS]: Native visual card deck engine inside ext/sip-native powering both MediaCompanionPanel and ArticleReader inline "卡片" tabs + full-screen Lightbox
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+use crate::rss_db::RssArticle;
+use crate::state::SipState;
+use anyhow::{anyhow, Result};
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use cosmic_text::Align;
+use crate::card_art::*;
+use image::codecs::jpeg::JpegEncoder;
+use image::ExtendedColorType;
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use subcast_core::{ai, ctx::NoopSink, db, llm, ops, settings, shared};
+use tiny_skia::{FillRule, Pixmap, Transform, PremultipliedColorU8};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct XhsSlide {
+    pub kind: String, // "cover" | "point" | "summary"
+    #[serde(default)]
+    pub kicker: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub bullets: Vec<String>,
+    #[serde(default)]
+    pub quote: String,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default, rename = "imageUrl")]
+    pub image_url: String,
+}
+
+// Cached pre-painted 1080×1440 stage + card frame per theme (eliminates 95% of tiny_skia radial gradient work!)
+static STAGE_CACHE: Lazy<Mutex<HashMap<&'static str, Pixmap>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+// Decoded article photos cached in memory for instant theme/font switching
+static PHOTO_CACHE: Lazy<Mutex<HashMap<String, Option<Arc<Pixmap>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+static PHOTO_HTTP: Lazy<reqwest::Client> = Lazy::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .user_agent("SipReader/1.0")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+fn format_mmss(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+// ── Community Card Deck Sharing (Aligned with SubCast subcast.qiaomu.ai) ──────
+
+#[derive(Serialize, Deserialize)]
+struct SharedCardDeckEnvelope {
+    v: u32,
+    slides: Vec<XhsSlide>,
+}
+
+fn card_key_hash(raw: &str) -> String {
+    let hex_str = hex::encode(Sha256::digest(raw.as_bytes()));
+    format!("guid:{}", &hex_str[..40])
+}
+
+fn episode_card_keys(ep: &subcast_core::model::Episode) -> Vec<String> {
+    shared::keys(ep)
+        .into_iter()
+        .map(|k| card_key_hash(&format!("sip:xhs-cards:v2:{k}")))
+        .take(4)
+        .collect()
+}
+
+fn article_card_keys(art: &RssArticle) -> Vec<String> {
+    let mut keys = Vec::new();
+    let link = art.link.trim();
+    if !link.is_empty() {
+        keys.push(card_key_hash(&format!("sip:xhs-cards:v2:url:{link}")));
+    }
+    if art.origin == "qiaomu" && !art.id.trim().is_empty() {
+        keys.push(card_key_hash(&format!("sip:xhs-cards:v2:qm:{}", art.id.trim())));
+    }
+    keys.truncate(4);
+    keys
+}
+
+async fn lookup_shared_cards(keys: &[String]) -> Option<Vec<XhsSlide>> {
+    if keys.is_empty() {
+        return None;
+    }
+    let raw = shared::lookup_article(keys, "zh-CN").await?;
+    let env: SharedCardDeckEnvelope = serde_json::from_str(&raw).ok()?;
+    if env.v == 2 && env.slides.len() >= 2 {
+        Some(env.slides)
+    } else {
+        None
+    }
+}
+
+async fn upload_shared_cards(
+    state: &SipState,
+    keys: &[String],
+    title: &str,
+    show: &str,
+    model: &str,
+    slides: &[XhsSlide],
+) {
+    if keys.is_empty() || slides.len() < 2 {
+        return;
+    }
+    let (share_on, install) = {
+        let conn = state.subcast.db.lock();
+        let on = db::get_setting(&conn, "app")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| v.get("shareTranscripts").and_then(Value::as_bool))
+            .unwrap_or(true);
+        (on, ops::install_id(&conn))
+    };
+    if !share_on {
+        return;
+    }
+    let env = SharedCardDeckEnvelope {
+        v: 2,
+        slides: slides.to_vec(),
+    };
+    let Ok(text) = serde_json::to_string(&env) else {
+        return;
+    };
+    let _ = shared::upload_article(keys, title, show, "zh-CN", model, &text, install).await;
+}
+
+/// Generates an uncapped, content-proportional Xiaohongshu carousel deck from the episode transcript or deep article.
+pub async fn generate_xhs_slides(
+    state: &SipState,
+    episode_id: &str,
+    regenerate: bool,
+    fast: bool,
+    cache_only: bool,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+) -> Result<Value> {
+    let (ep, transcript, zh, deep_article, cached_slides, cached_title_zh) = {
+        let conn = state.subcast.db.lock();
+        let ep = db::get_episode(&conn, episode_id)?
+            .ok_or_else(|| anyhow!("单集不存在：{episode_id}"))?;
+        let t = db::get_transcript(&conn, episode_id)?;
+        let zh: Option<Vec<Option<String>>> = db::get_blob(&conn, episode_id, "zh")?
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let deep = db::get_blob(&conn, episode_id, "qiaomu-deep")?
+            .or_else(|| db::get_blob(&conn, episode_id, "article").ok().flatten())
+            .filter(|s| s.trim().len() >= 200);
+        let cached: Option<Vec<XhsSlide>> = if regenerate {
+            None
+        } else {
+            db::get_blob(&conn, episode_id, "xhs-slides-v2")?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+        };
+        let title_zh = db::get_blob(&conn, episode_id, "title-zh")?;
+        (ep, t, zh, deep, cached, title_zh)
+    };
+
+    let show_title = ep.show_title.clone().unwrap_or_default();
+    let display_title = cached_title_zh
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| ep.title.clone());
+
+    if let Some(slides) = cached_slides.filter(|s| !s.is_empty()) {
+        return Ok(json!({
+            "slides": slides,
+            "showTitle": show_title,
+            "episodeTitle": display_title,
+            "source": "本地缓存",
+            "themes": themes_json(),
+        }));
+    }
+
+    // Community shared card deck lookup (0s instant hit, 0 tokens, aligns with SubCast sharing!)
+    let card_keys = episode_card_keys(&ep);
+    if !regenerate && !fast {
+        if let Some(shared_slides) = lookup_shared_cards(&card_keys).await {
+            if let Ok(raw) = serde_json::to_string(&shared_slides) {
+                let _ = db::set_blob(&state.subcast.db.lock(), episode_id, "xhs-slides-v2", &raw);
+            }
+            return Ok(json!({
+                "slides": shared_slides,
+                "showTitle": show_title,
+                "episodeTitle": display_title,
+                "source": "社区共享",
+                "themes": themes_json(),
+            }));
+        }
+    }
+
+    if cache_only {
+        return Ok(json!({
+            "slides": [],
+            "showTitle": show_title,
+            "episodeTitle": display_title,
+            "source": "",
+            "notGenerated": true,
+            "themes": themes_json(),
+        }));
+    }
+
+    let t = transcript.ok_or_else(|| anyhow!("该单集尚无字幕，请先在「字幕」栏获取或识别字幕"))?;
+
+    let mut ai_slides: Option<(Vec<XhsSlide>, String)> = None;
+    let mut ai_note: Option<&'static str> = None;
+    if !fast {
+        if let Ok(resolved) = settings::resolve_chat_provider(
+            &state.subcast,
+            provider_id.filter(|s| !s.is_empty()),
+            model.filter(|s| !s.is_empty()),
+        ) {
+            if settings::provider_ready(&resolved) {
+                // Prefer already-distilled deep article when available (4× faster, higher signal!)
+                let material = if let Some(ref deep) = deep_article {
+                    deep.chars().take(16_000).collect::<String>()
+                } else {
+                    ai::transcript_for_model(&t.segments, zh.as_deref(), 22_000)
+                };
+                let system = build_xhs_system_prompt(&show_title, &display_title, false);
+                let sink = NoopSink;
+                let req_id = format!("xhs-slides:{}", chrono::Utc::now().timestamp_millis());
+                let msgs = [llm::Message {
+                    role: "user".to_string(),
+                    content: format!("<content>\n{material}\n</content>\n\n请提炼完整小红书图文卡片 JSON 数组（按内容体量自然分卡，直接输出纯 JSON）。"),
+                }];
+                let fut = ops::llm_chat(
+                    &state.subcast,
+                    &req_id,
+                    &resolved.provider,
+                    &system,
+                    &msgs,
+                    Some(4096),
+                    None,
+                    None,
+                    &sink,
+                );
+                match tokio::time::timeout(Duration::from_secs(45), fut).await {
+                    Ok(Ok(raw)) => {
+                        if let Some(parsed) = parse_slides_json(&raw) {
+                            let label = if resolved.provider.protocol == "cli" {
+                                resolved.provider.id.trim_start_matches("cli-").to_string()
+                            } else {
+                                resolved.provider.model.clone()
+                            };
+                            ai_slides = Some((parsed, label));
+                        } else {
+                            ai_note = Some("全文智能切片（AI 格式回退）");
+                        }
+                    }
+                    Ok(Err(_)) => {
+                        ai_note = Some("全文智能切片（AI 暂不可用）");
+                    }
+                    Err(_) => {
+                        ai_note = Some("全文智能切片（AI 超时已回退）");
+                    }
+                }
+            }
+        }
+    }
+
+    let (slides, source, shared_model) = match ai_slides {
+        Some((s, model_name)) => (s, format!("AI 提炼 · {model_name}"), Some(model_name)),
+        None => (
+            build_fallback_slides(&display_title, &show_title, &t.segments, zh.as_deref()),
+            ai_note.unwrap_or(if fast { "极速全文切片" } else { "全文智能切片" }).to_string(),
+            None,
+        ),
+    };
+
+    if let Ok(raw) = serde_json::to_string(&slides) {
+        let _ = db::set_blob(&state.subcast.db.lock(), episode_id, "xhs-slides-v2", &raw);
+    }
+    if let Some(ref mdl) = shared_model {
+        upload_shared_cards(state, &card_keys, &display_title, &show_title, mdl, &slides).await;
+    }
+
+    Ok(json!({
+        "slides": slides,
+        "showTitle": show_title,
+        "episodeTitle": display_title,
+        "source": source,
+        "themes": themes_json(),
+    }))
+}
+
+fn build_xhs_system_prompt(source_name: &str, title: &str, is_article: bool) -> String {
+    let kind_label = if is_article { "深度文章" } else { "播客/视频字幕" };
+    format!(
+        "你是顶级小红书知识博主兼平面排版编辑。请把下面这篇{kind_label}拆解成一套 3:4 竖版小红书图文卡片 PPT（纯 JSON 数组）。\n\
+         来源：{source_name}\n\
+         标题：{title}\n\n\
+         核心要求：\n\
+         1. 按内容干货密度自然决定张数（短内容 5-8 张，长内容 9-18 张），不遗漏核心论点、反常识洞察、案例与关键数据。\n\
+         2. 每张卡片聚焦 1 个独立主题，文字精炼有呼吸感，适合手机一屏阅读。\n\
+         3. 严格输出纯 JSON 数组（禁止 markdown 代码块与多余解释），元素格式：\n\
+         {{\n\
+           \"kind\": \"cover\" | \"point\" | \"summary\",\n\
+           \"kicker\": \"短眉标（2-8字，如 深度拆解 / 观点 01 / 核心带走）\",\n\
+           \"title\": \"卡片大标题（封面≤22字有吸引力；内容卡≤18字直击要点）\",\n\
+           \"subtitle\": \"副标题或金句钩子（封面≤42字；内容卡可空或≤24字）\",\n\
+           \"bullets\": [\"精炼要点1（16-42字，含细节或数据）\", \"要点2\", \"要点3\"],\n\
+           \"quote\": \"一句值得划线转发的犀利金句（≤40字，可空）\",\n\
+           \"timestamp\": \"对应时间戳如 14:25（文章可空）\"\n\
+         }}\n\
+         4. 第 1 张为 kind=\"cover\"，最后 1 张为 kind=\"summary\"，中间均为 kind=\"point\"。全程自然流畅简体中文。"
+    )
+}
+
+fn is_usable_article_image(url: &str) -> bool {
+    let u = url.trim();
+    if !(u.starts_with("https://") || u.starts_with("http://")) {
+        return false;
+    }
+    let lower = u.to_ascii_lowercase();
+    if lower.ends_with(".svg")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".ico")
+        || lower.contains("favicon")
+        || lower.contains("avatar")
+        || lower.contains("emoji")
+        || lower.contains("1x1")
+        || lower.contains("pixel")
+        || lower.contains("badge")
+        || lower.contains("logo")
+    {
+        return false;
+    }
+    true
+}
+
+fn extract_article_images(art: &RssArticle) -> Vec<String> {
+    static RE_HTML_IMG: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r#"(?i)<img[^>]+src=["']([^"']+)["']"#).unwrap());
+    static RE_MD_IMG: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"!\[[^\]]*\]\((https?://[^)\s]+)\)").unwrap());
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |raw: &str| -> bool {
+        let u = raw.trim().replace("&amp;", "&");
+        if is_usable_article_image(&u) && seen.insert(u.clone()) {
+            out.push(u);
+        }
+        out.len() >= 12
+    };
+
+    if let Some(ref c) = art.image {
+        let _ = push(c);
+    }
+    for src in [
+        art.rewrite_body.as_deref(),
+        art.translation_md.as_deref(),
+        art.content_html.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for cap in RE_HTML_IMG.captures_iter(src) {
+            if let Some(m) = cap.get(1) {
+                if push(m.as_str()) {
+                    return out;
+                }
+            }
+        }
+        for cap in RE_MD_IMG.captures_iter(src) {
+            if let Some(m) = cap.get(1) {
+                if push(m.as_str()) {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn strip_markup_to_paragraphs(raw: &str) -> Vec<String> {
+    static RE_SCRIPT: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?is)<(script|style)[^>]*>.*?</(script|style)>").unwrap());
+    static RE_BLOCK: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?i)</?(p|div|h[1-6]|li|br|blockquote|section|article)[^>]*>").unwrap());
+    static RE_TAG: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]+>").unwrap());
+    static RE_MD_IMG: Lazy<Regex> = Lazy::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
+    static RE_MD_LINK: Lazy<Regex> = Lazy::new(|| Regex::new(r"\[([^\]]+)\]\([^)]*\)").unwrap());
+
+    let cleaned = RE_SCRIPT.replace_all(raw, "\n");
+    let cleaned = RE_MD_IMG.replace_all(&cleaned, "\n");
+    let cleaned = RE_MD_LINK.replace_all(&cleaned, "$1");
+    let cleaned = RE_BLOCK.replace_all(&cleaned, "\n");
+    let cleaned = RE_TAG.replace_all(&cleaned, "");
+    let cleaned = cleaned
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+
+    cleaned
+        .lines()
+        .map(|line| {
+            line.trim()
+                .trim_start_matches('#')
+                .trim_start_matches('>')
+                .trim_start_matches("- ")
+                .trim_start_matches("* ")
+                .trim()
+                .replace("**", "")
+                .replace("__", "")
+        })
+        .filter(|s| s.chars().count() >= 10)
+        .collect()
+}
+
+fn assign_article_images(slides: &mut [XhsSlide], images: &[String]) {
+    if images.is_empty() || slides.is_empty() {
+        return;
+    }
+    let mut img_idx = 0usize;
+    // Cover slide gets the hero image first
+    if slides[0].image_url.is_empty() {
+        slides[0].image_url = images[img_idx].clone();
+        img_idx += 1;
+    }
+    if img_idx >= images.len() {
+        return;
+    }
+    // Distribute remaining distinct images evenly across point slides so cards look editorial & balanced
+    let point_indices: Vec<usize> = slides
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == "point" && s.image_url.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    if point_indices.is_empty() {
+        return;
+    }
+    let remaining = images.len() - img_idx;
+    let step = (point_indices.len() / remaining.max(1)).max(1);
+    for &si in point_indices.iter().step_by(step) {
+        if img_idx >= images.len() {
+            break;
+        }
+        slides[si].image_url = images[img_idx].clone();
+        img_idx += 1;
+    }
+}
+
+fn build_article_fallback_slides(title: &str, source_name: &str, paragraphs: &[String]) -> Vec<XhsSlide> {
+    let total_chars: usize = paragraphs.iter().map(|s| s.chars().count()).sum();
+    let point_count = ((total_chars / 360).max(3)).min(22).min(paragraphs.len().max(1));
+    let chunk_size = (paragraphs.len() / point_count.max(1)).max(1);
+    let mut slides = Vec::new();
+
+    slides.push(XhsSlide {
+        kind: "cover".into(),
+        kicker: source_name.chars().take(18).collect(),
+        title: title.chars().take(36).collect(),
+        subtitle: paragraphs
+            .first()
+            .map(|s| s.chars().take(58).collect())
+            .unwrap_or_else(|| "深度全文精华图文拆解".into()),
+        bullets: vec![],
+        quote: String::new(),
+        timestamp: String::new(),
+        image_url: String::new(),
+    });
+
+    for idx in 0..point_count {
+        let start_i = idx * chunk_size;
+        if start_i >= paragraphs.len() {
+            break;
+        }
+        let end_i = if idx + 1 == point_count {
+            paragraphs.len()
+        } else {
+            ((idx + 1) * chunk_size).min(paragraphs.len())
+        };
+        let slice = &paragraphs[start_i..end_i];
+        if slice.is_empty() {
+            continue;
+        }
+        let step = (slice.len() / 3).max(1);
+        let bullets: Vec<String> = slice
+            .iter()
+            .step_by(step)
+            .take(3)
+            .map(|s| s.chars().take(68).collect())
+            .collect();
+        let quote = slice
+            .get(slice.len() / 2)
+            .map(|s| s.chars().take(48).collect())
+            .unwrap_or_default();
+        let lead_title: String = slice[0].chars().take(18).collect();
+        slides.push(XhsSlide {
+            kind: "point".into(),
+            kicker: format!("PART {:02}", idx + 1),
+            title: if lead_title.chars().count() >= 6 {
+                lead_title
+            } else {
+                format!("核心观点 {:02}", idx + 1)
+            },
+            subtitle: String::new(),
+            bullets,
+            quote,
+            timestamp: String::new(),
+            image_url: String::new(),
+        });
+    }
+
+    slides.push(XhsSlide {
+        kind: "summary".into(),
+        kicker: "核心带走".into(),
+        title: "这篇文章值得记住的要点".into(),
+        subtitle: format!("整理自 {source_name}"),
+        bullets: slides
+            .iter()
+            .skip(1)
+            .take(3)
+            .filter_map(|s| s.bullets.first().cloned())
+            .collect(),
+        quote: "在右上角点击「AI 精炼」可用大模型重写更具传播力的小红书金句文案。".into(),
+        timestamp: String::new(),
+        image_url: String::new(),
+    });
+
+    slides
+}
+
+/// Generates an uncapped, image-enriched Xiaohongshu carousel deck from any RSS article.
+pub async fn generate_article_xhs_slides(
+    state: &SipState,
+    article_id: &str,
+    regenerate: bool,
+    fast: bool,
+    cache_only: bool,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+) -> Result<Value> {
+    let cache_key = format!("xhs_article_v2:{article_id}");
+    let (article, cached_slides) = {
+        let db = state.rss_db.lock();
+        let art = db
+            .get_article(article_id)?
+            .ok_or_else(|| anyhow!("文章不存在：{article_id}"))?;
+        let cached: Option<Vec<XhsSlide>> = if regenerate {
+            None
+        } else {
+            db.get_kv(&cache_key)
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+        };
+        (art, cached)
+    };
+
+    let show_title = article.source_name.trim().to_string();
+    let display_title = article
+        .rewrite_title
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| article.title_zh.clone().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| article.title.clone());
+
+    if let Some(slides) = cached_slides.filter(|s| !s.is_empty()) {
+        prefetch_slide_images(&slides).await;
+        return Ok(json!({
+            "slides": slides,
+            "showTitle": show_title,
+            "episodeTitle": display_title,
+            "source": "本地缓存",
+            "themes": themes_json(),
+        }));
+    }
+
+    // Community shared article card deck lookup (0s instant hit, 0 tokens!)
+    let card_keys = article_card_keys(&article);
+    if !regenerate && !fast {
+        if let Some(shared_slides) = lookup_shared_cards(&card_keys).await {
+            prefetch_slide_images(&shared_slides).await;
+            if let Ok(raw) = serde_json::to_string(&shared_slides) {
+                let _ = state.rss_db.lock().set_kv(&cache_key, &raw);
+            }
+            return Ok(json!({
+                "slides": shared_slides,
+                "showTitle": show_title,
+                "episodeTitle": display_title,
+                "source": "社区共享",
+                "themes": themes_json(),
+            }));
+        }
+    }
+
+    if cache_only {
+        return Ok(json!({
+            "slides": [],
+            "showTitle": show_title,
+            "episodeTitle": display_title,
+            "source": "",
+            "notGenerated": true,
+            "themes": themes_json(),
+        }));
+    }
+
+    let raw_body = article
+        .rewrite_body
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| article.translation_md.as_deref().filter(|s| !s.trim().is_empty()))
+        .or_else(|| article.content_html.as_deref().filter(|s| !s.trim().is_empty()))
+        .unwrap_or(&article.summary);
+
+    let paragraphs = strip_markup_to_paragraphs(raw_body);
+    let article_images = extract_article_images(&article);
+
+    let mut ai_slides: Option<(Vec<XhsSlide>, String)> = None;
+    let mut ai_note: Option<&'static str> = None;
+    if !fast && !paragraphs.is_empty() {
+        if let Ok(resolved) = settings::resolve_chat_provider(
+            &state.subcast,
+            provider_id.filter(|s| !s.is_empty()),
+            model.filter(|s| !s.is_empty()),
+        ) {
+            if settings::provider_ready(&resolved) {
+                let material: String = paragraphs.join("\n\n").chars().take(18_000).collect();
+                let system = build_xhs_system_prompt(&show_title, &display_title, true);
+                let sink = NoopSink;
+                let req_id = format!("xhs-article:{}", chrono::Utc::now().timestamp_millis());
+                let msgs = [llm::Message {
+                    role: "user".to_string(),
+                    content: format!("<article>\n{material}\n</article>\n\n请提炼完整小红书图文卡片 JSON 数组（按内容体量自然分卡，直接输出纯 JSON）。"),
+                }];
+                let fut = ops::llm_chat(
+                    &state.subcast,
+                    &req_id,
+                    &resolved.provider,
+                    &system,
+                    &msgs,
+                    Some(4096),
+                    None,
+                    None,
+                    &sink,
+                );
+                match tokio::time::timeout(Duration::from_secs(45), fut).await {
+                    Ok(Ok(raw)) => {
+                        if let Some(parsed) = parse_slides_json(&raw) {
+                            let label = if resolved.provider.protocol == "cli" {
+                                resolved.provider.id.trim_start_matches("cli-").to_string()
+                            } else {
+                                resolved.provider.model.clone()
+                            };
+                            ai_slides = Some((parsed, label));
+                        } else {
+                            ai_note = Some("文章智能切片（AI 格式回退）");
+                        }
+                    }
+                    Ok(Err(_)) => {
+                        ai_note = Some("文章智能切片（AI 暂不可用）");
+                    }
+                    Err(_) => {
+                        ai_note = Some("文章智能切片（AI 超时已回退）");
+                    }
+                }
+            }
+        }
+    }
+
+    let (mut slides, source, shared_model) = match ai_slides {
+        Some((s, model_name)) => (s, format!("AI 提炼 · {model_name}"), Some(model_name)),
+        None => (
+            build_article_fallback_slides(&display_title, &show_title, &paragraphs),
+            ai_note
+                .unwrap_or(if fast { "极速全文切片" } else { "文章智能切片" })
+                .to_string(),
+            None,
+        ),
+    };
+
+    // Embed real images from the article into cover & key point cards
+    assign_article_images(&mut slides, &article_images);
+    prefetch_slide_images(&slides).await;
+
+    if let Ok(raw) = serde_json::to_string(&slides) {
+        let _ = state.rss_db.lock().set_kv(&cache_key, &raw);
+    }
+    if let Some(ref mdl) = shared_model {
+        upload_shared_cards(state, &card_keys, &display_title, &show_title, mdl, &slides).await;
+    }
+
+    Ok(json!({
+        "slides": slides,
+        "showTitle": show_title,
+        "episodeTitle": display_title,
+        "source": source,
+        "themes": themes_json(),
+    }))
+}
+
+pub async fn generate_book_xhs_slides(state: &SipState, payload: &Value) -> Result<Value> {
+    let book_id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("缺少 book id"))?;
+    let regenerate = payload.get("regenerate").and_then(Value::as_bool).unwrap_or(false);
+    let fast = payload.get("fast").and_then(Value::as_bool).unwrap_or(false);
+    let provider_id = payload.get("providerId").and_then(Value::as_str);
+    let model = payload.get("model").and_then(Value::as_str);
+    let chapter_text = payload.get("chapterText").and_then(Value::as_str).unwrap_or("");
+
+    let book = state
+        .book_db
+        .lock()
+        .get_book(book_id)?
+        .ok_or_else(|| anyhow!("书籍不存在：{book_id}"))?;
+    let cache_key = format!("xhs_book_v1:{book_id}");
+    if !regenerate {
+        if let Some(raw) = state.book_db.lock().get_kv(&cache_key) {
+            if let Ok(slides) = serde_json::from_str::<Vec<XhsSlide>>(&raw) {
+                if !slides.is_empty() {
+                    return Ok(json!({
+                        "slides": slides,
+                        "showTitle": book.author,
+                        "episodeTitle": book.title,
+                        "source": "本地缓存",
+                        "themes": themes_json(),
+                    }));
+                }
+            }
+        }
+    }
+
+    // Gather highlights + current chapter text as card source material
+    let book_hls: Vec<String> = state
+        .rss_db
+        .lock()
+        .list_highlights(Some("book"), None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|h| h.source_id == book.id)
+        .map(|h| {
+            if h.note.is_empty() {
+                h.quote_orig
+            } else {
+                format!("{}（批注：{}）", h.quote_orig, h.note)
+            }
+        })
+        .collect();
+
+    let mut material_parts = Vec::new();
+    if !book_hls.is_empty() {
+        material_parts.push(format!("【读者划线与批注】\n{}", book_hls.join("\n\n")));
+    }
+    if !chapter_text.trim().is_empty() {
+        material_parts.push(format!("【当前阅读章节】\n{}", chapter_text.trim()));
+    }
+    let joined = material_parts.join("\n\n");
+    let paragraphs = strip_markup_to_paragraphs(if joined.trim().is_empty() { &book.title } else { &joined });
+
+    let mut ai_slides: Option<(Vec<XhsSlide>, String)> = None;
+    let mut ai_note: Option<&'static str> = None;
+    if !fast && !paragraphs.is_empty() {
+        if let Ok(resolved) = settings::resolve_chat_provider(
+            &state.subcast,
+            provider_id.filter(|s| !s.is_empty()),
+            model.filter(|s| !s.is_empty()),
+        ) {
+            if settings::provider_ready(&resolved) {
+                let mat: String = paragraphs.join("\n\n").chars().take(18_000).collect();
+                let show_t = if book.author.is_empty() { "读书卡片".to_string() } else { book.author.clone() };
+                let system = build_xhs_system_prompt(&show_t, &book.title, true);
+                let sink = NoopSink;
+                let req_id = format!("xhs-book:{}", chrono::Utc::now().timestamp_millis());
+                let msgs = [llm::Message {
+                    role: "user".to_string(),
+                    content: format!("<book_excerpt>\n{mat}\n</book_excerpt>\n\n请提炼完整读书图文卡片 JSON 数组（直接输出纯 JSON）。"),
+                }];
+                let fut = ops::llm_chat(
+                    &state.subcast,
+                    &req_id,
+                    &resolved.provider,
+                    &system,
+                    &msgs,
+                    Some(4096),
+                    None,
+                    None,
+                    &sink,
+                );
+                match tokio::time::timeout(Duration::from_secs(45), fut).await {
+                    Ok(Ok(raw)) => {
+                        if let Some(parsed) = parse_slides_json(&raw) {
+                            let label = if resolved.provider.protocol == "cli" {
+                                resolved.provider.id.trim_start_matches("cli-").to_string()
+                            } else {
+                                resolved.provider.model.clone()
+                            };
+                            ai_slides = Some((parsed, label));
+                        } else {
+                            ai_note = Some("AI 输出格式回退 · 智能切片");
+                        }
+                    }
+                    Ok(Err(_)) => ai_note = Some("AI 暂不可用 · 智能切片"),
+                    Err(_) => ai_note = Some("AI 响应超时 · 智能切片"),
+                }
+            }
+        }
+    }
+
+    let (slides, source) = match ai_slides {
+        Some((s, mdl)) => (s, format!("AI 提炼 · {mdl}")),
+        None => (
+            build_article_fallback_slides(&book.title, &book.author, &paragraphs),
+            ai_note.unwrap_or("读书笔记切片").to_string(),
+        ),
+    };
+    if let Ok(raw) = serde_json::to_string(&slides) {
+        let _ = state.book_db.lock().set_kv(&cache_key, &raw);
+    }
+    Ok(json!({
+        "slides": slides,
+        "showTitle": book.author,
+        "episodeTitle": book.title,
+        "source": source,
+        "themes": themes_json(),
+    }))
+}
+
+async fn prefetch_slide_images(slides: &[XhsSlide]) {
+    let mut urls: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    {
+        let cache = PHOTO_CACHE.lock();
+        for s in slides {
+            let u = s.image_url.trim();
+            if !u.is_empty() && !cache.contains_key(u) && seen.insert(u.to_string()) {
+                urls.push(u.to_string());
+            }
+        }
+    }
+    if urls.is_empty() {
+        return;
+    }
+
+    let mut handles = Vec::with_capacity(urls.len());
+    for url in urls.into_iter().take(10) {
+        handles.push(tokio::spawn(async move {
+            let decoded = fetch_and_decode_photo(&url).await;
+            PHOTO_CACHE.lock().insert(url, decoded);
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
+    }
+}
+
+async fn fetch_and_decode_photo(url: &str) -> Option<Arc<Pixmap>> {
+    let resp = PHOTO_HTTP.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+        return None;
+    }
+    let img = image::load_from_memory(&bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    // Filter out tiny icons/trackers
+    if w < 120 || h < 80 {
+        return None;
+    }
+    // Downscale huge photos to at most 960px wide for snappy compositing
+    let resized = if w > 960 {
+        let nh = ((h as f32) * (960.0 / w as f32)).round().max(1.0) as u32;
+        img.resize_exact(960, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = resized.to_rgba8();
+    let (rw, rh) = rgba.dimensions();
+    let mut pm = Pixmap::new(rw, rh)?;
+    let dst = pm.pixels_mut();
+    for (i, px) in rgba.pixels().enumerate() {
+        let [r, g, b, a] = px.0;
+        dst[i] = PremultipliedColorU8::from_rgba(
+            ((r as u16 * a as u16) / 255) as u8,
+            ((g as u16 * a as u16) / 255) as u8,
+            ((b as u16 * a as u16) / 255) as u8,
+            a,
+        )
+        .unwrap_or(PremultipliedColorU8::TRANSPARENT);
+    }
+    Some(Arc::new(pm))
+}
+
+fn parse_slides_json(raw: &str) -> Option<Vec<XhsSlide>> {
+    let trimmed = raw.trim();
+    let start = trimmed.find('[')?;
+    let end = trimmed.rfind(']')?;
+    if end <= start {
+        return None;
+    }
+    let slice = &trimmed[start..=end];
+    let parsed: Vec<XhsSlide> = serde_json::from_str(slice).ok()?;
+    if parsed.len() < 2 {
+        return None;
+    }
+    Some(parsed.into_iter().take(40).collect())
+}
+
+fn build_fallback_slides(
+    title: &str,
+    show_title: &str,
+    segments: &[subcast_core::model::Segment],
+    zh: Option<&[Option<String>]>,
+) -> Vec<XhsSlide> {
+    let lines: Vec<(f64, String)> = segments
+        .iter()
+        .enumerate()
+        .filter_map(|(i, seg)| {
+            let text = zh
+                .and_then(|z| z.get(i))
+                .and_then(|o| o.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| seg.text.trim());
+            if text.len() < 6 {
+                None
+            } else {
+                Some((seg.start, text.to_string()))
+            }
+        })
+        .collect();
+
+    // Scale card count naturally with total transcript density (no arbitrary 5-card cap!)
+    let total_chars: usize = lines.iter().map(|(_, s)| s.chars().count()).sum();
+    let point_count = ((total_chars / 380).max(4)).min(26).min(lines.len().max(1));
+    let chunk_size = (lines.len() / point_count).max(1);
+    let mut slides = Vec::new();
+
+    slides.push(XhsSlide {
+        kind: "cover".into(),
+        kicker: show_title.chars().take(18).collect(),
+        title: title.chars().take(36).collect(),
+        subtitle: lines
+            .first()
+            .map(|(_, s)| s.chars().take(58).collect())
+            .unwrap_or_else(|| "整期字幕精华完整拆解".into()),
+        bullets: vec![],
+        quote: String::new(),
+        timestamp: "00:00".into(),
+        image_url: String::new(),
+    });
+
+    for idx in 0..point_count {
+        let start_i = idx * chunk_size;
+        if start_i >= lines.len() {
+            break;
+        }
+        let end_i = if idx + 1 == point_count {
+            lines.len()
+        } else {
+            ((idx + 1) * chunk_size).min(lines.len())
+        };
+        let slice = &lines[start_i..end_i];
+        if slice.is_empty() {
+            continue;
+        }
+        let step = (slice.len() / 3).max(1);
+        let bullets: Vec<String> = slice
+            .iter()
+            .step_by(step)
+            .take(3)
+            .map(|(_, s)| s.chars().take(64).collect())
+            .collect();
+        let quote = slice
+            .get(slice.len() / 2)
+            .map(|(_, s)| s.chars().take(48).collect())
+            .unwrap_or_default();
+        let lead_title: String = slice[0].1.chars().take(18).collect();
+        slides.push(XhsSlide {
+            kind: "point".into(),
+            kicker: format!("PART {:02}", idx + 1),
+            title: if lead_title.chars().count() >= 6 {
+                lead_title
+            } else {
+                format!("核心观点 {:02}", idx + 1)
+            },
+            subtitle: String::new(),
+            bullets,
+            quote,
+            timestamp: format_mmss(slice[0].0),
+            image_url: String::new(),
+        });
+    }
+
+    slides.push(XhsSlide {
+        kind: "summary".into(),
+        kicker: "本期收束".into(),
+        title: "值得带走的核心要点".into(),
+        subtitle: format!("整理自 {show_title}"),
+        bullets: slides
+            .iter()
+            .skip(1)
+            .take(3)
+            .filter_map(|s| s.bullets.first().cloned())
+            .collect(),
+        quote: "在设置中连接 AI 模型或本机 Agent，可点击「重新提炼」生成更具小红书网感的精炼卡片。".into(),
+        timestamp: String::new(),
+        image_url: String::new(),
+    });
+
+    slides
+}
+
+// ── Joka-Grade 1080×1440 Vector + Bundled-CJK-Font Painter ────────────────────
+
+/// Renders an uncropped, width-adaptive rounded editorial photo frame (fits card width without horizontal clipping!).
+/// Returns the actual rendered frame height.
+fn draw_rounded_photo(
+    pm: &mut Pixmap,
+    photo: &Pixmap,
+    x: f32,
+    y: f32,
+    w: f32,
+    max_h: f32,
+    radius: f32,
+    backdrop: Rgba,
+    border: Rgba,
+) -> f32 {
+    let sw = photo.width() as f32;
+    let sh = photo.height() as f32;
+    if sw <= 1.0 || sh <= 1.0 || max_h < 90.0 {
+        return 0.0;
+    }
+    // Fit exact card width naturally; only cap height when photo is taller than max_h
+    let natural_h = w * (sh / sw);
+    let frame_h = natural_h.min(max_h).max(110.0);
+
+    let Some(path) = rounded_rect(x, y, w, frame_h, radius) else {
+        return 0.0;
+    };
+    let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) else {
+        return 0.0;
+    };
+    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+
+    // Soft backdrop inside frame (visible only if tall portrait image is letterboxed vertically)
+    fill_rrect(pm, x, y, w, frame_h, radius, backdrop);
+
+    // Contain scaling: guarantees 100% of charts, diagrams & text remain unclipped!
+    let scale = (w / sw).min(frame_h / sh);
+    let draw_w = sw * scale;
+    let draw_h = sh * scale;
+    let tx = x + (w - draw_w) * 0.5;
+    let ty = y + (frame_h - draw_h) * 0.5;
+    let xform = Transform::from_row(scale, 0.0, 0.0, scale, tx, ty);
+
+    let paint = tiny_skia::PixmapPaint {
+        opacity: 1.0,
+        blend_mode: tiny_skia::BlendMode::SourceOver,
+        quality: tiny_skia::FilterQuality::Bilinear,
+    };
+    pm.draw_pixmap(0, 0, photo.as_ref(), &paint, xform, Some(&mask));
+    stroke_rrect(pm, x, y, w, frame_h, radius, border, 1.5);
+    frame_h
+}
+
+fn stage_pixmap_for(theme: &JokaTheme) -> Result<Pixmap> {
+    if let Some(cached) = STAGE_CACHE.lock().get(theme.id) {
+        return Ok(cached.clone());
+    }
+    let mut pm = Pixmap::new(CARD_W, CARD_H).ok_or_else(|| anyhow!("创建画布失败"))?;
+    paint_stage_backdrop(&mut pm, theme);
+
+    let inset = match theme.stage {
+        StageKind::MuseumGold => 62.0,
+        StageKind::SwissGrid => 50.0,
+        _ => 56.0,
+    };
+    let cw = CARD_W as f32 - inset * 2.0;
+    let ch = CARD_H as f32 - inset * 2.0;
+    let radius = match theme.stage {
+        StageKind::SwissGrid => 10.0,
+        StageKind::MuseumGold => 14.0,
+        StageKind::Magazine => 18.0,
+        _ => 30.0,
+    };
+
+    fill_rrect(
+        &mut pm,
+        inset,
+        inset + 18.0,
+        cw,
+        ch,
+        radius,
+        if theme.dark {
+            Rgba(0, 0, 0, 115)
+        } else {
+            Rgba(24, 20, 16, 14)
+        },
+    );
+    fill_rrect(
+        &mut pm,
+        inset,
+        inset + 8.0,
+        cw,
+        ch,
+        radius,
+        if theme.dark {
+            Rgba(0, 0, 0, 70)
+        } else {
+            Rgba(24, 20, 16, 12)
+        },
+    );
+    fill_rrect(&mut pm, inset, inset, cw, ch, radius, theme.surface);
+    stroke_rrect(&mut pm, inset, inset, cw, ch, radius, theme.rule, 1.8);
+
+    match theme.stage {
+        StageKind::Magazine => {
+            fill_rrect(&mut pm, inset + 2.0, inset + 2.0, cw - 4.0, 12.0, 6.0, theme.accent);
+        }
+        StageKind::SwissGrid => {
+            fill_rect(&mut pm, inset + 64.0, inset + 30.0, 110.0, 8.0, theme.accent);
+            fill_rect(&mut pm, inset + 182.0, inset + 30.0, 24.0, 8.0, theme.ink);
+        }
+        StageKind::MuseumGold => {
+            stroke_rrect(
+                &mut pm,
+                inset + 18.0,
+                inset + 18.0,
+                cw - 36.0,
+                ch - 36.0,
+                radius - 6.0,
+                theme.accent.with_alpha(90),
+                1.2,
+            );
+        }
+        StageKind::ObsidianHalo => {
+            stroke_rrect(
+                &mut pm,
+                inset,
+                inset,
+                cw,
+                ch,
+                radius,
+                theme.accent.with_alpha(80),
+                1.8,
+            );
+        }
+        _ => {}
+    }
+
+    STAGE_CACHE.lock().insert(theme.id, pm.clone());
+    Ok(pm)
+}
+
+fn render_single_slide_pixmap(
+    slide: &XhsSlide,
+    idx: usize,
+    total: usize,
+    theme: &JokaTheme,
+    font_override: Option<&str>,
+    show_title: &str,
+) -> Result<Pixmap> {
+    let mut pm = stage_pixmap_for(theme)?;
+
+    let title_fam = resolve_font_override(font_override, theme.title_font);
+    let body_fam = resolve_font_override(font_override, theme.body_font);
+
+    let inset = match theme.stage {
+        StageKind::MuseumGold => 62.0,
+        StageKind::SwissGrid => 50.0,
+        _ => 56.0,
+    };
+    let cw = CARD_W as f32 - inset * 2.0;
+
+    let photo: Option<Arc<Pixmap>> = if !slide.image_url.trim().is_empty() {
+        PHOTO_CACHE
+            .lock()
+            .get(slide.image_url.trim())
+            .and_then(|o| o.clone())
+    } else {
+        None
+    };
+
+    let pad_x = inset + 68.0;
+    let inner_w = cw - 136.0;
+    let top_y = inset + 62.0;
+
+    // Masthead row: Kicker / Edition + Page counter
+    let kicker = if !slide.kicker.trim().is_empty() {
+        slide.kicker.clone()
+    } else if slide.kind == "cover" {
+        show_title.chars().take(18).collect()
+    } else if slide.kind == "summary" {
+        "核心收束".to_string()
+    } else {
+        format!("POINT {:02}", idx)
+    };
+    draw_text(
+        &mut pm,
+        &kicker,
+        body_fam,
+        pad_x,
+        top_y,
+        inner_w * 0.68,
+        24.0,
+        32.0,
+        theme.accent,
+        true,
+        Align::Left,
+        1,
+    );
+    draw_text(
+        &mut pm,
+        &format!("{:02} / {:02}", idx + 1, total),
+        FAM_SANS,
+        pad_x + inner_w * 0.68,
+        top_y,
+        inner_w * 0.32,
+        24.0,
+        32.0,
+        theme.muted,
+        true,
+        Align::Right,
+        1,
+    );
+
+    // Magazine thick-thin double rule OR clean single hairline
+    if theme.stage == StageKind::Magazine || theme.stage == StageKind::MuseumGold {
+        fill_rect(&mut pm, pad_x, top_y + 46.0, inner_w, 2.2, theme.ink.with_alpha(200));
+        fill_rect(&mut pm, pad_x, top_y + 52.0, inner_w, 1.0, theme.rule);
+    } else {
+        fill_rect(&mut pm, pad_x, top_y + 46.0, inner_w, 1.5, theme.rule);
+    }
+
+    let mut cur_y = top_y + 98.0;
+
+    if slide.kind == "cover" {
+        // Oversized decorative ambient quote glyph in top-right of card
+        draw_text(
+            &mut pm,
+            "“",
+            FAM_SERIF,
+            pad_x + inner_w - 140.0,
+            cur_y - 26.0,
+            140.0,
+            180.0,
+            180.0,
+            theme.accent.with_alpha(if theme.dark { 46 } else { 32 }),
+            true,
+            Align::Right,
+            1,
+        );
+
+        // Editorial category pill
+        let badge_text = format!("深度图文 · 共 {} 页", total);
+        let badge_w = 248.0;
+        fill_rrect(&mut pm, pad_x, cur_y, badge_w, 48.0, 24.0, theme.surface_soft);
+        stroke_rrect(&mut pm, pad_x, cur_y, badge_w, 48.0, 24.0, theme.accent.with_alpha(75), 1.5);
+        draw_text(
+            &mut pm,
+            &badge_text,
+            body_fam,
+            pad_x,
+            cur_y + 10.0,
+            badge_w,
+            23.0,
+            28.0,
+            theme.accent,
+            true,
+            Align::Center,
+            1,
+        );
+        cur_y += 108.0;
+
+        // Expressive oversized cover headline (72px!)
+        let th = draw_text(
+            &mut pm,
+            &slide.title,
+            title_fam,
+            pad_x,
+            cur_y,
+            inner_w,
+            72.0,
+            98.0,
+            theme.ink,
+            true,
+            Align::Left,
+            4,
+        );
+        cur_y += th + 42.0;
+
+        // Signature two-tone accent bar
+        fill_rrect(&mut pm, pad_x, cur_y, 88.0, 8.0, 4.0, theme.accent);
+        fill_rrect(&mut pm, pad_x + 98.0, cur_y, 24.0, 8.0, 4.0, theme.accent2);
+        cur_y += 40.0;
+
+        // Embedded editorial hero photo from article (width-adaptive, uncropped; tall photos get generous visual stage!)
+        if let Some(ref pic) = photo {
+            let aspect = (pic.height() as f32) / (pic.width().max(1) as f32);
+            let target_cap = if aspect >= 0.72 { 500.0 } else { 420.0 };
+            let max_photo_h = (CARD_H as f32 - inset - 250.0 - cur_y).clamp(180.0, target_cap);
+            if max_photo_h >= 180.0 {
+                let drawn_h = draw_rounded_photo(
+                    &mut pm,
+                    pic,
+                    pad_x,
+                    cur_y,
+                    inner_w,
+                    max_photo_h,
+                    20.0,
+                    theme.surface_soft,
+                    theme.rule,
+                );
+                if drawn_h > 0.0 {
+                    cur_y += drawn_h + 30.0;
+                }
+            }
+        }
+
+        if !slide.subtitle.trim().is_empty() && cur_y < CARD_H as f32 - 220.0 {
+            let sh = draw_text(
+                &mut pm,
+                &slide.subtitle,
+                body_fam,
+                pad_x,
+                cur_y,
+                inner_w,
+                if photo.is_some() { 32.0 } else { 36.0 },
+                if photo.is_some() { 50.0 } else { 58.0 },
+                theme.muted,
+                false,
+                Align::Left,
+                if photo.is_some() { 3 } else { 5 },
+            );
+            cur_y += sh + 36.0;
+        }
+
+        if !slide.quote.trim().is_empty() && cur_y < CARD_H as f32 - 220.0 {
+            let qtext = format!("“{}”", slide.quote.trim());
+            let q_lines = ((qtext.chars().count() as f32) / 24.0).ceil().clamp(1.0, 3.0);
+            let qh = q_lines * 48.0 + 52.0;
+            fill_rrect(&mut pm, pad_x, cur_y, inner_w, qh, 24.0, theme.surface_soft);
+            stroke_rrect(&mut pm, pad_x, cur_y, inner_w, qh, 24.0, theme.rule, 1.5);
+            draw_text(
+                &mut pm,
+                &qtext,
+                body_fam,
+                pad_x + 36.0,
+                cur_y + 26.0,
+                inner_w - 72.0,
+                30.0,
+                48.0,
+                theme.ink,
+                false,
+                Align::Left,
+                3,
+            );
+        }
+    } else {
+        // Subtle giant watermark numeral on top-right for editorial hierarchy
+        let wm = if slide.kind == "summary" {
+            "END".to_string()
+        } else {
+            format!("{:02}", idx)
+        };
+        draw_text(
+            &mut pm,
+            &wm,
+            FAM_SMILEY,
+            pad_x + inner_w - 220.0,
+            cur_y - 34.0,
+            220.0,
+            150.0,
+            150.0,
+            theme.accent.with_alpha(if theme.dark { 36 } else { 22 }),
+            true,
+            Align::Right,
+            1,
+        );
+
+        if !slide.timestamp.trim().is_empty() {
+            let ts_label = format!("⏱ {}", slide.timestamp.trim());
+            fill_rrect(&mut pm, pad_x, cur_y - 10.0, 148.0, 42.0, 21.0, theme.surface_soft);
+            stroke_rrect(&mut pm, pad_x, cur_y - 10.0, 148.0, 42.0, 21.0, theme.rule, 1.2);
+            draw_text(
+                &mut pm,
+                &ts_label,
+                FAM_SANS,
+                pad_x,
+                cur_y - 1.0,
+                148.0,
+                21.0,
+                26.0,
+                theme.accent,
+                true,
+                Align::Center,
+                1,
+            );
+            cur_y += 58.0;
+        }
+
+        // Bold section headline (54px!)
+        let th = draw_text(
+            &mut pm,
+            &slide.title,
+            title_fam,
+            pad_x,
+            cur_y,
+            inner_w - 40.0,
+            54.0,
+            74.0,
+            theme.ink,
+            true,
+            Align::Left,
+            3,
+        );
+        cur_y += th + 32.0;
+
+        if !slide.subtitle.trim().is_empty() {
+            let sh = draw_text(
+                &mut pm,
+                &slide.subtitle,
+                body_fam,
+                pad_x,
+                cur_y,
+                inner_w,
+                30.0,
+                46.0,
+                theme.muted,
+                false,
+                Align::Left,
+                2,
+            );
+            cur_y += sh + 24.0;
+        }
+
+        // Embedded article photo frame inside point card (width-adaptive, uncropped; tall/portrait diagrams get full visual-focus stage!)
+        let mut bullet_limit = 4usize;
+        if let Some(ref pic) = photo {
+            let aspect = (pic.height() as f32) / (pic.width().max(1) as f32);
+            let (reserve_below, target_cap, max_b) = if aspect >= 1.15 {
+                (210.0, 680.0, 1)
+            } else if aspect >= 0.72 {
+                (270.0, 560.0, 2)
+            } else {
+                (400.0, 390.0, 4)
+            };
+            bullet_limit = max_b;
+            let max_photo_h = (CARD_H as f32 - inset - reserve_below - cur_y).clamp(180.0, target_cap);
+            if max_photo_h >= 180.0 {
+                let drawn_h = draw_rounded_photo(
+                    &mut pm,
+                    pic,
+                    pad_x,
+                    cur_y,
+                    inner_w,
+                    max_photo_h,
+                    18.0,
+                    theme.surface_soft,
+                    theme.rule,
+                );
+                if drawn_h > 0.0 {
+                    cur_y += drawn_h + 26.0;
+                }
+            }
+        }
+
+        // Airy numbered editorial points (zero left vertical accent bars!)
+        for (bi, bullet) in slide.bullets.iter().take(bullet_limit).enumerate() {
+            if cur_y > CARD_H as f32 - inset - 190.0 {
+                break;
+            }
+            let badge_sz = 40.0;
+            fill_rrect(
+                &mut pm,
+                pad_x,
+                cur_y + 7.0,
+                badge_sz,
+                badge_sz,
+                20.0,
+                theme.accent.with_alpha(if theme.dark { 48 } else { 28 }),
+            );
+            draw_text(
+                &mut pm,
+                &format!("{}", bi + 1),
+                FAM_SANS,
+                pad_x,
+                cur_y + 13.0,
+                badge_sz,
+                22.0,
+                26.0,
+                theme.accent,
+                true,
+                Align::Center,
+                1,
+            );
+            let bh = draw_text(
+                &mut pm,
+                bullet.trim(),
+                body_fam,
+                pad_x + 58.0,
+                cur_y,
+                inner_w - 58.0,
+                34.0,
+                56.0,
+                theme.ink,
+                false,
+                Align::Left,
+                4,
+            );
+            cur_y += bh + 30.0;
+        }
+
+        // Soft rounded pull-quote card (ZERO left vertical bar, content-fitted height!)
+        if !slide.quote.trim().is_empty() && cur_y < CARD_H as f32 - 220.0 {
+            let qtext = format!("“{}”", slide.quote.trim());
+            let q_lines = ((qtext.chars().count() as f32) / 25.0).ceil().clamp(1.0, 3.0);
+            let box_h = q_lines * 46.0 + 52.0;
+            let box_y = (cur_y + 14.0).min(CARD_H as f32 - inset - 118.0 - box_h);
+            fill_rrect(&mut pm, pad_x, box_y, inner_w, box_h, 22.0, theme.surface_soft);
+            stroke_rrect(&mut pm, pad_x, box_y, inner_w, box_h, 22.0, theme.rule, 1.5);
+            draw_text(
+                &mut pm,
+                &qtext,
+                body_fam,
+                pad_x + 34.0,
+                box_y + 26.0,
+                inner_w - 68.0,
+                29.0,
+                46.0,
+                theme.ink,
+                false,
+                Align::Left,
+                3,
+            );
+        }
+    }
+
+    // Minimal editorial footer: source attribution only (no product name, no template name)
+    let clean_source = show_title.trim();
+    if !clean_source.is_empty() {
+        let foot_y = CARD_H as f32 - inset - 80.0;
+        fill_rect(&mut pm, pad_x, foot_y - 24.0, inner_w, 1.5, theme.rule);
+        draw_text(
+            &mut pm,
+            &clean_source.chars().take(36).collect::<String>(),
+            body_fam,
+            pad_x,
+            foot_y,
+            inner_w,
+            23.0,
+            30.0,
+            theme.muted,
+            false,
+            Align::Left,
+            1,
+        );
+    }
+
+    Ok(pm)
+}
+
+fn encode_pixmap_jpeg_fast(pm: &Pixmap) -> Result<Vec<u8>> {
+    let pixels = pm.pixels();
+    let mut rgb = Vec::with_capacity(pixels.len() * 3);
+    for px in pixels {
+        rgb.push(px.red());
+        rgb.push(px.green());
+        rgb.push(px.blue());
+    }
+    let mut out = Vec::with_capacity(64 * 1024);
+    let mut enc = JpegEncoder::new_with_quality(&mut out, 91);
+    enc.encode(&rgb, pm.width(), pm.height(), ExtendedColorType::Rgb8)
+        .map_err(|e| anyhow!("编码 JPEG 失败：{e}"))?;
+    Ok(out)
+}
+
+pub async fn render_xhs_slides(payload: &Value) -> Result<Value> {
+    let slides: Vec<XhsSlide> = serde_json::from_value(
+        payload.get("slides").cloned().unwrap_or_else(|| json!([])),
+    )?;
+    if slides.is_empty() {
+        return Err(anyhow!("没有可渲染的卡片内容"));
+    }
+    prefetch_slide_images(&slides).await;
+
+    let theme_id = payload
+        .get("themeId")
+        .and_then(Value::as_str)
+        .unwrap_or("magazine");
+    let font_id = payload.get("fontId").and_then(Value::as_str);
+    let show_title = payload
+        .get("showTitle")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let theme = theme_by_id(theme_id);
+    let total = slides.len();
+
+    // Step 1: Render all Pixmaps (cached stage clone < 1ms + fast font glyph blit)
+    let mut pixmaps = Vec::with_capacity(total);
+    for (i, slide) in slides.iter().enumerate() {
+        pixmaps.push(render_single_slide_pixmap(
+            slide, i, total, theme, font_id, show_title,
+        )?);
+    }
+
+    // Step 2: Encode all full-HD 1080×1440 JPEGs in parallel across CPU cores!
+    let encoded: Result<Vec<String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = pixmaps
+            .iter()
+            .map(|pm| {
+                s.spawn(move || {
+                    let jpg = encode_pixmap_jpeg_fast(pm)?;
+                    Ok::<String, anyhow::Error>(format!("data:image/jpeg;base64,{}", B64.encode(jpg)))
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            let res = h.join().map_err(|_| anyhow!("卡片并行渲染异常"))??;
+            out.push(res);
+        }
+        Ok(out)
+    });
+
+    Ok(json!({ "images": encoded?, "themeId": theme.id }))
+}
+
+fn sanitize_folder_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\r' => ' ',
+            _ => c,
+        })
+        .collect();
+    let trimmed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let out: String = trimmed.chars().take(48).collect();
+    if out.is_empty() {
+        format!("Sip卡片-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"))
+    } else {
+        out
+    }
+}
+
+pub async fn export_xhs_slides(state: &SipState, payload: &Value) -> Result<Value> {
+    let slides: Vec<XhsSlide> = serde_json::from_value(
+        payload.get("slides").cloned().unwrap_or_else(|| json!([])),
+    )?;
+    if slides.is_empty() {
+        return Err(anyhow!("没有可导出的卡片"));
+    }
+    prefetch_slide_images(&slides).await;
+
+    let theme_id = payload
+        .get("themeId")
+        .and_then(Value::as_str)
+        .unwrap_or("magazine");
+    let font_id = payload.get("fontId").and_then(Value::as_str);
+    let show_title = payload
+        .get("showTitle")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let episode_title = payload
+        .get("episodeTitle")
+        .and_then(Value::as_str)
+        .unwrap_or("小红书卡片");
+
+    let saved_dir = db::get_setting(&state.subcast.db.lock(), "sipCardExportDir")
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str::<String>(&v).ok())
+        .unwrap_or_default();
+    let raw_base = payload
+        .get("exportDir")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let t = saved_dir.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        });
+
+    let base_dir = match raw_base {
+        Some(p) if p.starts_with("~/") => {
+            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+            home.join(p.trim_start_matches("~/"))
+        }
+        Some(p) => PathBuf::from(p),
+        None => dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Sip卡片"),
+    };
+
+    let folder = base_dir.join(sanitize_folder_name(episode_title));
+    std::fs::create_dir_all(&folder)?;
+
+    let theme = theme_by_id(theme_id);
+    let total = slides.len();
+    let mut rendered = Vec::with_capacity(total);
+    for (i, slide) in slides.iter().enumerate() {
+        let pm = render_single_slide_pixmap(slide, i, total, theme, font_id, show_title)?;
+        let suffix = sanitize_folder_name(&slide.title);
+        let fname = format!("{:02}-{}.png", i + 1, suffix.chars().take(20).collect::<String>());
+        let fpath = folder.join(&fname);
+        rendered.push((pm, fpath));
+    }
+
+    // Parallel lossless PNG encoding + write to disk across CPU cores
+    let files: Result<Vec<String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = rendered
+            .iter()
+            .map(|(pm, fpath)| {
+                s.spawn(move || {
+                    let png = encode_pixmap_png_fast(pm)?;
+                    std::fs::write(fpath, png)?;
+                    Ok::<String, anyhow::Error>(fpath.to_string_lossy().to_string())
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            out.push(h.join().map_err(|_| anyhow!("并行导出卡片异常"))??);
+        }
+        Ok(out)
+    });
+    let files = files?;
+
+    Ok(json!({
+        "dir": folder.to_string_lossy().to_string(),
+        "files": files,
+        "count": files.len(),
+    }))
+}
+
+pub fn open_system_path(path: &str) -> Result<Value> {
+    let p = path.trim();
+    if p.is_empty() {
+        return Err(anyhow!("路径为空"));
+    }
+    let expanded = if p.starts_with("~/") {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(p.trim_start_matches("~/"))
+    } else {
+        PathBuf::from(p)
+    };
+    if !expanded.exists() {
+        let _ = std::fs::create_dir_all(&expanded);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&expanded).spawn()?;
+    }
+    Ok(json!({ "ok": true }))
+}

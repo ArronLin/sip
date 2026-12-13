@@ -1,0 +1,1814 @@
+/**
+ * [INPUT]: depends on foliate-js, pdfjs-dist/legacy, marked, qiaomu-reader PDF CMaps/WASM & text-book logic
+ * [OUTPUT]: self-contained offline book canvas engine communicating with Sip NSH host via window.nsh.postMessage
+ * [POS]: Embedded WKWebView rendering core supporting EPUB, PDF, MOBI, AZW3, FB2, CBZ, Markdown, TXT, and HTML
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import "foliate-js/view.js";
+import { Overlayer } from "foliate-js/overlayer.js";
+import { searchMatcher } from "foliate-js/search.js";
+import { textWalker } from "foliate-js/text-walker.js";
+import { Marked } from "marked";
+import { getDocument, Util } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { WorkerMessageHandler } from "pdfjs-dist/legacy/build/pdf.worker.mjs";
+import { PDF_CMAP_OPTIONS } from "../../../qiaomu-reader/src/pdf-cmaps.js";
+import {
+  packPdfDocumentContext,
+  pdfPageKind,
+  pdfPageTextForAi,
+} from "../../../qiaomu-reader/src/pdf-page-mode.js";
+import { sentenceAround } from "../../../qiaomu-reader/src/lookup.js";
+import { READER_THEMES } from "../../../qiaomu-reader/src/reader-themes.js";
+// 保留 Calibre 的空行节点，避免改变 EPUB 定位。仅标记空白的单行段落。
+function markEpubSpacerParagraphs(doc) {
+  for (const paragraph of doc.querySelectorAll("p[style]")) {
+    if (paragraph.style.height === "1em" && !paragraph.children.length && !paragraph.textContent.trim()) {
+      paragraph.setAttribute("data-qbr-epub-spacer", "");
+    }
+  }
+}
+
+// In-process PDF.js worker — 100% offline, zero external worker URLs.
+globalThis.pdfjsWorker = { WorkerMessageHandler };
+
+// ── Sip 5-color highlight palette (matches src/utils/textHighlights.ts & WeRead 1:1) ──
+const HIGHLIGHT_FILLS = {
+  amber: "rgba(245, 196, 81, 0.36)",
+  yellow: "rgba(245, 196, 81, 0.36)",
+  rose: "rgba(239, 68, 68, 0.24)",
+  coral: "rgba(235, 114, 102, 0.30)",
+  red: "rgba(239, 68, 68, 0.24)",
+  violet: "rgba(139, 92, 246, 0.26)",
+  purple: "rgba(139, 92, 246, 0.26)",
+  emerald: "rgba(16, 185, 129, 0.28)",
+  sage: "rgba(116, 179, 138, 0.32)",
+  green: "rgba(116, 179, 138, 0.32)",
+  sky: "rgba(59, 130, 246, 0.26)",
+  blue: "rgba(110, 166, 224, 0.30)",
+};
+
+const TTS_HIGHLIGHT_COLOR = "rgba(233, 111, 26, 0.20)";
+const TEXT_EXTENSIONS = new Set(["md", "markdown", "txt", "html", "htm"]);
+const CHAPTER_RE = /^(?:第[零〇一二三四五六七八九十百千万两\d]+[章回卷部节篇](?:\s.*|[^\s]{0,35})|(?:chapter|part|book)\s+(?:\d+|[ivxlcdm]+)\b.*|序章|序言|前言|楔子|尾声|后记)$/iu;
+
+// ── NSH WebView Bridge Helpers ───────────────────────────────────────────────
+function postToHost(type, payload = {}) {
+  const msg = JSON.stringify({ type, ...payload });
+  try {
+    if (window.nsh && typeof window.nsh.postMessage === "function") {
+      window.nsh.postMessage(msg);
+    } else if (window.webkit?.messageHandlers?.nsh?.postMessage) {
+      window.webkit.messageHandlers.nsh.postMessage(msg);
+    }
+  } catch (err) {
+    console.warn("SipBookEngine postToHost failed:", err);
+  }
+}
+
+function setLoading(show, text = "正在打开书籍…") {
+  const el = document.getElementById("sip-loading");
+  const label = document.getElementById("sip-loading-text");
+  if (label) label.textContent = text;
+  if (el) el.hidden = !show;
+}
+
+function setError(message) {
+  const el = document.getElementById("sip-error");
+  if (!el) return;
+  if (message) {
+    el.textContent = String(message);
+    el.hidden = false;
+  } else {
+    el.textContent = "";
+    el.hidden = true;
+  }
+}
+
+// ── Appearance & Font CSS Builder ────────────────────────────────────────────
+const BUNDLED_FONT_FACES = `
+@font-face {
+  font-family: "LXGW WenKai";
+  src: url("/fonts/wenkai.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif SC";
+  src: url("/fonts/notoserif.otf") format("opentype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans SC";
+  src: url("/fonts/notosans.otf") format("opentype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Zhuque Fangsong";
+  src: url("/fonts/zhuque.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+`;
+
+function resolveTheme(themeId) {
+  if (!themeId || themeId === "auto") {
+    const dark = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
+    return dark
+      ? { bg: "#141413", text: "#E6E4DF", ui: "#1E1D1B", border: "#2B2926", muted: "#94908A", dark: true }
+      : { bg: "#FAF9F6", text: "#24231F", ui: "#F2EFE9", border: "#E3DFD7", muted: "#746F66", dark: false };
+  }
+  return READER_THEMES[themeId] || READER_THEMES.paper;
+}
+
+function resolveFontStack(fontFamily) {
+  const f = String(fontFamily || "LXGW WenKai").trim();
+  if (!f || f === "system" || f === "PingFang SC") {
+    return '"PingFang SC", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
+  }
+  if (f === "LXGW WenKai") return '"LXGW WenKai", "Noto Serif SC", "PingFang SC", serif';
+  if (f === "Noto Serif SC") return '"Noto Serif SC", "Songti SC", serif';
+  if (f === "Noto Sans SC") return '"Noto Sans SC", "PingFang SC", sans-serif';
+  if (f === "Zhuque Fangsong") return '"Zhuque Fangsong", "FangSong", "Noto Serif SC", serif';
+  return `"${f.replace(/"/g, "")}", "LXGW WenKai", "PingFang SC", serif`;
+}
+
+function buildSectionCss(appearance) {
+  const theme = resolveTheme(appearance.theme);
+  const stack = resolveFontStack(appearance.fontFamily);
+  const size = Math.max(12, Math.min(42, Number(appearance.fontSize) || 18));
+  const lh = Math.max(1.2, Math.min(2.6, Number(appearance.lineHeight) || 1.85));
+  const align = ["left", "justify", "center", "right"].includes(appearance.textAlign)
+    ? appearance.textAlign
+    : "left";
+  const customFace = appearance.customFontUrl && appearance.customFontName
+    ? `@font-face { font-family: "${String(appearance.customFontName).replace(/"/g, "")}"; src: url("${appearance.customFontUrl}"); font-display: swap; }\n`
+    : "";
+  const spacerCss = appearance.compactEpubSpacers
+    ? "p[data-qbr-epub-spacer]{max-height:0.45em!important;margin:0!important;}\n"
+    : "";
+  const einkCss = appearance.eink
+    ? "*{transition:none!important;animation:none!important;} html,body{background:#ffffff!important;color:#000000!important;}\n"
+    : "";
+  const imgCss = appearance.showImages === false ? "img,svg,picture{display:none!important;}\n" : "";
+
+  return `${BUNDLED_FONT_FACES}${customFace}
+html {
+  --theme-bg-color: ${theme.bg};
+  background: ${theme.bg} !important;
+  color: ${theme.text} !important;
+}
+body {
+  background: ${theme.bg} !important;
+  color: ${theme.text} !important;
+  padding-bottom: 24px;
+}
+body, body p, body li, body blockquote, body dd, body dt {
+  font-family: ${stack} !important;
+  font-size: ${size}px !important;
+  line-height: ${lh} !important;
+  text-align: ${align} !important;
+}
+blockquote {
+  border-left: none !important;
+  background: ${theme.dark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.035)"} !important;
+  border-radius: 10px !important;
+  padding: 12px 16px !important;
+  margin: 14px 0 !important;
+}
+a[href] {
+  color: ${appearance.eink ? "#000000" : theme.dark ? "#FFA45C" : "#AF490C"} !important;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+::selection {
+  background: rgba(233, 111, 26, 0.22);
+}
+.-epub-media-overlay-active,
+.media-overlay-active,
+.sip-smil-active {
+  background: rgba(233, 111, 26, 0.20) !important;
+  border-radius: 4px !important;
+  box-shadow: 0 0 0 2px rgba(233, 111, 26, 0.14) !important;
+}
+img {
+  max-width: 100%;
+  height: auto;
+}
+${spacerCss}${einkCss}${imgCss}`;
+}
+
+function applyRootTheme(appearance) {
+  const theme = resolveTheme(appearance.theme);
+  const root = document.documentElement;
+  root.style.setProperty("--sip-accent", appearance.eink ? "#000000" : theme.dark ? "#FFA45C" : "#E96F1A");
+  root.style.setProperty("--sip-bg", appearance.eink ? "#ffffff" : theme.bg);
+  root.style.setProperty("--sip-text", appearance.eink ? "#000000" : theme.text);
+  root.style.setProperty("--sip-ui", theme.ui || theme.bg);
+  root.style.setProperty("--sip-border", theme.border || "#dcd5c8");
+  root.style.setProperty("--sip-muted", theme.muted || "#746f66");
+}
+
+// ── Text-Book Converter (Markdown / TXT / HTML -> Foliate Book Interface) ───
+function decodeBookText(bytes) {
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let encoding = "utf-8";
+  if (data[0] === 0xff && data[1] === 0xfe) encoding = "utf-16le";
+  else if (data[0] === 0xfe && data[1] === 0xff) encoding = "utf-16be";
+  let text;
+  try {
+    text = new TextDecoder(encoding, { fatal: true }).decode(data);
+  } catch {
+    if (encoding !== "utf-8") throw new Error("文本编码不支持");
+    try {
+      text = new TextDecoder("gb18030", { fatal: true }).decode(data);
+    } catch {
+      text = new TextDecoder("utf-8", { fatal: false }).decode(data);
+    }
+  }
+  return text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+}
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]);
+}
+
+function makeTextBook(bytes, fileName) {
+  const text = decodeBookText(bytes);
+  const ext = String(fileName || "").split(".").pop().toLowerCase();
+  const baseTitle = String(fileName || "Book").replace(/\.[^.]+$/, "");
+  const sections = [];
+  const toc = [];
+  const urls = [];
+
+  const wrapHtml = (title, bodyHtml) => `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+<style>body{margin:0;padding:1.2em;overflow-wrap:anywhere;}p{margin:0 0 0.85em;}h1,h2,h3,h4{line-height:1.35;margin:1.1em 0 0.55em;}pre{padding:12px;border-radius:8px;overflow-x:auto;background:rgba(128,128,128,0.08);font-size:0.86em;}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}table{border-collapse:collapse;width:100%;font-size:0.88em;margin:1em 0;}th,td{border:1px solid rgba(128,128,128,0.28);padding:6px 8px;}</style>
+</head><body>${bodyHtml}</body></html>`;
+
+  if (ext === "txt") {
+    const lines = text.split("\n");
+    let currentTitle = baseTitle;
+    let currentLines = [];
+    const flush = () => {
+      if (!currentLines.length) return;
+      const idx = sections.length;
+      const body = currentLines
+        .join("\n")
+        .split(/\n{2,}/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br/>")}</p>`)
+        .join("\n");
+      const html = wrapHtml(currentTitle, `<h2>${escapeHtml(currentTitle)}</h2>\n${body}`);
+      sections.push({ title: currentTitle, html });
+      toc.push({ label: currentTitle, href: `section-${idx}.xhtml`, subitems: [] });
+      currentLines = [];
+    };
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.length <= 48 && CHAPTER_RE.test(trimmed)) {
+        if (currentLines.some((l) => l.trim())) flush();
+        currentTitle = trimmed;
+      } else {
+        currentLines.push(line);
+      }
+    }
+    flush();
+    if (!sections.length) {
+      sections.push({ title: baseTitle, html: wrapHtml(baseTitle, `<p>${escapeHtml(text)}</p>`) });
+      toc.push({ label: baseTitle, href: "section-0.xhtml", subitems: [] });
+    }
+  } else if (ext === "html" || ext === "htm") {
+    const parsed = new DOMParser().parseFromString(text, "text/html");
+    for (const bad of parsed.querySelectorAll("script,style,iframe,object,embed,form,noscript")) {
+      bad.remove();
+    }
+    const headings = Array.from(parsed.querySelectorAll("h1,h2,h3"));
+    headings.forEach((h, i) => {
+      if (!h.id) h.id = `sip-h-${i}`;
+      toc.push({ label: h.textContent?.trim() || `第 ${i + 1} 节`, href: `section-0.xhtml#${h.id}`, subitems: [] });
+    });
+    sections.push({ title: parsed.title || baseTitle, html: wrapHtml(parsed.title || baseTitle, parsed.body?.innerHTML || "") });
+    if (!toc.length) toc.push({ label: parsed.title || baseTitle, href: "section-0.xhtml", subitems: [] });
+  } else {
+    // Markdown (GFM)
+    const stripped = text.replace(/^---\n[\s\S]*?\n(?:---|\.\.\.)\s*(?:\n|$)/, "");
+    const parser = new Marked({ gfm: true, breaks: false });
+    const rawHtml = parser.parse(stripped, { async: false });
+    const parsed = new DOMParser().parseFromString(rawHtml, "text/html");
+    for (const bad of parsed.querySelectorAll("script,style,iframe,object,embed,form")) bad.remove();
+    const headings = Array.from(parsed.querySelectorAll("h1,h2,h3"));
+    headings.forEach((h, i) => {
+      if (!h.id) h.id = `sip-h-${i}`;
+      toc.push({ label: h.textContent?.trim() || `第 ${i + 1} 节`, href: `section-0.xhtml#${h.id}`, subitems: [] });
+    });
+    sections.push({ title: baseTitle, html: wrapHtml(baseTitle, parsed.body?.innerHTML || "") });
+    if (!toc.length) toc.push({ label: baseTitle, href: "section-0.xhtml", subitems: [] });
+  }
+
+  const foliateSections = sections.map((sec, idx) => ({
+    id: `section-${idx}`,
+    href: `section-${idx}.xhtml`,
+    size: sec.html.length,
+    linear: "yes",
+    load: () => {
+      const blob = new Blob([sec.html], { type: "application/xhtml+xml" });
+      const u = URL.createObjectURL(blob);
+      urls.push(u);
+      return u;
+    },
+    createDocument: () => new DOMParser().parseFromString(sec.html, "text/html"),
+  }));
+
+  return {
+    metadata: { title: baseTitle, author: "" },
+    toc,
+    sections: foliateSections,
+    resolveHref(href) {
+      const [file, frag] = String(href || "").split("#");
+      const idx = foliateSections.findIndex((s) => s.href === file);
+      if (idx < 0) return null;
+      return {
+        index: idx,
+        anchor: (doc) => (frag ? doc.getElementById(frag) : doc.body),
+      };
+    },
+    splitTOCHref(href) {
+      const [file, frag] = String(href || "").split("#");
+      return [file, frag];
+    },
+    getTOCFragment(doc, id) {
+      return id ? doc.getElementById(id) : doc.body;
+    },
+    isExternal(uri) {
+      return /^(?:https?:|mailto:)/i.test(String(uri || ""));
+    },
+    destroy() {
+      for (const u of urls) URL.revokeObjectURL(u);
+      urls.length = 0;
+    },
+  };
+}
+
+// ── Flatten Foliate/PDF TOC into serializable tree ───────────────────────────
+function serializeToc(items, depth = 0) {
+  if (!Array.isArray(items) || depth > 6) return [];
+  return items
+    .filter((item) => item && (item.label || item.href))
+    .map((item) => ({
+      label: String(item.label || "").trim() || "未命名章节",
+      href: String(item.href || ""),
+      subitems: serializeToc(item.subitems || item.children || [], depth + 1),
+    }));
+}
+
+// ── Sentence Splitter for TTS ────────────────────────────────────────────────
+function splitSentences(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const raw = clean.split(/(?<=[。！？.!?；;])\s*/u).filter((s) => s.trim().length > 0);
+  const out = [];
+  let buf = "";
+  for (const part of raw) {
+    if ((buf + " " + part).trim().length < 180) {
+      buf = (buf ? buf + " " : "") + part;
+    } else {
+      if (buf) out.push(buf.trim());
+      buf = part;
+    }
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+
+// ── Main Engine Controller ───────────────────────────────────────────────────
+class SipBookController {
+  constructor() {
+    this.mode = null; // "foliate" | "pdf"
+    this.bookId = null;
+    this.fileName = "";
+    this.appearance = {
+      theme: "paper",
+      fontFamily: "LXGW WenKai",
+      fontSize: 18,
+      lineHeight: 1.85,
+      textAlign: "left",
+      columns: "1",
+      readMode: "paginated",
+      compactEpubSpacers: true,
+      eink: false,
+      showImages: true,
+    };
+    this.highlights = [];
+    this.foliateView = null;
+    this.foliateTextBook = null;
+    this.foliateResizeObserver = null;
+    this.foliateSearchHits = [];
+    this.activeSelection = null;
+
+    // PDF state
+    this.pdfDoc = null;
+    this.pdfPage = 1;
+    this.pdfTotalPages = 0;
+    this.pdfZoom = 1.0;
+    this.pdfPageMeta = [];
+    this.pdfRenderedPages = new Set();
+    this.pdfTextCache = new Map();
+    this.pdfObserver = null;
+    this.pdfSearchHits = [];
+    this.pdfToc = [];
+    this.ttsOverlayId = null;
+    this.activeTtsCfi = null;
+    this.ttsNavigating = false;
+    this.mediaOverlayAvailable = false;
+    this.mediaOverlayPlaying = false;
+    this.mediaOverlayRate = 1.0;
+  }
+
+  destroyCurrent() {
+    this.activeSelection = null;
+    this.foliateSearchHits = [];
+    this.pdfSearchHits = [];
+    this.mediaOverlayAvailable = false;
+    this.mediaOverlayPlaying = false;
+    try {
+      this.foliateView?.mediaOverlay?.stop?.();
+    } catch {}
+    if (this.foliateResizeObserver) {
+      this.foliateResizeObserver.disconnect();
+      this.foliateResizeObserver = null;
+    }
+    if (this.foliateView) {
+      const book = this.foliateView.book;
+      try { this.foliateView.close(); } catch {}
+      try { book?.destroy?.(); } catch {}
+      try { this.foliateView.remove(); } catch {}
+      this.foliateView = null;
+    }
+    if (this.foliateTextBook) {
+      try { this.foliateTextBook.destroy(); } catch {}
+      this.foliateTextBook = null;
+    }
+    if (this.pdfObserver) {
+      this.pdfObserver.disconnect();
+      this.pdfObserver = null;
+    }
+    if (this.pdfDoc) {
+      try { this.pdfDoc.destroy(); } catch {}
+      this.pdfDoc = null;
+    }
+    this.pdfRenderedPages.clear();
+    this.pdfTextCache.clear();
+    this.pdfPageMeta = [];
+    const fHost = document.getElementById("sip-foliate-host");
+    const pHost = document.getElementById("sip-pdf-host");
+    if (fHost) { fHost.replaceChildren(); fHost.hidden = true; }
+    if (pHost) { pHost.replaceChildren(); pHost.hidden = true; }
+    this.mode = null;
+  }
+
+  async openBook(cmd) {
+    this.destroyCurrent();
+    setError("");
+    setLoading(true, "正在加载书籍…");
+    this.bookId = cmd.bookId;
+    this.fileName = cmd.fileName || "book.epub";
+    if (cmd.appearance) this.appearance = { ...this.appearance, ...cmd.appearance };
+    this.highlights = Array.isArray(cmd.highlights) ? cmd.highlights : [];
+    applyRootTheme(this.appearance);
+
+    try {
+      const resp = await fetch(cmd.url);
+      if (!resp.ok) throw new Error(`书籍读取失败 (HTTP ${resp.status})`);
+      const buf = await resp.arrayBuffer();
+      const ext = String(cmd.format || this.fileName.split(".").pop() || "").toLowerCase();
+      const head = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
+      const isPdf = ext === "pdf" || head.startsWith("%PDF-");
+
+      if (isPdf) {
+        await this.openPdf(buf, cmd);
+      } else {
+        await this.openFoliate(buf, ext, cmd);
+      }
+      setLoading(false);
+    } catch (err) {
+      setLoading(false);
+      const msg = err?.message || String(err);
+      setError(`无法打开书籍：${msg}`);
+      postToHost("error", { code: "open-failed", message: msg });
+    }
+  }
+
+  // ── Foliate Engine (EPUB / MOBI / AZW3 / FB2 / CBZ / MD / TXT / HTML) ────
+  async openFoliate(arrayBuffer, ext, cmd) {
+    this.mode = "foliate";
+    const host = document.getElementById("sip-foliate-host");
+    host.hidden = false;
+
+    const view = document.createElement("foliate-view");
+    this.foliateView = view;
+    host.replaceChildren(view);
+
+    view.addEventListener("relocate", (e) => {
+      if (this.foliateView !== view) return;
+      const d = e.detail || {};
+      const reason = this.ttsNavigating ? "tts-follow" : (d.reason || "");
+      postToHost("relocate", {
+        cfi: d.cfi || "",
+        fraction: Number.isFinite(d.fraction) ? d.fraction : 0,
+        page: d.location?.current ? d.location.current + 1 : (d.pageItem?.label ? Number(d.pageItem.label) || 1 : 1),
+        totalPages: d.location?.total || 0,
+        chapterTitle: d.tocItem?.label || "",
+        chapterIndex: Number.isInteger(d.index) ? d.index : 0,
+        reason,
+      });
+    });
+
+    view.addEventListener("load", (e) => {
+      if (this.foliateView !== view) return;
+      const { doc, index } = e.detail || {};
+      if (!doc) return;
+      if (ext === "epub" && !view.isFixedLayout) markEpubSpacerParagraphs(doc);
+      this.injectSectionStyle(doc);
+      this.bindSectionEvents(doc, index);
+    });
+
+    view.addEventListener("create-overlay", (e) => {
+      if (this.foliateView !== view) return;
+      const index = e.detail?.index;
+      this.repaintFoliateHighlights(index);
+    });
+
+    view.addEventListener("draw-annotation", (e) => {
+      const { draw, annotation } = e.detail || {};
+      if (!draw || !annotation) return;
+      if (annotation.isTts) {
+        draw((rects, opts) => {
+          const shape = Overlayer.highlight(rects, opts);
+          shape.style.removeProperty("opacity");
+          return shape;
+        }, { color: TTS_HIGHLIGHT_COLOR });
+        return;
+      }
+      if (annotation.colorId && HIGHLIGHT_FILLS[annotation.colorId]) {
+        draw((rects, opts) => {
+          const shape = Overlayer.highlight(rects, opts);
+          shape.style.removeProperty("opacity");
+          return shape;
+        }, { color: HIGHLIGHT_FILLS[annotation.colorId] });
+      } else {
+        draw(Overlayer.outline, { color: "#E96F1A" });
+      }
+    });
+
+    view.addEventListener("show-annotation", (e) => {
+      const { value, range } = e.detail || {};
+      const hit = this.highlights.find((h) => h.locationCfi === value);
+      if (hit) {
+        const rect = this.rangeToHostRect(range);
+        postToHost("highlightClick", { id: hit.id, rect });
+      }
+    });
+
+    let target;
+    if (TEXT_EXTENSIONS.has(ext)) {
+      this.foliateTextBook = makeTextBook(arrayBuffer, this.fileName);
+      target = this.foliateTextBook;
+    } else {
+      target = new File([arrayBuffer], this.fileName);
+    }
+
+    await view.open(target);
+    this.applyFoliateLayout();
+    view.renderer?.setStyles?.(buildSectionCss(this.appearance));
+
+    // EPUB3 Media Overlays (SMIL) read-along support
+    this.mediaOverlayAvailable = Boolean(view.mediaOverlay);
+    this.mediaOverlayPlaying = false;
+    if (view.mediaOverlay) {
+      const activeCls = view.book?.media?.activeClass || "-epub-media-overlay-active";
+      if (activeCls && activeCls !== "-epub-media-overlay-active") {
+        view.renderer?.setStyles?.(
+          `${buildSectionCss(this.appearance)}\n.${activeCls.replace(/[^a-zA-Z0-9_-]/g, "")}{background:rgba(233,111,26,0.20)!important;border-radius:4px!important;}`
+        );
+      }
+      view.mediaOverlay.addEventListener("highlight", (ev) => {
+        this.mediaOverlayPlaying = true;
+        postToHost("mediaOverlayState", {
+          available: true,
+          playing: true,
+          rate: this.mediaOverlayRate,
+          textRef: ev?.detail?.text || "",
+        });
+      });
+      view.mediaOverlay.addEventListener("error", (ev) => {
+        this.mediaOverlayPlaying = false;
+        postToHost("mediaOverlayState", {
+          available: true,
+          playing: false,
+          rate: this.mediaOverlayRate,
+          error: ev?.detail?.message || String(ev?.detail || "视听同步播放失败"),
+        });
+      });
+    }
+    postToHost("mediaOverlayReady", {
+      available: this.mediaOverlayAvailable,
+      duration: view.book?.media?.duration || "",
+    });
+
+    this.foliateResizeObserver = new ResizeObserver(() => {
+      if (this.foliateView === view) this.applyFoliateLayout();
+    });
+    this.foliateResizeObserver.observe(host);
+
+    // Restore saved position gracefully
+    const initOpts = {};
+    if (cmd.initialCfi) initOpts.lastLocation = cmd.initialCfi;
+    else if (typeof cmd.initialFraction === "number" && cmd.initialFraction > 0) {
+      initOpts.lastLocation = { fraction: Math.max(0, Math.min(1, cmd.initialFraction)) };
+    }
+    try {
+      await view.init(initOpts);
+    } catch {
+      try { await view.goToTextStart(); } catch { await view.goTo(0); }
+    }
+
+    // Extract metadata, TOC, and optional cover
+    const meta = view.book?.metadata || {};
+    const title = typeof meta.title === "string"
+      ? meta.title
+      : (meta.title?.["zh-CN"] || meta.title?.zh || meta.title?.en || Object.values(meta.title || {})[0] || "");
+    const authorRaw = meta.author;
+    const author = Array.isArray(authorRaw)
+      ? authorRaw.map((a) => (typeof a === "string" ? a : a?.name || "")).filter(Boolean).join(", ")
+      : (typeof authorRaw === "string" ? authorRaw : authorRaw?.name || "");
+
+    let coverDataUrl = "";
+    try {
+      const coverBlob = await view.book?.getCover?.();
+      if (coverBlob) {
+        coverDataUrl = await new Promise((resolve) => {
+          const r = new FileReader();
+          r.onload = () => resolve(typeof r.result === "string" ? r.result : "");
+          r.onerror = () => resolve("");
+          r.readAsDataURL(coverBlob);
+        });
+      }
+    } catch {}
+
+    this.repaintFoliateHighlights();
+
+    postToHost("bookLoaded", {
+      bookId: this.bookId,
+      isPdf: false,
+      isFixedLayout: Boolean(view.isFixedLayout),
+      metadata: {
+        title: String(title || "").trim(),
+        author: String(author || "").trim(),
+        language: String(meta.language || ""),
+      },
+      toc: serializeToc(view.book?.toc || []),
+      pageCount: view.book?.sections?.length || 0,
+      coverDataUrl,
+    });
+  }
+
+  applyFoliateLayout() {
+    const view = this.foliateView;
+    const host = document.getElementById("sip-foliate-host");
+    if (!view?.renderer || !host) return;
+    const width = host.clientWidth || window.innerWidth || 900;
+    const cols = this.appearance.columns === "2" && width > 740 ? 2 : 1;
+    const flow = this.appearance.readMode === "scroll" ? "scrolled" : "paginated";
+    const maxInline = Math.max(320, Math.min(760, Math.floor((width - 48) / cols)));
+    try {
+      view.renderer.setAttribute("flow", flow);
+      view.renderer.setAttribute("max-column-count", String(cols));
+      view.renderer.setAttribute("max-inline-size", `${maxInline}px`);
+      view.renderer.setAttribute("gap", cols === 2 ? "6%" : "4%");
+    } catch {}
+  }
+
+  injectSectionStyle(doc) {
+    if (!doc?.head) return;
+    doc.querySelectorAll("style[data-sip-book]").forEach((s) => s.remove());
+    const style = doc.createElement("style");
+    style.setAttribute("data-sip-book", "1");
+    style.textContent = buildSectionCss(this.appearance);
+    doc.head.appendChild(style);
+  }
+
+  rangeToHostRect(range) {
+    if (!range) return { x: window.innerWidth / 2, y: 120, width: 0, height: 0 };
+    try {
+      const r = range.getBoundingClientRect();
+      const win = range.startContainer?.ownerDocument?.defaultView;
+      const frame = win?.frameElement;
+      const fRect = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+      return {
+        x: Math.round(fRect.left + r.left),
+        y: Math.round(fRect.top + r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      };
+    } catch {
+      return { x: window.innerWidth / 2, y: 120, width: 0, height: 0 };
+    }
+  }
+
+  bindSectionEvents(doc, index) {
+    const emitSelection = () => {
+      const sel = doc.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+      const text = sel.toString().replace(/\s+/g, " ").trim();
+      if (!text) return;
+      const range = sel.getRangeAt(0);
+      let cfi = "";
+      try {
+        cfi = this.foliateView?.getCFI?.(index, range) || "";
+      } catch {}
+      const rect = this.rangeToHostRect(range);
+      let sentence = text;
+      try {
+        const block = range.startContainer?.parentElement?.closest("p,li,blockquote,h1,h2,h3,h4,div") || range.startContainer?.parentElement;
+        if (block) {
+          const full = block.textContent || "";
+          const pos = full.indexOf(text.slice(0, 24));
+          if (pos >= 0) sentence = sentenceAround(full, pos, pos + text.length);
+        }
+      } catch {}
+      this.activeSelection = { text, sentence, cfi, index, range: range.cloneRange() };
+      postToHost("selection", {
+        text,
+        sentence,
+        cfi,
+        page: index + 1,
+        rect,
+      });
+    };
+
+    doc.addEventListener("mouseup", () => {
+      setTimeout(() => {
+        const sel = doc.getSelection();
+        if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+          if (this.activeSelection) {
+            this.activeSelection = null;
+            postToHost("selectionCleared");
+          }
+          return;
+        }
+        emitSelection();
+      }, 15);
+    });
+
+    doc.addEventListener("click", (e) => {
+      const sel = doc.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+      if (e.target?.closest?.("a,button,input")) return;
+      const win = doc.defaultView;
+      const frame = win?.frameElement;
+      const fRect = frame ? frame.getBoundingClientRect() : { left: 0 };
+      const x = fRect.left + e.clientX;
+      const ratio = x / Math.max(1, window.innerWidth);
+      if (ratio > 0.25 && ratio < 0.75) {
+        postToHost("tapZone", { zone: "center" });
+      }
+    });
+
+    doc.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+        e.preventDefault();
+        this.navigate({ action: "next" });
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        this.navigate({ action: "prev" });
+      } else if (e.key === "Escape") {
+        doc.getSelection()?.removeAllRanges?.();
+        this.activeSelection = null;
+        postToHost("selectionCleared");
+        postToHost("keyCommand", { key: "Escape" });
+      }
+    });
+  }
+
+  repaintFoliateHighlights(targetIndex) {
+    const view = this.foliateView;
+    if (!view) return;
+    for (const h of this.highlights) {
+      if (!h.locationCfi) continue;
+      try {
+        view.addAnnotation({
+          value: h.locationCfi,
+          colorId: h.colorId || "amber",
+          id: h.id,
+        });
+      } catch {}
+    }
+    void targetIndex;
+  }
+
+  // ── PDF Fixed-Layout Engine (Canvas + Official TextLayer + Zoom) ─────────
+  async openPdf(arrayBuffer, cmd) {
+    this.mode = "pdf";
+    const host = document.getElementById("sip-pdf-host");
+    host.hidden = false;
+    host.replaceChildren();
+
+    const loadingTask = getDocument({
+      data: new Uint8Array(arrayBuffer),
+      useSystemFonts: true,
+      ...PDF_CMAP_OPTIONS,
+    });
+    const pdf = await loadingTask.promise;
+    this.pdfDoc = pdf;
+    this.pdfTotalPages = pdf.numPages;
+    this.pdfZoom = Math.max(0.5, Math.min(3.0, Number(cmd.pdfZoom) || 1.0));
+    this.pdfPage = Math.max(1, Math.min(pdf.numPages, Number(cmd.initialPage) || 1));
+
+    // Read PDF metadata & outline TOC
+    let metaTitle = "";
+    let metaAuthor = "";
+    try {
+      const m = await pdf.getMetadata();
+      metaTitle = String(m?.info?.Title || "").trim();
+      metaAuthor = String(m?.info?.Author || "").trim();
+    } catch {}
+
+    this.pdfToc = await this.buildPdfOutline(pdf);
+
+    // Inspect first page dimensions as default template
+    const firstPage = await pdf.getPage(1);
+    const firstVp = firstPage.getViewport({ scale: 1 });
+    this.pdfPageMeta = Array.from({ length: pdf.numPages }, (_, i) => ({
+      page: i + 1,
+      width: firstVp.width,
+      height: firstVp.height,
+    }));
+
+    // Render cover thumbnail from page 1
+    let coverDataUrl = "";
+    try {
+      const scale = Math.min(0.6, 360 / Math.max(1, firstVp.width));
+      const cvp = firstPage.getViewport({ scale });
+      const c = document.createElement("canvas");
+      c.width = Math.ceil(cvp.width);
+      c.height = Math.ceil(cvp.height);
+      await firstPage.render({ canvasContext: c.getContext("2d"), viewport: cvp }).promise;
+      coverDataUrl = c.toDataURL("image/jpeg", 0.82);
+      c.width = c.height = 0;
+    } catch {}
+
+    await this.renderPdfLayout();
+
+    postToHost("bookLoaded", {
+      bookId: this.bookId,
+      isPdf: true,
+      isFixedLayout: true,
+      metadata: { title: metaTitle, author: metaAuthor, language: "" },
+      toc: this.pdfToc,
+      pageCount: pdf.numPages,
+      coverDataUrl,
+    });
+
+    this.emitPdfRelocate("init");
+  }
+
+  async buildPdfOutline(pdf) {
+    try {
+      const outline = await pdf.getOutline();
+      if (!outline?.length) {
+        return Array.from({ length: Math.min(pdf.numPages, 200) }, (_, i) => ({
+          label: `第 ${i + 1} 页`,
+          href: `pdf-page:${i + 1}`,
+          subitems: [],
+        }));
+      }
+      const convert = async (items, depth = 0) => {
+        if (!Array.isArray(items) || depth > 5) return [];
+        const out = [];
+        for (const item of items) {
+          let pageNum = 1;
+          try {
+            const dest = typeof item.dest === "string" ? await pdf.getDestination(item.dest) : item.dest;
+            if (Array.isArray(dest) && dest[0]) {
+              const idx = typeof dest[0] === "number" ? dest[0] : await pdf.getPageIndex(dest[0]);
+              if (Number.isInteger(idx)) pageNum = idx + 1;
+            }
+          } catch {}
+          out.push({
+            label: String(item.title || `第 ${pageNum} 页`).trim(),
+            href: `pdf-page:${pageNum}`,
+            subitems: await convert(item.items || [], depth + 1),
+          });
+        }
+        return out;
+      };
+      return await convert(outline);
+    } catch {
+      return [];
+    }
+  }
+
+  computePdfFitWidth() {
+    const host = document.getElementById("sip-pdf-host");
+    const availW = Math.max(320, (host?.clientWidth || window.innerWidth || 900) - 48);
+    const cols = this.appearance.readMode !== "scroll" && this.appearance.columns === "2" && availW > 860 ? 2 : 1;
+    const slotW = cols === 2 ? Math.floor((availW - 24) / 2) : Math.min(availW, 920);
+    return { slotW, cols };
+  }
+
+  async renderPdfLayout() {
+    const host = document.getElementById("sip-pdf-host");
+    if (!host || !this.pdfDoc) return;
+    if (this.pdfObserver) {
+      this.pdfObserver.disconnect();
+      this.pdfObserver = null;
+    }
+    this.pdfRenderedPages.clear();
+    host.replaceChildren();
+
+    const { slotW, cols } = this.computePdfFitWidth();
+    const isScroll = this.appearance.readMode === "scroll";
+    host.classList.toggle("sip-pdf-paginated", !isScroll);
+
+    if (!isScroll) {
+      const spread = document.createElement("div");
+      spread.className = "sip-pdf-spread";
+      const pages = cols === 2 && this.pdfPage + 1 <= this.pdfTotalPages
+        ? [this.pdfPage, this.pdfPage + 1]
+        : [this.pdfPage];
+      for (const p of pages) {
+        const shell = this.createPdfPageShell(p, slotW);
+        spread.appendChild(shell);
+        void this.hydratePdfPage(p, shell, slotW);
+      }
+      host.appendChild(spread);
+      host.scrollTop = 0;
+    } else {
+      for (let p = 1; p <= this.pdfTotalPages; p++) {
+        const shell = this.createPdfPageShell(p, slotW);
+        host.appendChild(shell);
+      }
+      this.pdfObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const p = Number(entry.target.getAttribute("data-pdf-page"));
+            if (p) {
+              void this.hydratePdfPage(p, entry.target, slotW);
+              // Small prefetch window (+1)
+              if (p + 1 <= this.pdfTotalPages) {
+                const nextEl = host.querySelector(`[data-pdf-page="${p + 1}"]`);
+                if (nextEl) void this.hydratePdfPage(p + 1, nextEl, slotW);
+              }
+            }
+          }
+          // Update current visible page
+          const visible = entries.filter((e) => e.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio);
+          if (visible[0]) {
+            const p = Number(visible[0].target.getAttribute("data-pdf-page"));
+            if (p && p !== this.pdfPage) {
+              this.pdfPage = p;
+              this.emitPdfRelocate("scroll");
+            }
+          }
+        },
+        { root: host, rootMargin: "420px 0px", threshold: [0.05, 0.5] }
+      );
+      host.querySelectorAll(".sip-pdf-page-shell").forEach((el) => this.pdfObserver.observe(el));
+      const target = host.querySelector(`[data-pdf-page="${this.pdfPage}"]`);
+      if (target) {
+        target.scrollIntoView({ block: "start" });
+        void this.hydratePdfPage(this.pdfPage, target, slotW);
+      }
+    }
+  }
+
+  createPdfPageShell(pageNum, slotW) {
+    const meta = this.pdfPageMeta[pageNum - 1] || { width: 612, height: 792 };
+    const ratio = meta.height / Math.max(1, meta.width);
+    const displayW = Math.round(slotW * this.pdfZoom);
+    const displayH = Math.round(displayW * ratio);
+
+    const shell = document.createElement("div");
+    shell.className = "sip-pdf-page-shell";
+    shell.setAttribute("data-pdf-page", String(pageNum));
+    shell.style.width = `${displayW}px`;
+    shell.style.height = `${displayH}px`;
+
+    const ph = document.createElement("div");
+    ph.className = "sip-pdf-page-placeholder";
+    ph.textContent = `第 ${pageNum} 页`;
+    shell.appendChild(ph);
+
+    const badge = document.createElement("div");
+    badge.className = "sip-pdf-page-badge";
+    badge.textContent = `${pageNum} / ${this.pdfTotalPages}`;
+    shell.appendChild(badge);
+
+    return shell;
+  }
+
+  async hydratePdfPage(pageNum, shell, slotW) {
+    if (!this.pdfDoc || this.pdfRenderedPages.has(pageNum)) return;
+    this.pdfRenderedPages.add(pageNum);
+    try {
+      const page = await this.pdfDoc.getPage(pageNum);
+      const baseVp = page.getViewport({ scale: 1 });
+      this.pdfPageMeta[pageNum - 1] = { page: pageNum, width: baseVp.width, height: baseVp.height };
+
+      const displayW = Math.round(slotW * this.pdfZoom);
+      const displayH = Math.round(displayW * (baseVp.height / Math.max(1, baseVp.width)));
+      shell.style.width = `${displayW}px`;
+      shell.style.height = `${displayH}px`;
+
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const renderScale = (displayW / Math.max(1, baseVp.width)) * dpr;
+      const vp = page.getViewport({ scale: renderScale });
+
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(vp.width);
+      canvas.height = Math.ceil(vp.height);
+      await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+      const imgUrl = canvas.toDataURL("image/jpeg", 0.9);
+      canvas.width = canvas.height = 0;
+
+      if (!shell.isConnected) return;
+      shell.querySelector(".sip-pdf-page-placeholder")?.remove();
+
+      const img = document.createElement("img");
+      img.className = "sip-pdf-page-img";
+      img.src = imgUrl;
+      shell.prepend(img);
+
+      // Build transparent selectable TextLayer
+      const textContent = await page.getTextContent();
+      const plainText = pdfPageTextForAi(textContent.items);
+      this.pdfTextCache.set(pageNum, plainText);
+      const kind = pdfPageKind(plainText.length, false);
+      shell.setAttribute("data-pdf-kind", kind);
+
+      if (kind === "text") {
+        const textLayer = document.createElement("div");
+        textLayer.className = "sip-pdf-text-layer";
+        const cssVp = page.getViewport({ scale: displayW / Math.max(1, baseVp.width) });
+        for (const item of textContent.items) {
+          if (!item.str) continue;
+          const tx = Util.transform(cssVp.transform, item.transform);
+          const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]));
+          const span = document.createElement("span");
+          span.textContent = item.str;
+          span.style.left = `${tx[4]}px`;
+          span.style.top = `${tx[5] - fontHeight}px`;
+          span.style.fontSize = `${fontHeight}px`;
+          textLayer.appendChild(span);
+        }
+        shell.appendChild(textLayer);
+        this.bindPdfTextEvents(textLayer, pageNum);
+        this.paintPdfHighlightsForPage(shell, pageNum, textLayer);
+      }
+    } catch (err) {
+      const ph = shell.querySelector(".sip-pdf-page-placeholder");
+      if (ph) ph.textContent = `第 ${pageNum} 页渲染失败：${err?.message || err}`;
+    }
+  }
+
+  bindPdfTextEvents(textLayer, pageNum) {
+    textLayer.addEventListener("mouseup", () => {
+      setTimeout(() => {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !sel.rangeCount) {
+          if (this.activeSelection) {
+            this.activeSelection = null;
+            postToHost("selectionCleared");
+          }
+          return;
+        }
+        const text = sel.toString().replace(/\s+/g, " ").trim();
+        if (!text) return;
+        const range = sel.getRangeAt(0);
+        const r = range.getBoundingClientRect();
+        const pageText = this.pdfTextCache.get(pageNum) || text;
+        const pos = pageText.indexOf(text.slice(0, 24));
+        const sentence = pos >= 0 ? sentenceAround(pageText, pos, pos + text.length) : text;
+        const cfi = `pdf-page:${pageNum}`;
+        this.activeSelection = { text, sentence, cfi, page: pageNum };
+        postToHost("selection", {
+          text,
+          sentence,
+          cfi,
+          page: pageNum,
+          rect: {
+            x: Math.round(r.left),
+            y: Math.round(r.top),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+          },
+        });
+      }, 15);
+    });
+  }
+
+  paintPdfHighlightsForPage(shell, pageNum, textLayer) {
+    shell.querySelector(".sip-pdf-highlight-layer")?.remove();
+    const pageHls = this.highlights.filter(
+      (h) => Number(h.locationPage) === pageNum || h.locationCfi === `pdf-page:${pageNum}`
+    );
+    if (!pageHls.length || !textLayer) return;
+
+    const hlLayer = document.createElement("div");
+    hlLayer.className = "sip-pdf-highlight-layer";
+    const shellRect = shell.getBoundingClientRect();
+    const spans = Array.from(textLayer.querySelectorAll("span"));
+
+    for (const hl of pageHls) {
+      const needle = String(hl.quoteOrig || "").replace(/\s+/g, "").slice(0, 28).toLowerCase();
+      if (!needle) continue;
+      const fill = HIGHLIGHT_FILLS[hl.colorId || "amber"] || HIGHLIGHT_FILLS.amber;
+      for (const span of spans) {
+        const st = (span.textContent || "").replace(/\s+/g, "").toLowerCase();
+        if (!st) continue;
+        if (needle.includes(st) && st.length >= 2 || st.includes(needle.slice(0, 10))) {
+          const sr = span.getBoundingClientRect();
+          if (sr.width < 2 || sr.height < 2) continue;
+          const box = document.createElement("div");
+          box.className = "sip-pdf-hl-rect";
+          box.setAttribute("data-hl-id", hl.id);
+          box.style.left = `${sr.left - shellRect.left}px`;
+          box.style.top = `${sr.top - shellRect.top}px`;
+          box.style.width = `${sr.width}px`;
+          box.style.height = `${sr.height}px`;
+          box.style.background = fill;
+          box.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const br = box.getBoundingClientRect();
+            postToHost("highlightClick", {
+              id: hl.id,
+              rect: { x: Math.round(br.left), y: Math.round(br.top), width: Math.round(br.width), height: Math.round(br.height) },
+            });
+          });
+          hlLayer.appendChild(box);
+        }
+      }
+    }
+    shell.appendChild(hlLayer);
+  }
+
+  emitPdfRelocate(reason = "") {
+    const fraction = this.pdfTotalPages > 1
+      ? (this.pdfPage - 1) / (this.pdfTotalPages - 1)
+      : 1;
+    postToHost("relocate", {
+      cfi: `pdf-page:${this.pdfPage}`,
+      fraction,
+      page: this.pdfPage,
+      totalPages: this.pdfTotalPages,
+      chapterTitle: `第 ${this.pdfPage} 页`,
+      chapterIndex: this.pdfPage - 1,
+      reason,
+    });
+  }
+
+  // ── Unified Commands ─────────────────────────────────────────────────────
+  async navigate(cmd) {
+    const action = cmd.action;
+    if (this.mode === "pdf") {
+      const step = this.appearance.readMode !== "scroll" && this.appearance.columns === "2" ? 2 : 1;
+      let next = this.pdfPage;
+      if (action === "next") next = Math.min(this.pdfTotalPages, this.pdfPage + step);
+      else if (action === "prev") next = Math.max(1, this.pdfPage - step);
+      else if (action === "gotoPage") next = Math.max(1, Math.min(this.pdfTotalPages, Number(cmd.target) || 1));
+      else if (action === "gotoFraction") next = Math.max(1, Math.min(this.pdfTotalPages, Math.round((Number(cmd.target) || 0) * (this.pdfTotalPages - 1)) + 1));
+      else if (action === "gotoHref" || action === "gotoCfi") {
+        const m = /^pdf-page:(\d+)/.exec(String(cmd.target || ""));
+        if (m) next = Math.max(1, Math.min(this.pdfTotalPages, Number(m[1])));
+      }
+      if (next !== this.pdfPage || action === "gotoPage" || action === "gotoCfi" || action === "gotoHref") {
+        this.pdfPage = next;
+        if (this.appearance.readMode === "scroll") {
+          const el = document.querySelector(`[data-pdf-page="${this.pdfPage}"]`);
+          el?.scrollIntoView({ behavior: "smooth", block: "start" });
+        } else {
+          await this.renderPdfLayout();
+        }
+        this.emitPdfRelocate(action);
+      }
+      return;
+    }
+
+    const view = this.foliateView;
+    if (!view) return;
+    try {
+      if (action === "next") await view.next();
+      else if (action === "prev") await view.prev();
+      else if (action === "gotoCfi" || action === "gotoHref") await view.goTo(cmd.target);
+      else if (action === "gotoFraction") await view.goToFraction(Math.max(0, Math.min(1, Number(cmd.target) || 0)));
+      else if (action === "gotoPage") await view.goTo(Math.max(0, (Number(cmd.target) || 1) - 1));
+    } catch (err) {
+      console.warn("navigate failed:", err);
+    }
+  }
+
+  async setAppearance(next) {
+    const prevMode = this.appearance.readMode;
+    const prevCols = this.appearance.columns;
+    this.appearance = { ...this.appearance, ...next };
+    applyRootTheme(this.appearance);
+
+    if (this.mode === "foliate" && this.foliateView) {
+      this.applyFoliateLayout();
+      const css = buildSectionCss(this.appearance);
+      this.foliateView.renderer?.setStyles?.(css);
+      for (const item of this.foliateView.renderer?.getContents?.() || []) {
+        if (item.doc) this.injectSectionStyle(item.doc);
+      }
+    } else if (this.mode === "pdf" && (prevMode !== this.appearance.readMode || prevCols !== this.appearance.columns)) {
+      await this.renderPdfLayout();
+    }
+  }
+
+  async setPdfZoom(scale) {
+    if (this.mode !== "pdf") return;
+    this.pdfZoom = Math.max(0.5, Math.min(3.0, Number(scale) || 1.0));
+    await this.renderPdfLayout();
+    postToHost("pdfZoomChanged", { zoom: this.pdfZoom });
+  }
+
+  syncHighlights(items) {
+    this.highlights = Array.isArray(items) ? items : [];
+    if (this.mode === "foliate" && this.foliateView) {
+      // Repaint current highlights
+      this.repaintFoliateHighlights();
+    } else if (this.mode === "pdf") {
+      document.querySelectorAll(".sip-pdf-page-shell").forEach((shell) => {
+        const p = Number(shell.getAttribute("data-pdf-page"));
+        const tl = shell.querySelector(".sip-pdf-text-layer");
+        if (p && tl) this.paintPdfHighlightsForPage(shell, p, tl);
+      });
+    }
+  }
+
+  async searchBook(query, requestId) {
+    const q = String(query || "").trim();
+    if (!q) {
+      postToHost("searchResults", { requestId, hits: [], done: true });
+      return;
+    }
+
+    if (this.mode === "pdf" && this.pdfDoc) {
+      const hits = [];
+      const needle = q.toLowerCase();
+      for (let p = 1; p <= this.pdfTotalPages && hits.length < 120; p++) {
+        let text = this.pdfTextCache.get(p);
+        if (text === undefined) {
+          try {
+            const page = await this.pdfDoc.getPage(p);
+            const content = await page.getTextContent();
+            text = pdfPageTextForAi(content.items);
+            this.pdfTextCache.set(p, text);
+          } catch {
+            text = "";
+          }
+        }
+        const lower = text.toLowerCase();
+        let pos = lower.indexOf(needle);
+        let countOnPage = 0;
+        while (pos >= 0 && countOnPage < 3 && hits.length < 120) {
+          const start = Math.max(0, pos - 36);
+          const end = Math.min(text.length, pos + q.length + 54);
+          hits.push({
+            cfi: `pdf-page:${p}`,
+            page: p,
+            chapter: `第 ${p} 页`,
+            excerpt: text.slice(start, end).replace(/\s+/g, " ").trim(),
+          });
+          pos = lower.indexOf(needle, pos + q.length);
+          countOnPage++;
+        }
+      }
+      this.pdfSearchHits = hits;
+      postToHost("searchResults", { requestId, hits, done: true });
+      return;
+    }
+
+    if (this.mode === "foliate" && this.foliateView) {
+      const hits = [];
+      try {
+        for await (const res of this.foliateView.search({ query: q })) {
+          if (res === "done") break;
+          if (res?.subitems) {
+            for (const sub of res.subitems) {
+              if (hits.length >= 120) break;
+              const excerpt = `${sub.excerpt?.pre || ""}${sub.excerpt?.match || ""}${sub.excerpt?.post || ""}`.replace(/\s+/g, " ").trim();
+              hits.push({
+                cfi: sub.cfi || "",
+                page: 0,
+                chapter: res.label || "",
+                excerpt: excerpt || q,
+              });
+            }
+          } else if (res?.cfi) {
+            const excerpt = `${res.excerpt?.pre || ""}${res.excerpt?.match || ""}${res.excerpt?.post || ""}`.replace(/\s+/g, " ").trim();
+            hits.push({ cfi: res.cfi, page: 0, chapter: res.label || "", excerpt: excerpt || q });
+          }
+          if (hits.length >= 120) break;
+        }
+      } catch (err) {
+        console.warn("Foliate search error:", err);
+      }
+      this.foliateSearchHits = hits;
+      postToHost("searchResults", { requestId, hits, done: true });
+    }
+  }
+
+  async extractAiContext(mode = "auto") {
+    if (this.mode === "pdf" && this.pdfDoc) {
+      if (mode === "page") {
+        const text = this.pdfTextCache.get(this.pdfPage) || "";
+        postToHost("aiContextReady", {
+          kind: "page",
+          label: `当前页（第 ${this.pdfPage} 页）`,
+          text,
+          pageCount: 1,
+          sourceChars: text.length,
+          truncated: false,
+          cfi: `pdf-page:${this.pdfPage}`,
+          page: this.pdfPage,
+        });
+        return;
+      }
+      // Full PDF extraction (up to 180k chars, even-page sampling when larger)
+      const pages = [];
+      const limit = Math.min(this.pdfTotalPages, 1200);
+      for (let p = 1; p <= limit; p++) {
+        let text = this.pdfTextCache.get(p);
+        if (text === undefined) {
+          try {
+            const page = await this.pdfDoc.getPage(p);
+            const content = await page.getTextContent();
+            text = pdfPageTextForAi(content.items);
+            this.pdfTextCache.set(p, text);
+          } catch {
+            text = "";
+          }
+        }
+        if (text) pages.push({ page: p, text });
+      }
+      const packed = packPdfDocumentContext(pages);
+      postToHost("aiContextReady", {
+        kind: packed.truncated ? "pdfFullTrimmed" : "pdfFull",
+        label: packed.truncated
+          ? `PDF 全文（已精简 · ${packed.pageCount} 页）`
+          : `PDF 全文（${packed.pageCount} 页）`,
+        text: packed.text,
+        pageCount: packed.pageCount,
+        sourceChars: packed.sourceChars,
+        truncated: packed.truncated,
+        cfi: `pdf-page:${this.pdfPage}`,
+        page: this.pdfPage,
+      });
+      return;
+    }
+
+    if (this.mode === "foliate" && this.foliateView) {
+      const contents = this.foliateView.renderer?.getContents?.() || [];
+      const currentText = contents
+        .map((c) => (c.doc?.body?.innerText || c.doc?.body?.textContent || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .join("\n\n")
+        .slice(0, 24000);
+      const loc = this.foliateView.lastLocation || {};
+      postToHost("aiContextReady", {
+        kind: "page",
+        label: loc.tocItem?.label ? `当前章 · ${loc.tocItem.label}` : "当前页",
+        text: currentText,
+        pageCount: 1,
+        sourceChars: currentText.length,
+        truncated: false,
+        cfi: loc.cfi || "",
+        page: (loc.index ?? 0) + 1,
+      });
+    }
+  }
+
+  async extractTtsItems(scope = "currentPage") {
+    if (scope === "selection" && this.activeSelection?.text) {
+      const items = splitSentences(this.activeSelection.text).map((text, idx) => ({
+        id: `sel-${idx}`,
+        text,
+        cfi: this.activeSelection.cfi || "",
+        page: this.activeSelection.page || 1,
+      }));
+      postToHost("ttsItemsReady", { scope, items, hasNext: false });
+      return;
+    }
+
+    if (this.mode === "pdf" && this.pdfDoc) {
+      let targetPage = scope === "nextSection" ? this.pdfPage + 1 : this.pdfPage;
+      while (targetPage <= this.pdfTotalPages) {
+        let text = this.pdfTextCache.get(targetPage);
+        if (text === undefined) {
+          const page = await this.pdfDoc.getPage(targetPage);
+          const content = await page.getTextContent();
+          text = pdfPageTextForAi(content.items);
+          this.pdfTextCache.set(targetPage, text);
+        }
+        const sentences = splitSentences(text);
+        if (sentences.length) {
+          if (scope === "nextSection") {
+            this.pdfPage = targetPage;
+            await this.navigate({ action: "gotoPage", target: targetPage });
+          }
+          postToHost("ttsItemsReady", {
+            scope,
+            page: targetPage,
+            items: sentences.map((t, idx) => ({
+              id: `pdf-${targetPage}-${idx}`,
+              text: t,
+              cfi: `pdf-page:${targetPage}`,
+              page: targetPage,
+            })),
+            hasNext: targetPage < this.pdfTotalPages,
+          });
+          return;
+        }
+        targetPage++;
+      }
+      postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+      return;
+    }
+
+    if (this.mode === "foliate" && this.foliateView) {
+      if (scope === "nextSection") {
+        try {
+          const curIdx = this.foliateView.lastLocation?.index ?? 0;
+          const total = this.foliateView.book?.sections?.length ?? 0;
+          if (curIdx + 1 >= total) {
+            postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+            return;
+          }
+          await this.foliateView.goTo(curIdx + 1);
+        } catch {
+          postToHost("ttsItemsReady", { scope, items: [], hasNext: false });
+          return;
+        }
+      }
+      const contents = this.foliateView.renderer?.getContents?.() || [];
+      const loc = this.foliateView.lastLocation || {};
+      const curIdx = loc.index ?? 0;
+      const total = this.foliateView.book?.sections?.length ?? 0;
+      const items = this.extractSectionSentencesWithCfi(
+        contents,
+        curIdx,
+        scope === "currentPage" ? loc.range : null
+      );
+      postToHost("ttsItemsReady", {
+        scope,
+        page: curIdx + 1,
+        items,
+        hasNext: curIdx + 1 < total,
+      });
+    }
+  }
+
+  extractSectionSentencesWithCfi(contents, fallbackIndex, visibleRange) {
+    const out = [];
+    const view = this.foliateView;
+    const blockSel = "p,li,blockquote,h1,h2,h3,h4,h5,h6,dd,dt,td";
+    const splitRe = /[^。！？.!?；;\n]+[。！？.!?；;”’"'」』）)]*/gu;
+
+    for (const content of contents) {
+      const doc = content?.doc;
+      if (!doc?.body) continue;
+      const secIndex = Number.isInteger(content.index) ? content.index : fallbackIndex;
+      let blocks = Array.from(doc.body.querySelectorAll(blockSel)).filter(
+        (el) => !el.querySelector(blockSel) && (el.textContent || "").trim().length > 0
+      );
+      if (!blocks.length) blocks = [doc.body];
+
+      for (const block of blocks) {
+        // Build flat text map across text nodes inside this block
+        const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        let fullText = "";
+        let n = walker.nextNode();
+        while (n) {
+          const val = n.nodeValue || "";
+          if (val.length > 0) {
+            nodes.push({ node: n, start: fullText.length, end: fullText.length + val.length });
+            fullText += val;
+          }
+          n = walker.nextNode();
+        }
+        if (!fullText.trim()) continue;
+
+        const findPos = (offset) => {
+          for (const entry of nodes) {
+            if (offset >= entry.start && offset <= entry.end) {
+              return { node: entry.node, offset: offset - entry.start };
+            }
+          }
+          const last = nodes[nodes.length - 1];
+          return last ? { node: last.node, offset: last.end - last.start } : null;
+        };
+
+        const rawSegments = [];
+        let match;
+        splitRe.lastIndex = 0;
+        while ((match = splitRe.exec(fullText)) !== null) {
+          const segText = match[0].replace(/\s+/g, " ").trim();
+          if (!segText) continue;
+          rawSegments.push({
+            text: segText,
+            start: match.index,
+            end: match.index + match[0].length,
+          });
+        }
+        if (!rawSegments.length) {
+          rawSegments.push({ text: fullText.replace(/\s+/g, " ").trim(), start: 0, end: fullText.length });
+        }
+
+        // Merge very short consecutive fragments inside the same block for smoother speech
+        const merged = [];
+        for (const seg of rawSegments) {
+          const prev = merged[merged.length - 1];
+          if (prev && prev.text.length + seg.text.length < 130 && prev.text.length < 48) {
+            prev.text = `${prev.text} ${seg.text}`;
+            prev.end = seg.end;
+          } else {
+            merged.push({ ...seg });
+          }
+        }
+
+        for (const seg of merged) {
+          const sPos = findPos(seg.start);
+          const ePos = findPos(seg.end);
+          let cfi = "";
+          let skipBeforeVisible = false;
+          if (sPos && ePos) {
+            try {
+              const range = doc.createRange();
+              range.setStart(sPos.node, sPos.offset);
+              range.setEnd(ePos.node, ePos.offset);
+              if (visibleRange && visibleRange.startContainer?.ownerDocument === doc) {
+                // Skip sentences that ended strictly before the currently visible page start
+                if (range.compareBoundaryPoints(Range.END_TO_START, visibleRange) < 0) {
+                  skipBeforeVisible = true;
+                }
+              }
+              if (!skipBeforeVisible && view?.getCFI) {
+                cfi = view.getCFI(secIndex, range) || "";
+              }
+            } catch {}
+          }
+          if (skipBeforeVisible) continue;
+          out.push({
+            id: `sec-${secIndex}-${out.length}`,
+            text: seg.text,
+            cfi,
+            page: secIndex + 1,
+          });
+        }
+      }
+    }
+
+    // Fallback if visibleRange filtering excluded everything (e.g. end of chapter)
+    if (!out.length && visibleRange) {
+      return this.extractSectionSentencesWithCfi(contents, fallbackIndex, null);
+    }
+    return out;
+  }
+
+  clearTtsHighlight() {
+    if (this.mode === "foliate" && this.foliateView && this.activeTtsCfi) {
+      try {
+        this.foliateView.deleteAnnotation?.({ value: this.activeTtsCfi });
+      } catch {}
+      this.activeTtsCfi = null;
+    }
+    document.querySelectorAll(".sip-pdf-tts-layer").forEach((el) => el.remove());
+  }
+
+  async controlMediaOverlay(action, msg = {}) {
+    const mo = this.foliateView?.mediaOverlay;
+    if (!mo) {
+      postToHost("mediaOverlayState", { available: false, playing: false, rate: this.mediaOverlayRate });
+      return;
+    }
+    try {
+      if (action === "rate") {
+        const r = Math.max(0.5, Math.min(2.5, Number(msg.rate) || 1.0));
+        this.mediaOverlayRate = r;
+        mo.setRate?.(r);
+      } else if (action === "start") {
+        if (msg.rate) {
+          this.mediaOverlayRate = Math.max(0.5, Math.min(2.5, Number(msg.rate) || 1.0));
+          mo.setRate?.(this.mediaOverlayRate);
+        }
+        await this.foliateView.startMediaOverlay();
+        this.mediaOverlayPlaying = true;
+      } else if (action === "pause") {
+        mo.pause?.();
+        this.mediaOverlayPlaying = false;
+      } else if (action === "resume") {
+        mo.resume?.();
+        this.mediaOverlayPlaying = true;
+      } else if (action === "stop") {
+        mo.stop?.();
+        this.mediaOverlayPlaying = false;
+      } else if (action === "prev") {
+        mo.prev?.();
+        this.mediaOverlayPlaying = true;
+      } else if (action === "next") {
+        mo.next?.();
+        this.mediaOverlayPlaying = true;
+      }
+      postToHost("mediaOverlayState", {
+        available: true,
+        playing: this.mediaOverlayPlaying,
+        rate: this.mediaOverlayRate,
+      });
+    } catch (err) {
+      this.mediaOverlayPlaying = false;
+      postToHost("mediaOverlayState", {
+        available: true,
+        playing: false,
+        rate: this.mediaOverlayRate,
+        error: err?.message || String(err),
+      });
+    }
+  }
+
+  async highlightTtsSentence(cmd) {
+    this.clearTtsHighlight();
+    const follow = cmd.follow !== false;
+    if (this.mode === "foliate" && this.foliateView) {
+      const cfi = String(cmd.cfi || "");
+      if (!cfi) return;
+      this.activeTtsCfi = cfi;
+      if (follow) {
+        this.ttsNavigating = true;
+        try {
+          await this.foliateView.goTo(cfi);
+        } catch {}
+        setTimeout(() => {
+          this.ttsNavigating = false;
+        }, 120);
+      }
+      try {
+        this.foliateView.addAnnotation({ value: cfi, isTts: true });
+      } catch {}
+      return;
+    }
+
+    if (this.mode === "pdf") {
+      const pageNum = Number(cmd.page || this.pdfPage);
+      const needle = String(cmd.text || "").replace(/\s+/g, "").slice(0, 32).toLowerCase();
+      if (follow && pageNum && pageNum !== this.pdfPage) {
+        this.pdfPage = pageNum;
+        await this.navigate({ action: "gotoPage", target: pageNum });
+      }
+      const shell = document.querySelector(`.sip-pdf-page-shell[data-pdf-page="${pageNum}"]`);
+      const textLayer = shell?.querySelector(".sip-pdf-text-layer");
+      if (!shell || !textLayer || !needle) return;
+      const shellRect = shell.getBoundingClientRect();
+      const layer = document.createElement("div");
+      layer.className = "sip-pdf-tts-layer";
+      let firstBox = null;
+      for (const span of textLayer.querySelectorAll("span")) {
+        const st = (span.textContent || "").replace(/\s+/g, "").toLowerCase();
+        if (st.length < 2) continue;
+        if (needle.includes(st) || st.includes(needle.slice(0, 10))) {
+          const sr = span.getBoundingClientRect();
+          if (sr.width < 2 || sr.height < 2) continue;
+          const box = document.createElement("div");
+          box.className = "sip-pdf-tts-rect";
+          box.style.left = `${sr.left - shellRect.left}px`;
+          box.style.top = `${sr.top - shellRect.top}px`;
+          box.style.width = `${sr.width}px`;
+          box.style.height = `${sr.height}px`;
+          layer.appendChild(box);
+          if (!firstBox) firstBox = box;
+        }
+      }
+      shell.appendChild(layer);
+      if (follow && firstBox) {
+        firstBox.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  }
+
+  handleMessage(raw) {
+    let msg;
+    try {
+      msg = typeof raw === "string" ? JSON.parse(raw) : raw;
+    } catch {
+      return;
+    }
+    if (!msg || !msg.type) return;
+    switch (msg.type) {
+      case "openBook":
+        void this.openBook(msg);
+        break;
+      case "navigate":
+        void this.navigate(msg);
+        break;
+      case "setAppearance":
+        void this.setAppearance(msg.appearance || msg);
+        break;
+      case "setPdfZoom":
+        void this.setPdfZoom(msg.zoom);
+        break;
+      case "syncHighlights":
+        this.syncHighlights(msg.items || []);
+        break;
+      case "search":
+        void this.searchBook(msg.query, msg.requestId);
+        break;
+      case "searchClear":
+        this.foliateView?.clearSearch?.();
+        break;
+      case "extractAiContext":
+        void this.extractAiContext(msg.mode || "auto");
+        break;
+      case "ttsExtract":
+        void this.extractTtsItems(msg.scope || "currentPage");
+        break;
+      case "ttsHighlight":
+        void this.highlightTtsSentence(msg);
+        break;
+      case "ttsClear":
+        this.clearTtsHighlight();
+        break;
+      case "mediaOverlayStart":
+        void this.controlMediaOverlay("start", msg);
+        break;
+      case "mediaOverlayPause":
+        void this.controlMediaOverlay("pause", msg);
+        break;
+      case "mediaOverlayResume":
+        void this.controlMediaOverlay("resume", msg);
+        break;
+      case "mediaOverlayStop":
+        void this.controlMediaOverlay("stop", msg);
+        break;
+      case "mediaOverlayPrev":
+        void this.controlMediaOverlay("prev", msg);
+        break;
+      case "mediaOverlayNext":
+        void this.controlMediaOverlay("next", msg);
+        break;
+      case "mediaOverlaySetRate":
+        void this.controlMediaOverlay("rate", msg);
+        break;
+      case "clearSelection":
+        window.getSelection()?.removeAllRanges?.();
+        for (const c of this.foliateView?.renderer?.getContents?.() || []) {
+          c.doc?.getSelection?.()?.removeAllRanges?.();
+        }
+        this.activeSelection = null;
+        break;
+    }
+  }
+}
+
+const controller = new SipBookController();
+window.__sipBookController = controller;
+
+// Receive commands from NSH WebViewRef.postMessage(json)
+window.addEventListener("message", (event) => {
+  controller.handleMessage(event.data);
+});
+
+// Global keyboard shortcuts (PDF zoom & page turn)
+window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && controller.mode === "pdf") {
+    if (e.key === "=" || e.key === "+") {
+      e.preventDefault();
+      void controller.setPdfZoom(controller.pdfZoom + 0.25);
+    } else if (e.key === "-") {
+      e.preventDefault();
+      void controller.setPdfZoom(controller.pdfZoom - 0.25);
+    } else if (e.key === "0") {
+      e.preventDefault();
+      void controller.setPdfZoom(1.0);
+    }
+  } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (controller.mode === "pdf") {
+      if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        void controller.navigate({ action: "next" });
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        void controller.navigate({ action: "prev" });
+      }
+    }
+  }
+});
+
+// Notify host that canvas engine is ready
+postToHost("ready", { version: "1.0.0" });

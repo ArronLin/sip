@@ -1,0 +1,834 @@
+/**
+ * [INPUT]: study 定义单集时间和章节。 (pure domain types matching ext/sip-native JSON serialization)
+ * [OUTPUT]: previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含本地文件夹预览、多目录导入、单书同步策略、海报预览与偏好、漫步来源标记。exports TypeScript interfaces for RSS, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
+ * [POS]: Shared type contract between src/api/client.ts, src/store/appStore.ts, and all UI components
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+
+export interface QiaomuSource {
+  id: string;
+  name: string;
+  category: string;
+  siteUrl?: string | null;
+  enabled: boolean;
+  divider: string;
+}
+
+export interface PersonalFeed {
+  id: string;
+  title: string;
+  url: string;
+  groupName: string;
+  siteUrl?: string | null;
+  updatedAt: number;
+  lastError?: string | null;
+  unreadCount: number;
+}
+
+export interface RssArticle {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  origin: "qiaomu" | "personal" | "obsidian";
+  title: string;
+  titleZh?: string | null;
+  summary: string;
+  link: string;
+  image?: string | null;
+  audioUrl?: string | null;
+  videoUrl?: string | null;
+  published?: string | null;
+  publishedTs: number;
+  contentHtml?: string | null;
+  rewriteTitle?: string | null;
+  rewriteBody?: string | null;
+  translationMd?: string | null;
+  isRead: boolean;
+  isBookmarked: boolean;
+  hasRewrite: boolean;
+  hasTranslation: boolean;
+  localPath?: string | null;
+  labels?: string[];
+  docNote?: string | null;
+  triageStatus?: string;
+  readingMinutes?: number;
+  highlightCount?: number;
+}
+
+export interface MediaShow {
+  id: string;
+  kind: string; // youtube | podcast | xiaoyuzhou | qiaomu | single
+  title: string;
+  author?: string | null;
+  cover?: string | null;
+  feedUrl: string;
+  link?: string | null;
+  description?: string | null;
+  updatedAt: number;
+  unplayed: number;
+  newCount: number;
+}
+
+export interface MediaEpisode {
+  id: string;
+  showId: string;
+  guid: string;
+  title: string;
+  published?: number | null;
+  duration?: number | null;
+  audioUrl?: string | null;
+  videoId?: string | null;
+  link?: string | null;
+  cover?: string | null;
+  notes?: string | null;
+  transcriptUrl?: string | null;
+  transcriptType?: string | null;
+  progress: number;
+  hasTranscript: boolean;
+  showTitle?: string | null;
+  deep: boolean;
+  watchedOverride?: string | null;
+}
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+  speaker?: string | null;
+}
+
+export interface Transcript {
+  episodeId: string;
+  source: string;
+  language: string;
+  segments: TranscriptSegment[];
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+  model?: string | null;
+}
+
+export interface EpisodeDetail {
+  study?:import("./store/study").Timing;
+  previousTranscript?: string | null;
+  episode: MediaEpisode;
+  show?: MediaShow | null;
+  transcript?: Transcript | null;
+  zh?: (string | null)[] | null;
+  zhEngine?: string | null;
+  guide?: string | null;
+  deepArticle?: string | null;
+  chat: ChatTurn[];
+  isFavorite: boolean;
+}
+
+export interface HighlightItem {
+  id: string;
+  sourceKind: "article" | "media" | "book" | "obsidian" | "web_clip" | "weread";
+  sourceId: string;
+  sourceTitle: string;
+  sourceAuthor: string;
+  sourceUrl: string;
+  quoteOrig: string;
+  quoteZh: string;
+  note: string;
+  timeLabel: string;
+  timestampSec?: number | null;
+  createdAt: number;
+  color?: string;
+  tags?: string[];
+  anchorJson?: string;
+  positionOrder?: number;
+  externalId?: string;
+}
+
+export interface ObsidianSource {
+  id: string;
+  name: string;
+  folderPath: string;
+  vaultRoot: string;
+  recursive: boolean;
+  writebackMode: "managed_block" | "readonly";
+  enabled: boolean;
+  fileCount: number;
+  unreadCount: number;
+  lastScanAt: number;
+  createdAt: number;
+}
+
+export interface SuggestedFolder {
+  name: string;
+  path: string;
+  mdCount: number;
+  sample?: string;
+}
+
+export interface DiscoveredVault {
+  name: string;
+  path: string;
+  suggestedFolders: SuggestedFolder[];
+}
+
+export interface ObsidianExportResult {
+  ok: boolean;
+  targetDir: string;
+  exportedFiles: number;
+  exportedHighlights: number;
+  mode: "highlights" | "full";
+  queryDsl: string;
+}
+
+export interface WeReadBook {
+  bookId: string;
+  title: string;
+  author: string;
+  cover: string;
+  category: string;
+  readerLink: string;
+  deepLink: string;
+  noteCount: number;
+  reviewCount: number;
+  bookmarkCount: number;
+  readingProgress: number;
+  finishReading: boolean;
+  readUpdateTime: number;
+  localBookId?: string | null;
+  syncedAt: number;
+}
+
+export interface WeReadStatus {
+  configured: boolean;
+  keySource: "saved" | "env" | "none";
+  maskedKey: string;
+  cliTools: {
+    wereadCli?: string | null;
+    wereadExporter?: string | null;
+    python3?: string | null;
+  };
+  booksCount: number;
+  highlightsCount: number;
+  matchedLocalCount: number;
+  lastSyncAt: number;
+  books: WeReadBook[];
+  bookModes?: Record<string, "paused" | "hidden">;
+}
+
+export interface WeReadPopularItem {
+  bookmarkId: string;
+  markText: string;
+  totalCount: number;
+  chapterTitle: string;
+  range: string;
+}
+
+export interface ArticleArchiveStatus {
+  archived: boolean;
+  filePath?: string | null;
+  bytes: number;
+  archiveUrl?: string | null;
+  inlinedImages?: number;
+}
+
+export interface AmbientConnection {
+  highlightId: string;
+  sourceKind: string;
+  sourceId: string;
+  sourceTitle: string;
+  sourceAuthor: string;
+  sourceUrl: string;
+  quoteOrig: string;
+  quoteZh: string;
+  note: string;
+  timeLabel: string;
+  score: number;
+  matchedTerms: string[];
+  createdAt: number;
+}
+
+export interface BrainSearchHit {
+  kind: "highlight" | "article" | "book" | "obsidian";
+  id: string;
+  title: string;
+  subtitle: string;
+  snippet: string;
+  url: string;
+  sourceKind: string;
+  score: number;
+  matchedTerms: string[];
+}
+
+export interface McpStatusPayload {
+  running: boolean;
+  port: number;
+  endpointUrl: string;
+  token: string;
+  configFile: string;
+  tools: { name: string; description: string }[];
+  brainStats: {
+    highlights: number;
+    articles: number;
+    books: number;
+  };
+}
+
+export interface PosterDraft {
+  quoteOrig: string;
+  quoteZh: string;
+  showTitle: string;
+  episodeTitle: string;
+  timeLabel: string;
+  shareUrl: string;
+}
+
+export interface PosterResult {
+  width: number;
+  height: number;
+  dataUri: string;
+  bytes: number;
+}
+
+export interface VocabCardState {
+  due: number;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  state: number;
+}
+
+export interface VocabWord {
+  id: string;
+  word: string;
+  ipa: string;
+  meaning: string;
+  ctx?: string | null;
+  tag: string;
+  sentence: string;
+  sentenceZh?: string | null;
+  episodeId: string;
+  episodeTitle: string;
+  showTitle?: string | null;
+  start: number;
+  end: number;
+  added: number;
+  card: VocabCardState;
+}
+
+export interface VocabBookResponse {
+  words: VocabWord[];
+  due: VocabWord[];
+  stats: {
+    total: number;
+    dueCount: number;
+    masteredCount: number;
+    todayReviewed: number;
+  };
+}
+
+export interface VocabLookupResult {
+  word: string;
+  ipa: string;
+  meaning: string;
+  tag: string;
+  source: "dict" | "ai" | "manual";
+}
+
+export interface DiscoveryItem {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  collection: "featured" | "wechat" | "blogs" | "media";
+  kind: "rss" | "media";
+  url: string;
+  site?: string | null;
+  tags: string[];
+  cover?: string | null;
+  isVideo: boolean;
+  hasDeep: boolean;
+}
+
+export interface MediaSearchResult {
+  title: string;
+  origTitle: string;
+  author: string;
+  intro: string;
+  cover?: string | null;
+  feedUrl: string;
+  genre?: string | null;
+  episodes?: number | null;
+  source: "youtube" | "podcast";
+  isVideo: boolean;
+  hasDeep: boolean;
+  curated: boolean;
+  subscribed: boolean;
+}
+
+export interface MediaPreviewResult {
+  show: MediaShow | null;
+  episodes: MediaEpisode[];
+  fetchedAt: number;
+  cached: boolean;
+}
+
+export interface RssPreviewResult {
+  feedUrl: string;
+  title: string;
+  siteUrl?: string | null;
+  articles: RssArticle[];
+}
+
+export type DiscoverPreviewTarget =
+  | {
+      kind: "media";
+      input: string;
+      title: string;
+      subtitle?: string;
+      intro?: string;
+      cover?: string | null;
+      isVideo?: boolean;
+      hasDeep?: boolean;
+    }
+  | {
+      kind: "rss";
+      url: string;
+      title: string;
+      subtitle?: string;
+      description?: string;
+    };
+
+export interface TaskStatus {
+  id: string;
+  kind: string;
+  stage: string;
+  progress: number;
+  message: string;
+  done: boolean;
+  error?: string | null;
+  updatedAt: number;
+}
+
+export interface SipSettings {
+  rssOrigin: string;
+  fontFamily: string;
+  fontSize: number;
+  lineHeight: number;
+  maxWidth: number;
+  showImages: boolean;
+  showHighlights: boolean;
+  showVocab: boolean;
+  listDensity: "comfortable" | "compact";
+  showThumbnails: boolean;
+  showSummary: boolean;
+  subtitleMode: "bilingual" | "zh" | "en";
+  subtitleOrder: "zh-first" | "orig-first";
+  mediaLayout: "side" | "below";
+  subtitleFontSize: number;
+  videoSubtitleOverlay: boolean;
+  sidebarWidth: number;
+  streamWidth: number;
+  mediaPanelWidth: number;
+  inspectorWidth: number;
+  onboardingCompleted?: boolean;
+  autoGenerateCards?: boolean;
+  autoGenerateDeep?: boolean;
+  autoGenerateGuide?: boolean;
+  autoTranslateSubtitles?: boolean;
+  autoTranslateTitles?: boolean;
+  posterAutoSave?: boolean;
+  posterShowLogo?: boolean;
+  posterDirectory?: string;
+  posterRatio?: string;
+  showRates?: Record<string,number>;
+  readRate?: number|null;
+  autoFetchSubtitles?: boolean;
+}
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  group: string;
+  protocol: string;
+  baseUrl: string;
+  model: string;
+  needsKey: boolean;
+  models: string[];
+  hasKey: boolean;
+}
+
+export interface RemoteModelInfo {
+  id: string;
+  name: string;
+  contextLength?: number;
+  isFree: boolean;
+}
+
+export interface AsrPreset {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  model: string;
+  needsKey: boolean;
+  models: string[];
+  hasKey: boolean;
+}
+
+export interface LocalAsrModel {
+  id: string;
+  name: string;
+  sizeMb: number;
+  note: string;
+  installed: boolean;
+  from?: string | null;
+}
+
+export interface TtsPreset {
+  id: string;
+  name: string;
+  group: "local" | "cloud";
+  protocol: string;
+  baseUrl: string;
+  model: string;
+  voice: string;
+  resource?: string | null;
+  needsKey: boolean;
+  hasKey: boolean;
+}
+
+export interface LocalAgentInfo {
+  id: string; // e.g. "cli-claude", "cli-codex", "cli-gemini"
+  kind: string;
+  name: string;
+  path: string;
+  version: string;
+  login: "ready" | "needsLogin" | "unknown";
+}
+
+export interface NetworkCheckItem {
+  id: string;
+  ok: boolean;
+  ms?: number | null;
+  detail: string;
+}
+
+export interface UnifiedSettings {
+  sip: SipSettings;
+  subcast: Record<string, unknown>;
+  providers: ProviderPreset[];
+  asrPresets: AsrPreset[];
+  ttsPresets: TtsPreset[];
+  localModels: LocalAsrModel[];
+  useCohere?: boolean;
+  localTts?: Record<string, unknown>;
+  crispasrInstalled?: boolean;
+  dataDir?: string;
+  subcastDataDir?: string;
+}
+
+export type SettingsSectionId = "reading" | "feeds" | "weread" | "mcp" | "books" | "ai" | "asr" | "tts" | "general" | "about";
+
+export interface BookServerInfo {
+  baseUrl: string;
+  engineUrl: string;
+  token: string;
+}
+
+export interface BookItem {
+  id: string;
+  filePath: string;
+  fileName: string;
+  format: string;
+  fileSize: number;
+  fileHash: string;
+  title: string;
+  author: string;
+  language: string;
+  coverPath?: string | null;
+  status: "unread" | "reading" | "finished";
+  progressFraction: number;
+  lastCfi: string;
+  lastPage: number;
+  totalPages: number;
+  currentChapter: string;
+  readingSeconds: number;
+  isStarter: boolean;
+  starterId?: string | null;
+  linkedOnly: boolean;
+  sourceTag: string;
+  addedAt: number;
+  lastReadAt: number;
+  highlightCount: number;
+  description?: string;
+  tags?: string;
+  publisher?: string;
+  isbn?: string;
+  rating?: number;
+  audioPath?: string;
+}
+
+export interface BookTocItem {
+  label: string;
+  href: string;
+  subitems: BookTocItem[];
+}
+
+export interface BookBookmark {
+  id: string;
+  bookId: string;
+  label: string;
+  cfi: string;
+  page: number;
+  fraction: number;
+  chapter: string;
+  createdAt: number;
+}
+
+export interface BookChatTurn {
+  role: "user" | "assistant";
+  content: string;
+  model?: string | null;
+  sourceQuote?: string | null;
+  sourceLabel?: string | null;
+  sourceCfi?: string | null;
+  sourcePage?: number | null;
+  interrupted?: boolean;
+  createdAt: number;
+}
+
+export interface BookChatSession {
+  id: string;
+  bookId: string;
+  title: string;
+  turns: BookChatTurn[];
+  updatedAt: number;
+}
+
+export interface BookQuickPrompt {
+  id: string;
+  name: string;
+  prompt: string;
+}
+
+export interface CustomFontEntry {
+  id: string;
+  name: string;
+  filePath: string;
+}
+
+export interface BookAppearance {
+  theme: string;
+  fontFamily: string;
+  fontSize: number;
+  lineHeight: number;
+  textAlign: "left" | "justify" | "center" | "right";
+  columns: "1" | "2";
+  readMode: "paginated" | "scroll";
+  compactEpubSpacers: boolean;
+  eink: boolean;
+  showImages: boolean;
+  translateTo: string;
+  translateEngine: "google" | "ai";
+  importMode: "copy" | "link";
+  customLibraryDir: string;
+  customFonts: CustomFontEntry[];
+  selectionToolbar: string[];
+  watchFolder?: string;
+  watchFolders?: string[];
+  watchAutoScrape?: boolean;
+}
+
+export interface BookAudioCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface BookAudioState {
+  attached: boolean;
+  missing?: boolean;
+  audioPath: string;
+  audioUrl: string;
+  fileName: string;
+  cueFile?: string | null;
+  cues: BookAudioCue[];
+}
+
+export interface BookMetadataCandidate {
+  source: "douban" | "google" | "openlibrary" | string;
+  sourceLabel: string;
+  title: string;
+  author: string;
+  publisher: string;
+  year: string;
+  isbn: string;
+  description: string;
+  tags: string[];
+  coverUrl: string;
+  rating: number;
+  detailUrl: string;
+}
+
+export interface KindleSyncResult {
+  ok: boolean;
+  source: string;
+  mode?: string;
+  filesScanned: number;
+  progressUpdated: number;
+  progressPushed: number;
+  highlightsAdded: number;
+  highlightsSkipped: number;
+  matchedBooks: string[];
+}
+
+export interface BookDetailPayload {
+  book: BookItem;
+  bookUrl: string;
+  engineUrl: string;
+  coverUrl: string;
+  audioState?: BookAudioState;
+  bookmarks: BookBookmark[];
+  chats: BookChatSession[];
+  draft: string;
+  prompts: BookQuickPrompt[];
+  appearance: BookAppearance;
+}
+
+export interface BookLookupResponse {
+  mode: "lookup" | "translate";
+  engine: string;
+  engineLabel: string;
+  target: string;
+  detected?: string;
+  term?: string;
+  lemma?: string;
+  phonetic?: string;
+  meaning?: string;
+  senses?: { pos: string; def: string }[];
+  note?: string;
+  example?: string;
+  exampleTranslation?: string;
+  original?: string;
+  translation?: string;
+  sentence?: string;
+}
+
+export interface HackerBookEntry {
+  id: string;
+  t: string;
+  tz?: string;
+  st?: string;
+  sz?: string;
+  w?: string;
+  a: string[];
+  tp: string[];
+  y?: number;
+  c?: number;
+  u: number;
+  ru: number;
+  cu: number;
+  lr: number;
+  q?: number | null;
+  s?: number | null;
+}
+
+export interface GutenbergResult {
+  id: string;
+  title: string;
+  author: string;
+  format: string;
+  coverUrl: string;
+  pageUrl: string;
+}
+
+export interface QiaomuEbookCandidate {
+  id: string;
+  title: string;
+  author?: string;
+  format: string;
+  size?: string;
+  bytes?: number;
+  language?: string;
+  year?: string | number;
+  coverUrl?: string;
+}
+
+export interface CalibreBookItem {
+  id: number;
+  title: string;
+  authors: string;
+  relPath: string;
+  hasCover: boolean;
+  formats: string[];
+  preferredFormat: string;
+  sizes: Record<string, number>;
+  stems: Record<string, string>;
+}
+
+export interface KindleConfig {
+  mode: "koreader" | "native";
+  host: string;
+  port: number;
+  user: string;
+  paired: boolean;
+  remoteDir: string;
+}
+
+export interface MacOsVoiceItem {
+  id: string;
+  name: string;
+  lang: string;
+  quality: "premium" | "enhanced" | "standard";
+  sample: string;
+}
+
+export interface RecommendedItem {
+  id: string;
+  kind: "article" | "media" | "book";
+  sourceId: string;
+  sourceName: string;
+  title: string;
+  titleZh?: string | null;
+  summary: string;
+  cover?: string | null;
+  publishedTs: number;
+  durationSec?: number | null;
+  progress: number;
+  hasRewrite: boolean;
+  hasTranslation: boolean;
+  isBookmarked: boolean;
+  score: number;
+  reasonTag: string;
+  reasonDetail: string;
+  serendipity: boolean;
+  isExternal?: boolean;
+  actionKind?: "preview_rss" | "preview_media" | "discover_book" | null;
+  actionUrl?: string | null;
+}
+
+export interface RecommendFeedPayload {
+  items: RecommendedItem[];
+  coldStart: boolean;
+  signalCount: number;
+  topTopics: string[];
+  computedMs: number;
+  poolSize?: number;
+  cycled?: boolean;
+}
+
+export type ChannelSelection =
+  | { mode: "discover"; tab?: string; label: string }
+  | { mode: "walk"; label: string }
+  | { mode: "recommend"; label: string }
+  | { mode: "qiaomu"; fromWalk?: boolean; divider?: string; sourceId?: string; label: string }
+  | { mode: "personal"; groupName?: string; feedId?: string; label: string }
+  | { mode: "obsidian"; sourceId?: string; label: string }
+  | { mode: "bookmarks"; label: string }
+  | { mode: "books"; filter?: "all" | "reading" | "unread" | "finished" | "highlighted"; label: string }
+  | { mode: "book-reader"; bookId: string; targetCfi?: string; targetPage?: number; label: string }
+  | { mode: "media"; fromWalk?: boolean; showId?: string; label: string }
+  | { mode: "highlights"; label: string }
+  | { mode: "vocab"; label: string }
+  | { mode: "settings"; section?: SettingsSectionId; label: string };

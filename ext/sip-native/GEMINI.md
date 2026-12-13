@@ -1,0 +1,55 @@
+# ext/sip-native/
+> L2 | Parent: ../../AGENTS.md
+
+Member list
+Cargo.toml: libloading 加载本机引擎。tempfile 隔离临时目录。 Native nshm crate manifest linking nsh-core 0.9.0, subcast-core, SQLite, HTTP, XML, notify FSEvents watcher, and Tokio runtime.
+assets/hackerbooks.bin: 由打包脚本生成，不提交。公开版含六条示例。完整快照另含书评与 WebP 封面。
+assets/starter-books/covers/catalog.json: 记录六张封面的来源、许可与哈希。
+src/hackerbooks.rs: 按键读取内置书目。与发现页、推荐池和封面服务共用一份索引。
+assets/independent-blogs.json: Offline catalog of 1,342 Chinese independent blogs with RSS URLs and tags.
+src/lib.rs: 声明 study 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
+src/router.rs: 将 /media/study 交给 study 模块。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序与分页参数。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
+src/state.rs: 打开单集库后注册快照触发器。Process-global Tokio runtime, SipRssDb SQLite handle, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), live LLM delta stream hub (`LlmStreamSink` / `streams`), HTTP/1.1-safe RSS client, and background task progress registry.
+src/rss_db.rs: 持久化分组顺序、各频道倍速和精读语速。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
+src/obsidian_db.rs: 保存本地文件夹、划线和笔记。重命名只更新数据库。取消订阅保留笔记。
+src/obsidian_source.rs: 读取 Obsidian 目录建议。确认后索引 Markdown 与划线。监听文件变化，按偏好写回。
+src/query_dsl.rs: 解析文章搜索、划线筛选和导出条件。
+src/weread_sync.rs: 同步书架、进度和笔记。唯一书名匹配到本地书。按章节获取热门划线。
+src/web_archive.rs: Pure-Rust Monolith-inspired single-file offline HTML archiver with bounded Base64 image inlining served via `/archive/{id}`.
+src/ambient_brain.rs: Local privacy-first bilingual CJK/EN cross-modal hybrid search (exact + bigram IDF cosine + RRF fusion) and Ambient Connections recommender while reading.
+src/mcp_server.rs: Embedded local MCP 2025-03-26 JSON-RPC 2.0 Streamable HTTP server (`127.0.0.1:41937/mcp`, Bearer-authenticated) exposing 5 knowledge tools for Claude Code / Codex / Antigravity / Cursor.
+src/rss_api.rs: Qiaomu RSS public API client (https://rss.qiaomu.ai), priority-ordered full-text RSS 2.0/Atom 1.0 XML parser (content before summary + multi-node CDATA/XHTML), non-mutating RSS feed preview, and OPML 2.0 import/export.
+src/discovery.rs: Offline/online discovery catalog unifying Qiaomu featured feeds, WeChat RSS, 1,342 independent blogs, and SubCast video/podcast picks.
+src/knowledge.rs: 汇总文章、书籍和媒体划线。按需加载内嵌 SubCast 词典。生词与原句出处一起保存。
+src/cards.rs: 将文章和播客分页绘制为卡片。复用 card_art 字体与绘图函数。
+src/models_catalog.rs: Remote LLM catalog fetcher (`/settings/fetch-models`) querying OpenRouter, OpenAI-compatible gateways, Anthropic, and Ollama `/api/tags` with context-length and free-tier metadata extraction.
+src/recommend_pool.rs: External discovery candidate pool (unsubscribed Featured/WeChat/1,342 Independent Blogs, 62 SubCast Video/Podcast picks, and embedded Hacker Books rankings) backing infinite "换一批" rotation.
+src/reading_cache.rs: 按账号和书籍隔离资料、目录与热门划线。汇总并清理原生缓存。
+src/transcript_history.rs: 保存字幕来源选择、时间映射和手动偏移。 字幕覆盖前保存每集上一版。事务交换字幕、译文、导读与精读。随单集删除快照。
+src/transcription.rs: 约束单集任务并发。按阶段上报进度与剩余时间。转发停止和分段暂停。
+src/media.rs: 返回字幕版本和离线路径。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled).
+src/book_db.rs: Local SQLite persistence (`sip-books.db`) for Bookshelf items (including rich metadata & attached audio paths), reading progress/timer, named bookmarks, per-book AI chat sessions & drafts, 20 custom quick prompts, appearance/watch-folder preferences KV, and 6 bundled public-domain starter EPUB seeding with deletion guard.
+src/book_meta.rs: 查找作者和封面。按目录检查新书，以文件指纹和内容去重。
+src/book_read_along.rs: Local audiobook attachment (`mp3`/`m4b`/`m4a`/`wav`/`ogg`/`flac`) and companion `.srt`/`.vtt`/`.lrc` timestamp cue parser backing Read-Along sync.
+src/kindle_sync.rs: Bidirectional Kindle/KOReader synchronization engine parsing KOReader `.sdr/metadata.*.lua` and bilingual Kindle `My Clippings.txt` via SSH, USB, or local file with highlight deduplication and KOReader progress pushback.
+assets/sip-joka.js: 内嵌 Joka 渲染器和授权声明。由 book-engine/build-joka.mjs 生成。
+src/book_server.rs: /joka/ 为海报提供本机页面、脚本和标志。/fonts/ 提供离线字体。/hackerbooks/{id} 读取内置缩略图。Zero-CORS Tokio HTTP/1.1 loopback asset server (`127.0.0.1:0` + random session token) serving embedded offline Foliate/PDF.js/TextBook engine, bundled/custom fonts, cover images, HTTP Range-streamed book & audiobook files, and root-allowlisted `/vault-asset` local Obsidian images.
+src/book_ai.rs: translateOnly 区分短选文翻译与查词。Book AI Companion streaming Q&A, local smart note-title extraction, Google Translate + AI context-aware lookup/translation, AnkiConnect (`127.0.0.1:8765`) live sync, and Obsidian-compatible `type: reading-note` Markdown exporter.
+src/book_discovery.rs: Three-source book discovery client for personal Hacker Books lists, Project Gutenberg OPDS search & EPUB import, and Qiaomu Ebook Library (`ebook-mcp.qiaomu.ai`) with 0600 refresh token & SHA-256 verification.
+src/book_tools.rs: Local book/cover/font importers (copy & link modes), native read-only `rusqlite` Calibre `metadata.db` searcher/importer, wireless Kindle delivery (KOReader & Native with USB pairing & offline EPUB→AZW3 conversion), and macOS native `say` + unified TTS synthesis.
+src/recommender.rs: Pure-local privacy-first cross-media recommender (`/recommend/feed`, `/recommend/event`) with bilingual CJK+EN tokenizer, TF-IDF cosine similarity, Bayesian source affinity, media-aware decay, MMR diversity reranking, 15% serendipity exploration slots, and explainable local reason tags.
+
+src/weread_policy.rs: 按书记录暂停或隐藏。恢复时保留旧笔记。
+src/walk_translation.rs: 缓存标题与摘要译文。复用已配置的翻译服务与 Google 翻译。
+src/card_art.rs: 共用字体、颜色、文字度量、绘图与 PNG 编码。
+src/quote_poster.rs: 为无浏览器测试提供原生图片渲染。独立保存接口按用户选择写入图片。
+
+src/cohere.rs: 复用音频缓存。按语音段暂停和继续。发现和校验权重。获取音频，启动识别并写入字幕。
+
+src/cohere_worker.rs: 加载 transcribe.cpp。切分语音，把词时间换算到整期时间轴。
+
+assets/transcribe-macos-arm64/: 内置 Apple 芯片运行库和许可声明。权重按需下载。
+
+src/study.rs: 复用 SubCast 的字幕轨、章节、自动校准、离线下载和片段识别。按版本写入单句校订，按播放时间提取原声。
+
+[PROTOCOL]: Update this header on change, then check AGENTS.md

@@ -1,0 +1,249 @@
+/**
+ * [INPUT]: sip-book-engine.js 将纸色和强调色写入根元素。
+ * [OUTPUT]: 定义阅读画布、朗读选区及加载状态样式。
+ * [POS]: WKWebView 书籍引擎的宿主页面样式。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+:root {
+  --sip-bg: #FAF9F6;
+  --sip-text: #24231F;
+  --sip-ui: #EFEBE2;
+  --sip-border: #DCD5C8;
+  --sip-muted: #746F66;
+  --sip-accent: #E96F1A;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--sip-bg);
+  color: var(--sip-text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.sip-book-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--sip-bg);
+  color: var(--sip-text);
+  overflow: hidden;
+}
+
+.sip-engine-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.sip-engine-host foliate-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* PDF Fixed-Layout Host */
+.sip-pdf-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: var(--sip-bg);
+  padding: 20px 16px 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.sip-pdf-host[hidden] {
+  display: none !important;
+}
+
+.sip-pdf-host.sip-pdf-paginated {
+  justify-content: center;
+  padding: 16px;
+}
+
+.sip-pdf-spread {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 16px;
+  max-width: 100%;
+}
+
+.sip-pdf-page-shell {
+  position: relative;
+  background: #ffffff;
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  border-radius: 3px;
+  overflow: hidden;
+  flex-shrink: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sip-pdf-page-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sip-pdf-page-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sip-muted);
+  font-size: 13px;
+  background: rgba(128, 128, 128, 0.04);
+}
+
+.sip-pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  z-index: 2;
+}
+
+.sip-pdf-text-layer span {
+  position: absolute;
+  white-space: pre;
+  color: transparent;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.sip-pdf-text-layer ::selection {
+  background: rgba(233, 111, 26, 0.24);
+  color: transparent;
+}
+
+.sip-pdf-highlight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.sip-pdf-hl-rect {
+  position: absolute;
+  border-radius: 2px;
+  pointer-events: auto;
+  cursor: pointer;
+  mix-blend-mode: multiply;
+}
+
+.sip-pdf-hl-rect.sip-hl-flash {
+  outline: 2px solid var(--sip-accent);
+  outline-offset: 1px;
+}
+
+.sip-pdf-tts-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.sip-pdf-tts-rect {
+  position: absolute;
+  border-radius: 3px;
+  background: rgba(233, 111, 26, 0.2);
+  box-shadow: inset 0 -2px 0 rgba(233, 111, 26, 0.55);
+}
+
+.sip-pdf-link-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.sip-pdf-link {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.sip-pdf-link:hover {
+  background: rgba(233, 111, 26, 0.08);
+}
+
+.sip-pdf-page-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  font-size: 11px;
+  color: rgba(60, 60, 60, 0.55);
+  background: rgba(255, 255, 255, 0.78);
+  padding: 1px 6px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* Loading & Error states */
+.sip-loading,
+.sip-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--sip-bg);
+  color: var(--sip-muted);
+  font-size: 13px;
+  z-index: 20;
+  padding: 24px;
+  text-align: center;
+}
+
+.sip-loading[hidden],
+.sip-error[hidden] {
+  display: none !important;
+}
+
+.sip-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid rgba(128, 128, 128, 0.22);
+  border-top-color: var(--sip-accent);
+  animation: sip-spin 0.7s linear infinite;
+}
+
+@keyframes sip-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sip-error {
+  color: #B91C1C;
+  max-width: 440px;
+  margin: auto;
+  line-height: 1.6;
+}
