@@ -1,9 +1,10 @@
 /**
  * [INPUT]: 相邻的 qiaomu-reader 源码、依赖和 Sip 阅读器入口。
- * [OUTPUT]: 离线阅读页面、脚本、样式和 Kindle 转换器。
+ * [OUTPUT]: 离线阅读页面、脚本、样式和 Kindle 转换器。校验阅读脚本语法。
  * [POS]: 只在更新阅读引擎时运行。普通构建使用已提交的产物。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { Script } from "node:vm";
 import path from "node:path";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -55,7 +56,10 @@ await esbuild.build({
 fs.copyFileSync(path.join(__dirname, "src", "index.html"), path.join(outDir, "index.html"));
 fs.copyFileSync(path.join(__dirname, "src", "book-engine.css"), path.join(outDir, "book-engine.css"));
 
-const stat = fs.statSync(path.join(outDir, "book-engine.js"));
+// 脚本包含二进制字典。只解析，不在构建进程执行阅读器。
+const enginePath = path.join(outDir, "book-engine.js");
+new Script(fs.readFileSync(enginePath, "utf8"), { filename: enginePath });
+const stat = fs.statSync(enginePath);
 const kStat = fs.statSync(path.join(outDir, "kindle-converter.cjs"));
 console.log(
   `Built book-engine.js (${(stat.size / 1024 / 1024).toFixed(2)} MB) + kindle-converter.cjs (${(kStat.size / 1024).toFixed(0)} KB)`

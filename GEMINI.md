@@ -15,6 +15,7 @@ scripts/ - prepare.sh 核验 SubCast 并补齐示例。pack-hackerbooks.py 从�
 </directory>
 
 <config>
+.gitattributes - 保留离线阅读脚本内嵌数据的原始字节。
 README.md - 双语使用指南与首次构建入口。
 LICENSE - Sip 自有代码使用 AGPL-3.0-only。
 NOTICE.md - 外部组件、字体、书籍和数据来源。
