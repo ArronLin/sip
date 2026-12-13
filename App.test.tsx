@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on open/expect/test from "nsh/test" and App.tsx / tests/Subscriptions.tsx, PixelFriends scene data, Hacker Books 完整或示例快照、相对模块定位的 EPUB
- * [OUTPUT]: 检查侧栏与设置的现有入口。 验证启动直达阅读、手动指南和弹层拦截。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
+ * [OUTPUT]: 检查侧栏和阅读设置中的选文工具位置。 验证启动直达阅读、手动指南和弹层拦截。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
  * [POS]: Automated regression suite run via `nsh test`
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -148,7 +148,8 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   await app.waitFor("text:侧栏与列表显示");
   await app.waitFor("text:显示「生词本」");
   expect(app.shows("text:显示「稍后再读」")).toBe(false);
-  await app.waitFor("text:选中文字时显示");
+  await app.waitFor("text:选文工具栏");
+  for(const place of ["bar","more","off"])await app.waitFor("id:tool-quote-"+place);
   await app.press("id:settings-nav-ai");
   await app.waitFor("text:本机 AI Agent");
   expect(app.shows("text:一键全部改用 DeepSeek")).toBe(true);
