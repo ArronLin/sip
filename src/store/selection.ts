@@ -1,0 +1,77 @@
+/**
+ * [INPUT]: Storage 保存工具位置。文章、书籍与节目提供选文和定位信息。
+ * [OUTPUT]: 工具偏好、选文快照、金句和生词来源。
+ * [POS]: 选文控件共享同一份不可变出处。异步翻译完成后不再读取当前页面。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import {signal,Storage} from "nsh";
+import type {BookItem,EpisodeDetail,RssArticle} from "../types";
+import type {sipApi} from "../api/client";
+import {formatClock} from "../utils/format";
+import {playbackTime} from "./study";
+import {notify} from "./appStore";
+
+export type Place="bar"|"more"|"off";
+export const names={color:"划线",translate:"翻译",quote:"收金句",lookup:"查词",note:"记笔记",ask:"问 AI",poster:"海报",read:"朗读",copy:"复制"};
+export type Tool=keyof typeof names;
+export const tools=Object.keys(names) as Tool[];
+const legacy:Partial<Record<Tool,string>>={translate:"reading.selectionTranslation",poster:"reading.selectionPoster",lookup:"reading.wordCards"};
+export function defaultPlace(id:Tool):Place{
+  return ["color","translate","quote","copy"].includes(id)?"bar":"more";
+}
+function preference(id:Tool){
+  const key=legacy[id]??"reading.selection."+id;
+  const place=signal<Place>(defaultPlace(id));
+  let changed=false;
+  void Storage.getItem(key).then(v=>{
+    if(!changed && (v==="bar"||v==="more"||v==="off"))place.set(v);
+  }).catch(()=>{});
+  let pending=Promise.resolve();
+  function set(next:Place){
+    changed=true;
+    place.set(next);
+    pending=pending.then(async()=>{await Storage.setItem(key,next);}).catch(()=>notify("未能保存工具栏设置","error"));
+  }
+  return {place,set,enabled:()=>place()!=="off"};
+}
+export const prefs=Object.fromEntries(tools.map(id=>[id,preference(id)])) as Record<Tool,ReturnType<typeof preference>>;
+export const lookupTool=prefs.lookup,translateTool=prefs.translate;
+export const configuringTools=signal(false);
+export function resetTools(){for(const id of tools)prefs[id].set(defaultPlace(id));}
+
+export type Quote=Parameters<typeof sipApi.addHighlight>[0];
+export type Passage={
+  quote:Quote;
+  sentence:string;
+  end?:number;
+  engine?:"google"|"ai";
+  target?:string;
+  onSaved?:()=>void;
+};
+export function articlePassage(art:RssArticle,title:string,text:string,sentence:string,start?:number):Passage{
+  return {sentence,quote:{sourceKind:art.origin==="obsidian"?"obsidian":"article",
+    sourceId:art.id,sourceTitle:title||art.title,sourceAuthor:art.sourceName,sourceUrl:art.link,
+    quoteOrig:text,positionOrder:Math.max(0,start??(art.contentHtml||art.summary||"").indexOf(text))}};
+}
+export function bookPassage(book:BookItem,sel:{text:string;sentence:string;cfi:string;page:number},chapter:string):Passage{
+  const page=sel.page>0?"第 "+sel.page+" 页":"";
+  return {sentence:sel.sentence||sel.text,quote:{sourceKind:"book",sourceId:book.id,sourceTitle:book.title,
+    sourceAuthor:book.author||"电子书",sourceUrl:`sip://book/${encodeURIComponent(book.id)}?cfi=${encodeURIComponent(sel.cfi)}&page=${sel.page}`,
+    quoteOrig:sel.text,timeLabel:[chapter,page].filter(Boolean).join(" · "),positionOrder:sel.page}};
+}
+export function mediaPassage(d:EpisodeDetail,i:number,text:string):Passage{
+  const s=d.transcript!.segments[i],ep=d.episode,at=playbackTime(s.start,d.study);
+  return {sentence:s.text,end:s.end,quote:{sourceKind:"media",sourceId:ep.id,sourceTitle:ep.title,
+    sourceAuthor:d.show?.title||ep.showTitle||"播客",
+    sourceUrl:ep.videoId?`https://www.youtube.com/watch?v=${ep.videoId}&t=${Math.floor(at)}s`:ep.link||"",
+    quoteOrig:text,quoteZh:text===s.text?d.zh?.[i]||"":"",timeLabel:formatClock(at),timestampSec:at,
+    anchorJson:JSON.stringify({index:i,start:s.start,end:s.end}),positionOrder:s.start}};
+}
+export function wordSource(p:Passage,zh=p.quote.quoteZh){
+  const q=p.quote,book=q.sourceKind==="book",media=q.sourceKind==="media";
+  return {sentence:p.sentence,sentenceZh:q.quoteOrig===p.sentence?zh||undefined:undefined,
+    episodeId:book?"":media?q.sourceId:"article:"+q.sourceId,
+    episodeTitle:book?"《"+q.sourceTitle+"》":q.sourceTitle,
+    showTitle:book?q.sourceUrl:q.sourceAuthor,local:book||q.sourceKind==="obsidian",
+    start:media?q.positionOrder??q.timestampSec??0:0,end:p.end??0};
+}

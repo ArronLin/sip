@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Sip Book Canvas</title>
+  <link rel="stylesheet" href="/engine/book-engine.css" />
+</head>
+<body>
+  <div id="sip-book-root" class="sip-book-root">
+    <div id="sip-foliate-host" class="sip-engine-host"></div>
+    <div id="sip-pdf-host" class="sip-pdf-host" hidden></div>
+    <div id="sip-loading" class="sip-loading" hidden>
+      <div class="sip-spinner"></div>
+      <span id="sip-loading-text">正在打开书籍…</span>
+    </div>
+    <div id="sip-error" class="sip-error" hidden></div>
+  </div>
+  <script src="/engine/book-engine.js"></script>
+</body>
+</html>

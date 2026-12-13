@@ -1,0 +1,37 @@
+{
+  "name": "Sip",
+  "id": "ai.qiaomu.sip",
+  "icon": "assets/app-icon.png",
+  "version": "0.2.0",
+  "build": 7,
+  "window": {
+    "title": "Sip · 细品",
+    "defaultSize": {
+      "width": 1380,
+      "height": 860
+    },
+    "minSize": {
+      "width": 1080,
+      "height": 680
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 36
+    }
+  },
+  "updater": {
+    "github": "joeseesun/sip",
+    "publicKey": "fYkd6jSYWSSATKf9swnoylGkVEO5biDGcZ4E6SjXcR0=",
+    "packages": {
+      "roots": [
+        "1RGc1XfL+tH1GG5Wqf03uKZMzCtGL5Z7Dh23WtpbfRo="
+      ]
+    }
+  },
+  "dependencies": {
+    "nsh-icon-lucide": "^0.2.4",
+    "sip-native": {
+      "path": "ext/sip-native"
+    }
+  }
+}

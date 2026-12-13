@@ -1,0 +1,507 @@
+/**
+ * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives, sipApi, appStore, Icons, format utilities, and DiscoverPreviewTarget
+ * [OUTPUT]: exports PreviewDrawer inline full-height preview view for SubCast Media shows (with playable episodes before subscribing) and RSS/Blog/WeChat feeds
+ * [POS]: Detail preview view rendered inside DiscoverView when inspecting a show, podcast, YouTube channel, or RSS feed
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { SIP_ACCENT } from "../utils/tokens";
+import { effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
+import { sipApi } from "../api/client";
+import {
+  ensureBilingualTitles,
+  mediaShows,
+  notify,
+  openPreviewEpisode,
+  personalFeeds,
+  selectChannel,
+  subscribeSmart,
+  translatedTitles,
+} from "../store/appStore";
+import type {
+  DiscoverPreviewTarget,
+  MediaEpisode,
+  MediaShow,
+  RssArticle,
+} from "../types";
+import { formatDuration, formatRelativeTime } from "../utils/format";
+import {
+  ArrowLeft,
+  Check,
+  ExternalLink,
+  Headphones,
+  Ico,
+  Play,
+  Plus,
+  RefreshCw,
+  Rss,
+  Tv,
+} from "./Icons";
+import { SipListSkeleton } from "./SipArt";
+
+function normUrl(u: string): string {
+  return u.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
+}
+
+export function PreviewDrawer(props: {
+  target: () => DiscoverPreviewTarget;
+  onBack: () => void;
+}) {
+  const loading = signal(true);
+  const refreshing = signal(false);
+  const error = signal<string | null>(null);
+  const subscribing = signal(false);
+  const openingEpId = signal<string | null>(null);
+
+  // Media preview state
+  const previewShow = signal<MediaShow | null>(null);
+  const previewEpisodes = signal<MediaEpisode[]>([]);
+
+  // RSS preview state
+  const rssTitle = signal("");
+  const rssFeedUrl = signal("");
+  const rssSiteUrl = signal<string | null>(null);
+  const rssArticles = signal<RssArticle[]>([]);
+
+  const attempt = signal(0);
+
+  async function loadPreview(t: DiscoverPreviewTarget) {
+    error.set(null);
+    previewShow.set(null);
+    previewEpisodes.set([]);
+    rssArticles.set([]);
+
+    if (t.kind === "media") {
+      loading.set(true);
+      refreshing.set(false);
+      let hasCached = false;
+      try {
+        const cached = await sipApi.previewMedia(t.input, true);
+        if (cached.show && cached.episodes.length > 0) {
+          previewShow.set(cached.show);
+          previewEpisodes.set(cached.episodes);
+          ensureBilingualTitles(cached.episodes.map((e) => ({ id: e.id, text: e.title })));
+          loading.set(false);
+          hasCached = true;
+          // If cache is fresher than 25 min, no need to refetch immediately
+          if (Date.now() - cached.fetchedAt < 25 * 60_000) {
+            return;
+          }
+        }
+      } catch {
+        // Cache miss is fine
+      }
+
+      refreshing.set(hasCached);
+      try {
+        const fresh = await sipApi.previewMedia(t.input, false);
+        if (fresh.show) previewShow.set(fresh.show);
+        previewEpisodes.set(fresh.episodes);
+        ensureBilingualTitles(fresh.episodes.map((e) => ({ id: e.id, text: e.title })));
+      } catch (e) {
+        if (!hasCached) {
+          error.set(String(e));
+        }
+      } finally {
+        loading.set(false);
+        refreshing.set(false);
+      }
+    } else {
+      loading.set(true);
+      try {
+        const res = await sipApi.previewRss(t.url, t.title);
+        rssTitle.set(res.title || t.title);
+        rssFeedUrl.set(res.feedUrl || t.url);
+        rssSiteUrl.set(res.siteUrl ?? null);
+        rssArticles.set(res.articles);
+        ensureBilingualTitles(
+          res.articles
+            .filter((a) => !a.titleZh)
+            .map((a) => ({ id: a.id, text: a.title }))
+        );
+      } catch (e) {
+        error.set(String(e));
+      } finally {
+        loading.set(false);
+      }
+    }
+  }
+
+  effect(() => {
+    const t = props.target();
+    void attempt();
+    void loadPreview(t);
+  });
+
+  function subscribedMediaShow(): MediaShow | undefined {
+    const t = props.target();
+    if (t.kind !== "media") return undefined;
+    const key1 = normUrl(t.input);
+    const key2 = previewShow()?.feedUrl ? normUrl(previewShow()!.feedUrl) : "";
+    return mediaShows().find(
+      (s) => normUrl(s.feedUrl) === key1 || (key2 !== "" && normUrl(s.feedUrl) === key2)
+    );
+  }
+
+  function subscribedPersonalFeed() {
+    const t = props.target();
+    if (t.kind !== "rss") return undefined;
+    const key1 = normUrl(t.url);
+    const key2 = rssFeedUrl() ? normUrl(rssFeedUrl()) : "";
+    return personalFeeds().find(
+      (f) => normUrl(f.url) === key1 || (key2 !== "" && normUrl(f.url) === key2)
+    );
+  }
+
+  async function handleSubscribe() {
+    const t = props.target();
+    if (subscribing()) return;
+    subscribing.set(true);
+    try {
+      if (t.kind === "media") {
+        await subscribeSmart(previewShow()?.feedUrl || t.input, "media", undefined, false);
+      } else {
+        await subscribeSmart(rssFeedUrl() || t.url, "rss", t.subtitle, false);
+      }
+    } catch (e) {
+      notify(`订阅失败：${String(e)}`, "error");
+    } finally {
+      subscribing.set(false);
+    }
+  }
+
+  const displayTitle = () => {
+    const t = props.target();
+    if (t.kind === "media") return t.title || previewShow()?.title || t.input;
+    return rssTitle() || t.title || t.url;
+  };
+
+  const displayDesc = () => {
+    const t = props.target();
+    if (t.kind === "media") {
+      const raw = t.intro || previewShow()?.description || "";
+      return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 260);
+    }
+    return t.description || rssSiteUrl() || t.url;
+  };
+
+  const displayCover = () => {
+    const t = props.target();
+    if (t.kind === "media") return t.cover || previewShow()?.cover || null;
+    return null;
+  };
+
+  return (
+    <View testID="discover-preview-panel" class="flex-1 flex-col bg-white dark:bg-[#111110] overflow-hidden">
+      {/* Top Breadcrumb Bar */}
+      <View
+        desktop={{ windowDrag: true }}
+        class="flex-row items-center justify-between px-8 border-b border-[#EFECE7] dark:border-[#232220] bg-white dark:bg-[#111110]"
+        style={{ paddingTop: 34, paddingBottom: 12 }}
+      >
+        <View
+          testID="preview-back-btn"
+          onPress={props.onBack}
+          role="button"
+          class="flex-row items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-[#F5F4F2] dark:hover:bg-[#22211E] active:opacity-75"
+        >
+          <Ico icon={ArrowLeft} size={14} class="text-[#55524C] dark:text-[#C5C2BC]" />
+          <Text class="text-[13px] font-medium text-[#272522] dark:text-[#F5F4F0]">返回探索发现</Text>
+        </View>
+        <View class="flex-row items-center gap-2">
+          <If when={refreshing()}>
+            <Text class="text-[11px] text-[#8A867E]">正在同步最新期数…</Text>
+          </If>
+          <View
+            onPress={() => attempt.update((n) => n + 1)}
+            role="button"
+            class="p-1.5 rounded-lg hover:bg-[#F2EFE8] dark:hover:bg-[#25231F]"
+          >
+            <Ico icon={RefreshCw} size={13} class="text-[#6E6B65] dark:text-[#9C978E]" />
+          </View>
+        </View>
+      </View>
+
+      {/* Scrollable Preview Body */}
+      <Scroll class="flex-1" contentClass="px-8 py-6 gap-6 items-center">
+        <View class="w-full flex-col gap-6" style={{ maxWidth: 820 }}>
+          {/* Editorial Show / Feed Hero Header */}
+          <View class="flex-row items-start gap-5 rounded-2xl border border-[#E6E1D8] dark:border-[#272521] bg-[#FFFEFB] dark:bg-[#1B1A17] p-5">
+            <If
+              when={displayCover()}
+              else={
+                <View class="w-24 h-24 rounded-xl bg-[#F3EFE8] dark:bg-[#25231F] items-center justify-center border border-[#E5E0D6] dark:border-[#302D28]">
+                  <Ico
+                    icon={
+                      props.target().kind === "rss"
+                        ? Rss
+                        : props.target().kind === "media" &&
+                            (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
+                          ? Tv
+                          : Headphones
+                    }
+                    size={28}
+                    class="text-[#9A3412] dark:text-[#F59E0B]"
+                  />
+                </View>
+              }
+            >
+              {(cover) => (
+                <Image
+                  src={cover()}
+                  class="rounded-xl bg-[#EFECE5] dark:bg-[#25231F]"
+                  style={{ width: 96, height: 96 }}
+                />
+              )}
+            </If>
+
+            <View class="flex-1 flex-col gap-2">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <View class="rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2 py-0.5">
+                  <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                    {props.target().kind === "rss"
+                      ? props.target().subtitle || "RSS 订阅源"
+                      : previewShow()?.kind === "youtube" ||
+                          (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
+                        ? "YouTube 视频频道"
+                        : "播客节目"}
+                  </Text>
+                </View>
+                <If
+                  when={
+                    props.target().kind === "media" &&
+                    (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).hasDeep
+                  }
+                >
+                  <View class="rounded-md bg-[#EDE9E0] dark:bg-[#25231F] px-2 py-0.5">
+                    <Text class="text-[11px] text-[#5C5952] dark:text-[#C5C0B6]">含乔木精读</Text>
+                  </View>
+                </If>
+                <If when={props.target().kind === "media" && previewShow()?.author}>
+                  <Text class="text-[12px] text-[#78746C] dark:text-[#9C978E]">
+                    {previewShow()?.author}
+                  </Text>
+                </If>
+              </View>
+
+              <Text class="text-[20px] font-semibold text-[#1F1B17] dark:text-[#F5F2EB] leading-snug">
+                {displayTitle()}
+              </Text>
+
+              <If when={displayDesc() !== ""}>
+                <Text class="line-clamp-3 text-[13px] leading-relaxed text-[#5C5952] dark:text-[#B5B0A6]">
+                  {displayDesc()}
+                </Text>
+              </If>
+
+              <View class="flex-row flex-wrap items-center gap-2.5 pt-1">
+                <If
+                  when={
+                    props.target().kind === "media"
+                      ? Boolean(subscribedMediaShow())
+                      : Boolean(subscribedPersonalFeed())
+                  }
+                  else={
+                    <View
+                      testID="preview-subscribe-btn"
+                      onPress={() => void handleSubscribe()}
+                      role="button"
+                      class="flex-row items-center gap-1.5 rounded-xl bg-[#181715] dark:bg-[#F5F4F0] px-4 py-2 hover:bg-[#2E2C29] active:opacity-80"
+                    >
+                      <Ico icon={Plus} size={14} class="text-white dark:text-[#181715]" />
+                      <Text class="text-[13px] font-medium text-white dark:text-[#181715]">
+                        {subscribing() ? "订阅中…" : "订阅"}
+                      </Text>
+                    </View>
+                  }
+                >
+                  <View
+                    onPress={() => {
+                      if (props.target().kind === "media") {
+                        const sub = subscribedMediaShow();
+                        if (sub) void selectChannel({ mode: "media", showId: sub.id, label: sub.title });
+                      } else {
+                        const feed = subscribedPersonalFeed();
+                        if (feed)
+                          void selectChannel({
+                            mode: "personal",
+                            feedId: feed.id,
+                            label: feed.title,
+                          });
+                      }
+                    }}
+                    role="button"
+                    class="flex-row items-center gap-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2"
+                  >
+                    <Ico icon={Check} size={14} class="text-emerald-700 dark:text-emerald-300" />
+                    <Text class="text-[13px] font-medium text-emerald-700 dark:text-emerald-300">
+                      已订阅 · 进入查看
+                    </Text>
+                  </View>
+                </If>
+
+                <If when={props.target().kind === "media" && previewEpisodes().length > 0}>
+                  <Text class="text-[12px] text-[#8A867E]">
+                    {`共预览 ${previewEpisodes().length} 期 · 不订阅也可以直接试听或观看`}
+                  </Text>
+                </If>
+                <If when={props.target().kind === "rss" && rssArticles().length > 0}>
+                  <Text class="text-[12px] text-[#8A867E]">
+                    {`最近 ${rssArticles().length} 篇文章预览`}
+                  </Text>
+                </If>
+              </View>
+            </View>
+          </View>
+
+          {/* Loading Skeleton / Error / Preview List */}
+          <If when={loading()}>
+            <SipListSkeleton rows={5} />
+          </If>
+
+          <If when={!loading() && error()}>
+            <View class="rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/25 p-5 flex-col gap-3">
+              <Text class="text-[13px] text-rose-700 dark:text-rose-300">
+                {`加载预览失败：${error()}`}
+              </Text>
+              <View class="flex-row items-center gap-2">
+                <View
+                  onPress={() => attempt.update((n) => n + 1)}
+                  role="button"
+                  class="flex-row items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5"
+                >
+                  <Ico icon={RefreshCw} size={12} class="text-rose-700 dark:text-rose-300" />
+                  <Text class="text-[12px] font-medium text-rose-700 dark:text-rose-300">重试</Text>
+                </View>
+              </View>
+            </View>
+          </If>
+
+          {/* Media Episodes Preview List */}
+          <If when={!loading() && !error() && props.target().kind === "media"}>
+            <View class="flex-col gap-2">
+              <Each of={previewEpisodes()}>
+                {(ep) => (
+                  <View
+                    onPress={async () => {
+                      if (openingEpId()) return;
+                      openingEpId.set(ep().id);
+                      try {
+                        await openPreviewEpisode(ep(), displayTitle());
+                      } finally {
+                        openingEpId.set(null);
+                      }
+                    }}
+                    role="button"
+                    class="flex-row items-center justify-between gap-4 rounded-xl border border-[#ECEAE5] dark:border-[#262522] bg-white dark:bg-[#191816] px-4 py-3 hover:bg-[#FAF9F7] dark:hover:bg-[#22211E] active:opacity-80"
+                  >
+                    <View class="flex-row items-center gap-3 flex-1 overflow-hidden">
+                      <If when={ep().cover}>
+                        {(img) => (
+                          <Image
+                            src={img()}
+                            class="rounded-lg border border-black/5 bg-[#F5F4F2]"
+                            style={{ width: 64, height: 40 }}
+                          />
+                        )}
+                      </If>
+                      <View class="flex-1 flex-col gap-0.5 overflow-hidden">
+                        <Text class="line-clamp-1 text-[13.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                          {translatedTitles()[ep().id] || ep().title}
+                        </Text>
+                        <If
+                          when={
+                            Boolean(translatedTitles()[ep().id]) &&
+                            translatedTitles()[ep().id] !== ep().title
+                          }
+                        >
+                          <Text class="line-clamp-1 text-[11px] text-[#9A968F] dark:text-[#78746E]">
+                            {ep().title}
+                          </Text>
+                        </If>
+                        <View class="flex-row items-center gap-2.5">
+                          <If when={ep().published}>
+                            <Text class="text-[11px] text-[#8E8A84]">
+                              {formatRelativeTime(ep().published)}
+                            </Text>
+                          </If>
+                          <If when={ep().duration}>
+                            <Text class="text-[11px] font-mono text-[#8E8A84]">
+                              {formatDuration(ep().duration)}
+                            </Text>
+                          </If>
+                          <If when={ep().hasTranscript}>
+                            <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                              已有字幕
+                            </Text>
+                          </If>
+                        </View>
+                      </View>
+                    </View>
+
+                    <View class="flex-row items-center gap-1 rounded-lg border border-[#E6E4DF] dark:border-[#32302C] bg-[#FAF9F7] dark:bg-[#252421] px-2.5 py-1.5">
+                      <Ico icon={Play} size={11} class={SIP_ACCENT.icon} />
+                      <Text class="text-[11.5px] font-medium text-[#272522] dark:text-[#F5F4F0]">
+                        {openingEpId() === ep().id
+                          ? "打开中…"
+                          : ep().videoId
+                            ? "观看"
+                            : "试听"}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+
+          {/* RSS Articles Preview List */}
+          <If when={!loading() && !error() && props.target().kind === "rss"}>
+            <View class="flex-col gap-2">
+              <Each of={rssArticles()}>
+                {(art) => (
+                  <View class="flex-row items-start justify-between gap-4 rounded-xl border border-[#EAE5DC] dark:border-[#262420] bg-[#FFFEFB] dark:bg-[#1B1A17] px-4 py-3.5">
+                    <View class="flex-1 flex-col gap-0.5 overflow-hidden">
+                      <Text class="line-clamp-1 text-[14px] font-medium text-[#1F1B17] dark:text-[#F5F2EB]">
+                        {art().titleZh || translatedTitles()[art().id] || art().title}
+                      </Text>
+                      <If
+                        when={
+                          Boolean(art().titleZh || translatedTitles()[art().id]) &&
+                          (art().titleZh || translatedTitles()[art().id]) !== art().title
+                        }
+                      >
+                        <Text class="line-clamp-1 text-[11px] text-[#9A968F] dark:text-[#78746E]">
+                          {art().title}
+                        </Text>
+                      </If>
+                      <If when={art().summary}>
+                        <Text class="line-clamp-2 text-[12px] leading-relaxed text-[#6E6B65] dark:text-[#9C978E]">
+                          {art().summary}
+                        </Text>
+                      </If>
+                      <If when={art().publishedTs > 0}>
+                        <Text class="text-[11px] text-[#8A867E]">
+                          {formatRelativeTime(art().publishedTs)}
+                        </Text>
+                      </If>
+                    </View>
+                    <If when={art().link}>
+                      <View
+                        onPress={() => void openUrl(art().link)}
+                        role="button"
+                        class="flex-row items-center gap-1 rounded-lg border border-[#E2DDD4] dark:border-[#322F2A] px-2.5 py-1 hover:bg-[#F3EFE8] dark:hover:bg-[#25231F]"
+                      >
+                        <Ico icon={ExternalLink} size={11} class="text-[#6E6B65] dark:text-[#9C978E]" />
+                        <Text class="text-[11px] text-[#5C5952] dark:text-[#C5C0B6]">原文</Text>
+                      </View>
+                    </If>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+        </View>
+      </Scroll>
+    </View>
+  );
+}

@@ -1,0 +1,426 @@
+/**
+ * [INPUT]: 内嵌 SubCast 英文词典。depends on subcast_core::{vocab, settings, ops, llm, ctx::NoopSink}, state::SipState, rss_db::HighlightItem
+ * [OUTPUT]: exports unified Highlights CRUD, and SubCast Vocab lookup/SRS review/Anki export handlers
+ * [POS]: Knowledge studio backend unifying RSS article highlights, SubCast media quotes, and spaced-repetition vocabulary
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+use crate::rss_db::HighlightItem;
+use crate::state::SipState;
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use std::sync::OnceLock;
+use subcast_core::{ctx::NoopSink, llm, ops, settings, vocab};
+
+pub fn list_highlights(
+    state: &SipState,
+    kind: Option<&str>,
+    query: Option<&str>,
+) -> Result<Value> {
+    let items = state.rss_db.lock().list_highlights(kind, query)?;
+    Ok(json!({ "highlights": items }))
+}
+
+pub fn add_highlight(state: &SipState, payload: &Value) -> Result<Value> {
+    let quote_orig = payload
+        .get("quoteOrig")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let quote_zh = payload
+        .get("quoteZh")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if quote_orig.is_empty() && quote_zh.is_empty() {
+        return Err(anyhow!("请输入或选择要摘录的金句内容"));
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = format!(
+        "hl:{}:{}",
+        now,
+        crate::rss_api::sha256_short(&format!("{quote_orig}|{quote_zh}|{now}"))
+    );
+    let raw_color = payload
+        .get("color")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let raw_note = payload
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let (norm_color, clean_note) = crate::rss_db::clean_highlight_color_and_note(raw_color, raw_note);
+    let color = norm_color.to_string();
+    let tags: Vec<String> = payload
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().trim_start_matches('#').to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let anchor_json = payload
+        .get("anchorJson")
+        .and_then(Value::as_str)
+        .unwrap_or("{}")
+        .to_string();
+    let position_order = payload
+        .get("positionOrder")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let external_id = payload
+        .get("externalId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let item = HighlightItem {
+        id,
+        source_kind: payload
+            .get("sourceKind")
+            .and_then(Value::as_str)
+            .unwrap_or("article")
+            .to_string(),
+        source_id: payload
+            .get("sourceId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        source_title: payload
+            .get("sourceTitle")
+            .and_then(Value::as_str)
+            .unwrap_or("未命名来源")
+            .to_string(),
+        source_author: payload
+            .get("sourceAuthor")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        source_url: payload
+            .get("sourceUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        quote_orig,
+        quote_zh,
+        note: clean_note,
+        time_label: payload
+            .get("timeLabel")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        timestamp_sec: payload.get("timestampSec").and_then(Value::as_f64),
+        created_at: now,
+        color,
+        tags,
+        anchor_json,
+        position_order,
+        external_id,
+    };
+    state.rss_db.lock().insert_highlight(&item)?;
+    if !item.source_id.is_empty() {
+        let _ = crate::obsidian_source::writeback_article_to_obsidian(state, &item.source_id);
+    }
+    Ok(json!({ "highlight": item }))
+}
+
+pub fn update_highlight_note(state: &SipState, id: &str, note: &str) -> Result<Value> {
+    let source_id = state
+        .rss_db
+        .lock()
+        .get_highlight(id)?
+        .map(|h| h.source_id)
+        .unwrap_or_default();
+    state.rss_db.lock().update_highlight_note(id, note.trim())?;
+    if !source_id.is_empty() {
+        let _ = crate::obsidian_source::writeback_article_to_obsidian(state, &source_id);
+    }
+    Ok(json!({ "ok": true }))
+}
+
+pub fn delete_highlight(state: &SipState, id: &str) -> Result<Value> {
+    let source_id = state
+        .rss_db
+        .lock()
+        .get_highlight(id)?
+        .map(|h| h.source_id)
+        .unwrap_or_default();
+    state.rss_db.lock().delete_highlight(id)?;
+    if !source_id.is_empty() {
+        let _ = crate::obsidian_source::writeback_article_to_obsidian(state, &source_id);
+    }
+    Ok(json!({ "ok": true }))
+}
+
+pub fn export_highlights_markdown(state: &SipState) -> Result<Value> {
+    let items = state.rss_db.lock().list_highlights(None, None)?;
+    let mut md = String::from("# Sip · 细品金句笔记库\n\n");
+    for h in items {
+        md.push_str(&format!("## {}\n", h.source_title));
+        if !h.source_author.is_empty() {
+            md.push_str(&format!("- 来源：{}\n", h.source_author));
+        }
+        if !h.time_label.is_empty() {
+            md.push_str(&format!("- 时间点：`{}`\n", h.time_label));
+        }
+        if !h.source_url.is_empty() {
+            md.push_str(&format!("- 链接：{}\n", h.source_url));
+        }
+        md.push('\n');
+        if !h.quote_orig.is_empty() {
+            md.push_str(&format!("> {}\n", h.quote_orig.replace('\n', "\n> ")));
+        }
+        if !h.quote_zh.is_empty() {
+            md.push_str(&format!(">\n> {}\n", h.quote_zh.replace('\n', "\n> ")));
+        }
+        let (_, clean_note) = crate::rss_db::clean_highlight_color_and_note(&h.color, &h.note);
+        if !clean_note.is_empty() {
+            md.push_str(&format!("\n**思考笔记**：{}\n", clean_note));
+        }
+        md.push_str("\n---\n\n");
+    }
+    Ok(json!({ "markdown": md }))
+}
+
+// ── SubCast Vocab & Spaced Repetition Flashcards ─────────────────────────────
+
+pub fn get_vocab_book(state: &SipState) -> Result<Value> {
+    let book = vocab::load_book(&state.subcast)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let due = vocab::review_queue(&book, 20, now);
+    let mut words: Vec<vocab::Word> = book.words.values().cloned().collect();
+    words.sort_by(|a, b| b.added.cmp(&a.added));
+    let mastered = words.iter().filter(|w| vocab::is_mastered(w)).count();
+    let today = vocab::today_str();
+    let today_reviewed = book.log.get(&today).map(|l| l.r).unwrap_or(0);
+
+    Ok(json!({
+        "words": words,
+        "due": due,
+        "stats": {
+            "total": words.len(),
+            "dueCount": due.len(),
+            "masteredCount": mastered,
+            "todayReviewed": today_reviewed,
+        }
+    }))
+}
+
+// SubCast 词典通过路径加载。仅首次查词时准备本地副本，避免反复解析。
+fn dictionary(state: &SipState) -> Option<&'static vocab::Dict> {
+    static DICT: OnceLock<vocab::Dict> = OnceLock::new();
+    if let Some(dict) = DICT.get() { return Some(dict); }
+    if let Some(dict) = vocab::Dict::find_path(&state.subcast.data, None)
+        .and_then(|path| vocab::Dict::load(&path).ok()) {
+        return Some(DICT.get_or_init(|| dict));
+    }
+    let bytes = include_bytes!("../../../../subcast/public/dict/en.json");
+    let path = state.data_dir.join("sip-english-dict.json");
+    if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::write(&tmp, bytes).ok()?;
+        std::fs::rename(&tmp, &path).ok()?;
+    }
+    let dict = vocab::Dict::load(&path).ok()?;
+    Some(DICT.get_or_init(|| dict))
+}
+
+pub async fn lookup_vocab_word(
+    state: &SipState,
+    token: &str,
+    context: Option<&str>,
+) -> Result<Value> {
+    let clean = token.trim();
+    if clean.is_empty() {
+        return Err(anyhow!("请输入要查询的英文单词或短语"));
+    }
+    if let Some(entry) = dictionary(state).and_then(|dict| dict.lookup(clean)) {
+                return Ok(json!({
+                    "word": entry.lemma,
+                    "ipa": entry.ipa,
+                    "meaning": entry.meaning,
+                    "tag": entry.tag_label,
+                    "source": "dict",
+                }));
+    }
+    // Fallback to configured LLM for contextual Chinese definition
+    let resolved = settings::resolve_chat_provider(&state.subcast, None, None)?;
+    if !settings::provider_ready(&resolved) {
+        return Ok(json!({
+            "word": clean,
+            "ipa": "",
+            "meaning": "本地词典未收录；配置 AI 模型后可自动生成语境释义，也可手动填写释义加入生词本。",
+            "tag": "",
+            "source": "manual",
+        }));
+    }
+    let ctx_str = context.unwrap_or("").trim();
+    let prompt = format!(
+        "请用简洁中文解释英文词/短语「{clean}」。{}\n只返回 JSON：{{\"ipa\":\"音标\",\"meaning\":\"简洁中文释义\",\"tag\":\"分类标签\"}}",
+        if ctx_str.is_empty() {
+            String::new()
+        } else {
+            format!("语境句子：{ctx_str}")
+        }
+    );
+    let sink = NoopSink;
+    let req_id = format!("vocab-lookup:{}", chrono::Utc::now().timestamp_millis());
+    let answer = ops::llm_chat(
+        &state.subcast,
+        &req_id,
+        &resolved.provider,
+        "你是专业双语词典助手，只输出紧凑 JSON。",
+        &[llm::Message {
+            role: "user".to_string(),
+            content: prompt,
+        }],
+        Some(256),
+        Some(true),
+        Some(true),
+        &sink,
+    )
+    .await?;
+
+    let parsed: Value = serde_json::from_str(answer.trim()).unwrap_or_else(|_| {
+        json!({ "ipa": "", "meaning": answer.trim(), "tag": "AI" })
+    });
+    Ok(json!({
+        "word": clean,
+        "ipa": parsed.get("ipa").and_then(Value::as_str).unwrap_or(""),
+        "meaning": parsed.get("meaning").and_then(Value::as_str).unwrap_or(answer.trim()),
+        "tag": parsed.get("tag").and_then(Value::as_str).unwrap_or(""),
+        "source": "ai",
+    }))
+}
+
+pub fn add_vocab_word(state: &SipState, payload: &Value) -> Result<Value> {
+    let word_str = payload
+        .get("word")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if word_str.is_empty() {
+        return Err(anyhow!("单词不能为空"));
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = format!(
+        "w:{}",
+        crate::rss_api::sha256_short(&format!("{}|{now}", word_str.to_lowercase()))
+    );
+    let new_word = vocab::Word {
+        id: id.clone(),
+        word: word_str,
+        ipa: payload
+            .get("ipa")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        meaning: payload
+            .get("meaning")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        ctx: payload
+            .get("ctx")
+            .and_then(Value::as_str)
+            .map(String::from),
+        tag: payload
+            .get("tag")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        sentence: payload
+            .get("sentence")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        sentence_zh: payload
+            .get("sentenceZh")
+            .and_then(Value::as_str)
+            .map(String::from),
+        episode_id: payload
+            .get("episodeId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        episode_title: payload
+            .get("episodeTitle")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        show_title: payload
+            .get("showTitle")
+            .and_then(Value::as_str)
+            .map(String::from),
+        start: payload.get("start").and_then(Value::as_f64).unwrap_or(0.0),
+        end: payload.get("end").and_then(Value::as_f64).unwrap_or(0.0),
+        added: now,
+        card: vocab::create_empty_card(now),
+    };
+
+    vocab::mutate_book(&state.subcast, |book| {
+        if let Some((_, existing)) = book
+            .words
+            .iter_mut()
+            .find(|(_, w)| w.word.eq_ignore_ascii_case(&new_word.word))
+        {
+            if !new_word.meaning.is_empty() {
+                existing.meaning = new_word.meaning.clone();
+            }
+            if !new_word.sentence.is_empty() {
+                existing.sentence = new_word.sentence.clone();
+                existing.sentence_zh = new_word.sentence_zh.clone();
+                existing.episode_id = new_word.episode_id.clone();
+                existing.episode_title = new_word.episode_title.clone();
+                existing.show_title = new_word.show_title.clone();
+                existing.start = new_word.start;
+                existing.end = new_word.end;
+            }
+        } else {
+            book.words.insert(new_word.id.clone(), new_word.clone());
+        }
+        Ok(())
+    })?;
+
+    get_vocab_book(state)
+}
+
+pub fn rate_vocab_word(state: &SipState, id: &str, grade: u8) -> Result<Value> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let updated = vocab::rate_word(&state.subcast, id, grade.clamp(1, 4), now)?;
+    let book = get_vocab_book(state)?;
+    Ok(json!({
+        "updated": updated,
+        "book": book,
+    }))
+}
+
+pub fn delete_vocab_word(state: &SipState, id: &str) -> Result<Value> {
+    vocab::mutate_book(&state.subcast, |book| {
+        book.words.retain(|k, w| k != id && w.id != id);
+        Ok(())
+    })?;
+    get_vocab_book(state)
+}
+
+pub async fn export_vocab_anki(state: &SipState) -> Result<Value> {
+    let dir = dirs::download_dir().unwrap_or_else(|| state.data_dir.clone());
+    let path = dir.join("Sip-Vocab.apkg");
+    let count = vocab::export_anki_from_book(&state.subcast, &path, "Sip · 细品生词本", "SipVocab", false).await?;
+    Ok(json!({
+        "count": count,
+        "path": path.to_string_lossy(),
+    }))
+}
+
+pub fn export_vocab_csv(state: &SipState) -> Result<Value> {
+    let book = vocab::load_book(&state.subcast)?;
+    let mut words: Vec<vocab::Word> = book.words.values().cloned().collect();
+    words.sort_by(|a, b| b.added.cmp(&a.added));
+    let csv = vocab::to_csv(&words);
+    Ok(json!({ "csv": csv, "count": words.len() }))
+}

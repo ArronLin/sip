@@ -1,0 +1,21 @@
+name: 问题反馈 / Bug report
+description: 请用可公开的示例复现，移除密钥、个人路径和私人内容。
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Sip 版本、macOS 版本与芯片 / Versions and chip
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果 / Expected and actual behavior
+    validations:
+      required: true

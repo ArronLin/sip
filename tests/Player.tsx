@@ -1,0 +1,65 @@
+/**
+ * [INPUT]: SipShell 与合成的节目、字幕、精读文章。
+ * [OUTPUT]: 模拟万句双语轨、校订、转写和版本交换。提供独立播放器窗口，用内存保存设置。
+ * [POS]: 仅供 Player.test.tsx 验证手势与朗读切换。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { mount } from "nsh";
+import { Window } from "nsh/desktop";
+import { sipApi } from "../src/api/client";
+import { SipShell } from "../src/components/SipShell";
+import { activeChannel, sipSettings } from "../src/store/appStore";
+import type { EpisodeDetail, UnifiedSettings } from "../src/types";
+
+activeChannel.set({mode:"media",label:"全部音视频"});
+let settings={sip:{...sipSettings(),autoFetchSubtitles:false,autoTranslateSubtitles:false,autoTranslateTitles:false},
+  subcast:{ttsEngine:"system",asrModel:"qwen3-asr",asrEngine:"local"},providers:[],
+  localModels:[{name:"Qwen3-ASR 0.6B",id:"qwen3-asr",installed:true},{name:"Cohere Nano",id:"cohere-transcribe-2.0-nano",installed:true}],
+  asrPresets:[{id:"demo",name:"测试服务",needsKey:true,hasKey:true}]} as unknown as UnifiedSettings;
+const episode={id:"v1",showId:"test",guid:"v1",title:"山间的清晨",showTitle:"自然笔记",videoId:"test",duration:120,progress:0,hasTranscript:true,deep:true};
+sipApi.bootstrap=async()=>({qiaomuSources:[],personalFeeds:[],shows:[],settings});
+sipApi.saveSettings=async patch=>settings={...settings,...patch};
+sipApi.setEpisodeProgress=async()=>({ok:true});
+let stage="";
+sipApi.tasks=async()=>({tasks:!stage?[]:[{id:"transcribe:v1",kind:"transcribe",stage,progress:0.39,
+  message:stage==="paused"?"已暂停":stage,done:false,updatedAt:Date.now()}]});
+sipApi.startTranscribe=async o=>{
+  if(!o.skipShared || o.language!=="zh")throw Error("重转参数不完整");
+  stage=o.engine==="demo"?"测试服务识别中":o.model==="cohere-transcribe-2.0-nano"?"cohere":"unknown";
+  return {taskId:"transcribe:v1"};
+};
+sipApi.controlTranscription=async(_,action)=>{
+  stage=action==="stop"?"":action==="resume"?"cohere":"paused";
+  return sipApi.tasks();
+};
+sipApi.detectAgents=async()=>({agents:[]});
+sipApi.listHighlights=async()=>({highlights:[]});
+sipApi.listEpisodes=async()=>({episodes:[episode],hasMore:false});
+let previous=false;
+let edited="";
+let offset=0;
+sipApi.study=(async(id:string,action:string,params:Record<string,unknown>={})=>{
+  if(action==="tracks")return {tracks:[{language:"en",auto:false}]};
+  const d=await sipApi.getEpisodeDetail(id);
+  if(params.revision!==d.study?.revision)throw Error("版本已变化");
+  if(action==="track"){
+    const segments=Array.from({length:10000},(_,i)=>({start:i*2,end:i*2+1,text:"Listen to the birds. "+i}));
+    return {...d,study:{revision:"en"},episode:{...d.episode,duration:20000},transcript:{...d.transcript,segments,language:"en"},
+      zh:segments.map((_,i)=>i===9999?"远山鸟鸣":"听鸟鸣 "+i)};
+  }
+  if(action==="offset")offset=Number(params.offset);
+  if(action==="edit")edited=String(params.text);
+  return sipApi.getEpisodeDetail(id);
+}) as typeof sipApi.study;
+sipApi.restoreTranscript=async(id,token)=>{
+  if(id!=="v1"||token!==(previous?"current":"old"))throw Error("无效版本");
+  previous=!previous;
+  return sipApi.getEpisodeDetail(id);
+};
+sipApi.getEpisodeDetail=async()=>({episode,study:{revision:"base",offset,chapters:[{start:14,title:"日出"}]},chat:[],isFavorite:false,previousTranscript:previous?"current":"old",
+  transcript:{episodeId:"v1",source:"native",language:"zh",segments:[{text:edited?edited:previous?"上一版的鸟鸣。":"树梢上的鸟儿醒了。",start:0,end:12},{text:"太阳升起来了。",start:14,end:22}]},
+  deepArticle:"# 山间的清晨\n走进山谷，最先传来的声音是溪水轻轻拍打石头。空气里有松针和泥土的味道。\n太阳升起，林子里的光线渐渐明亮起来。"
+}) as unknown as EpisodeDetail;
+sipApi.synthesizeBookTts=async()=>new Promise(()=>{});
+sipApi.resolveVideoStream=async()=>new Promise(()=>{});
+mount(()=><Window id="main" title="Sip" defaultSize={{width:1380,height:860}} titleBar={{style:"hidden",height:36}}><SipShell/></Window>);

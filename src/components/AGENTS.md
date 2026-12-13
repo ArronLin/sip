@@ -1,0 +1,76 @@
+# components/
+> L2 | Parent: ../AGENTS.md
+
+Icons.tsx: 提供静音、上下排序图标。 Lucide vector icon wrappers plus official SipLogo (orange ribbon S PNG, zero sparkles icons).
+SipArt.tsx: 提供品牌标志、播放指示、进度转圈和加载骨架。空状态独立绘制。
+PixelFriends.ts: 按场景保存 18 个图集区域。两组闭眼帧另存眼部坐标。
+SipPixelFriend.tsx: NSH Canvas 按原比例显示图集局部。评分成功后可触发一次眨眼。
+SipEmptyState.tsx: 组合像素书友、业务标题、说明和操作。窄栏图案宽 64 pt。
+SipAiCraftStage.tsx: Shared 60fps AI crafting theater (bespoke Canvas animations, 4-step live pipeline checklist, asymptotic progress bar, and clickable rotating reading aphorisms) for Cards, Deep Read, and Guide processing.
+SipButton.tsx: Shared 5-state interactive button primitive enforcing pointer cursor, hover/active press feedback, 60fps SipSpinner loading lock, and inline confirmation state with zero layout jitter.
+Splitter.tsx: Reusable PanResponder-driven vertical column splitter supporting reactive max bounds, col-resize cursor, and double-click width reset.
+Sidebar.tsx: 书房显示电子书架、收藏夹、金句和生词本。订阅紧跟书房。频道与播客顶部进入全部音视频。订阅行共用头像。 按界面语言切换朱雀仿宋「细品」与圆体 Sip。探索发现位于漫步旁。电子书架入口不显示数量。底部只留设置。订阅区显示本地文件夹名与未读数。右键可重命名、刷新或取消订阅。加号进入发现。
+StreamList.tsx: 非当前单集支持加入或移出待播队列。 音视频列表按需渲染，滚到底部继续加载。 菜单由 Popup 绘制。文章与节目列表、筛选和搜索。本地文件夹可筛选有划线的文章。
+ArticleReader.tsx: 等信息流加载完再显示选文提示。显示 RSS 与本地 Markdown。选区支持查词、翻译、海报、划线、批注和问答。
+SelectionTools.tsx: 持久化查词、翻译和海报开关。文章和字幕共用翻译弹窗。
+WordCard.tsx: 词典发音与原声共用一个播放器槽。原声支持循环。 遮罩吸收外部点击。PronounceButton 提供系统发音，切换时停止。 LookupSentence 把例句中的英文词映射到原文位置。接收选词与出处。查询 SubCast 词典。确认后保存到同一生词本。书籍可直接发送到 Anki。
+BookshelfView.tsx: 顶栏以书源标签区分双书架、本地导入与拖放。书架内的发现页保留原书架，支持返回和 Esc。
+LocalShelfPanel.tsx: 本地续读与筛选。空状态通过宿主打开书架内的发现页。在虚拟网格和列表间切换。
+ShelfGrid.tsx: NSH List 按列复用书格。ShelfCover 解析封面和缺图版式。
+shelfLayout.ts: 从可用宽度计算列数、书格高度和分栏边界。
+ShelfNotes.tsx: 按选中书籍读取个人划线与章节热门榜。保存宽度和书摘排版。
+ShelfQuote.tsx: 漫步页按独立版式显示出处和划线人数。区分原文和想法。提供原文复制、带出处复制、海报与收藏。
+WeReadDetails.tsx: 点击封面后获取简介、出版资料和全书热门划线数。个人划线数来自书架快照。优先用阅读器链接打开书籍。
+Popup.tsx: 允许指定对齐边缘。 通过原生锚点把菜单放在滚动区域外。拦截底层点击。点空白或按 Esc 收起。
+ReadingType.tsx: 使用 Popup。书摘和文章共用的 Aa 面板。由调用方传入各自的排版偏好。
+WeReadShelfPanel.tsx: 微信读书筛选、同步与逐书菜单。封面打开详情，书名打开书摘。
+BookReaderWorkspace.tsx: 选文工具遵循阅读设置。Immersive native-shell ebook reader hosting WKWebView canvas (Foliate/PDF.js/TextBook), Quiet top/bottom HUD, 12 themes + bundled/custom fonts Aa popover, PDF 50%–300% zoom, anchored 4-color selection pill + Vercel-neutral Lookup/Translate card, EPUB3 SMIL & local audiobook Read-Along bar, and viewport-decoupled Read-Aloud TTS transport pill with sentence-level Foliate CFI & PDF highlight sync (Edge/macOS/Cloud voices + independent audition).
+BookReadAlongBar.tsx: Modular Read-Along synchronization bar supporting native EPUB3 Media Overlays (SMIL word/sentence highlight, prev/next, speed) and local audiobook attachment with SRT/VTT/LRC cue preview and proportional page sync.
+BookMetaScraperModal.tsx: 使用原生 Dialog。Multi-source metadata enrichment modal querying Douban, Google Books, and Open Library concurrently to apply high-res covers, author, publisher, ISBN, description, and tags.
+BookReaderInspector.tsx: Resizable 4-tab book reading companion (AI 伴读 with full Markdown TextView rendering + live streaming caret + 20 custom quick prompts + `/` slash menu + per-book chats/drafts & save-as-note | 目录·书签·全书搜索 | 本书笔记 with Markdown TextView + Obsidian MD 导出 | 读书知识卡片).
+WalkView.tsx: 收藏词与例句支持点查。查词保留自测状态。单条漫步、分类、回看与原文查词。WalkTab 统一选项尺寸。英文标题和摘要支持原文、中文和对照。
+ForYouView.tsx: Cross-media "为你推荐" (For You) studio feed uniting RSS articles, SubCast episodes, and local ebooks with local privacy-first scoring transparency, learned topic chips, explainable reason pills, media filters, and More-Like / Not-Interested feedback loop.
+hackerBooks.ts: 共享离线书目请求和首屏排序。搜索、主题和清单按窗口筛选。
+DiscoverBooksPanel.tsx: 本地封面由 bookServer 提供。书目下展开详情。 Three-source book discovery panel shared by BookshelfView and DiscoverView uniting Hacker Books (rankings, local recommendations, want/read lists, HN reviews), Project Gutenberg OPDS search/download + external catalogs, and opt-in Qiaomu Ebook Library (ebook-mcp.qiaomu.ai).
+CalibreKindleModals.tsx: 导入和推送各用原生 Dialog。Global desktop power-tool modals for native Rust Calibre `metadata.db` import and Kindle/KOReader wireless delivery + bidirectional progress & annotation sync (SSH `.sdr`, USB, and `My Clippings.txt`).
+SettingsBooksPanel.tsx: Standalone Settings › 书籍与设备 panel managing copy/link storage mode, custom library folder, Library Dock watch-folder auto-ingestion, 6 starter books restore, custom fonts, translation defaults, AnkiConnect sync, Calibre, and Kindle/KOReader sync.
+TranscriptionControls.tsx: 首次和重新识别共用引擎与语言选择。按任务阶段提供暂停、继续和停止。
+MediaTranscriptBody.tsx: 原生列表按可见区加载。字幕时间码跳转，正文点词或选段。手动翻阅暂停跟随。 有快照时允许交换两版字幕。接入首次识别与重新识别。已有字幕保留到任务成功。每期可单独选择已安装的本机模型或已配置的服务。 显示选段。改用整句时恢复原译文。保留时间。Reusable synced bilingual transcript list with on-demand ASR engine picker, contextual Chinese translation prompt, and focused-line quote/poster/copy actions.
+MediaCompanionPanel.tsx: 精读、导读和回答中的时间先查字幕，再换算到播放时间。 精读生成完成后可进入 DeepReader。 SubCast-style .ep-right companion panel with 5 clean underline tabs (字幕 / 精读 / 卡片 / 导读 / 问答), per-tab context-aware Aa typography popover (font/size/line-height/paragraph/tracking/paper/reset), inline proximity stage progress bars, clickable AI ConnectCard, and magazine-grade Chinese typography.
+MediaCardDeckPanel.tsx: Unified full-width Joka-style 3:4 Xiaohongshu multi-slide workspace for both Media Episodes and RSS Articles with compact 4-style strip + "更多" popover, session LRU memory cache, community JSON sharing, article photos, keyboard ←/→ paging, backdrop-dismissible full-screen Lightbox dialog, 4 bundled CJK fonts, and batch PNG export.
+MediaWorkspace.tsx: 优先播放已下载音频。将进度交给 listeningSession。按校准时间定位。 字幕变化时构建当前句索引。原生画面单击播放，双击全屏。切换原声和精读时停止另一方。 SubCast-authentic video/podcast stage with 3-state play/loading/pause SipSpinner machine, zero-jitter fixed-height audio card, bilingual titles, in-video overlaid bilingual subtitles, zero-reload native fullscreen cinema mode, draggable Splitter, and MediaCompanionPanel.
+HighlightsView.tsx: Unified Knowledge Studio notebook for RSS, Obsidian, WeRead, Book, and SubCast media highlights with Markdown export, and Poster Studio.
+JokaCanvas.tsx: 按需启动本机海报页面。按请求编号接收 PNG。失败允许重试。
+JokaThemes.ts: 构建脚本生成的 48 款模板目录和实际样张。
+PosterModal.tsx: 四组样张共用 JokaCanvas。可选字体、比例和标志。复制图片与保存分开。自动保存默认关闭。
+VocabView.tsx: 生词列表和复习卡按节目片段重听。 复用词卡发音按钮。 展示原句、译文和出处。Integrated SubCast vocabulary wordbook with offline/AI lookup, SM-2/FSRS flashcard review, and Anki .apkg / CSV export. 最后一张评分成功后通知书友眨眼。
+CommandModal.tsx: 支持前往随机漫步。Readwise/Linear-style Cmd+K global command palette for fuzzy channel/action switching.
+PreviewDrawer.tsx: Full-height editorial preview canvas for SubCast Media shows (with playable episodes and auto-bilingual titles before subscribing) and RSS/Blog/WeChat feeds.
+DiscoverView.tsx: 引导从 Finder 复制音视频路径。 本地文件复用转写进度和控制。导入本地文件使用本机转写。 搜索、预览并订阅网站或节目。顶部添加本地文件夹。已订阅页提供编辑入口。
+ChatModelPicker.tsx: SubCast-style inline Model & Local Agent (Claude Code / Codex / Antigravity / Gemini / Kimi / OpenCode) switcher inside AI Q&A composers.
+AiChatEmptyIntro.tsx: 问答空状态显示章鱼和提示词列表。流式光标只用于回答。
+ProviderModelCatalog.tsx: Inline saved-model chip manager and remote model catalog fetcher (OpenRouter / OpenAI-compatible / Anthropic / Ollama) with real-time search, vendor/free quick filters, one-click pin/remove, and instant selection.
+SettingsAiPanel.tsx: Standalone Settings › AI Models & Local Agents panel with compact macOS-grouped local CLI list, DeepSeek shortcut, Base URL/Model editor, ProviderModelCatalog remote model discovery, 6 AI/background auto-generation toggles, and 1-click connection test.
+SettingsFeedsPanel.tsx: 复用 FeedGroups。按需渲染订阅，合并文章源与节目搜索。 Standalone Settings › Subscriptions & Folders CRUD panel for creating/renaming/safely deleting custom folders, adding/editing/grouping/refreshing/deleting personal RSS feeds, OPML import/export, and grouping/removing podcast & video shows.
+SettingsObsidianPanel.tsx: 发现和设置共用本地文件夹弹窗。选择后确认，按来源编辑别名和写入偏好。
+WeReadSettings.tsx: 书架弹窗与设置复用同步配置。列出暂停和隐藏的书并提供恢复。
+SettingsBrainMcpPanel.tsx: 复制连接指引与各工具示例。手动配置和测试默认收起。
+SettingsMediaTtsPanel.tsx: 区分下载、校验与选用模型。显示下载进度。 配置栏目和选区工具。Standalone Settings › Reading & Subtitles, Audio ASR Models (local + cloud), and TTS Read-Aloud engines with live audio preview playback.
+SettingsAboutPanel.tsx: 显示图片与书籍资料占用。分开清理。区分阅读和音视频快捷键。Standalone Settings › Network & General (live network diagnostics, shortcuts, data paths) and About (NSH incremental OTA updater, changelog, 使用指南, WeChat & Coffee Reward QR cards).
+OnboardingOverlay.tsx: 关于页手动打开使用指南。仅点击下载时获取离线模型。
+SettingsView.tsx: 设置导航。本地文件夹并入订阅与分组。书架与设置共用微信读书面板。
+SettingsModal.tsx: Legacy settings modal retained for compatibility (superseded by SettingsView).
+SipShell.tsx: 节目页用 ⌘F 搜索字幕。Esc 先关精听弹窗和搜索。 弹窗优先于播放器快捷键。漫步视频进入全屏时保留原视图。提示不加装饰圆点。 直接进入阅读，测试窗口可注入海报渲染器。挂载词卡与译文。弹窗关闭后漫步页响应空格换条，阅读器可返回。提示避开翻阅按钮。Borderless desktop workspace shell wiring global Readwise keymap bindings (including Cmd+K and Cmd+, for Settings), Knowledge Studio views, OnboardingOverlay, modals, and toasts.
+
+WatchFolders.tsx: 浏览并选择多个目录。SipShell 启动定时检查，手动扫描共用去重逻辑。
+ArtControls.tsx: 卡片与海报共用字体、比例等控件。设置复用开关。
+
+FeedGroups.tsx: 等头像加载成功后再隐藏首字。侧栏弹窗和设置页共用分组编辑器。按已建索引统计成员。订阅图标缺失时显示首字。
+
+PlaybackControls.tsx: 拖动预览进度，松开定位。节目和朗读共用倍速浮层，分别保存选择。
+
+DeepReader.tsx: 复用书籍语音引擎。按句跟读、点选、暂停、预取下一句。会话内记住位置。
+
+StudyDialog.tsx: 章节、字幕轨、补译、校准、校订、导出、下载和队列共用一个弹窗。修改带上字幕版本。
+
+[PROTOCOL]: Update this header on change, then check AGENTS.md

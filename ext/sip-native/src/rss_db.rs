@@ -1,0 +1,1405 @@
+/**
+ * [INPUT]: depends on rusqlite::{Connection, params}, serde, serde_json, chrono
+ * [OUTPUT]: 阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报默认值)
+ * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QiaomuSource {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub site_url: Option<String>,
+    pub enabled: bool,
+    pub divider: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalFeed {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub group_name: String,
+    pub site_url: Option<String>,
+    pub updated_at: i64,
+    pub last_error: Option<String>,
+    pub unread_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RssArticle {
+    pub id: String,
+    pub source_id: String,
+    pub source_name: String,
+    /// "qiaomu" | "personal" | "obsidian"
+    pub origin: String,
+    pub title: String,
+    pub title_zh: Option<String>,
+    pub summary: String,
+    pub link: String,
+    pub image: Option<String>,
+    pub audio_url: Option<String>,
+    pub video_url: Option<String>,
+    pub published: Option<String>,
+    pub published_ts: i64,
+    pub content_html: Option<String>,
+    pub rewrite_title: Option<String>,
+    pub rewrite_body: Option<String>,
+    pub translation_md: Option<String>,
+    pub is_read: bool,
+    pub is_bookmarked: bool,
+    pub has_rewrite: bool,
+    pub has_translation: bool,
+    #[serde(default)]
+    pub local_path: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub doc_note: Option<String>,
+    #[serde(default)]
+    pub triage_status: String,
+    #[serde(default)]
+    pub reading_minutes: i32,
+    #[serde(default)]
+    pub highlight_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BehaviorEvent {
+    pub id: i64,
+    pub item_id: String,
+    pub item_kind: String,
+    pub source_id: String,
+    pub event_type: String,
+    pub value: f64,
+    pub meta_text: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightItem {
+    pub id: String,
+    /// "article" | "media" | "book" | "obsidian" | "web_clip" | "weread"
+    pub source_kind: String,
+    pub source_id: String,
+    pub source_title: String,
+    pub source_author: String,
+    pub source_url: String,
+    pub quote_orig: String,
+    pub quote_zh: String,
+    pub note: String,
+    pub time_label: String,
+    pub timestamp_sec: Option<f64>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub anchor_json: String,
+    #[serde(default)]
+    pub position_order: f64,
+    #[serde(default)]
+    pub external_id: String,
+}
+
+fn default_true() -> bool { true }
+fn default_rss_origin() -> String { "https://rss.qiaomu.ai".to_string() }
+fn default_font_family() -> String { "LXGW WenKai".to_string() }
+fn default_font_size() -> i32 { 17 }
+fn default_line_height() -> f64 { 1.85 }
+fn default_max_width() -> i32 { 740 }
+fn default_list_density() -> String { "comfortable".to_string() }
+fn default_subtitle_mode() -> String { "bilingual".to_string() }
+fn default_subtitle_order() -> String { "zh-first".to_string() }
+fn default_media_layout() -> String { "side".to_string() }
+fn default_subtitle_font_size() -> i32 { 15 }
+fn default_sidebar_width() -> i32 { 226 }
+fn default_stream_width() -> i32 { 320 }
+fn default_media_panel_width() -> i32 { 420 }
+fn default_inspector_width() -> i32 { 330 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SipSettings {
+    #[serde(default = "default_rss_origin")]
+    pub rss_origin: String,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: i32,
+    #[serde(default = "default_line_height")]
+    pub line_height: f64,
+    #[serde(default = "default_max_width")]
+    pub max_width: i32,
+    #[serde(default = "default_true")]
+    pub show_images: bool,
+    // Customizable Sidebar Sections
+    #[serde(default = "default_true")]
+    pub show_highlights: bool,
+    #[serde(default = "default_true")]
+    pub show_vocab: bool,
+    // Customizable Stream List Display
+    #[serde(default = "default_list_density")]
+    pub list_density: String,
+    #[serde(default = "default_true")]
+    pub show_thumbnails: bool,
+    #[serde(default = "default_true")]
+    pub show_summary: bool,
+    // Customizable SubCast Media & Bilingual Subtitle Preferences
+    #[serde(default = "default_subtitle_mode")]
+    pub subtitle_mode: String,
+    #[serde(default = "default_subtitle_order")]
+    pub subtitle_order: String,
+    #[serde(default = "default_media_layout")]
+    pub media_layout: String,
+    #[serde(default = "default_subtitle_font_size")]
+    pub subtitle_font_size: i32,
+    #[serde(default = "default_true")]
+    pub video_subtitle_overlay: bool,
+    // Customizable Resizable Pane Widths
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: i32,
+    #[serde(default = "default_stream_width")]
+    pub stream_width: i32,
+    #[serde(default = "default_media_panel_width")]
+    pub media_panel_width: i32,
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: i32,
+    // First-run onboarding completion flag
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    // AI & Background Auto-Generation Preferences
+    #[serde(default)]
+    pub auto_generate_cards: bool,
+    #[serde(default)]
+    pub auto_generate_deep: bool,
+    #[serde(default)]
+    pub auto_generate_guide: bool,
+    #[serde(default = "default_true")]
+    pub auto_translate_subtitles: bool,
+    #[serde(default = "default_true")]
+    pub auto_translate_titles: bool,
+    #[serde(default = "default_true")]
+    pub auto_fetch_subtitles: bool,
+    #[serde(default)]
+    pub poster_auto_save: bool,
+    #[serde(default = "default_true")]
+    pub poster_show_logo: bool,
+    #[serde(default)]
+    pub poster_directory: String,
+    #[serde(default)]
+    pub poster_ratio: String,
+    #[serde(default)]
+    pub show_rates: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    pub read_rate: Option<f64>,
+}
+
+impl Default for SipSettings {
+    fn default() -> Self {
+        Self {
+            rss_origin: default_rss_origin(),
+            font_family: default_font_family(),
+            font_size: default_font_size(),
+            line_height: default_line_height(),
+            max_width: default_max_width(),
+            show_images: true,
+            show_highlights: true,
+            show_vocab: true,
+            list_density: default_list_density(),
+            show_thumbnails: true,
+            show_summary: true,
+            subtitle_mode: default_subtitle_mode(),
+            subtitle_order: default_subtitle_order(),
+            media_layout: default_media_layout(),
+            subtitle_font_size: default_subtitle_font_size(),
+            video_subtitle_overlay: true,
+            sidebar_width: default_sidebar_width(),
+            stream_width: default_stream_width(),
+            media_panel_width: default_media_panel_width(),
+            inspector_width: default_inspector_width(),
+            onboarding_completed: false,
+            auto_generate_cards: false,
+            auto_generate_deep: false,
+            auto_generate_guide: false,
+            auto_translate_subtitles: true,
+            auto_translate_titles: true,
+            auto_fetch_subtitles: true,
+            poster_auto_save: false,
+            poster_show_logo: true,
+            poster_directory: String::new(),
+            poster_ratio: "3:4".into(),
+            show_rates: Default::default(),
+            read_rate: None,
+        }
+    }
+}
+
+pub struct RssDb {
+    conn: Connection,
+}
+
+impl RssDb {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS qiaomu_sources (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
+                site_url TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                divider TEXT NOT NULL DEFAULT '博客与资讯',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS personal_feeds (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                group_name TEXT NOT NULL DEFAULT '',
+                site_url TEXT,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS articles (
+                id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL,
+                source_name TEXT NOT NULL DEFAULT '',
+                origin TEXT NOT NULL,
+                title TEXT NOT NULL,
+                title_zh TEXT,
+                summary TEXT NOT NULL DEFAULT '',
+                link TEXT NOT NULL DEFAULT '',
+                image TEXT,
+                audio_url TEXT,
+                video_url TEXT,
+                published TEXT,
+                published_ts INTEGER NOT NULL DEFAULT 0,
+                content_html TEXT,
+                rewrite_title TEXT,
+                rewrite_body TEXT,
+                translation_md TEXT,
+                fetched_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_articles_origin_ts ON articles(origin, published_ts DESC);
+            CREATE INDEX IF NOT EXISTS idx_articles_source_ts ON articles(source_id, published_ts DESC);
+            CREATE TABLE IF NOT EXISTS read_state (
+                article_id TEXT PRIMARY KEY,
+                read_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                article_id TEXT PRIMARY KEY,
+                saved_at INTEGER NOT NULL,
+                note TEXT
+            );
+            CREATE TABLE IF NOT EXISTS highlights (
+                id TEXT PRIMARY KEY,
+                source_kind TEXT NOT NULL,
+                source_id TEXT NOT NULL DEFAULT '',
+                source_title TEXT NOT NULL DEFAULT '',
+                source_author TEXT NOT NULL DEFAULT '',
+                source_url TEXT NOT NULL DEFAULT '',
+                quote_orig TEXT NOT NULL DEFAULT '',
+                quote_zh TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                time_label TEXT NOT NULL DEFAULT '',
+                timestamp_sec REAL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_highlights_created ON highlights(created_at DESC);
+            CREATE TABLE IF NOT EXISTS kv_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS behavior_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id TEXT NOT NULL,
+                item_kind TEXT NOT NULL,
+                source_id TEXT NOT NULL DEFAULT '',
+                event_type TEXT NOT NULL,
+                value REAL NOT NULL DEFAULT 1.0,
+                meta_text TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_behavior_created ON behavior_events(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_behavior_source ON behavior_events(source_id, event_type);
+            CREATE TABLE IF NOT EXISTS article_meta (
+                article_id TEXT PRIMARY KEY,
+                local_path TEXT,
+                labels_json TEXT NOT NULL DEFAULT '[]',
+                doc_note TEXT NOT NULL DEFAULT '',
+                triage_status TEXT NOT NULL DEFAULT '',
+                reading_minutes INTEGER NOT NULL DEFAULT 0,
+                content_hash TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_article_meta_path ON article_meta(local_path);
+            CREATE TABLE IF NOT EXISTS obsidian_sources (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                folder_path TEXT NOT NULL UNIQUE,
+                vault_root TEXT NOT NULL DEFAULT '',
+                recursive INTEGER NOT NULL DEFAULT 1,
+                writeback_mode TEXT NOT NULL DEFAULT 'readonly',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                last_scan_at INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            ",
+        )?;
+        // Smooth backward-compatible column migrations on highlights table
+        for ddl in [
+            "ALTER TABLE highlights ADD COLUMN color TEXT NOT NULL DEFAULT 'amber'",
+            "ALTER TABLE highlights ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE highlights ADD COLUMN anchor_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE highlights ADD COLUMN position_order REAL NOT NULL DEFAULT 0",
+            "ALTER TABLE highlights ADD COLUMN external_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE highlights ADD COLUMN deleted_at INTEGER",
+        ] {
+            let _ = conn.execute(ddl, []);
+        }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_highlights_external_id ON highlights(external_id)",
+            [],
+        );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_highlights_source_pos ON highlights(source_id, position_order ASC, created_at ASC)",
+            [],
+        );
+        let db = Self { conn };
+        let _ = db.migrate_clean_highlight_colors();
+        Ok(db)
+    }
+
+    /// One-time & idempotent sanitizer: strips legacy `[color:xxx]` / `[暖黄]` tags out of `highlights.note`,
+    /// normalizes `highlights.color` to Sip's canonical 5-color palette (`amber|rose|violet|sky|emerald`),
+    /// and removes obsolete bogus duplicate WeRead empty-review rows (`个人书评/想法`).
+    fn migrate_clean_highlight_colors(&self) -> Result<()> {
+        let _ = self.conn.execute(
+            "DELETE FROM highlights
+             WHERE external_id LIKE 'weread_rev:%'
+               AND (note = '[color:blue] 个人书评/想法' OR note = '个人书评/想法')",
+            [],
+        );
+        let mut stmt = self.conn.prepare(
+            "SELECT id, COALESCE(color, 'amber'), COALESCE(note, '')
+             FROM highlights
+             WHERE note LIKE '[%' OR color NOT IN ('amber','rose','violet','sky','emerald')",
+        )?;
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        for (id, raw_color, raw_note) in rows {
+            let (norm_color, clean_note) = clean_highlight_color_and_note(&raw_color, &raw_note);
+            if norm_color != raw_color || clean_note != raw_note {
+                let _ = self.conn.execute(
+                    "UPDATE highlights SET color = ?2, note = ?3 WHERE id = ?1",
+                    params![id, norm_color, clean_note],
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn get_sip_settings(&self) -> SipSettings {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM kv_settings WHERE key = 'sip_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        raw.and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_sip_settings(&self, s: &SipSettings) -> Result<()> {
+        let json = serde_json::to_string(s)?;
+        self.conn.execute(
+            "INSERT INTO kv_settings(key, value) VALUES('sip_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_kv(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT value FROM kv_settings WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap_or(None)
+    }
+
+    pub fn set_kv(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO kv_settings(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_kv(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM kv_settings WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    pub fn get_article_chat(&self, article_id: &str) -> Vec<serde_json::Value> {
+        let key = format!("article_chat:{article_id}");
+        self.get_kv(&key)
+            .and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_article_chat(&self, article_id: &str, turns: &[serde_json::Value]) -> Result<()> {
+        let key = format!("article_chat:{article_id}");
+        let raw = serde_json::to_string(turns)?;
+        self.set_kv(&key, &raw)
+    }
+
+    pub fn clear_article_chat(&self, article_id: &str) -> Result<()> {
+        let key = format!("article_chat:{article_id}");
+        self.delete_kv(&key)
+    }
+
+    pub fn upsert_qiaomu_sources(&mut self, sources: &[QiaomuSource]) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let tx = self.conn.transaction()?;
+        for s in sources {
+            tx.execute(
+                "INSERT INTO qiaomu_sources(id, name, category, site_url, enabled, divider, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   category = excluded.category,
+                   site_url = excluded.site_url,
+                   enabled = excluded.enabled,
+                   divider = excluded.divider,
+                   updated_at = excluded.updated_at",
+                params![s.id, s.name, s.category, s.site_url, s.enabled as i32, s.divider, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_qiaomu_sources(&self) -> Result<Vec<QiaomuSource>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, category, site_url, enabled, divider
+             FROM qiaomu_sources WHERE enabled = 1 ORDER BY divider, name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(QiaomuSource {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                site_url: r.get(3)?,
+                enabled: r.get::<_, i32>(4)? != 0,
+                divider: r.get(5)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn upsert_personal_feed(&self, feed: &PersonalFeed) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(url) DO UPDATE SET
+               title = excluded.title,
+               group_name = CASE WHEN excluded.group_name != '' THEN excluded.group_name ELSE personal_feeds.group_name END,
+               site_url = COALESCE(excluded.site_url, personal_feeds.site_url),
+               updated_at = excluded.updated_at,
+               last_error = excluded.last_error",
+            params![
+                feed.id,
+                feed.title,
+                feed.url,
+                feed.group_name,
+                feed.site_url,
+                feed.updated_at,
+                feed.last_error
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_personal_feed_meta(&self, id: &str, title: &str, group_name: &str) -> Result<()> {
+        let trimmed_title = title.trim();
+        let trimmed_group = group_name.trim();
+        if trimmed_title.is_empty() {
+            self.conn.execute(
+                "UPDATE personal_feeds SET group_name = ?2 WHERE id = ?1",
+                params![id, trimmed_group],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE personal_feeds SET title = ?2, group_name = ?3 WHERE id = ?1",
+                params![id, trimmed_title, trimmed_group],
+            )?;
+        }
+        if !trimmed_group.is_empty() {
+            let _ = self.create_feed_folder(trimmed_group);
+        }
+        Ok(())
+    }
+
+    pub fn list_feed_folders(&self) -> Vec<String> {
+        let mut folders: Vec<String> = self
+            .get_kv("feed_folders")
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut seen: HashSet<String> = folders.iter().cloned().collect();
+
+        if let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT DISTINCT group_name FROM personal_feeds WHERE TRIM(group_name) <> '' ORDER BY group_name")
+        {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for g in rows.flatten() {
+                    let t = g.trim().to_string();
+                    if !t.is_empty() && seen.insert(t.clone()) {
+                        folders.push(t);
+                    }
+                }
+            }
+        }
+        for g in self.get_media_show_groups().values() {
+            let t = g.trim().to_string();
+            if !t.is_empty() && seen.insert(t.clone()) {
+                folders.push(t);
+            }
+        }
+        folders
+    }
+
+    pub fn move_feed_folder(&self, name: &str, up: bool) -> Result<Vec<String>> {
+        let mut folders = self.list_feed_folders();
+        let index = folders.iter().position(|f| f == name)
+            .ok_or_else(|| anyhow::anyhow!("分组已不存在"))?;
+        let target = if up { index.saturating_sub(1) } else { (index + 1).min(folders.len() - 1) };
+        folders.swap(index, target);
+        self.set_kv("feed_folders", &serde_json::to_string(&folders)?)?;
+        Ok(folders)
+    }
+
+    pub fn create_feed_folder(&self, name: &str) -> Result<Vec<String>> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err(anyhow::anyhow!("分组名称不能为空"));
+        }
+        let mut folders = self.list_feed_folders();
+        if !folders.iter().any(|f| f == clean) {
+            folders.push(clean.to_string());
+        }
+        self.set_kv("feed_folders", &serde_json::to_string(&folders)?)?;
+        Ok(folders)
+    }
+
+    pub fn rename_feed_folder(&self, old_name: &str, new_name: &str) -> Result<Vec<String>> {
+        let old = old_name.trim();
+        let next = new_name.trim();
+        if old.is_empty() || next.is_empty() {
+            return Err(anyhow::anyhow!("分组名称不能为空"));
+        }
+        let mut folders = self.list_feed_folders();
+        let mut replaced = false;
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for f in folders.drain(..) {
+            let val = if f == old {
+                replaced = true;
+                next.to_string()
+            } else {
+                f
+            };
+            if seen.insert(val.clone()) {
+                out.push(val);
+            }
+        }
+        if !replaced && seen.insert(next.to_string()) {
+            out.push(next.to_string());
+        }
+        self.conn.execute(
+            "UPDATE personal_feeds SET group_name = ?2 WHERE group_name = ?1",
+            params![old, next],
+        )?;
+        let mut show_groups = self.get_media_show_groups();
+        let mut sg_changed = false;
+        for v in show_groups.values_mut() {
+            if v == old {
+                *v = next.to_string();
+                sg_changed = true;
+            }
+        }
+        if sg_changed {
+            self.set_kv("media_show_groups", &serde_json::to_string(&show_groups)?)?;
+        }
+        self.set_kv("feed_folders", &serde_json::to_string(&out)?)?;
+        Ok(out)
+    }
+
+    pub fn delete_feed_folder(&self, name: &str, delete_feeds: bool) -> Result<Vec<String>> {
+        let target = name.trim();
+        if target.is_empty() {
+            return Ok(self.list_feed_folders());
+        }
+        if delete_feeds {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM personal_feeds WHERE group_name = ?1")?;
+            let ids: Vec<String> = stmt
+                .query_map(params![target], |r| r.get(0))?
+                .flatten()
+                .collect();
+            for fid in ids {
+                let _ = self.delete_personal_feed(&fid);
+            }
+        } else {
+            self.conn.execute(
+                "UPDATE personal_feeds SET group_name = '' WHERE group_name = ?1",
+                params![target],
+            )?;
+        }
+        let mut show_groups = self.get_media_show_groups();
+        let before_len = show_groups.len();
+        show_groups.retain(|_, v| v != target);
+        if show_groups.len() != before_len {
+            self.set_kv("media_show_groups", &serde_json::to_string(&show_groups)?)?;
+        }
+        let folders: Vec<String> = self
+            .list_feed_folders()
+            .into_iter()
+            .filter(|f| f != target)
+            .collect();
+        self.set_kv("feed_folders", &serde_json::to_string(&folders)?)?;
+        Ok(folders)
+    }
+
+    pub fn get_media_show_groups(&self) -> BTreeMap<String, String> {
+        self.get_kv("media_show_groups")
+            .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_media_show_group(
+        &self,
+        show_id: &str,
+        group_name: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut map = self.get_media_show_groups();
+        let g = group_name.trim();
+        if g.is_empty() {
+            map.remove(show_id);
+        } else {
+            map.insert(show_id.to_string(), g.to_string());
+            let _ = self.create_feed_folder(g);
+        }
+        self.set_kv("media_show_groups", &serde_json::to_string(&map)?)?;
+        Ok(map)
+    }
+
+    pub fn set_personal_feed_error(&self, id: &str, err: Option<&str>) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.conn.execute(
+            "UPDATE personal_feeds SET last_error = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, err, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_personal_feed(&self, id: &str) -> Result<()> {
+        // Keep bookmarked articles intact; prune non-bookmarked entries of this feed
+        self.conn.execute(
+            "DELETE FROM articles WHERE source_id = ?1 AND origin = 'personal'
+             AND id NOT IN (SELECT article_id FROM bookmarks)",
+            params![id],
+        )?;
+        self.conn
+            .execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn list_personal_feeds(&self) -> Result<Vec<PersonalFeed>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.title, f.url, f.group_name, f.site_url, f.updated_at, f.last_error,
+                    (SELECT COUNT(*) FROM articles a
+                     WHERE a.source_id = f.id AND a.origin = 'personal'
+                       AND a.id NOT IN (SELECT article_id FROM read_state)) AS unread_count
+             FROM personal_feeds f
+             ORDER BY f.group_name, f.title",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PersonalFeed {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                url: r.get(2)?,
+                group_name: r.get(3)?,
+                site_url: r.get(4)?,
+                updated_at: r.get(5)?,
+                last_error: r.get(6)?,
+                unread_count: r.get(7)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn get_personal_feed(&self, id: &str) -> Result<Option<PersonalFeed>> {
+        let feeds = self.list_personal_feeds()?;
+        Ok(feeds.into_iter().find(|f| f.id == id))
+    }
+
+    pub fn upsert_articles(&mut self, articles: &[RssArticle]) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let tx = self.conn.transaction()?;
+        for a in articles {
+            tx.execute(
+                "INSERT INTO articles(
+                    id, source_id, source_name, origin, title, title_zh, summary, link,
+                    image, audio_url, video_url, published, published_ts,
+                    content_html, rewrite_title, rewrite_body, translation_md, fetched_at
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+                 ON CONFLICT(id) DO UPDATE SET
+                   source_name = CASE WHEN excluded.source_name != '' THEN excluded.source_name ELSE articles.source_name END,
+                   title = excluded.title,
+                   title_zh = COALESCE(excluded.title_zh, articles.title_zh),
+                   summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE articles.summary END,
+                   link = CASE WHEN excluded.link != '' THEN excluded.link ELSE articles.link END,
+                   image = COALESCE(excluded.image, articles.image),
+                   audio_url = COALESCE(excluded.audio_url, articles.audio_url),
+                   video_url = COALESCE(excluded.video_url, articles.video_url),
+                   published = COALESCE(excluded.published, articles.published),
+                   published_ts = CASE WHEN excluded.published_ts > 0 THEN excluded.published_ts ELSE articles.published_ts END,
+                   content_html = COALESCE(excluded.content_html, articles.content_html),
+                   rewrite_title = COALESCE(excluded.rewrite_title, articles.rewrite_title),
+                   rewrite_body = COALESCE(excluded.rewrite_body, articles.rewrite_body),
+                   translation_md = COALESCE(excluded.translation_md, articles.translation_md),
+                   fetched_at = excluded.fetched_at",
+                params![
+                    a.id,
+                    a.source_id,
+                    a.source_name,
+                    a.origin,
+                    a.title,
+                    a.title_zh,
+                    a.summary,
+                    a.link,
+                    a.image,
+                    a.audio_url,
+                    a.video_url,
+                    a.published,
+                    a.published_ts,
+                    a.content_html,
+                    a.rewrite_title,
+                    a.rewrite_body,
+                    a.translation_md,
+                    now
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_article_versions(
+        &self,
+        id: &str,
+        content_html: Option<&str>,
+        rewrite_title: Option<&str>,
+        rewrite_body: Option<&str>,
+        translation_md: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE articles SET
+               content_html = COALESCE(?2, content_html),
+               rewrite_title = COALESCE(?3, rewrite_title),
+               rewrite_body = COALESCE(?4, rewrite_body),
+               translation_md = COALESCE(?5, translation_md)
+             WHERE id = ?1",
+            params![id, content_html, rewrite_title, rewrite_body, translation_md],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_articles(
+        &self,
+        origin: Option<&str>,
+        source_id: Option<&str>,
+        divider: Option<&str>,
+        group_name: Option<&str>,
+        only_bookmarked: bool,
+        only_unread: bool,
+        query: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<RssArticle>> {
+        let parsed = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::query_dsl::ParsedQuery::parse);
+        let use_dsl = parsed.as_ref().is_some_and(|p| p.has_structured_filters());
+        let sql_limit = if use_dsl {
+            (limit * 4).clamp(200, 1200)
+        } else {
+            limit.clamp(1, 500)
+        };
+        let mut sql = String::from(
+            "SELECT a.id, a.source_id,
+                    COALESCE(NULLIF(a.source_name,''), qs.name, pf.title, os.name, a.source_id) AS sname,
+                    a.origin, a.title, a.title_zh, a.summary, a.link, a.image,
+                    a.audio_url, a.video_url, a.published, a.published_ts,
+                    a.rewrite_title,
+                    (a.rewrite_body IS NOT NULL AND a.rewrite_body != '') AS has_rw,
+                    (a.translation_md IS NOT NULL AND a.translation_md != '') AS has_tr,
+                    (rs.article_id IS NOT NULL) AS is_read,
+                    (bm.article_id IS NOT NULL) AS is_bookmarked,
+                    am.local_path,
+                    COALESCE(am.labels_json, '[]') AS labels_json,
+                    COALESCE(am.doc_note, '') AS doc_note,
+                    COALESCE(am.triage_status, '') AS triage_status,
+                    COALESCE(am.reading_minutes, 0) AS reading_minutes,
+                    (SELECT COUNT(*) FROM highlights h WHERE h.source_id = a.id AND h.deleted_at IS NULL) AS hl_count
+             FROM articles a
+             LEFT JOIN qiaomu_sources qs ON qs.id = a.source_id
+             LEFT JOIN personal_feeds pf ON pf.id = a.source_id
+             LEFT JOIN obsidian_sources os ON os.id = a.source_id
+             LEFT JOIN read_state rs ON rs.article_id = a.id
+             LEFT JOIN bookmarks bm ON bm.article_id = a.id
+             LEFT JOIN article_meta am ON am.article_id = a.id
+             WHERE 1=1",
+        );
+        let mut bind: Vec<String> = Vec::new();
+        if let Some(o) = origin.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND a.origin = ?");
+            bind.push(o.to_string());
+        }
+        if let Some(sid) = source_id.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND a.source_id = ?");
+            bind.push(sid.to_string());
+        }
+        if let Some(div) = divider.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND qs.divider = ?");
+            bind.push(div.to_string());
+        }
+        if let Some(grp) = group_name.filter(|s| !s.is_empty()) {
+            sql.push_str(" AND pf.group_name = ?");
+            bind.push(grp.to_string());
+        }
+        if only_bookmarked {
+            sql.push_str(" AND bm.article_id IS NOT NULL");
+        }
+        if only_unread {
+            sql.push_str(" AND rs.article_id IS NULL");
+        }
+        if !use_dsl {
+            if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+                sql.push_str(" AND (a.title LIKE ? OR COALESCE(a.title_zh,'') LIKE ? OR a.summary LIKE ? OR COALESCE(qs.name, pf.title, os.name, a.source_name) LIKE ? OR COALESCE(am.labels_json,'') LIKE ? OR COALESCE(am.doc_note,'') LIKE ?)");
+                let pat = format!("%{q}%");
+                for _ in 0..6 {
+                    bind.push(pat.clone());
+                }
+            }
+        }
+        sql.push_str(&format!(
+            " ORDER BY a.published_ts DESC, a.fetched_at DESC LIMIT {}",
+            sql_limit
+        ));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            bind.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt.query_map(params_refs.as_slice(), |r| {
+            let labels_raw: String = r.get(19)?;
+            let labels = serde_json::from_str::<Vec<String>>(&labels_raw).unwrap_or_default();
+            let note_raw: String = r.get(20)?;
+            let art = RssArticle {
+                id: r.get(0)?,
+                source_id: r.get(1)?,
+                source_name: r.get(2)?,
+                origin: r.get(3)?,
+                title: r.get(4)?,
+                title_zh: r.get(5)?,
+                summary: r.get(6)?,
+                link: r.get(7)?,
+                image: r.get(8)?,
+                audio_url: r.get(9)?,
+                video_url: r.get(10)?,
+                published: r.get(11)?,
+                published_ts: r.get(12)?,
+                content_html: None,
+                rewrite_title: r.get(13)?,
+                rewrite_body: None,
+                translation_md: None,
+                has_rewrite: r.get::<_, i32>(14)? != 0,
+                has_translation: r.get::<_, i32>(15)? != 0,
+                is_read: r.get::<_, i32>(16)? != 0,
+                is_bookmarked: r.get::<_, i32>(17)? != 0,
+                local_path: r.get(18)?,
+                labels,
+                doc_note: if note_raw.is_empty() { None } else { Some(note_raw) },
+                triage_status: r.get(21)?,
+                reading_minutes: r.get(22)?,
+                highlight_count: r.get(23)?,
+            };
+            Ok(art)
+        })?;
+        let mut items: Vec<RssArticle> = Vec::new();
+        for art in rows.flatten() {
+            if let Some(ref pq) = parsed {
+                if use_dsl && !pq.matches_article(&art) {
+                    continue;
+                }
+            }
+            items.push(art);
+            if items.len() >= limit.clamp(1, 500) as usize {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn get_article(&self, id: &str) -> Result<Option<RssArticle>> {
+        self.conn
+            .query_row(
+                "SELECT a.id, a.source_id,
+                        COALESCE(NULLIF(a.source_name,''), qs.name, pf.title, os.name, a.source_id) AS sname,
+                        a.origin, a.title, a.title_zh, a.summary, a.link, a.image,
+                        a.audio_url, a.video_url, a.published, a.published_ts,
+                        a.content_html, a.rewrite_title, a.rewrite_body, a.translation_md,
+                        (rs.article_id IS NOT NULL) AS is_read,
+                        (bm.article_id IS NOT NULL) AS is_bookmarked,
+                        am.local_path,
+                        COALESCE(am.labels_json, '[]') AS labels_json,
+                        COALESCE(am.doc_note, '') AS doc_note,
+                        COALESCE(am.triage_status, '') AS triage_status,
+                        COALESCE(am.reading_minutes, 0) AS reading_minutes,
+                        (SELECT COUNT(*) FROM highlights h WHERE h.source_id = a.id AND h.deleted_at IS NULL) AS hl_count
+                 FROM articles a
+                 LEFT JOIN qiaomu_sources qs ON qs.id = a.source_id
+                 LEFT JOIN personal_feeds pf ON pf.id = a.source_id
+                 LEFT JOIN obsidian_sources os ON os.id = a.source_id
+                 LEFT JOIN read_state rs ON rs.article_id = a.id
+                 LEFT JOIN bookmarks bm ON bm.article_id = a.id
+                 LEFT JOIN article_meta am ON am.article_id = a.id
+                 WHERE a.id = ?1",
+                params![id],
+                |r| {
+                    let rw: Option<String> = r.get(15)?;
+                    let tr: Option<String> = r.get(16)?;
+                    let labels_raw: String = r.get(20)?;
+                    let labels = serde_json::from_str::<Vec<String>>(&labels_raw).unwrap_or_default();
+                    let note_raw: String = r.get(21)?;
+                    Ok(RssArticle {
+                        id: r.get(0)?,
+                        source_id: r.get(1)?,
+                        source_name: r.get(2)?,
+                        origin: r.get(3)?,
+                        title: r.get(4)?,
+                        title_zh: r.get(5)?,
+                        summary: r.get(6)?,
+                        link: r.get(7)?,
+                        image: r.get(8)?,
+                        audio_url: r.get(9)?,
+                        video_url: r.get(10)?,
+                        published: r.get(11)?,
+                        published_ts: r.get(12)?,
+                        content_html: r.get(13)?,
+                        rewrite_title: r.get(14)?,
+                        has_rewrite: rw.as_deref().is_some_and(|s| !s.is_empty()),
+                        has_translation: tr.as_deref().is_some_and(|s| !s.is_empty()),
+                        rewrite_body: rw,
+                        translation_md: tr,
+                        is_read: r.get::<_, i32>(17)? != 0,
+                        is_bookmarked: r.get::<_, i32>(18)? != 0,
+                        local_path: r.get(19)?,
+                        labels,
+                        doc_note: if note_raw.is_empty() { None } else { Some(note_raw) },
+                        triage_status: r.get(22)?,
+                        reading_minutes: r.get(23)?,
+                        highlight_count: r.get(24)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn set_read(&self, id: &str, read: bool) -> Result<()> {
+        if read {
+            let now = chrono::Utc::now().timestamp_millis();
+            self.conn.execute(
+                "INSERT OR REPLACE INTO read_state(article_id, read_at) VALUES(?1, ?2)",
+                params![id, now],
+            )?;
+        } else {
+            self.conn
+                .execute("DELETE FROM read_state WHERE article_id = ?1", params![id])?;
+        }
+        Ok(())
+    }
+
+    pub fn set_bookmark(&self, id: &str, bookmarked: bool) -> Result<()> {
+        if bookmarked {
+            let now = chrono::Utc::now().timestamp_millis();
+            self.conn.execute(
+                "INSERT OR REPLACE INTO bookmarks(article_id, saved_at) VALUES(?1, ?2)",
+                params![id, now],
+            )?;
+        } else {
+            self.conn
+                .execute("DELETE FROM bookmarks WHERE article_id = ?1", params![id])?;
+        }
+        Ok(())
+    }
+
+    pub fn insert_highlight(&self, h: &HighlightItem) -> Result<()> {
+        let (color, clean_note) = clean_highlight_color_and_note(&h.color, &h.note);
+        let tags_json = serde_json::to_string(&h.tags).unwrap_or_else(|_| "[]".to_string());
+        let anchor_json = if h.anchor_json.is_empty() { "{}" } else { h.anchor_json.as_str() };
+        self.conn.execute(
+            "INSERT OR REPLACE INTO highlights(
+                id, source_kind, source_id, source_title, source_author, source_url,
+                quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
+                color, tags_json, anchor_json, position_order, external_id, deleted_at
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL)",
+            params![
+                h.id,
+                h.source_kind,
+                h.source_id,
+                h.source_title,
+                h.source_author,
+                h.source_url,
+                h.quote_orig,
+                h.quote_zh,
+                clean_note,
+                h.time_label,
+                h.timestamp_sec,
+                h.created_at,
+                color,
+                tags_json,
+                anchor_json,
+                h.position_order,
+                h.external_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_highlights(
+        &self,
+        kind: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Vec<HighlightItem>> {
+        let parsed = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::query_dsl::ParsedQuery::parse);
+        let use_dsl = parsed.as_ref().is_some_and(|p| p.has_structured_filters());
+        let mut sql = String::from(
+            "SELECT id, source_kind, source_id, source_title, source_author, source_url,
+                    quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
+                    COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
+                    COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, '')
+             FROM highlights WHERE deleted_at IS NULL",
+        );
+        let mut bind: Vec<String> = Vec::new();
+        if let Some(k) = kind.filter(|s| !s.is_empty() && *s != "all") {
+            sql.push_str(" AND source_kind = ?");
+            bind.push(k.to_string());
+        }
+        if !use_dsl {
+            if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+                sql.push_str(" AND (quote_orig LIKE ? OR quote_zh LIKE ? OR note LIKE ? OR source_title LIKE ? OR COALESCE(tags_json,'') LIKE ?)");
+                let pat = format!("%{q}%");
+                for _ in 0..5 {
+                    bind.push(pat.clone());
+                }
+            }
+        }
+        sql.push_str(" ORDER BY created_at DESC LIMIT 500");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let params_refs: Vec<&dyn rusqlite::ToSql> =
+            bind.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let rows = stmt.query_map(params_refs.as_slice(), |r| {
+            let tags_raw: String = r.get(13)?;
+            let tags = serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default();
+            Ok(HighlightItem {
+                id: r.get(0)?,
+                source_kind: r.get(1)?,
+                source_id: r.get(2)?,
+                source_title: r.get(3)?,
+                source_author: r.get(4)?,
+                source_url: r.get(5)?,
+                quote_orig: r.get(6)?,
+                quote_zh: r.get(7)?,
+                note: r.get(8)?,
+                time_label: r.get(9)?,
+                timestamp_sec: r.get(10)?,
+                created_at: r.get(11)?,
+                color: r.get(12)?,
+                tags,
+                anchor_json: r.get(14)?,
+                position_order: r.get(15)?,
+                external_id: r.get(16)?,
+            })
+        })?;
+        let mut items: Vec<HighlightItem> = Vec::new();
+        for h in rows.flatten() {
+            if let Some(ref pq) = parsed {
+                if use_dsl && !pq.matches_highlight(&h) {
+                    continue;
+                }
+            }
+            items.push(h);
+        }
+        Ok(items)
+    }
+
+    pub fn get_highlight(&self, id: &str) -> Result<Option<HighlightItem>> {
+        self.conn
+            .query_row(
+                "SELECT id, source_kind, source_id, source_title, source_author, source_url,
+                        quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
+                        COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
+                        COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, '')
+                 FROM highlights WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |r| {
+                    let tags_raw: String = r.get(13)?;
+                    let tags = serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default();
+                    Ok(HighlightItem {
+                        id: r.get(0)?,
+                        source_kind: r.get(1)?,
+                        source_id: r.get(2)?,
+                        source_title: r.get(3)?,
+                        source_author: r.get(4)?,
+                        source_url: r.get(5)?,
+                        quote_orig: r.get(6)?,
+                        quote_zh: r.get(7)?,
+                        note: r.get(8)?,
+                        time_label: r.get(9)?,
+                        timestamp_sec: r.get(10)?,
+                        created_at: r.get(11)?,
+                        color: r.get(12)?,
+                        tags,
+                        anchor_json: r.get(14)?,
+                        position_order: r.get(15)?,
+                        external_id: r.get(16)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn update_highlight_note(&self, id: &str, note: &str) -> Result<()> {
+        let existing_color: String = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(color, 'amber') FROM highlights WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "amber".to_string());
+        let (norm_color, clean_note) = clean_highlight_color_and_note(&existing_color, note);
+        self.conn.execute(
+            "UPDATE highlights SET note = ?2, color = ?3 WHERE id = ?1",
+            params![id, clean_note, norm_color],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_highlight(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM highlights WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn mark_all_read(&self, origin: Option<&str>, source_id: Option<&str>) -> Result<usize> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let count = match (origin, source_id) {
+            (_, Some(sid)) if !sid.is_empty() => self.conn.execute(
+                "INSERT OR IGNORE INTO read_state(article_id, read_at)
+                 SELECT id, ?1 FROM articles WHERE source_id = ?2",
+                params![now, sid],
+            )?,
+            (Some(o), _) if !o.is_empty() => self.conn.execute(
+                "INSERT OR IGNORE INTO read_state(article_id, read_at)
+                 SELECT id, ?1 FROM articles WHERE origin = ?2",
+                params![now, o],
+            )?,
+            _ => self.conn.execute(
+                "INSERT OR IGNORE INTO read_state(article_id, read_at)
+                 SELECT id, ?1 FROM articles",
+                params![now],
+            )?,
+        };
+        Ok(count)
+    }
+
+    pub fn record_behavior_event(
+        &self,
+        item_id: &str,
+        item_kind: &str,
+        source_id: &str,
+        event_type: &str,
+        value: f64,
+        meta_text: &str,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.conn.execute(
+            "INSERT INTO behavior_events(item_id, item_kind, source_id, event_type, value, meta_text, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![item_id, item_kind, source_id, event_type, value, meta_text, now],
+        )?;
+        // Prune very old events (> 180 days) lazily to keep SQLite nimble
+        let cutoff = now - 180_i64 * 86_400_000;
+        let _ = self.conn.execute(
+            "DELETE FROM behavior_events WHERE created_at < ?1",
+            params![cutoff],
+        );
+        Ok(())
+    }
+
+    pub fn list_recent_behavior_events(&self, days: i64, limit: i64) -> Result<Vec<BehaviorEvent>> {
+        let cutoff = chrono::Utc::now().timestamp_millis() - days * 86_400_000;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, item_id, item_kind, source_id, event_type, value, meta_text, created_at
+             FROM behavior_events
+             WHERE created_at >= ?1
+             ORDER BY created_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![cutoff, limit], |r| {
+            Ok(BehaviorEvent {
+                id: r.get(0)?,
+                item_id: r.get(1)?,
+                item_kind: r.get(2)?,
+                source_id: r.get(3)?,
+                event_type: r.get(4)?,
+                value: r.get(5)?,
+                meta_text: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+}
+
+/// Normalizes any color token or Chinese label into Sip's canonical 5-color palette
+/// matching WeRead 1:1 (`amber` 黄, `rose` 红, `violet` 紫, `sky` 蓝, `emerald` 绿).
+pub fn normalize_highlight_color(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rose" | "red" | "pink" | "coral" | "crimson" | "柔红" | "柔粉" | "红色" | "红" => "rose",
+        "violet" | "purple" | "lavender" | "plum" | "淡紫" | "紫色" | "紫" => "violet",
+        "sky" | "blue" | "cyan" | "indigo" | "晴蓝" | "蓝色" | "蓝" => "sky",
+        "emerald" | "green" | "olive" | "sage" | "mint" | "浅翠" | "绿色" | "绿" => "emerald",
+        "amber" | "yellow" | "orange" | "gold" | "暖黄" | "黄色" | "黄" | "" => "amber",
+        _ => "amber",
+    }
+}
+
+fn parse_note_color_prefix(s: &str) -> Option<(&'static str, &str)> {
+    let trimmed = s.trim_start();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let end = trimmed.find(']')?;
+    let inner = trimmed[1..end].trim();
+    let rest = trimmed[end + 1..].trim_start();
+    if let Some(code) = inner.strip_prefix("color:") {
+        return Some((normalize_highlight_color(code), rest));
+    }
+    match inner {
+        "暖黄" | "黄色" | "黄" => Some(("amber", rest)),
+        "柔红" | "柔粉" | "红色" | "红" => Some(("rose", rest)),
+        "淡紫" | "紫色" | "紫" => Some(("violet", rest)),
+        "晴蓝" | "蓝色" | "蓝" => Some(("sky", rest)),
+        "浅翠" | "绿色" | "绿" => Some(("emerald", rest)),
+        _ => None,
+    }
+}
+
+/// Extracts canonical color ID and strips any legacy `[color:xxx]` or `[暖黄]` tag prefix(es) from `note`.
+pub fn clean_highlight_color_and_note(raw_color: &str, raw_note: &str) -> (&'static str, String) {
+    let mut rest = raw_note.trim();
+    let mut inferred: Option<&'static str> = None;
+    while let Some((col, next)) = parse_note_color_prefix(rest) {
+        if inferred.is_none() {
+            inferred = Some(col);
+        }
+        rest = next;
+    }
+    let explicit = raw_color.trim();
+    let final_color = if !explicit.is_empty() && !(explicit.eq_ignore_ascii_case("amber") && inferred.is_some()) {
+        normalize_highlight_color(explicit)
+    } else if let Some(col) = inferred {
+        col
+    } else {
+        normalize_highlight_color(explicit)
+    };
+    (final_color, rest.trim().to_string())
+}
+
+#[test]
+fn folder_order_survives_rename_and_preserves_membership() {
+    let db = RssDb::open(Path::new(":memory:")).unwrap();
+    db.create_feed_folder("阅读").unwrap();
+    db.create_feed_folder("播客").unwrap();
+    db.set_kv("media_show_groups", r#"{"p":"播客"}"#).unwrap();
+    assert_eq!(db.move_feed_folder("播客", true).unwrap(), ["播客", "阅读"]);
+    assert_eq!(db.list_feed_folders(), ["播客", "阅读"]);
+    assert_eq!(db.get_media_show_groups()["p"], "播客");
+    assert_eq!(db.rename_feed_folder("播客", "声音").unwrap(), ["声音", "阅读"]);
+    assert!(db.move_feed_folder("已删", false).is_err());
+    assert_eq!(db.move_feed_folder("声音", false).unwrap(), ["阅读", "声音"]);
+}
+
+#[test]
+fn opening_library_leaves_retired_tables_untouched() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("library.db");
+    let retired = ["later_state", "learning_sessions", "highlight_fsrs"];
+    {
+        let db = RssDb::open(&path)?;
+        for name in retired {
+            db.conn.execute_batch(&format!("CREATE TABLE {name}(id INTEGER); INSERT INTO {name} VALUES (42);"))?;
+        }
+    }
+    let db = RssDb::open(&path)?;
+    for name in retired {
+        let id: i64 = db.conn.query_row(&format!("SELECT id FROM {name}"), [], |row| row.get(0))?;
+        assert_eq!(id, 42);
+    }
+    Ok(())
+}

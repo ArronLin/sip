@@ -1,0 +1,940 @@
+/**
+ * [INPUT]: depends on SipEngine from "sip-native" and domain interfaces from ../types
+ * [OUTPUT]: study 连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。节目接口提供偏移量和后续页标识。 独立保存 Cohere 选择。分组移动返回保存后的顺序。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
+ * [POS]: Single IPC gateway between TSX store/components and the Rust ext/sip-native engine
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { SipEngine } from "sip-native";
+import type {
+  AmbientConnection,
+  ArticleArchiveStatus,
+  BookAppearance,
+  BookAudioState,
+  BookBookmark,
+  BookChatSession,
+  BookDetailPayload,
+  BookItem,
+  BookLookupResponse,
+  BookMetadataCandidate,
+  BookQuickPrompt,
+  BookServerInfo,
+  BrainSearchHit,
+  CalibreBookItem,
+  ChatTurn,
+  DiscoveryItem,
+  DiscoveredVault,
+  EpisodeDetail,
+  GutenbergResult,
+  HighlightItem,
+  KindleConfig,
+  KindleSyncResult,
+  LocalAgentInfo,
+  LocalAsrModel,
+  MacOsVoiceItem,
+  McpStatusPayload,
+  MediaEpisode,
+  MediaPreviewResult,
+  MediaSearchResult,
+  MediaShow,
+  NetworkCheckItem,
+  ObsidianExportResult,
+  ObsidianSource,
+  PersonalFeed,
+  PosterResult,
+  QiaomuEbookCandidate,
+  QiaomuSource,
+  RecommendFeedPayload,
+  RemoteModelInfo,
+  RssArticle,
+  RssPreviewResult,
+  TaskStatus,
+  Transcript,
+  UnifiedSettings,
+  VocabBookResponse,
+  VocabLookupResult,
+  VocabWord,
+  WeReadPopularItem,
+  WeReadStatus,
+} from "../types";
+
+async function rpc<T>(route: string, body: Record<string, unknown> = {}): Promise<T> {
+  const raw = await SipEngine.request(route, JSON.stringify(body));
+  return JSON.parse(raw) as T;
+}
+
+export const sipApi = {
+  study: <T>(id:string,action:string,params:Record<string,unknown>={})=>rpc<T>("/media/study",{...params,id,action}),
+  readingCache: (clear?: "images"|"books") => rpc<{images:number;books:number}>("/cache",{clear}),
+  controlTranscription: (id:string, action:"pause"|"resume"|"stop") =>
+    rpc<{tasks:TaskStatus[]}>("/media/transcription/control",{id,action}),
+  bootstrap: () =>
+    rpc<{
+      qiaomuSources: QiaomuSource[];
+      personalFeeds: PersonalFeed[];
+      folders?: string[];
+      showGroups?: Record<string, string>;
+      shows: MediaShow[];
+      settings: UnifiedSettings;
+      books?: BookItem[];
+      bookAppearance?: BookAppearance;
+      bookPrompts?: BookQuickPrompt[];
+      bookServer?: BookServerInfo;
+      obsidianSources?: ObsidianSource[];
+      allLabels?: string[];
+      vaultRevision?: number;
+    }>("/bootstrap"),
+
+  tasks: () => rpc<{ tasks: TaskStatus[] }>("/tasks"),
+
+  readAiStream: (key: string) => rpc<{ text: string }>("/ai/stream", { key }),
+
+  // ── RSS & Readwise Triage ─────────────────────────────────────────────────
+  syncQiaomu: (
+    opts: {
+      sourceId?: string;
+      divider?: string;
+      cursor?: string;
+      limit?: number;
+      syncSources?: boolean;
+    } = {}
+  ) =>
+    rpc<{
+      sources: QiaomuSource[];
+      sync: { count: number; hasMore: boolean; nextCursor: string | null };
+    }>("/rss/qiaomu/sync", opts),
+
+  listArticles: (opts: {
+    origin?: string;
+    sourceId?: string;
+    divider?: string;
+    groupName?: string;
+    onlyBookmarked?: boolean;
+    onlyUnread?: boolean;
+    query?: string;
+    limit?: number;
+  }) => rpc<{ articles: RssArticle[] }>("/rss/articles", opts),
+
+  getArticle: (id: string) =>
+    rpc<{ article: RssArticle; chat?: ChatTurn[] }>("/rss/article", { id }),
+
+  setArticleRead: (id: string, read: boolean) => rpc<{ ok: boolean }>("/rss/read", { id, read }),
+
+  setArticleBookmark: (id: string, bookmarked: boolean) =>
+    rpc<{ ok: boolean }>("/rss/bookmark", { id, bookmarked }),
+
+  markAllRead: (opts: { origin?: string; sourceId?: string }) =>
+    rpc<{ count: number }>("/rss/mark-all-read", opts),
+
+  previewRss: (url: string, title?: string) =>
+    rpc<RssPreviewResult>("/rss/preview", { url, title }),
+
+  subscribeRss: (url: string, title?: string, group?: string) =>
+    rpc<{ feed: PersonalFeed; count: number; personalFeeds: PersonalFeed[] }>("/rss/personal/subscribe", {
+      url,
+      title,
+      group,
+    }),
+
+  refreshPersonal: (feedId?: string) =>
+    rpc<{ count?: number; feeds?: number; items?: number }>("/rss/personal/refresh", { feedId }),
+
+  updatePersonalFeed: (id: string, title: string, group: string) =>
+    rpc<{ personalFeeds: PersonalFeed[]; folders: string[] }>("/rss/personal/update", {
+      id,
+      title,
+      group,
+    }),
+
+  deletePersonalFeed: (id: string) =>
+    rpc<{ personalFeeds: PersonalFeed[] }>("/rss/personal/delete", { id }),
+
+  listFolders: () =>
+    rpc<{ folders: string[]; showGroups: Record<string, string> }>("/rss/folders/list"),
+
+  moveFolder: (name: string, up: boolean) => rpc<{ folders: string[] }>("/rss/folders/move", { name, up }),
+
+  createFolder: (name: string) => rpc<{ folders: string[] }>("/rss/folders/create", { name }),
+
+  renameFolder: (oldName: string, newName: string) =>
+    rpc<{
+      folders: string[];
+      personalFeeds: PersonalFeed[];
+      showGroups: Record<string, string>;
+    }>("/rss/folders/rename", { oldName, newName }),
+
+  deleteFolder: (name: string, deleteFeeds = false) =>
+    rpc<{
+      folders: string[];
+      personalFeeds: PersonalFeed[];
+      showGroups: Record<string, string>;
+    }>("/rss/folders/delete", { name, deleteFeeds }),
+
+  setMediaShowGroup: (id: string, group: string) =>
+    rpc<{ showGroups: Record<string, string>; folders: string[] }>("/media/show/group", {
+      id,
+      group,
+    }),
+
+  importOpml: (xml: string) =>
+    rpc<{ added: number; personalFeeds: PersonalFeed[] }>("/rss/opml/import", { xml }),
+
+  exportOpml: () => rpc<{ xml: string }>("/rss/opml/export"),
+
+  askArticle: (
+    id: string,
+    question: string,
+    history: { role: string; content: string }[],
+    providerId?: string,
+    model?: string,
+    streamKey?: string
+  ) =>
+    rpc<{ answer: string; model: string; chat?: ChatTurn[] }>("/rss/article/ask", {
+      id,
+      question,
+      history,
+      providerId,
+      model,
+      streamKey,
+    }),
+
+  clearArticleChat: (id: string) =>
+    rpc<{ ok: boolean }>("/rss/article/chat-clear", { id }),
+
+  // ── Discovery Catalog ─────────────────────────────────────────────────────
+  queryDiscovery: (collection: string, query: string, limit = 60) =>
+    rpc<{ items: DiscoveryItem[]; total: number }>("/discovery/query", { collection, query, limit }),
+
+  // ── SubCast Video & Podcast Media Engine ──────────────────────────────────
+  searchMedia: (query: string, country?: string) =>
+    rpc<{ results: MediaSearchResult[]; warning?: string | null }>("/media/search", {
+      query,
+      country,
+    }),
+
+  previewMedia: (input: string, cachedOnly = false) =>
+    rpc<MediaPreviewResult>("/media/preview", { input, cachedOnly }),
+
+  listShows: () => rpc<{ shows: MediaShow[] }>("/media/shows"),
+
+  listEpisodes: (showId?: string, limit = 80, offset = 0) =>
+    rpc<{ episodes: MediaEpisode[]; hasMore: boolean }>("/media/episodes", { showId, limit, offset }),
+
+  subscribeMedia: (input: string) =>
+    rpc<{
+      added: { show?: MediaShow | null; episode?: MediaEpisode | null };
+      shows: MediaShow[];
+    }>("/media/subscribe", { input }),
+
+  refreshMedia: (showId?: string) => rpc<Record<string, unknown>>("/media/refresh", { showId }),
+
+  deleteShow: (showId: string) => rpc<{ shows: MediaShow[] }>("/media/show/delete", { showId }),
+
+  restoreTranscript: (id: string, token: string) => rpc<EpisodeDetail>("/media/transcription/restore", { id, token }),
+  getEpisodeDetail: (id: string) => rpc<EpisodeDetail>("/media/episode", { id }),
+
+  resolveVideoStream: (videoId: string, fresh = false) =>
+    rpc<{ url: string; hls: boolean; duration?: number }>("/media/video-stream", { videoId, fresh }),
+
+  fetchTranscript: (id: string) =>
+    rpc<{ transcript: Transcript | null; source: string }>("/media/transcript/fetch", { id }),
+
+  startTranscribe: (opts: {
+    id: string;
+    engine?: string;
+    model?: string;
+    language?: string;
+    skipShared?: boolean;
+  }) => rpc<{ taskId: string }>("/media/transcribe", opts),
+
+  startLocalTranscribe: (opts: {
+    filePath: string;
+    engine?: string;
+    model?: string;
+    language?: string;
+  }) => rpc<{ taskId: string }>("/media/transcribe-local", opts),
+
+  translateEpisode: (
+    id: string,
+    mode: "auto" | "google" | "llm" = "auto",
+    force = false,
+    quality?: "fast" | "best"
+  ) =>
+    rpc<{ taskId: string; alreadyRunning?: boolean }>("/media/translate", {
+      id,
+      mode,
+      quality,
+      force,
+    }),
+
+  retranslateLine: (id: string, index: number) =>
+    rpc<{ index: number; text: string; zh: (string | null)[] }>("/media/translate-line", {
+      id,
+      index,
+    }),
+
+  translateWalk: (payload: { id: string; title?: string; summary?: string }) =>
+    rpc<{ title?: string; summary?: string }>("/walk/translate", payload),
+
+  translateTitles: (items: { id: string; text: string }[]) =>
+    rpc<{ titles: Record<string, string> }>("/media/translate-titles", { items }),
+
+  generateDeepArticle: (
+    id: string,
+    regenerate = false,
+    providerId?: string,
+    model?: string,
+    streamKey?: string
+  ) =>
+    rpc<{ article: string; model: string }>("/media/deep-article", {
+      id,
+      regenerate,
+      providerId,
+      model,
+      streamKey,
+    }),
+
+  generateXhsSlides: (
+    id: string,
+    regenerate = false,
+    providerId?: string,
+    model?: string,
+    fast = false,
+    cacheOnly = false
+  ) =>
+    rpc<{
+      slides: {
+        kind: "cover" | "point" | "summary";
+        kicker?: string;
+        title: string;
+        subtitle?: string;
+        bullets: string[];
+        quote?: string;
+        timestamp?: string;
+        imageUrl?: string;
+      }[];
+      showTitle: string;
+      episodeTitle: string;
+      source: string;
+      notGenerated?: boolean;
+      themes: { id: string; name: string; tag: string; bg: string; accent: string; dark: boolean }[];
+    }>("/media/xhs-generate", { id, regenerate, providerId, model, fast, cacheOnly }),
+
+  generateArticleXhsSlides: (
+    id: string,
+    regenerate = false,
+    providerId?: string,
+    model?: string,
+    fast = false,
+    cacheOnly = false
+  ) =>
+    rpc<{
+      slides: {
+        kind: "cover" | "point" | "summary";
+        kicker?: string;
+        title: string;
+        subtitle?: string;
+        bullets: string[];
+        quote?: string;
+        timestamp?: string;
+        imageUrl?: string;
+      }[];
+      showTitle: string;
+      episodeTitle: string;
+      source: string;
+      notGenerated?: boolean;
+      themes: { id: string; name: string; tag: string; bg: string; accent: string; dark: boolean }[];
+    }>("/rss/xhs-generate", { id, regenerate, providerId, model, fast, cacheOnly }),
+
+  renderXhsSlides: (opts: {
+    slides: {
+      kind: "cover" | "point" | "summary";
+      kicker?: string;
+      title: string;
+      subtitle?: string;
+      bullets: string[];
+      quote?: string;
+      timestamp?: string;
+      imageUrl?: string;
+    }[];
+    themeId: string;
+    fontId?: string;
+    showTitle: string;
+    episodeTitle: string;
+  }) => rpc<{ images: string[]; themeId: string }>("/media/xhs-render", opts),
+
+  exportXhsSlides: (opts: {
+    slides: {
+      kind: "cover" | "point" | "summary";
+      kicker?: string;
+      title: string;
+      subtitle?: string;
+      bullets: string[];
+      quote?: string;
+      timestamp?: string;
+      imageUrl?: string;
+    }[];
+    themeId: string;
+    fontId?: string;
+    showTitle: string;
+    episodeTitle: string;
+    exportDir?: string;
+  }) => rpc<{ dir: string; files: string[]; count: number }>("/media/xhs-export", opts),
+
+  openSystemPath: (path: string) => rpc<{ ok: boolean }>("/system/open-path", { path }),
+
+  generateGuide: (
+    id: string,
+    regenerate = false,
+    providerId?: string,
+    model?: string,
+    streamKey?: string
+  ) =>
+    rpc<{ guide: string; model: string }>("/media/guide", {
+      id,
+      regenerate,
+      providerId,
+      model,
+      streamKey,
+    }),
+
+  askEpisode: (
+    id: string,
+    question: string,
+    reset = false,
+    providerId?: string,
+    model?: string,
+    streamKey?: string
+  ) =>
+    rpc<{ answer: string; chat: ChatTurn[] }>("/media/ask", {
+      id,
+      question,
+      reset,
+      providerId,
+      model,
+      streamKey,
+    }),
+
+  setEpisodeFavorite: (id: string, favorite: boolean) =>
+    rpc<{ ok: boolean; isFavorite: boolean }>("/media/favorite", { id, favorite }),
+
+  setEpisodeProgress: (id: string, seconds: number) =>
+    rpc<{ ok: boolean }>("/media/progress", { id, seconds }),
+
+  listAsrModels: () => rpc<{ models: LocalAsrModel[] }>("/media/models"),
+
+  downloadAsrModel: (id: string) => rpc<{ taskId: string }>("/media/model/download", { id }),
+
+  // ── Knowledge Studio: Highlights, Quote Posters & Vocab SRS ───────────────
+  listHighlights: (kind?: string, query?: string, sourceId?: string) =>
+    rpc<{ highlights: HighlightItem[] }>("/knowledge/highlights", { kind, query, sourceId }),
+
+  addHighlight: (payload: {
+    sourceKind: "article" | "media" | "book" | "obsidian" | "web_clip" | "weread";
+    sourceId: string;
+    sourceTitle: string;
+    sourceAuthor: string;
+    sourceUrl: string;
+    quoteOrig: string;
+    quoteZh?: string;
+    note?: string;
+    timeLabel?: string;
+    timestampSec?: number;
+    color?: string;
+    tags?: string[];
+    anchorJson?: string;
+    positionOrder?: number;
+    externalId?: string;
+  }) => rpc<{ highlight: HighlightItem }>("/knowledge/highlight/add", payload),
+
+  updateHighlightNote: (id: string, note: string) =>
+    rpc<{ ok: boolean }>("/knowledge/highlight/note", { id, note }),
+
+  deleteHighlight: (id: string) =>
+    rpc<{ ok: boolean }>("/knowledge/highlight/delete", { id }),
+
+  exportHighlightsMarkdown: () =>
+    rpc<{ markdown: string }>("/knowledge/highlights/export"),
+
+  renderPoster: (payload: {
+    theme: string;
+    ratio: string;
+    fontId: string;
+    showLogo: boolean;
+    quoteOrig: string;
+    quoteZh: string;
+    showTitle: string;
+    episodeTitle: string;
+    timeLabel: string;
+    shareUrl: string;
+  }) => rpc<PosterResult>("/knowledge/poster", payload),
+
+  savePoster: (dataUri: string) => rpc<{filePath: string}>("/knowledge/poster/save", {dataUri}),
+
+  getVocabBook: () => rpc<VocabBookResponse>("/vocab/book"),
+
+  lookupVocab: (word: string, context?: string) =>
+    rpc<VocabLookupResult>("/vocab/lookup", { word, context }),
+
+  addVocabWord: (payload: {
+    word: string;
+    ipa?: string;
+    meaning: string;
+    tag?: string;
+    sentence?: string;
+    sentenceZh?: string;
+    episodeId?: string;
+    episodeTitle?: string;
+    showTitle?: string;
+    start?: number;
+    end?: number;
+  }) => rpc<VocabBookResponse>("/vocab/add", payload),
+
+  rateVocabWord: (id: string, grade: number) =>
+    rpc<{ updated: VocabWord; book: VocabBookResponse }>("/vocab/rate", { id, grade }),
+
+  deleteVocabWord: (id: string) => rpc<VocabBookResponse>("/vocab/delete", { id }),
+
+  exportVocabAnki: () => rpc<{ count: number; path: string }>("/vocab/export/anki"),
+
+  exportVocabCsv: () => rpc<{ csv: string; count: number }>("/vocab/export/csv"),
+
+  // ── Unified Settings, Local Agents, TTS Preview & Network Check ───────────
+  getSettings: () => rpc<UnifiedSettings>("/settings/get"),
+
+  saveSettings: (payload: {
+    useCohere?: boolean;
+    sip?: UnifiedSettings["sip"];
+    subcast?: Record<string, unknown>;
+    apiKey?: { provider: string; key: string };
+  }) => rpc<UnifiedSettings>("/settings/save", payload),
+
+  detectAgents: () => rpc<{ agents: LocalAgentInfo[] }>("/agents/detect"),
+
+  testLlm: (providerId: string, model?: string) =>
+    rpc<{ ok: boolean; reply: string; ms: number; model: string }>("/settings/test-llm", {
+      providerId,
+      model,
+    }),
+
+  fetchProviderModels: (providerId: string, baseUrl?: string, apiKey?: string) =>
+    rpc<{ models: RemoteModelInfo[]; count: number; sourceUrl: string }>("/settings/fetch-models", {
+      providerId,
+      baseUrl,
+      apiKey,
+    }),
+
+  ttsPreview: (payload: {
+    engine: string;
+    protocol?: string;
+    voice?: string;
+    model?: string;
+    baseUrl?: string;
+    resource?: string;
+    rate?: number;
+    text?: string;
+  }) => rpc<{ path: string; seconds: number }>("/settings/tts-preview", payload),
+
+  networkCheck: () => rpc<{ checks: NetworkCheckItem[] }>("/settings/network-check"),
+
+  // ── Ebook Library, Reader, AI Companion, Lookup, Anki, Discovery, Calibre, Kindle ──
+  listBooks: () => rpc<{ books: BookItem[]; bookServer: BookServerInfo }>("/books/list"),
+
+  getBookDetail: (id: string) => rpc<BookDetailPayload>("/books/detail", { id }),
+
+  importBookBase64: (fileName: string, base64: string) =>
+    rpc<{ book: BookItem }>("/books/import-base64", { fileName, base64 }),
+
+  importBookPath: (path: string, linkOnly?: boolean) =>
+    rpc<{ book: BookItem }>("/books/import-path", { path, linkOnly }),
+
+  saveBookCover: (id: string, dataUrl: string) =>
+    rpc<{ ok: boolean; coverUrl?: string }>("/books/save-cover", { id, dataUrl }),
+
+  saveBookProgress: (payload: {
+    id: string;
+    cfi: string;
+    fraction: number;
+    page: number;
+    totalPages?: number;
+    chapter?: string;
+    addSeconds?: number;
+  }) => rpc<{ ok: boolean }>("/books/progress", payload),
+
+  updateBookMeta: (payload: {
+    id: string;
+    title?: string;
+    author?: string;
+    status?: "unread" | "reading" | "finished";
+    language?: string;
+  }) => rpc<{ book: BookItem | null }>("/books/meta", payload),
+
+  resetBookTimer: (id: string) => rpc<{ ok: boolean }>("/books/reset-timer", { id }),
+
+  deleteBook: (id: string, deleteFile = false) =>
+    rpc<{ ok: boolean }>("/books/delete", { id, deleteFile }),
+
+  restoreStarterBooks: () =>
+    rpc<{ added: number; books: BookItem[] }>("/books/restore-starters"),
+
+  saveBookAppearance: (appearance: BookAppearance) =>
+    rpc<{ appearance: BookAppearance }>("/books/appearance/save", appearance as unknown as Record<string, unknown>),
+
+  importBookFont: (fileName: string, base64: string) =>
+    rpc<{ appearance: BookAppearance }>("/books/font/import", { fileName, base64 }),
+
+  addBookBookmark: (payload: {
+    bookId: string;
+    label: string;
+    cfi: string;
+    page: number;
+    fraction: number;
+    chapter: string;
+  }) => rpc<{ bookmark: BookBookmark; bookmarks: BookBookmark[] }>("/books/bookmark/add", payload),
+
+  deleteBookBookmark: (id: string) => rpc<{ ok: boolean }>("/books/bookmark/delete", { id }),
+
+  askBook: (payload: {
+    bookId: string;
+    sessionId?: string;
+    question: string;
+    contextText?: string;
+    sourceQuote?: string;
+    sourceLabel?: string;
+    sourceCfi?: string;
+    sourcePage?: number;
+    providerId?: string;
+    model?: string;
+    streamKey?: string;
+  }) =>
+    rpc<{
+      answer: string;
+      model: string;
+      suggestedTitle: string;
+      session: BookChatSession;
+      sessions: BookChatSession[];
+    }>("/books/ask", payload),
+
+  renameBookChat: (id: string, title: string) =>
+    rpc<{ ok: boolean }>("/books/chat/rename", { id, title }),
+
+  deleteBookChat: (id: string) => rpc<{ ok: boolean }>("/books/chat/delete", { id }),
+
+  saveBookDraft: (bookId: string, draft: string) =>
+    rpc<{ ok: boolean }>("/books/draft/save", { bookId, draft }),
+
+  saveBookPrompts: (prompts: BookQuickPrompt[] | null, restoreDefaults = false) =>
+    rpc<{ prompts: BookQuickPrompt[] }>("/books/prompts/save", { prompts, restoreDefaults }),
+
+  bookLookup: (payload: {
+    translateOnly?: boolean;
+    text: string;
+    sentence?: string;
+    bookTitle?: string;
+    target?: string;
+    engine?: "google" | "ai";
+  }) => rpc<BookLookupResponse>("/books/lookup", payload),
+
+  exportBookReadingNote: (id: string) =>
+    rpc<{ title: string; markdown: string }>("/books/export-note", { id }),
+
+  generateBookXhsSlides: (payload: {
+    id: string;
+    chapterText?: string;
+    regenerate?: boolean;
+    fast?: boolean;
+    providerId?: string;
+    model?: string;
+  }) =>
+    rpc<{
+      slides: { kind: string; kicker: string; title: string; subtitle: string; body: string; bullets: string[]; quote: string; imageUrl?: string }[];
+      showTitle: string;
+      episodeTitle: string;
+      source: string;
+      themes: { id: string; name: string; accent: string }[];
+    }>("/books/xhs-generate", payload),
+
+  ankiSync: (payload: {
+    url?: string;
+    deck?: string;
+    testOnly?: boolean;
+    word?: string;
+    meaning?: string;
+    context?: string;
+  }) =>
+    rpc<{ ok?: boolean; version?: number; added?: number; skipped?: number; deck?: string; url?: string }>(
+      "/anki/sync",
+      payload
+    ),
+
+  hackerbooksFetch: (kind: "books" | "books-top" | "topics" | "paths" | "co-index" | "detail", bookId?: string) =>
+    rpc<{ data: unknown }>("/books/discovery/hackerbooks", { kind, bookId }),
+
+  hackerbooksLists: () => rpc<{ want: string[]; read: string[] }>("/books/discovery/lists"),
+
+  hackerbooksToggleList: (workId: string, listKind: "want" | "read") =>
+    rpc<{ want: string[]; read: string[] }>("/books/discovery/list-toggle", { workId, listKind }),
+
+  gutenbergSearch: (query: string) =>
+    rpc<{ results: GutenbergResult[] }>("/books/discovery/gutenberg-search", { query }),
+
+  gutenbergDownload: (id: string, title: string, author: string) =>
+    rpc<{ book: BookItem }>("/books/discovery/gutenberg-download", { id, title, author }),
+
+  qiaomuEbookStatus: () =>
+    rpc<{ activated: boolean; profile?: Record<string, unknown>; error?: string }>("/books/qiaomu/status"),
+
+  qiaomuEbookActivate: (code: string) =>
+    rpc<{ activated: boolean; profile?: Record<string, unknown> }>("/books/qiaomu/activate", { code }),
+
+  qiaomuEbookLogout: () => rpc<{ activated: boolean }>("/books/qiaomu/logout"),
+
+  qiaomuEbookSearch: (query: string) =>
+    rpc<{ results: QiaomuEbookCandidate[] }>("/books/qiaomu/search", { query }),
+
+  qiaomuEbookDownload: (payload: { candidateId: string; title?: string; author?: string }) =>
+    rpc<{ book: BookItem }>("/books/qiaomu/download", payload),
+
+  calibreDetect: (path?: string) =>
+    rpc<{ found: boolean; path: string }>("/calibre/detect", { path }),
+
+  calibreSearch: (path: string, query: string, recent = false, limit = 40) =>
+    rpc<{ books: CalibreBookItem[]; path: string }>("/calibre/search", { path, query, recent, limit }),
+
+  calibreImport: (payload: {
+    libraryPath: string;
+    relPath: string;
+    format: string;
+    stem?: string;
+    title: string;
+    authors: string;
+  }) => rpc<{ book: BookItem }>("/calibre/import", payload),
+
+  kindleConfig: () => rpc<KindleConfig>("/kindle/config"),
+
+  kindleSaveConfig: (cfg: KindleConfig) =>
+    rpc<KindleConfig>("/kindle/config/save", cfg as unknown as Record<string, unknown>),
+
+  kindleFindUsb: (mode: "koreader" | "native") =>
+    rpc<{ devices: { path: string; name: string; version: string; hasKoreader: boolean }[] }>(
+      "/kindle/find-usb",
+      { mode }
+    ),
+
+  kindlePairUsb: (usbPath: string, mode: "koreader" | "native") =>
+    rpc<{ paired: boolean; config: KindleConfig }>("/kindle/pair-usb", { usbPath, mode }),
+
+  kindleTest: (host: string, port: number, mode: "koreader" | "native") =>
+    rpc<{ ok: boolean; config: KindleConfig }>("/kindle/test", { host, port, mode }),
+
+  kindleSend: (bookId: string) =>
+    rpc<{ ok: boolean; mode: string; converted: boolean; fileName: string; scanRequested: boolean }>(
+      "/kindle/send",
+      { bookId }
+    ),
+
+  kindleSyncPull: (payload: {
+    source?: "ssh" | "usb" | "clippingsPath";
+    pushLocalHigher?: boolean;
+    clippingsPath?: string;
+  }) => rpc<KindleSyncResult>("/kindle/sync-pull", payload),
+
+  kindleSyncPush: (bookId: string) =>
+    rpc<{ ok: boolean; bookTitle: string; progress: number; remoteLua: string }>(
+      "/kindle/sync-push",
+      { bookId }
+    ),
+
+  searchBookMetadata: (query: string, source: "all" | "douban" | "google" | "openlibrary" = "all") =>
+    rpc<{ query: string; candidates: BookMetadataCandidate[] }>("/books/meta/search", {
+      query,
+      source,
+    }),
+
+  applyBookMetadata: (payload: {
+    bookId: string;
+    title?: string;
+    author?: string;
+    publisher?: string;
+    isbn?: string;
+    description?: string;
+    tags?: string[] | string;
+    coverUrl?: string;
+    rating?: number;
+  }) =>
+    rpc<{ ok: boolean; book: BookItem; coverUpdated: boolean; coverUrl: string }>(
+      "/books/meta/apply",
+      payload
+    ),
+
+  scanWatchFolder: (folder?: string) =>
+    rpc<{
+      ok: boolean;
+      configured: boolean;
+      folder?: string;
+      unavailable?: string[];
+      scanned: number;
+      imported: number;
+      skipped: number;
+      scraped: number;
+      books: BookItem[];
+    }>("/books/watch/scan", { folder }),
+
+  attachBookAudio: (bookId: string, audioPath: string) =>
+    rpc<BookAudioState>("/books/audio/attach", { bookId, audioPath }),
+
+  detachBookAudio: (bookId: string) =>
+    rpc<BookAudioState>("/books/audio/detach", { bookId }),
+
+  getBookAudioState: (bookId: string) =>
+    rpc<BookAudioState>("/books/audio/state", { bookId }),
+
+  listMacOsVoices: () => rpc<{ voices: MacOsVoiceItem[] }>("/tts/macos-voices"),
+
+  synthesizeBookTts: (payload: {
+    text: string;
+    engine?: string;
+    voice?: string;
+    rate?: number;
+    protocol?: string;
+    model?: string;
+    baseUrl?: string;
+    resource?: string;
+  }) => rpc<{ filePath?: string; path?: string; mime?: string }>("/books/tts-synthesize", payload),
+
+  // ── For You Local Privacy-First Recommender & Behavior Signals ─────────────
+  getRecommendFeed: (params?: {
+    limit?: number;
+    kind?: "all" | "article" | "media" | "book";
+    excludeIds?: string[];
+    seed?: number;
+  }) => rpc<RecommendFeedPayload>("/recommend/feed", params ?? {}),
+
+  recordBehaviorEvent: (payload: {
+    itemId: string;
+    itemKind: "article" | "media" | "book";
+    sourceId: string;
+    eventType:
+      | "open"
+      | "dwell"
+      | "complete"
+      | "bookmark"
+      | "highlight"
+      | "tts"
+      | "skip"
+      | "not_interested"
+      | "more_like";
+    value?: number;
+    metaText?: string;
+  }) => rpc<{ ok: boolean }>("/recommend/event", payload),
+
+  // ── Obsidian Folder Sources & Unified Article Meta ─
+  discoverObsidianVaults: () => rpc<{ vaults: DiscoveredVault[] }>("/obsidian/discover"),
+
+  pickLocalFolder: (prompt?: string) =>
+    rpc<{ path: string | null }>("/obsidian/pick-folder", { prompt }),
+
+  listObsidianSources: () =>
+    rpc<{ sources: ObsidianSource[]; revision: number }>("/obsidian/sources"),
+
+  addObsidianSource: (payload: {
+    folderPath: string;
+    name?: string;
+    vaultRoot?: string;
+    recursive?: boolean;
+    writebackMode?: "managed_block" | "readonly";
+  }) =>
+    rpc<{
+      source: ObsidianSource;
+      scan: { indexed: number; removed: number; revision: number };
+      sources: ObsidianSource[];
+    }>("/obsidian/source/add", payload),
+
+  scanObsidianSource: (sourceId?: string) =>
+    rpc<{
+      scan: { indexed: number; removed?: number; revision: number };
+      sources: ObsidianSource[];
+    }>("/obsidian/source/scan", { sourceId }),
+
+  updateLocalFolder: (payload: Pick<ObsidianSource, "id" | "name" | "writebackMode">) =>
+    rpc<{ sources: ObsidianSource[] }>("/obsidian/source/update", payload),
+
+  deleteObsidianSource: (id: string) =>
+    rpc<{ sources: ObsidianSource[] }>("/obsidian/source/delete", { id }),
+
+  exportToObsidianVault: (payload: {
+    targetDir: string;
+    queryDsl?: string;
+    mode?: "highlights" | "full";
+  }) => rpc<ObsidianExportResult>("/obsidian/export", payload),
+
+  getObsidianRevision: () => rpc<{ revision: number }>("/obsidian/revision"),
+
+  updateArticleMeta: (payload: {
+    id: string;
+    labels?: string[];
+    docNote?: string;
+    triageStatus?: string;
+  }) => rpc<{ article: RssArticle | null; allLabels: string[] }>("/article/meta", payload),
+
+  // ── WeRead Dual-Track Sync (Official Agent API + Pluggable Local CLI) ──────
+  setWeReadMode: (bookId: string, mode: "active" | "paused" | "hidden") =>
+    rpc<Pick<WeReadStatus, "bookModes">>("/weread/mode", { bookId, mode }),
+
+  getWeReadStatus: () => rpc<WeReadStatus>("/weread/status"),
+
+  saveWeReadApiKey: (apiKey: string) => rpc<WeReadStatus>("/weread/save-key", { apiKey }),
+
+  syncWeRead: (maxBooks = 40) =>
+    rpc<{
+      ok: boolean;
+      syncedBooksDetail: number;
+      syncedHighlights: number;
+      matchedLocal: number;
+      status: WeReadStatus;
+    }>("/weread/sync", { maxBooks }),
+
+  fetchWeReadInfo: (bookId: string) =>
+    rpc<{
+      intro: string | null; publisher: string | null; translator: string | null;
+      wordCount: number | null; rating: number | null; ratingCount: number | null;
+      readerLink: string | null; deepLink: string | null; category: string | null; cover: string | null;
+    }>("/weread/info", { bookId }),
+
+  fetchWeReadChapters: (bookId: string) =>
+    rpc<{ chapters: { chapterUid: number; title: string }[] }>("/weread/chapters", { bookId }),
+
+  fetchWeReadPopular: (bookId: string, chapterUid = 0) =>
+    rpc<{ bookId: string; totalCount: number | null; items: WeReadPopularItem[] }>(
+      "/weread/popular", { bookId, chapterUid }
+    ),
+
+  exportWeReadEpubViaCli: (bookId: string) =>
+    rpc<{ ok: boolean; imported: number; stitched: number; outputDir: string }>(
+      "/weread/cli-export-epub",
+      { bookId }
+    ),
+
+  importWeReadEpubFolder: (folderPath: string) =>
+    rpc<{ ok: boolean; imported: number; skipped: number; stitched: number }>(
+      "/weread/import-folder",
+      { folderPath }
+    ),
+
+  // ── Permanent Single-File Offline Web Archiving ────────────────────────────
+  archiveArticleOffline: (id: string) =>
+    rpc<ArticleArchiveStatus & { ok: boolean; articleId: string }>("/article/archive", { id }),
+
+  getArticleArchiveStatus: (id: string) =>
+    rpc<ArticleArchiveStatus>("/article/archive/status", { id }),
+
+  getAmbientConnections: (params: { articleId?: string; text?: string; limit?: number }) =>
+    rpc<{ connections: AmbientConnection[] }>("/knowledge/ambient", params),
+
+  hybridSearchKnowledge: (params: { query: string; sourceTypes?: string[]; limit?: number }) =>
+    rpc<{ hits: BrainSearchHit[]; total: number }>("/knowledge/search", params),
+
+  getMcpStatus: () => rpc<McpStatusPayload>("/mcp/status"),
+
+  selfTestMcp: () =>
+    rpc<{ ok: boolean; toolsCount: number; status: McpStatusPayload }>("/mcp/self-test"),
+};

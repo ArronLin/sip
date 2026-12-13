@@ -1,0 +1,1484 @@
+/**
+ * [INPUT]: study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
+ * [OUTPUT]: 节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
+ * [POS]: Single unified IPC router bridging TSX UI requests to Rust RSS/SubCast/AI modules
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+use crate::{
+    ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools, cards,
+    discovery, kindle_sync, knowledge, mcp_server, media,
+    obsidian_source, recommender, rss_api, state::SipState, web_archive, weread_sync,
+};
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+
+pub fn dispatch(route: &str, body: &str) -> Result<String> {
+    let state = SipState::global()?;
+    let payload: Value = if body.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(body).map_err(|e| anyhow!("请求 JSON 解析失败：{e}"))?
+    };
+
+    let result: Value = match route {
+        // ── Bootstrap & Tasks ────────────────────────────────────────────────
+        "/bootstrap" => {
+            let db = state.rss_db.lock();
+            let sources = db.list_qiaomu_sources()?;
+            let personal_feeds = db.list_personal_feeds()?;
+            let folders = db.list_feed_folders();
+            let show_groups = db.get_media_show_groups();
+            let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
+            let all_labels = db.list_all_labels();
+            drop(db);
+            let shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            let settings = media::get_unified_settings(&state)?;
+            let mut books = state.book_db.lock().list_books()?;
+            let book_hls = state.rss_db.lock().list_highlights(Some("book"), None).unwrap_or_default();
+            for b in &mut books {
+                b.highlight_count = book_hls.iter().filter(|h| h.source_id == b.id).count() as i64;
+            }
+            let book_appearance = state.book_db.lock().get_appearance();
+            let book_prompts = state.book_db.lock().get_quick_prompts();
+            json!({
+                "qiaomuSources": sources,
+                "personalFeeds": personal_feeds,
+                "folders": folders,
+                "showGroups": show_groups,
+                "shows": shows,
+                "settings": settings,
+                "books": books,
+                "bookAppearance": book_appearance,
+                "bookPrompts": book_prompts,
+                "bookServer": {
+                    "baseUrl": state.book_server.base_url(),
+                    "engineUrl": state.book_server.engine_url(),
+                    "token": state.book_server.token,
+                },
+                "obsidianSources": obsidian_sources,
+                "allLabels": all_labels,
+                "vaultRevision": obsidian_source::current_vault_revision(),
+            })
+        }
+        "/media/study" => state.rt.block_on(crate::study::action(&state,&payload))?,
+        "/tasks" => json!({ "tasks": crate::transcription::tasks(&state) }),
+        "/media/transcription/restore" => {
+            let id = payload["id"].as_str().ok_or_else(|| anyhow!("请先打开节目"))?;
+            let token = payload["token"].as_str().ok_or_else(|| anyhow!("没有上一版字幕"))?;
+            let _guard = crate::transcription::Job::start(id)?;
+            if state.list_tasks().iter().any(|t|t.id==format!("translate:{id}")&&!t.done) {
+                return Err(anyhow!("请等字幕翻译完成后再恢复"));
+            }
+            crate::transcript_history::swap(&mut state.subcast.db.lock(),id,token)?;
+            media::get_episode_detail(&state,id)?
+        }
+        "/media/transcription/control" => {
+            crate::transcription::command(payload["id"].as_str().unwrap_or_default(),payload["action"].as_str().unwrap_or_default())?;
+            json!({"tasks":crate::transcription::tasks(&state)})
+        }
+        "/ai/stream" => {
+            let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
+            json!({ "text": state.read_stream(key) })
+        }
+
+        // ── Qiaomu RSS & Personal RSS ────────────────────────────────────────
+        "/rss/qiaomu/sync" => {
+            let source_id = payload.get("sourceId").and_then(Value::as_str);
+            let divider = payload.get("divider").and_then(Value::as_str);
+            let cursor = payload.get("cursor").and_then(Value::as_str);
+            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(80) as usize;
+            let sync_sources = payload
+                .get("syncSources")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state.rt.block_on(async {
+                let sources = if sync_sources
+                    || state.rss_db.lock().list_qiaomu_sources()?.is_empty()
+                {
+                    rss_api::sync_qiaomu_sources(&state).await?
+                } else {
+                    state.rss_db.lock().list_qiaomu_sources()?
+                };
+                let page = if source_id.is_none() && divider.is_some_and(|d| !d.is_empty()) {
+                    rss_api::sync_qiaomu_divider_entries(&state, divider.unwrap(), 10).await?
+                } else {
+                    rss_api::sync_qiaomu_entries(&state, source_id, cursor, limit).await?
+                };
+                Ok::<Value, anyhow::Error>(json!({
+                    "sources": sources,
+                    "sync": page,
+                }))
+            })?
+        }
+        "/rss/articles" => {
+            let origin = payload.get("origin").and_then(Value::as_str);
+            let source_id = payload.get("sourceId").and_then(Value::as_str);
+            let divider = payload.get("divider").and_then(Value::as_str);
+            let group_name = payload.get("groupName").and_then(Value::as_str);
+            let only_bookmarked = payload
+                .get("onlyBookmarked")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let only_unread = payload
+                .get("onlyUnread")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let query = payload.get("query").and_then(Value::as_str);
+            let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(120);
+            let articles = state.rss_db.lock().list_articles(
+                origin,
+                source_id,
+                divider,
+                group_name,
+                only_bookmarked,
+                only_unread,
+                query,
+                limit,
+            )?;
+            json!({ "articles": articles })
+        }
+        "/rss/article" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 id"))?;
+            let cached = state.rss_db.lock().get_article(id)?;
+            let needs_remote = match &cached {
+                Some(a) if a.origin == "qiaomu" => {
+                    a.content_html.is_none() || (!a.has_rewrite && !a.has_translation)
+                }
+                None => !id.starts_with("local:"),
+                _ => false,
+            };
+            let needs_personal_full_refresh = match &cached {
+                Some(a) if a.origin == "personal" => {
+                    a.content_html.as_deref().map(str::len).unwrap_or(0) < 260
+                }
+                _ => false,
+            };
+            let article = if needs_remote {
+                match state
+                    .rt
+                    .block_on(rss_api::fetch_qiaomu_article_detail(&state, id))
+                {
+                    Ok(a) => a,
+                    Err(e) => {
+                        if let Some(c) = cached {
+                            let _ = state.rss_db.lock().set_read(id, true);
+                            c
+                        } else {
+                            return Err(e);
+                        }
+                    }
+                }
+            } else if needs_personal_full_refresh {
+                // Auto-upgrade legacy short-summary personal RSS/Atom entries (e.g. Ruan Yifeng Atom <content>) on open
+                if let Some(ref c) = cached {
+                    let _ = state
+                        .rt
+                        .block_on(rss_api::refresh_personal_feed(&state, &c.source_id));
+                }
+                let db = state.rss_db.lock();
+                db.set_read(id, true)?;
+                db.get_article(id)?
+                    .ok_or_else(|| anyhow!("文章不存在：{id}"))?
+            } else {
+                let db = state.rss_db.lock();
+                db.set_read(id, true)?;
+                db.get_article(id)?
+                    .ok_or_else(|| anyhow!("文章不存在：{id}"))?
+            };
+            let chat = state.rss_db.lock().get_article_chat(id);
+            json!({ "article": article, "chat": chat })
+        }
+        "/rss/read" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            let read = payload.get("read").and_then(Value::as_bool).unwrap_or(true);
+            state.rss_db.lock().set_read(id, read)?;
+            let _ = obsidian_source::writeback_article_to_obsidian(&state, id);
+            json!({ "ok": true })
+        }
+        "/rss/bookmark" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            let bookmarked = payload
+                .get("bookmarked")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            state.rss_db.lock().set_bookmark(id, bookmarked)?;
+            json!({ "ok": true })
+        }
+        "/article/meta" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            let labels: Option<Vec<String>> = payload.get("labels").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            });
+            let doc_note = payload.get("docNote").and_then(Value::as_str);
+            let triage_status = payload.get("triageStatus").and_then(Value::as_str);
+            {
+                let db = state.rss_db.lock();
+                db.upsert_article_meta(
+                    id,
+                    None,
+                    labels.as_deref(),
+                    doc_note,
+                    triage_status,
+                    None,
+                    None,
+                )?;
+                if let Some(st) = triage_status {
+                    match st {
+                        "archive" => {
+                            let _ = db.set_read(id, true);
+                        }
+                        "inbox" => {
+                            let _ = db.set_read(id, false);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let _ = obsidian_source::writeback_article_to_obsidian(&state, id);
+            let article = state.rss_db.lock().get_article(id)?;
+            let all_labels = state.rss_db.lock().list_all_labels();
+            json!({ "article": article, "allLabels": all_labels })
+        }
+
+        // ── 本地文件夹订阅与导出 ──
+        "/obsidian/discover" => {
+            let vaults = obsidian_source::discover_obsidian_vaults();
+            json!({ "vaults": vaults })
+        }
+        "/obsidian/pick-folder" => {
+            let prompt = payload
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("选择要挂载为阅读源的 Obsidian 文件夹");
+            let path = obsidian_source::pick_local_folder(prompt)?;
+            json!({ "path": path })
+        }
+        "/obsidian/sources" => {
+            let sources = state.rss_db.lock().list_obsidian_sources()?;
+            json!({
+                "sources": sources,
+                "revision": obsidian_source::current_vault_revision(),
+            })
+        }
+        "/obsidian/source/update" => {
+            let prefs = serde_json::from_value(payload.clone())?;
+            let db = state.rss_db.lock();
+            db.update_folder_preferences(&prefs)?;
+            let sources = db.list_obsidian_sources()?;
+            drop(db);
+            obsidian_source::start_or_refresh_watcher(std::sync::Arc::clone(&state));
+            json!({ "sources": sources })
+        }
+        "/obsidian/source/add" => {
+            let raw_path = payload
+                .get("folderPath")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 folderPath"))?
+                .trim()
+                .trim_end_matches('/');
+            let pb = std::path::PathBuf::from(raw_path);
+            if !pb.is_dir() {
+                return Err(anyhow!("文件夹不存在：{raw_path}"));
+            }
+            let canon = std::fs::canonicalize(&pb)
+                .unwrap_or(pb.clone())
+                .to_string_lossy()
+                .to_string();
+            for other in state.rss_db.lock().list_obsidian_sources()? {
+                let path = std::path::Path::new(&canon);
+                let old = std::path::Path::new(&other.folder_path);
+                if path == old || (other.recursive && path.starts_with(old))
+                    || (payload.get("recursive").and_then(Value::as_bool).unwrap_or(true) && old.starts_with(path)) {
+                    return Err(anyhow!("与已添加的「{}」重复，请选择其他文件夹", other.name));
+                }
+            }
+            let default_name = pb
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Obsidian 文件夹")
+                .to_string();
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_name);
+            let vault_root = payload
+                .get("vaultRoot")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| obsidian_source::detect_vault_root(std::path::Path::new(&canon)));
+            let recursive = payload
+                .get("recursive")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let writeback_mode = payload
+                .get("writebackMode")
+                .and_then(Value::as_str)
+                .unwrap_or("readonly");
+            let source = state.rss_db.lock().upsert_obsidian_source(
+                name,
+                &canon,
+                &vault_root,
+                recursive,
+                writeback_mode,
+            )?;
+            let scan = obsidian_source::scan_obsidian_source(&state, &source.id)?;
+            obsidian_source::start_or_refresh_watcher(std::sync::Arc::clone(&state));
+            let sources = state.rss_db.lock().list_obsidian_sources()?;
+            json!({ "source": source, "scan": scan, "sources": sources })
+        }
+        "/obsidian/source/scan" => {
+            let source_id = payload.get("sourceId").and_then(Value::as_str);
+            let res = if let Some(sid) = source_id.filter(|s| !s.is_empty()) {
+                obsidian_source::scan_obsidian_source(&state, sid)?
+            } else {
+                let total = obsidian_source::scan_all_obsidian_sources(&state)?;
+                json!({ "indexed": total, "revision": obsidian_source::current_vault_revision() })
+            };
+            let sources = state.rss_db.lock().list_obsidian_sources()?;
+            json!({ "scan": res, "sources": sources })
+        }
+        "/obsidian/source/delete" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            state.rss_db.lock().delete_obsidian_source(id)?;
+            obsidian_source::start_or_refresh_watcher(std::sync::Arc::clone(&state));
+            let sources = state.rss_db.lock().list_obsidian_sources()?;
+            json!({ "sources": sources })
+        }
+        "/obsidian/export" => {
+            let target_dir = payload
+                .get("targetDir")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let query_dsl = payload
+                .get("queryDsl")
+                .and_then(Value::as_str)
+                .unwrap_or("has:highlights");
+            let mode = payload
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("full");
+            obsidian_source::export_to_obsidian_vault(&state, target_dir, query_dsl, mode)?
+        }
+        "/obsidian/revision" => json!({ "revision": obsidian_source::current_vault_revision() }),
+        // ── WeRead Dual-Track Sync (Official Agent API + Pluggable Local CLI) ──
+        "/weread/mode" => crate::weread_policy::set(&state, &payload)?,
+        "/weread/status" => weread_sync::get_weread_status(&state)?,
+        "/weread/save-key" => {
+            let api_key = payload
+                .get("apiKey")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            weread_sync::save_weread_api_key(&state, api_key)?;
+            weread_sync::get_weread_status(&state)?
+        }
+        "/weread/sync" => {
+            let max_books = payload
+                .get("maxBooks")
+                .and_then(Value::as_u64)
+                .unwrap_or(40) as usize;
+            state
+                .rt
+                .block_on(weread_sync::sync_weread_all(&state, max_books))?
+        }
+        "/weread/info" | "/weread/popular" | "/weread/chapters" => {
+            let book_id = payload
+                .get("bookId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 bookId"))?;
+            let uid=payload["chapterUid"].as_u64().unwrap_or_default();
+            state.rt.block_on(crate::reading_cache::fetch(state.clone(),route,book_id,uid))?
+        }
+        "/cache" => crate::reading_cache::manage(&state,payload["clear"].as_str().unwrap_or_default())?,
+        "/weread/cli-export-epub" => {
+            let book_id = payload
+                .get("bookId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 bookId"))?;
+            weread_sync::export_weread_epub_via_local_cli(&state, book_id)?
+        }
+        "/weread/import-folder" => {
+            let folder_path = payload
+                .get("folderPath")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 folderPath"))?;
+            weread_sync::import_weread_epub_folder(&state, folder_path)?
+        }
+
+        // ── Permanent Single-File Offline Web Archiving ────────────────────────
+        "/article/archive" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 id"))?;
+            state
+                .rt
+                .block_on(web_archive::archive_article_offline(&state, id))?
+        }
+        "/article/archive/status" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 id"))?;
+            web_archive::get_archive_status(&state, id)
+        }
+
+        "/knowledge/ambient" => {
+            let article_id = payload.get("articleId").and_then(Value::as_str);
+            let query_text = payload.get("text").and_then(Value::as_str);
+            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(6) as usize;
+            ambient_brain::find_ambient_connections(&state, article_id, query_text, limit)?
+        }
+        "/knowledge/search" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+            let types: Option<Vec<String>> = payload.get("sourceTypes").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            });
+            ambient_brain::hybrid_search_knowledge(&state, query, types.as_deref(), limit)?
+        }
+        "/mcp/status" => mcp_server::get_mcp_status_payload(&state),
+        "/mcp/self-test" => {
+            let probe = mcp_server::handle_mcp_jsonrpc(
+                &state,
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            );
+            let tools_len = probe
+                .get("result")
+                .and_then(|r| r.get("tools"))
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            json!({
+                "ok": tools_len > 0,
+                "toolsCount": tools_len,
+                "status": mcp_server::get_mcp_status_payload(&state),
+            })
+        }
+        "/rss/mark-all-read" => {
+            let origin = payload.get("origin").and_then(Value::as_str);
+            let source_id = payload.get("sourceId").and_then(Value::as_str);
+            let count = state.rss_db.lock().mark_all_read(origin, source_id)?;
+            json!({ "count": count })
+        }
+        "/rss/preview" => {
+            let url = payload
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 url"))?;
+            let title = payload.get("title").and_then(Value::as_str);
+            let (feed_url, resolved_title, site_url, articles) = state
+                .rt
+                .block_on(rss_api::preview_rss_feed(&state, url, title))?;
+            json!({
+                "feedUrl": feed_url,
+                "title": resolved_title,
+                "siteUrl": site_url,
+                "articles": articles,
+            })
+        }
+        "/rss/personal/subscribe" => {
+            let url = payload
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 url"))?;
+            let title = payload.get("title").and_then(Value::as_str);
+            let group = payload.get("group").and_then(Value::as_str);
+            let (feed, count) = state
+                .rt
+                .block_on(rss_api::subscribe_personal_feed(&state, url, title, group))?;
+            let feeds = state.rss_db.lock().list_personal_feeds()?;
+            json!({ "feed": feed, "count": count, "personalFeeds": feeds })
+        }
+        "/rss/personal/refresh" => {
+            let feed_id = payload.get("feedId").and_then(Value::as_str);
+            state.rt.block_on(async {
+                if let Some(fid) = feed_id.filter(|s| !s.is_empty()) {
+                    let count = rss_api::refresh_personal_feed(&state, fid).await?;
+                    Ok::<Value, anyhow::Error>(json!({ "count": count }))
+                } else {
+                    let (ok, items) = rss_api::refresh_all_personal_feeds(&state).await?;
+                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items }))
+                }
+            })?
+        }
+        "/rss/personal/update" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
+            let group = payload.get("group").and_then(Value::as_str).unwrap_or("");
+            let db = state.rss_db.lock();
+            db.update_personal_feed_meta(id, title, group)?;
+            let feeds = db.list_personal_feeds()?;
+            let folders = db.list_feed_folders();
+            json!({ "personalFeeds": feeds, "folders": folders })
+        }
+        "/rss/folders/list" => {
+            let db = state.rss_db.lock();
+            json!({
+                "folders": db.list_feed_folders(),
+                "showGroups": db.get_media_show_groups(),
+            })
+        }
+        "/rss/folders/move" => {
+            let name = payload.get("name").and_then(Value::as_str).ok_or_else(|| anyhow!("请选择分组"))?;
+            let up = payload.get("up").and_then(Value::as_bool).ok_or_else(|| anyhow!("请选择方向"))?;
+            let folders = state.rss_db.lock().move_feed_folder(name, up)?;
+            json!({ "folders": folders })
+        }
+        "/rss/folders/create" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("请输入分组名称"))?;
+            let folders = state.rss_db.lock().create_feed_folder(name)?;
+            json!({ "folders": folders })
+        }
+        "/rss/folders/rename" => {
+            let old_name = payload
+                .get("oldName")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少原分组名称"))?;
+            let new_name = payload
+                .get("newName")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("请输入新分组名称"))?;
+            let db = state.rss_db.lock();
+            let folders = db.rename_feed_folder(old_name, new_name)?;
+            let feeds = db.list_personal_feeds()?;
+            let show_groups = db.get_media_show_groups();
+            json!({ "folders": folders, "personalFeeds": feeds, "showGroups": show_groups })
+        }
+        "/rss/folders/delete" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少分组名称"))?;
+            let delete_feeds = payload
+                .get("deleteFeeds")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let db = state.rss_db.lock();
+            let folders = db.delete_feed_folder(name, delete_feeds)?;
+            let feeds = db.list_personal_feeds()?;
+            let show_groups = db.get_media_show_groups();
+            json!({ "folders": folders, "personalFeeds": feeds, "showGroups": show_groups })
+        }
+        "/media/show/group" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少节目 id"))?;
+            let group = payload.get("group").and_then(Value::as_str).unwrap_or("");
+            let db = state.rss_db.lock();
+            let show_groups = db.set_media_show_group(id, group)?;
+            let folders = db.list_feed_folders();
+            json!({ "showGroups": show_groups, "folders": folders })
+        }
+        "/rss/personal/delete" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            state.rss_db.lock().delete_personal_feed(id)?;
+            let feeds = state.rss_db.lock().list_personal_feeds()?;
+            json!({ "personalFeeds": feeds })
+        }
+        "/rss/opml/import" => {
+            let xml = payload
+                .get("xml")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 OPML 内容"))?;
+            let added = rss_api::import_opml_into_db(&state, xml)?;
+            let feeds = state.rss_db.lock().list_personal_feeds()?;
+            json!({ "added": added, "personalFeeds": feeds })
+        }
+        "/rss/opml/export" => {
+            let xml = rss_api::export_opml_from_db(&state)?;
+            json!({ "xml": xml })
+        }
+        "/rss/article/ask" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 id"))?;
+            let question = payload
+                .get("question")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("请输入问题"))?;
+            let provider_id = payload.get("providerId").and_then(Value::as_str);
+            let model = payload.get("model").and_then(Value::as_str);
+            let stream_key = payload.get("streamKey").and_then(Value::as_str);
+            let history: Vec<subcast_core::llm::Message> = payload
+                .get("history")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            state.rt.block_on(media::ask_article(
+                &state,
+                id,
+                question,
+                history,
+                provider_id,
+                model,
+                stream_key,
+            ))?
+        }
+        "/rss/article/chat-clear" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 id"))?;
+            state.rss_db.lock().clear_article_chat(id)?;
+            json!({ "ok": true })
+        }
+
+        // ── Discovery Catalog ────────────────────────────────────────────────
+        "/discovery/query" => {
+            let collection = payload
+                .get("collection")
+                .and_then(Value::as_str)
+                .unwrap_or("featured");
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(60) as usize;
+            let (items, total) = discovery::query_discovery(collection, query, limit);
+            json!({ "items": items, "total": total })
+        }
+
+        // ── SubCast Video & Podcast Media Engine ─────────────────────────────
+        "/media/search" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let country = payload.get("country").and_then(Value::as_str);
+            state
+                .rt
+                .block_on(media::search_media(&state, query, country))?
+        }
+        "/media/preview" => {
+            let input = payload
+                .get("input")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少预览地址"))?;
+            let cached_only = payload
+                .get("cachedOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state
+                .rt
+                .block_on(media::preview_media(&state, input, cached_only))?
+        }
+        "/media/shows" => media::list_shows(&state)?,
+        "/media/episodes" => {
+            let show_id = payload.get("showId").and_then(Value::as_str);
+            let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(80);
+            media::list_episodes(&state, show_id, limit, payload.get("offset").and_then(Value::as_i64).unwrap_or(0))?
+        }
+        "/media/subscribe" => {
+            let input = payload
+                .get("input")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少订阅地址或名称"))?;
+            let res = state.rt.block_on(media::subscribe_media(&state, input))?;
+            let shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            json!({ "added": res, "shows": shows })
+        }
+        "/media/refresh" => {
+            let show_id = payload.get("showId").and_then(Value::as_str);
+            state.rt.block_on(async {
+                if let Some(sid) = show_id.filter(|s| !s.is_empty()) {
+                    media::refresh_show(&state, sid).await
+                } else {
+                    media::refresh_all_shows(&state).await
+                }
+            })?
+        }
+        "/media/show/delete" => {
+            let show_id = payload
+                .get("showId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 showId"))?;
+            media::delete_show(&state, show_id)?;
+            let shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            json!({ "shows": shows })
+        }
+        "/media/episode" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            media::get_episode_detail(&state, id)?
+        }
+        "/media/video-stream" => {
+            let video_id = payload
+                .get("videoId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 videoId"))?;
+            let fresh = payload.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .rt
+                .block_on(media::resolve_video_stream(&state, video_id, fresh))?
+        }
+        "/media/transcript/fetch" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            state
+                .rt
+                .block_on(media::fetch_official_or_shared_transcript(&state, id))?
+        }
+        "/media/transcribe" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?
+                .to_string();
+            let engine = payload
+                .get("engine")
+                .and_then(Value::as_str)
+                .unwrap_or("local")
+                .to_string();
+            let model = payload
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let language = payload
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_string();
+            let skip_shared = payload
+                .get("skipShared")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            media::start_transcribe_job(state, id, engine, model, language, skip_shared)?
+        }
+        "/media/transcribe-local" => {
+            let file_path = payload
+                .get("filePath")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少本地文件路径"))?
+                .to_string();
+            let engine = payload
+                .get("engine")
+                .and_then(Value::as_str)
+                .unwrap_or("local")
+                .to_string();
+            let model = payload
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let language = payload
+                .get("language")
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_string();
+            media::start_local_file_transcribe(state, file_path, engine, model, language)?
+        }
+        "/media/translate" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?
+                .to_string();
+            let mode = payload
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_string();
+            let quality = payload
+                .get("quality")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+            media::start_translate_job(state, id, mode, quality, force)?
+        }
+        "/media/translate-line" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少字幕 episode id"))?;
+            let index = payload
+                .get("index")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| anyhow!("缺少字幕行号 index"))? as usize;
+            state
+                .rt
+                .block_on(media::retranslate_line(&state, id, index))?
+        }
+        "/walk/translate" => state.rt.block_on(crate::walk_translation::translate(&state, &payload)),
+        "/media/translate-titles" => {
+            let items: Vec<(String, String)> = payload
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            let id = v.get("id").and_then(Value::as_str)?;
+                            let text = v.get("text").and_then(Value::as_str)?;
+                            Some((id.to_string(), text.to_string()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            state.rt.block_on(media::translate_titles(&state, items))?
+        }
+        "/media/deep-article" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            let regenerate = payload
+                .get("regenerate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let provider_id = payload.get("providerId").and_then(Value::as_str);
+            let model = payload.get("model").and_then(Value::as_str);
+            let stream_key = payload.get("streamKey").and_then(Value::as_str);
+            state.rt.block_on(media::generate_episode_article(
+                &state,
+                id,
+                regenerate,
+                provider_id,
+                model,
+                stream_key,
+            ))?
+        }
+        "/media/xhs-generate" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            let regenerate = payload
+                .get("regenerate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let fast = payload
+                .get("fast")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cache_only = payload
+                .get("cacheOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let provider_id = payload.get("providerId").and_then(Value::as_str);
+            let model = payload.get("model").and_then(Value::as_str);
+            state.rt.block_on(cards::generate_xhs_slides(
+                &state,
+                id,
+                regenerate,
+                fast,
+                cache_only,
+                provider_id,
+                model,
+            ))?
+        }
+        "/rss/xhs-generate" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 id"))?;
+            let regenerate = payload
+                .get("regenerate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let fast = payload
+                .get("fast")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let cache_only = payload
+                .get("cacheOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let provider_id = payload.get("providerId").and_then(Value::as_str);
+            let model = payload.get("model").and_then(Value::as_str);
+            state.rt.block_on(cards::generate_article_xhs_slides(
+                &state,
+                id,
+                regenerate,
+                fast,
+                cache_only,
+                provider_id,
+                model,
+            ))?
+        }
+        "/media/xhs-render" => state.rt.block_on(cards::render_xhs_slides(&payload))?,
+        "/media/xhs-export" => state.rt.block_on(cards::export_xhs_slides(&state, &payload))?,
+        "/system/open-path" => {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            cards::open_system_path(path)?
+        }
+        "/media/guide" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            let regenerate = payload
+                .get("regenerate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let provider_id = payload.get("providerId").and_then(Value::as_str);
+            let model = payload.get("model").and_then(Value::as_str);
+            let stream_key = payload.get("streamKey").and_then(Value::as_str);
+            state.rt.block_on(media::generate_episode_guide(
+                &state,
+                id,
+                regenerate,
+                provider_id,
+                model,
+                stream_key,
+            ))?
+        }
+        "/media/ask" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            let question = payload
+                .get("question")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("请输入问题"))?;
+            let reset = payload.get("reset").and_then(Value::as_bool).unwrap_or(false);
+            let provider_id = payload.get("providerId").and_then(Value::as_str);
+            let model = payload.get("model").and_then(Value::as_str);
+            let stream_key = payload.get("streamKey").and_then(Value::as_str);
+            state.rt.block_on(media::ask_episode(
+                &state,
+                id,
+                question,
+                reset,
+                provider_id,
+                model,
+                stream_key,
+            ))?
+        }
+        "/media/favorite" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            let fav = payload
+                .get("favorite")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            media::toggle_episode_favorite(&state, id, fav)?
+        }
+        "/media/progress" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            let seconds = payload
+                .get("seconds")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            media::set_episode_progress(&state, id, seconds)?
+        }
+        "/media/models" => media::list_asr_models(&state)?,
+        "/media/model/download" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少模型 id"))?
+                .to_string();
+            media::start_model_download(state, id)?
+        }
+
+        // ── Knowledge Studio: Highlights, Quote Posters & Vocab SRS ──────────
+        "/knowledge/highlights" => {
+            let kind = payload.get("kind").and_then(Value::as_str);
+            let query = payload.get("query").and_then(Value::as_str);
+            let source_id = payload.get("sourceId").and_then(Value::as_str);
+            if let Some(sid) = source_id.filter(|s| !s.is_empty()) {
+                let items = state.rss_db.lock().list_highlights_for_source(sid)?;
+                json!({ "highlights": items })
+            } else {
+                knowledge::list_highlights(&state, kind, query)?
+            }
+        }
+        "/knowledge/highlight/add" => knowledge::add_highlight(&state, &payload)?,
+        "/knowledge/highlight/note" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            let note = payload.get("note").and_then(Value::as_str).unwrap_or("");
+            knowledge::update_highlight_note(&state, id, note)?
+        }
+        "/knowledge/highlight/delete" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            knowledge::delete_highlight(&state, id)?
+        }
+        "/knowledge/highlights/export" => knowledge::export_highlights_markdown(&state)?,
+        "/knowledge/poster" => crate::quote_poster::preview(&payload)?,
+        "/knowledge/poster/save" => crate::quote_poster::save(&state, &payload)?,
+        "/vocab/book" => knowledge::get_vocab_book(&state)?,
+        "/vocab/lookup" => {
+            let word = payload
+                .get("word")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少单词"))?;
+            let ctx_text = payload.get("context").and_then(Value::as_str);
+            state
+                .rt
+                .block_on(knowledge::lookup_vocab_word(&state, word, ctx_text))?
+        }
+        "/vocab/add" => knowledge::add_vocab_word(&state, &payload)?,
+        "/vocab/rate" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少单词 id"))?;
+            let grade = payload.get("grade").and_then(Value::as_u64).unwrap_or(3) as u8;
+            knowledge::rate_vocab_word(&state, id, grade)?
+        }
+        "/vocab/delete" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少单词 id"))?;
+            knowledge::delete_vocab_word(&state, id)?
+        }
+        "/vocab/export/anki" => state.rt.block_on(knowledge::export_vocab_anki(&state))?,
+        "/vocab/export/csv" => knowledge::export_vocab_csv(&state)?,
+
+        // ── Unified Settings, Local Agents, TTS Preview & Network Check ──────
+        "/settings/get" => media::get_unified_settings(&state)?,
+        "/settings/save" => media::save_unified_settings(&state, &payload)?,
+        "/agents/detect" => state.rt.block_on(media::detect_local_agents())?,
+        "/settings/test-llm" => {
+            let provider_id = payload
+                .get("providerId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 providerId"))?;
+            let model = payload.get("model").and_then(Value::as_str);
+            state
+                .rt
+                .block_on(media::test_llm_connection(&state, provider_id, model))?
+        }
+        "/settings/fetch-models" => {
+            let provider_id = payload
+                .get("providerId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 providerId"))?;
+            let base_url = payload.get("baseUrl").and_then(Value::as_str);
+            let api_key = payload.get("apiKey").and_then(Value::as_str);
+            state.rt.block_on(crate::models_catalog::fetch_provider_models(
+                &state,
+                provider_id,
+                base_url,
+                api_key,
+            ))?
+        }
+        "/settings/tts-preview" => state.rt.block_on(media::tts_preview(&state, &payload))?,
+        "/settings/network-check" => state.rt.block_on(media::run_network_check(&state))?,
+
+        // ── Ebook Library, Reader, Bookmarks, AI Companion, Lookup, Anki ─────
+        "/books/list" => {
+            let mut books = state.book_db.lock().list_books()?;
+            let book_hls = state.rss_db.lock().list_highlights(Some("book"), None).unwrap_or_default();
+            for b in &mut books {
+                b.highlight_count = book_hls.iter().filter(|h| h.source_id == b.id).count() as i64;
+            }
+            json!({
+                "books": books,
+                "bookServer": {
+                    "baseUrl": state.book_server.base_url(),
+                    "engineUrl": state.book_server.engine_url(),
+                    "token": state.book_server.token,
+                }
+            })
+        }
+        "/books/detail" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 book id"))?;
+            let book = state
+                .book_db
+                .lock()
+                .get_book(id)?
+                .ok_or_else(|| anyhow!("书籍不存在：{id}"))?;
+            let bookmarks = state.book_db.lock().list_bookmarks(id)?;
+            let chats = state.book_db.lock().list_chats(id)?;
+            let draft = state.book_db.lock().get_draft(id);
+            let prompts = state.book_db.lock().get_quick_prompts();
+            let appearance = state.book_db.lock().get_appearance();
+            let audio_state = book_read_along::get_book_audio_state(&state, &book.id)
+                .unwrap_or_else(|_| json!({ "attached": false, "cues": [] }));
+            json!({
+                "book": book,
+                "bookUrl": state.book_server.book_url(&book.id),
+                "engineUrl": state.book_server.engine_url(),
+                "coverUrl": state.book_server.cover_url(&book.id),
+                "audioState": audio_state,
+                "bookmarks": bookmarks,
+                "chats": chats,
+                "draft": draft,
+                "prompts": prompts,
+                "appearance": appearance,
+            })
+        }
+        "/books/import-base64" => book_tools::import_book_base64(&state, &payload)?,
+        "/books/import-path" => {
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少本地文件路径"))?;
+            let link_only = payload
+                .get("linkOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| state.book_db.lock().get_appearance().import_mode == "link");
+            book_tools::import_book_from_path(&state, path, link_only)?
+        }
+        "/books/save-cover" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 book id"))?;
+            let data_url = payload
+                .get("dataUrl")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            book_tools::save_book_cover_data_url(&state, id, data_url)?
+        }
+        "/books/progress" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 book id"))?;
+            let cfi = payload.get("cfi").and_then(Value::as_str).unwrap_or("");
+            let fraction = payload.get("fraction").and_then(Value::as_f64).unwrap_or(0.0);
+            let page = payload.get("page").and_then(Value::as_i64).unwrap_or(1);
+            let total_pages = payload.get("totalPages").and_then(Value::as_i64).unwrap_or(0);
+            let chapter = payload.get("chapter").and_then(Value::as_str).unwrap_or("");
+            let add_seconds = payload.get("addSeconds").and_then(Value::as_i64).unwrap_or(0);
+            state.book_db.lock().update_book_progress(
+                id,
+                cfi,
+                fraction,
+                page,
+                total_pages,
+                chapter,
+                add_seconds,
+            )?;
+            json!({ "ok": true })
+        }
+        "/books/meta" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 book id"))?;
+            state.book_db.lock().update_book_meta(
+                id,
+                payload.get("title").and_then(Value::as_str),
+                payload.get("author").and_then(Value::as_str),
+                payload.get("status").and_then(Value::as_str),
+                payload.get("language").and_then(Value::as_str),
+                None,
+            )?;
+            state.book_db.lock().update_book_rich_meta(
+                id,
+                payload.get("description").and_then(Value::as_str),
+                payload.get("tags").and_then(Value::as_str),
+                payload.get("publisher").and_then(Value::as_str),
+                payload.get("isbn").and_then(Value::as_str),
+                payload.get("rating").and_then(Value::as_f64),
+            )?;
+            let book = state.book_db.lock().get_book(id)?;
+            json!({ "book": book })
+        }
+        "/books/meta/search" => {
+            let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let source = payload.get("source").and_then(Value::as_str);
+            state.rt.block_on(book_meta::search_book_metadata(q, source))?
+        }
+        "/books/meta/apply" => {
+            state.rt.block_on(book_meta::apply_book_metadata(&state, &payload))?
+        }
+        "/books/watch/scan" => {
+            let folder = payload.get("folder").and_then(Value::as_str);
+            state.rt.block_on(book_meta::scan_watch_folder(&state, folder))?
+        }
+        "/books/audio/attach" => {
+            let book_id = payload
+                .get("bookId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 bookId"))?;
+            let audio_path = payload
+                .get("audioPath")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            book_read_along::attach_book_audio(&state, book_id, audio_path)?
+        }
+        "/books/audio/detach" => {
+            let book_id = payload
+                .get("bookId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 bookId"))?;
+            book_read_along::detach_book_audio(&state, book_id)?
+        }
+        "/books/audio/state" => {
+            let book_id = payload
+                .get("bookId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 bookId"))?;
+            book_read_along::get_book_audio_state(&state, book_id)?
+        }
+        "/books/reset-timer" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 book id"))?;
+            state.book_db.lock().reset_reading_timer(id)?;
+            json!({ "ok": true })
+        }
+        "/books/delete" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 book id"))?;
+            let delete_file = payload
+                .get("deleteFile")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state.book_db.lock().delete_book(id, delete_file)?;
+            json!({ "ok": true })
+        }
+        "/books/restore-starters" => {
+            let added = state.book_db.lock().seed_starter_books(true)?;
+            let books = state.book_db.lock().list_books()?;
+            json!({ "added": added, "books": books })
+        }
+        "/books/appearance/get" => json!({ "appearance": state.book_db.lock().get_appearance() }),
+        "/books/appearance/save" => {
+            let next: book_db::BookAppearance = serde_json::from_value(payload.clone())?;
+            state.book_db.lock().save_appearance(&next)?;
+            json!({ "appearance": next })
+        }
+        "/books/font/import" => {
+            let file_name = payload
+                .get("fileName")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少字体文件名"))?;
+            let b64 = payload
+                .get("base64")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少字体数据"))?;
+            book_tools::import_custom_font(&state, file_name, b64)?
+        }
+        "/books/bookmark/add" => {
+            let book_id = payload
+                .get("bookId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 bookId"))?;
+            let now = chrono::Utc::now().timestamp_millis();
+            let bm = book_db::BookBookmark {
+                id: format!("bm:{now}"),
+                book_id: book_id.to_string(),
+                label: payload
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("位置书签")
+                    .trim()
+                    .to_string(),
+                cfi: payload.get("cfi").and_then(Value::as_str).unwrap_or("").to_string(),
+                page: payload.get("page").and_then(Value::as_i64).unwrap_or(1),
+                fraction: payload.get("fraction").and_then(Value::as_f64).unwrap_or(0.0),
+                chapter: payload.get("chapter").and_then(Value::as_str).unwrap_or("").to_string(),
+                created_at: now,
+            };
+            state.book_db.lock().add_bookmark(&bm)?;
+            let bookmarks = state.book_db.lock().list_bookmarks(book_id)?;
+            json!({ "bookmark": bm, "bookmarks": bookmarks })
+        }
+        "/books/bookmark/delete" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 bookmark id"))?;
+            state.book_db.lock().delete_bookmark(id)?;
+            json!({ "ok": true })
+        }
+        "/books/ask" => state.rt.block_on(book_ai::ask_book(&state, &payload))?,
+        "/books/chat/rename" => {
+            let id = payload.get("id").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 id"))?;
+            let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
+            state.book_db.lock().rename_chat(id, title)?;
+            json!({ "ok": true })
+        }
+        "/books/chat/delete" => {
+            let id = payload.get("id").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 id"))?;
+            state.book_db.lock().delete_chat(id)?;
+            json!({ "ok": true })
+        }
+        "/books/draft/save" => {
+            let book_id = payload.get("bookId").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 bookId"))?;
+            let draft = payload.get("draft").and_then(Value::as_str).unwrap_or("");
+            state.book_db.lock().save_draft(book_id, draft)?;
+            json!({ "ok": true })
+        }
+        "/books/prompts/save" => {
+            let restore = payload.get("restoreDefaults").and_then(Value::as_bool).unwrap_or(false);
+            let prompts = if restore {
+                state.book_db.lock().save_quick_prompts(None)?
+            } else {
+                let list: Vec<book_db::BookQuickPrompt> = payload
+                    .get("prompts")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                state.book_db.lock().save_quick_prompts(Some(list))?
+            };
+            json!({ "prompts": prompts })
+        }
+        "/books/lookup" => state.rt.block_on(book_ai::lookup_or_translate(&state, &payload))?,
+        "/books/export-note" => {
+            let id = payload.get("id").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 book id"))?;
+            book_ai::export_book_reading_note(&state, id)?
+        }
+        "/books/xhs-generate" => state.rt.block_on(cards::generate_book_xhs_slides(&state, &payload))?,
+        "/anki/sync" => state.rt.block_on(book_ai::anki_sync(&state, &payload))?,
+
+        // ── Book Discovery: Hacker Books, Project Gutenberg, Qiaomu Ebook Library ──
+        "/books/discovery/hackerbooks" => {
+            let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("books");
+            let book_id = payload.get("bookId").and_then(Value::as_str);
+            let mut response = json!({});
+            response["data"] = crate::hackerbooks::fetch(kind, book_id)?;
+            response
+        }
+        "/books/discovery/lists" => book_discovery::hackerbooks_get_lists(&state),
+        "/books/discovery/list-toggle" => {
+            let work_id = payload.get("workId").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 workId"))?;
+            let list_kind = payload.get("listKind").and_then(Value::as_str).unwrap_or("want");
+            book_discovery::hackerbooks_toggle_list(&state, work_id, list_kind)?
+        }
+        "/books/discovery/gutenberg-search" => {
+            let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            state.rt.block_on(book_discovery::gutenberg_search(&state, q))?
+        }
+        "/books/discovery/gutenberg-download" => {
+            let gid = payload.get("id").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 id"))?;
+            let title = payload.get("title").and_then(Value::as_str).unwrap_or("Book");
+            let author = payload.get("author").and_then(Value::as_str).unwrap_or("");
+            state.rt.block_on(book_discovery::gutenberg_download(&state, gid, title, author))?
+        }
+        "/books/qiaomu/status" => state.rt.block_on(book_discovery::qiaomu_ebook_status(&state))?,
+        "/books/qiaomu/activate" => {
+            let code = payload.get("code").and_then(Value::as_str).unwrap_or("");
+            state.rt.block_on(book_discovery::qiaomu_ebook_activate(&state, code))?
+        }
+        "/books/qiaomu/logout" => state.rt.block_on(book_discovery::qiaomu_ebook_logout(&state))?,
+        "/books/qiaomu/search" => {
+            let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            state.rt.block_on(book_discovery::qiaomu_ebook_search(&state, q))?
+        }
+        "/books/qiaomu/download" => state.rt.block_on(book_discovery::qiaomu_ebook_download(&state, &payload))?,
+
+        // ── Desktop Tools: Calibre Importer, Kindle Wireless, Enhanced TTS ───
+        "/calibre/detect" => book_tools::calibre_detect(&state, payload.get("path").and_then(Value::as_str)),
+        "/calibre/search" => {
+            let path = payload.get("path").and_then(Value::as_str).unwrap_or("");
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let recent = payload.get("recent").and_then(Value::as_bool).unwrap_or(false);
+            let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(40);
+            book_tools::calibre_search(&state, path, query, recent, limit)?
+        }
+        "/calibre/import" => book_tools::calibre_import_book(&state, &payload)?,
+        "/kindle/config" => book_tools::kindle_get_config(&state),
+        "/kindle/config/save" => book_tools::kindle_save_config(&state, &payload)?,
+        "/kindle/find-usb" => {
+            let mode = payload.get("mode").and_then(Value::as_str).unwrap_or("koreader");
+            book_tools::kindle_find_usb(mode)
+        }
+        "/kindle/pair-usb" => {
+            let usb_path = payload.get("usbPath").and_then(Value::as_str).unwrap_or("");
+            let mode = payload.get("mode").and_then(Value::as_str).unwrap_or("koreader");
+            book_tools::kindle_pair_usb(&state, usb_path, mode)?
+        }
+        "/kindle/test" => {
+            let host = payload.get("host").and_then(Value::as_str).unwrap_or("");
+            let mode = payload.get("mode").and_then(Value::as_str).unwrap_or("koreader");
+            let port = payload
+                .get("port")
+                .and_then(Value::as_u64)
+                .unwrap_or(if mode == "native" { 22 } else { 2222 }) as u16;
+            book_tools::kindle_test_connection(&state, host, port, mode)?
+        }
+        "/kindle/send" => {
+            let book_id = payload.get("bookId").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 bookId"))?;
+            book_tools::kindle_send_book(&state, book_id)?
+        }
+        "/kindle/sync-pull" => kindle_sync::kindle_sync_pull(&state, &payload)?,
+        "/kindle/sync-push" => {
+            let book_id = payload.get("bookId").and_then(Value::as_str).ok_or_else(|| anyhow!("缺少 bookId"))?;
+            kindle_sync::kindle_sync_push_progress(&state, book_id)?
+        }
+        "/tts/macos-voices" => book_tools::list_macos_voices(),
+        "/books/tts-synthesize" => state.rt.block_on(book_tools::synthesize_book_tts(&state, &payload))?,
+
+        // ── For You Local Privacy-First Recommender & Behavior Signals ───────
+        "/recommend/feed" => {
+            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(18) as usize;
+            let kind = payload.get("kind").and_then(Value::as_str);
+            let seed = payload.get("seed").and_then(Value::as_u64).unwrap_or(0);
+            let exclude_ids: std::collections::HashSet<String> = payload
+                .get("excludeIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            recommender::recommend_for_you(&state, limit, kind, &exclude_ids, seed)?
+        }
+        "/recommend/event" => {
+            let item_id = payload.get("itemId").and_then(Value::as_str).unwrap_or("");
+            let item_kind = payload.get("itemKind").and_then(Value::as_str).unwrap_or("article");
+            let source_id = payload.get("sourceId").and_then(Value::as_str).unwrap_or("");
+            let event_type = payload.get("eventType").and_then(Value::as_str).unwrap_or("");
+            let value = payload.get("value").and_then(Value::as_f64).unwrap_or(1.0);
+            let meta_text = payload.get("metaText").and_then(Value::as_str).unwrap_or("");
+            recommender::record_event(&state, item_id, item_kind, source_id, event_type, value, meta_text)?
+        }
+
+        _ => return Err(anyhow!("未知接口路由：{route}")),
+    };
+
+    Ok(serde_json::to_string(&result)?)
+}

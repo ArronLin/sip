@@ -1,0 +1,1406 @@
+/**
+ * [INPUT]: listeningSession 控制精听与队列。StudyDialog 操作字幕和时间轴。subtitleAt 定位当前句。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Video, WebView, Clipboard, openUrl), mediaSurface 与 PlaybackControls, appStore, Splitter, MediaCompanionPanel, MediaTranscriptBody, Icons, SipPixelFriend
+ * [OUTPUT]: exports MediaWorkspace 视频点按、全屏、节目倍速与逐句跳转 with in-video bilingual subtitle overlay, zero-reload native fullscreen, draggable split ratio, and collapsible companion panel
+ * [POS]: Right main pane of SipShell when browsing Video & Podcast (SubCast) channels
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { StudyDialog } from "./StudyDialog";
+import { wordCardVisible } from "./WordCard";
+import { listeningSession } from "../store/listening";
+import { timedLines,upNext,pane,editLine,playhead,findTick,finding,loopLine } from "../store/study";
+import { Popup, popupAnchor } from "./Popup";
+import {
+  AudioPlayer,
+  cleanup,
+  Clipboard,
+  computed,
+  effect,
+  Image,
+  openUrl,
+  Scroll,
+  signal,
+  Text,
+  untracked,
+  Video,
+  type VideoRef,
+  View,
+  WebView,
+} from "nsh";
+import { SIP_ACCENT } from "../utils/tokens";
+import { mediaSurface, subtitleAt } from "../store/playback";
+import { MEDIA_RATES, RateMenu, SeekBar, VolumeMenu } from "./PlaybackControls";
+import { sipApi } from "../api/client";
+import {
+  activeEpisodeDetail,
+  companionPrefs,
+  episodeLoading,
+  mediaBusyLabel,
+  mediaFullscreen,
+  mediaPanelWidth,
+  unifiedSettings,
+  notify,
+  openEpisode,
+  sidebarVisible,
+  sipSettings,
+  translateActiveEpisode,
+  translatedTitles,
+  updateSipTypography,
+} from "../store/appStore";
+import { resolveFontFamily } from "../utils/fonts";
+import { formatClock, formatDuration, formatRelativeTime } from "../utils/format";
+import {
+  Bookmark,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Cpu,
+  Ellipsis,
+  ExternalLink,
+  Feather,
+  Headphones,
+  Ico,
+  Languages,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightOpen,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Subtitles,
+  Tv,
+} from "./Icons";
+import { type CompanionTab, MediaCompanionPanel } from "./MediaCompanionPanel";
+import { MediaTranscriptBody } from "./MediaTranscriptBody";
+import { SipPixelFriend } from "./SipPixelFriend";
+import { SipLiveEq, SipSpinner } from "./SipArt";
+import { Splitter } from "./Splitter";
+
+const MIN_STAGE_WIDTH = 380;
+const MIN_PANEL_WIDTH = 290;
+
+export function MediaWorkspace() {
+  const activeTab = signal<CompanionTab>("transcript");
+  const panelOpen = signal(true);
+  const paused = signal(true);
+  const currentTime = signal(0);
+  const duration = signal(0);
+  const rate = signal<number>(1);
+
+  const videoMode = signal<"native" | "embed">("native");
+  const videoStreamUrl = signal<string | null>(null);
+  const resolvingStream = signal(false);
+  const audioBuffering = signal(false);
+  const videoBuffering = signal(false);
+  const embedStartSec = signal(0);
+
+  const moreMenuOpenAnchor = popupAnchor();
+  const moreMenuOpen = signal(false);
+  const notesOpen = signal(false);
+  const enginePickerOpen = signal(false);
+  const autoFetchingSub = signal(false);
+  const scrubWidth = signal(420);
+  const workspaceWidth = signal(0);
+
+  /** Max right-panel width that always preserves MIN_STAGE_WIDTH for the player/transcript stage. */
+  const maxPanelWidth = computed(() => {
+    const total = workspaceWidth();
+    if (total <= 0) return 680;
+    return Math.max(MIN_PANEL_WIDTH, Math.min(680, total - MIN_STAGE_WIDTH - 8));
+  });
+
+  /** Responsive right-panel width: adapts gracefully on narrow windows without clipping or crushing the stage. */
+  const effectivePanelWidth = computed(() => {
+    const total = workspaceWidth();
+    const desired = mediaPanelWidth();
+    if (total <= 0) return desired;
+    if (total < MIN_STAGE_WIDTH + MIN_PANEL_WIDTH + 8) {
+      return Math.max(250, Math.min(desired, Math.floor(total * 0.42)));
+    }
+    return Math.max(MIN_PANEL_WIDTH, Math.min(desired, maxPanelWidth()));
+  });
+
+  let videoRef: VideoRef | undefined;
+  let audioPlayer: AudioPlayer | null = null;
+  let lastLoadedId: string | null = null;
+  const volume=signal(1), muted=signal(false);
+  const level=()=>muted()?0:volume();
+  const dragTime=signal<number|null>(null);
+  const readingStop=signal(0);
+  const rateKey=()=>activeEpisodeDetail()?.episode.showId || "single";
+  const timed=computed(()=>timedLines(activeEpisodeDetail()));
+  const listening=listeningSession({lines:timed,paused,toggle:togglePlay,seek:seekTo,card:wordCardVisible,native:()=>videoMode()!=="embed",stopReading:()=>readingStop.update(n=>n+1)});
+  const surface=mediaSurface(action=>{
+    if(action==="find"){
+      if(mediaFullscreen())setFullscreen(false);
+      if(isSideLayout()){panelOpen.set(true);activeTab.set("transcript");}
+      finding.set(true);findTick.update(n=>n+1);return;
+    }
+    if(pane())return;
+    const video=!!activeEpisodeDetail()?.episode.videoId;
+    if(video && videoMode()==="embed")return;
+    switch(action){
+      case "toggle":togglePlay();break;
+      case "back":listening.jump(currentTime()-15);break;
+      case "forward":listening.jump(currentTime()+30);break;
+      case "shortBack":listening.jump(currentTime()-5);break;
+      case "shortForward":listening.jump(currentTime()+5);break;
+      case "previous":case "next":{
+        const lines=timed();
+        const pos=currentTime();
+        const line=action==="next"?lines.find(l=>l.start>pos+0.05)
+          :lines.filter(l=>l.start<pos-0.05).filter(l=>l.start!==lines[activeSegmentIndex()]?.start).pop();
+        if(line)listening.jump(line.start);
+        break;
+      }
+      case "faster":case "slower":{
+        const next=action==="faster"?MEDIA_RATES.find(r=>r>rate()):MEDIA_RATES.filter(r=>r<rate()).pop();
+        if(next)changeSpeed(next);
+        break;
+      }
+      case "mute":toggleMute();break;
+      case "louder":case "quieter":{
+        volume.set(Math.max(0,Math.min(1,Math.round(level()*10+(action==="louder"?1:-1))/10)));
+        muted.set(false);
+        if(audioPlayer)audioPlayer.volume=level();
+        break;
+      }
+      case "larger":case "smaller":
+        void updateSipTypography({subtitleFontSize:Math.max(12,Math.min(28,subFontSize()+(action==="larger"?1:-1)))});
+        break;
+      case "captions":
+        void updateSipTypography({subtitleMode:subMode()==="bilingual"?"zh":subMode()==="zh"?"en":"bilingual",videoSubtitleOverlay:true});
+        break;
+    }
+  },()=>!paused(),()=>!!activeEpisodeDetail()?.episode.videoId);
+  const setFullscreen=surface.fullscreen;
+  function toggleMute(){
+    if(!volume()){volume.set(1);muted.set(false);}else muted.set(!muted());
+    if(audioPlayer)audioPlayer.volume=level();
+  }
+  let playRequestId = 0;
+  let playAnchorSec = 0;
+  let savedPosition=0;
+  let resumeVideo=0;
+  function persistPosition(force=false){
+    const seconds=currentTime();
+    if(!lastLoadedId || !Number.isFinite(seconds) || seconds===savedPosition ||
+      (!force && Math.abs(seconds-savedPosition)<10))return;
+    savedPosition=seconds;
+    void sipApi.setEpisodeProgress(lastLoadedId,seconds).catch(()=>{});
+  }
+  const autoFetchedIds = new Set<string>();
+  const autoTranslatedIds = new Set<string>();
+
+  /** True while user intends playback AND stream is still resolving or buffering (before true playback). */
+  const isPlaybackLoading = computed(
+    () => !paused() && (resolvingStream() || audioBuffering() || videoBuffering())
+  );
+  /** True ONLY once audio/video has genuinely started advancing (Pause icon & live EQ). */
+  const isActuallyPlaying = computed(() => !paused() && !isPlaybackLoading());
+
+  const episodeTitleZh = computed(() => {
+    const ep = activeEpisodeDetail()?.episode;
+    if (!ep) return null;
+    const zh = translatedTitles()[ep.id];
+    return zh && zh !== ep.title ? zh : null;
+  });
+
+  const activeFontFamily = computed(() => resolveFontFamily(companionPrefs().subtitleFont));
+  const subMode = computed(() => sipSettings().subtitleMode || "bilingual");
+  const zhFirst = computed(() => (sipSettings().subtitleOrder || "zh-first") === "zh-first");
+  const isSideLayout = computed(() => (sipSettings().mediaLayout || "side") === "side");
+  const subFontSize = computed(() => sipSettings().subtitleFontSize || 15);
+  const videoOverlayOn = computed(() => sipSettings().videoSubtitleOverlay !== false);
+
+  function disposeAudio() {
+    if (audioPlayer) {
+      try {
+        audioPlayer.pause();
+        audioPlayer.dispose();
+      } catch {
+        // ignore
+      }
+      audioPlayer = null;
+    }
+  }
+
+  cleanup(() => {
+    persistPosition(true);
+    disposeAudio();
+    playRequestId++;
+  });
+
+  // Reset media state on episode change & silently check official/shared transcript like SubCast
+  effect(() => {
+    const det = activeEpisodeDetail();
+    const id = det?.episode.id ?? null;
+    if (id !== lastLoadedId) {
+      untracked(()=>persistPosition(true));
+      lastLoadedId = id;
+      listening.reset();
+      if(id)untracked(()=>upNext.set(upNext().filter(item=>item.id!==id)));
+      surface.cancelClick();
+      untracked(()=>{
+        if(mediaFullscreen()&&!det?.episode.videoId)setFullscreen(false);
+        const pref=unifiedSettings()?.subcast;
+        const stored=sipSettings().showRates?.[rateKey()] ?? (pref?.showRates as Record<string,number>)?.[rateKey()] ?? pref?.playbackRate;
+        rate.set(MEDIA_RATES.includes(Number(stored))?Number(stored):1);
+      });
+      playRequestId++;
+      disposeAudio();
+      paused.set(true);
+      resolvingStream.set(false);
+      audioBuffering.set(false);
+      videoBuffering.set(false);
+      savedPosition=det?.episode.progress ?? 0;
+      currentTime.set(savedPosition);playhead.set(savedPosition);
+      duration.set(det?.episode.duration ?? 0);
+      videoStreamUrl.set(null);
+      videoMode.set("native");
+      embedStartSec.set(Math.floor(det?.episode.progress ?? 0));
+      notesOpen.set(false);
+      enginePickerOpen.set(false);
+      moreMenuOpen.set(false);
+
+      if (
+        det &&
+        !det.transcript &&
+        sipSettings().autoFetchSubtitles !== false &&
+        !autoFetchedIds.has(det.episode.id)
+      ) {
+        autoFetchedIds.add(det.episode.id);
+        autoFetchingSub.set(true);
+        void sipApi
+          .fetchTranscript(det.episode.id)
+          .then((res) => {
+            const extra = res as { hasSharedGuide?: boolean; hasSharedArticle?: boolean };
+            if (
+              (res.transcript || extra.hasSharedGuide || extra.hasSharedArticle) &&
+              activeEpisodeDetail()?.episode.id === det.episode.id
+            ) {
+              void openEpisode(det.episode.id);
+            }
+          })
+          .catch(() => {
+            // Quiet fallback; user sees single "开始识别字幕" CTA
+          })
+          .finally(() => {
+            autoFetchingSub.set(false);
+          });
+      }
+    }
+
+    // SubCast-style automatic streaming translation when a foreign transcript is ready in bilingual/Chinese mode
+    if (
+      det &&
+      det.transcript &&
+      det.transcript.segments.length > 0 &&
+      subMode() !== "en" &&
+      sipSettings().autoTranslateSubtitles !== false &&
+      !autoTranslatedIds.has(det.episode.id)
+    ) {
+      const hasZh = Boolean(det.zh && det.zh.some((line) => Boolean(line && line.trim())));
+      if (!hasZh) {
+        const sample = det.transcript.segments
+          .slice(0, 12)
+          .map((s) => s.text)
+          .join(" ");
+        const latin = (sample.match(/[A-Za-z]/g) ?? []).length;
+        const cjk = (sample.match(/[\u4e00-\u9fff]/g) ?? []).length;
+        if (latin >= 24 && cjk * 3 < latin) {
+          autoTranslatedIds.add(det.episode.id);
+          void translateActiveEpisode(det.episode.id, "auto", false, undefined, true);
+        }
+      }
+    }
+  });
+
+  // 节目与朗读只保留一个声源。
+  effect(()=>{
+    if(!paused())readingStop.update(n=>n+1);
+    else untracked(()=>persistPosition(true));
+  });
+
+  const locateSubtitle = computed(()=>subtitleAt(timed()));
+  const activeSegmentIndex = computed(()=>locateSubtitle()(currentTime()));
+
+  const liveSubtitle = computed(() => {
+    const det = activeEpisodeDetail();
+    const segs = det?.transcript?.segments;
+    if (!det || !segs || segs.length === 0) return null;
+    const idx = activeSegmentIndex();
+    if(idx<0 && currentTime()>0)return null;
+    const showIdx = idx >= 0 ? idx : 0;
+    const seg = segs[showIdx];
+    if (!seg) return null;
+    const nextSeg = segs[showIdx + 1];
+    return {
+      isLive: idx >= 0,
+      orig: seg.text,
+      zh: det.zh?.[showIdx] ?? null,
+      nextOrig: nextSeg?.text ?? null,
+      nextZh: nextSeg ? det.zh?.[showIdx + 1] ?? null : null,
+    };
+  });
+
+  async function loadNativeVideoStream(videoId: string) {
+    const req = ++playRequestId;
+    playAnchorSec = currentTime();
+    paused.set(false);
+    resolvingStream.set(true);
+    videoBuffering.set(true);
+    try {
+      const res = await sipApi.resolveVideoStream(videoId, false);
+      if (req !== playRequestId) return;
+      resumeVideo=currentTime();
+      videoStreamUrl.set(res.url);
+      if (res.duration && res.duration > 0) duration.set(res.duration);
+    } catch {
+      if (req !== playRequestId) return;
+      paused.set(true);
+      videoBuffering.set(false);
+      videoMode.set("embed");
+      notify("已自动切换为 YouTube 内嵌播放器播放");
+    } finally {
+      if (req === playRequestId) {
+        resolvingStream.set(false);
+      }
+    }
+  }
+
+  function ensureAudioPlayer(audioUrl: string): AudioPlayer {
+    if (!audioPlayer) {
+      audioPlayer = new AudioPlayer(audioUrl, { rate: rate(),volume:level() });
+      if(currentTime()>0)audioPlayer.seek(currentTime());
+      const owner=audioPlayer;
+      audioPlayer.on("load", (l) => {
+        if(owner!==audioPlayer)return;
+        if (Number.isFinite(l.duration) && l.duration > 0) duration.set(l.duration);
+      });
+      audioPlayer.on("buffer", (b) => {
+        if(owner!==audioPlayer)return;
+        if (!paused()) {
+          audioBuffering.set(b.buffering);
+        }
+      });
+      audioPlayer.on("progress", (p) => {
+        if(owner!==audioPlayer)return;
+        const prev = currentTime();
+        currentTime.set(p.currentTime);
+        listening.progress(p.currentTime,activeSegmentIndex());
+        persistPosition();
+        if (Number.isFinite(p.duration) && p.duration > 0) duration.set(p.duration);
+        if (
+          !paused() &&
+          (Math.abs(p.currentTime - playAnchorSec) >= 0.04 ||
+            p.currentTime > prev + 0.01 ||
+            audioPlayer?.state === "playing")
+        ) {
+          audioBuffering.set(false);
+        }
+      });
+      audioPlayer.on("end", () => {
+        if(owner!==audioPlayer)return;
+        audioBuffering.set(false);
+        paused.set(true);
+        listening.end();
+      });
+      audioPlayer.on("error", (err) => {
+        if(owner!==audioPlayer)return;
+        audioBuffering.set(false);
+        paused.set(true);
+        notify(`音频播放失败：${err.message ?? err.code}`, "error");
+      });
+    }
+    return audioPlayer;
+  }
+
+  function playableAudio(url:string){
+    const path=activeEpisodeDetail()?.study?.audioPath;
+    return path?"file://"+path:url;
+  }
+
+  function togglePlay() {
+    const ep = activeEpisodeDetail()?.episode;
+    if (!ep) return;
+    if (ep.videoId && videoMode() === "embed") return;
+    if(paused() && duration()>0 && currentTime()>=duration()-0.05){
+      currentTime.set(0);
+      if(videoStreamUrl())videoRef?.seek(0);
+      else audioPlayer?.seek(0);
+    }
+
+    // Clicking while resolving or buffering cancels cleanly (Spotify/SubCast best practice)
+    if (!paused() && (resolvingStream() || audioBuffering() || videoBuffering())) {
+      playRequestId++;
+      resolvingStream.set(false);
+      audioBuffering.set(false);
+      videoBuffering.set(false);
+      paused.set(true);
+      audioPlayer?.pause();
+      return;
+    }
+
+    if (videoStreamUrl()) {
+      if (paused()) {
+        playAnchorSec = currentTime();
+        videoBuffering.set(true);
+        paused.set(false);
+      } else {
+        videoBuffering.set(false);
+        paused.set(true);
+      }
+      return;
+    }
+    if (ep.videoId) {
+      void loadNativeVideoStream(ep.videoId);
+      return;
+    }
+    if (ep.audioUrl) {
+      const p = ensureAudioPlayer(playableAudio(ep.audioUrl));
+      if (paused()) {
+        const req = ++playRequestId;
+        playAnchorSec = currentTime();
+        paused.set(false);
+        audioBuffering.set(true);
+        void p
+          .play()
+          .then(() => {
+            if (req !== playRequestId || paused()) return;
+            if (p.state === "playing" && currentTime() > playAnchorSec + 0.02) {
+              audioBuffering.set(false);
+            }
+          })
+          .catch(() => {
+            if (req === playRequestId) {
+              audioBuffering.set(false);
+              paused.set(true);
+            }
+          });
+      } else {
+        playRequestId++;
+        audioBuffering.set(false);
+        p.pause();
+        paused.set(true);
+      }
+    }
+  }
+
+  function seekTo(seconds: number) {
+    const sec = Math.max(0, duration() > 0 ? Math.min(duration(), seconds) : seconds);
+    currentTime.set(sec);playhead.set(sec);
+    playAnchorSec = sec;
+    const ep = activeEpisodeDetail()?.episode;
+    if (ep?.videoId && videoMode() === "embed") {
+      embedStartSec.set(Math.floor(sec));
+      return;
+    }
+    if (videoStreamUrl() && videoRef) {
+      videoBuffering.set(true);
+      videoRef.seek(sec);
+      paused.set(false);
+      return;
+    }
+    if (ep?.videoId) {
+      void loadNativeVideoStream(ep.videoId);
+      return;
+    }
+    if (ep?.audioUrl) {
+      const p = ensureAudioPlayer(playableAudio(ep.audioUrl));
+      audioBuffering.set(true);
+      paused.set(false);
+      p.seek(sec);
+      void p.play().catch(()=>{
+        if(p===audioPlayer){audioBuffering.set(false);paused.set(true);}
+      });
+    }
+  }
+
+  function changeSpeed(next:number){
+    rate.set(next);
+    if(audioPlayer)audioPlayer.rate=next;
+    void updateSipTypography({showRates:{...sipSettings().showRates,[rateKey()]:next}});
+  }
+
+  async function toggleFavorite() {
+    const det = activeEpisodeDetail();
+    if (!det) return;
+    const next = !det.isFavorite;
+    try {
+      await sipApi.setEpisodeFavorite(det.episode.id, next);
+      activeEpisodeDetail.set({ ...det, isFavorite: next });
+      notify(next ? "已收藏该单集" : "已取消单集收藏");
+    } catch (e) {
+      notify(`操作失败：${String(e)}`, "error");
+    }
+  }
+
+  function copyFullTranscript() {
+    const det = activeEpisodeDetail();
+    const segs = det?.transcript?.segments;
+    if (!det || !segs?.length) return;
+    const lines = segs.map((s, i) => {
+      const z = det.zh?.[i];
+      const ts = formatDuration(s.start);
+      return z ? `[${ts}] ${z}\n${s.text}` : `[${ts}] ${s.text}`;
+    });
+    void Clipboard.write({ text: `# ${det.episode.title}\n\n${lines.join("\n\n")}` });
+    notify("已复制完整双语逐字稿");
+  }
+
+  function buildYoutubeEmbedHtml(videoId: string, startSec: number): string {
+    return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0b0a09; overflow: hidden; }
+  iframe { width: 100%; height: 100%; border: 0; display: block; }
+</style>
+</head>
+<body>
+  <iframe
+    src="https://www.youtube.com/embed/${videoId}?autoplay=1&start=${Math.max(0, Math.floor(startSec))}&rel=0&modestbranding=1&fs=1"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+    allowfullscreen
+  ></iframe>
+</body>
+</html>`;
+  }
+
+  /** Renders live bilingual subtitle overlay directly over the bottom of the video frame */
+  function InVideoSubtitleOverlay() {
+    return (
+      <If when={videoOverlayOn() && Boolean(liveSubtitle())}>
+        <View
+          class="pointer-events-none absolute left-4 right-4 items-center"
+          style={{ bottom: mediaFullscreen() ? (surface.visible()?84:34) : 14, zIndex: 12 }}
+        >
+          <View
+            class="rounded-xl px-4 py-2 items-center gap-0.5"
+            style={{
+              backgroundColor: "rgba(12, 11, 10, 0.78)",
+              maxWidth: mediaFullscreen() ? 860 : 620,
+            }}
+          >
+            <If when={zhFirst() && subMode() !== "en" && Boolean(liveSubtitle()?.zh)}>
+              <Text
+                class="text-white font-medium text-center"
+                style={{
+                  fontSize: mediaFullscreen() ? subFontSize() + 6 : subFontSize(),
+                  lineHeight: Math.round(
+                    (mediaFullscreen() ? subFontSize() + 6 : subFontSize()) * 1.45
+                  ),
+                  fontFamily: activeFontFamily(),
+                }}
+              >
+                {liveSubtitle()!.zh}
+              </Text>
+            </If>
+            <If when={subMode() !== "zh" || !liveSubtitle()?.zh}>
+              <Text
+                class={
+                  zhFirst() && Boolean(liveSubtitle()?.zh)
+                    ? "text-white/80 text-center"
+                    : "text-white font-medium text-center"
+                }
+                style={{
+                  fontSize:
+                    zhFirst() && Boolean(liveSubtitle()?.zh)
+                      ? mediaFullscreen()
+                        ? subFontSize() + 2
+                        : Math.max(12, subFontSize() - 2)
+                      : mediaFullscreen()
+                        ? subFontSize() + 5
+                        : subFontSize(),
+                  lineHeight: Math.round(
+                    (mediaFullscreen() ? subFontSize() + 4 : subFontSize()) * 1.4
+                  ),
+                }}
+              >
+                {liveSubtitle()!.orig}
+              </Text>
+            </If>
+            <If when={!zhFirst() && subMode() !== "en" && Boolean(liveSubtitle()?.zh)}>
+              <Text
+                class="text-white/85 text-center"
+                style={{
+                  fontSize: mediaFullscreen() ? subFontSize() + 4 : Math.max(12, subFontSize() - 1),
+                  lineHeight: Math.round(
+                    (mediaFullscreen() ? subFontSize() + 4 : subFontSize()) * 1.45
+                  ),
+                  fontFamily: activeFontFamily(),
+                }}
+              >
+                {liveSubtitle()!.zh}
+              </Text>
+            </If>
+          </View>
+        </View>
+      </If>
+    );
+  }
+
+  /** SubCast-style transport & scrub bar (works standalone for video, embedded inside Audio Card, or in Cinema Fullscreen) */
+  function TransportBar(tProps: { cinema?: boolean; embedded?: boolean }) {
+    const det = activeEpisodeDetail;
+    const isVideo = () => Boolean(det()?.episode.videoId);
+    const narrow=()=>scrubWidth()<(isVideo()?420:315);
+    const pct = () =>
+      duration() > 0 ? Math.min(100, Math.max(0, (currentTime() / duration()) * 100)) : 0;
+
+    return (
+      <View
+        class={
+          tProps.cinema
+            ? "px-6 py-3.5 gap-2.5 overflow-hidden"
+            : tProps.embedded
+              ? "pt-2 border-t border-[#ECEAE5]/90 dark:border-[#262522] gap-2 overflow-hidden"
+              : "rounded-xl border border-[#E7E5DF] dark:border-[#262420] bg-[#FAF9F7] dark:bg-[#151412] px-3.5 py-2.5 gap-2 overflow-hidden"
+        }
+        style={tProps.cinema ? { backgroundColor: "rgba(12, 11, 10, 0.88)" } : undefined}
+      >
+        <If when={narrow()}>
+          <Text class="text-[11px] font-mono text-[#75716B] dark:text-[#ADA9A2]">{formatClock(dragTime()??currentTime())} / {formatClock(duration())}</Text>
+        </If>
+        <SeekBar cinema={tProps.cinema} fraction={()=>pct()/100} resize={w=>scrubWidth.set(w)}
+          drag={f=>{dragTime.set(f===null?null:f*duration());surface.interacting.set(f!==null);}}
+          seek={f=>{if(duration()>0)listening.jump(f*duration());}}/>
+
+        <View class="flex-row items-center justify-between gap-2 overflow-hidden">
+          <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
+            <View
+              onPress={togglePlay}
+              role="button"
+              style={{ flexShrink: 0 }}
+              class={
+                tProps.cinema
+                  ? "w-8 h-8 rounded-full bg-white items-center justify-center active:opacity-80"
+                  : "w-8 h-8 rounded-full bg-[#181715] dark:bg-[#F5F4F0] items-center justify-center active:opacity-80"
+              }
+            >
+              <If
+                when={isPlaybackLoading()}
+                else={
+                  <Ico
+                    icon={isActuallyPlaying() ? Pause : Play}
+                    size={13}
+                    class={tProps.cinema ? "text-[#181715]" : "text-white dark:text-[#181715]"}
+                  />
+                }
+              >
+                <SipSpinner
+                  size={14}
+                  color={tProps.cinema ? "#181715" : "#FFFFFF"}
+                  trackColor={tProps.cinema ? "rgba(24,23,21,0.18)" : "rgba(255,255,255,0.28)"}
+                />
+              </If>
+            </View>
+            <If when={isPlaybackLoading() && scrubWidth()>510}>
+              <Text
+                class={
+                  tProps.cinema
+                    ? "line-clamp-1 text-[11px] font-medium text-[#FFA45C] pl-0.5"
+                    : "line-clamp-1 text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C] pl-0.5"
+                }
+              >
+                {resolvingStream() ? "解析视频流…" : "缓冲中…"}
+              </Text>
+            </If>
+            <View
+              onPress={() => listening.jump(currentTime() - 15)}
+              role="button"
+              style={{ flexShrink: 0 }}
+              class="flex-row items-center gap-0.5 px-1 py-1 rounded-md active:bg-black/10"
+            >
+              <Ico
+                icon={RotateCcw}
+                size={12}
+                class={tProps.cinema ? "text-white/80" : "text-[#6E6B65] dark:text-[#9C978E]"}
+              />
+              <Text
+                class={
+                  tProps.cinema
+                    ? "text-[11px] font-mono text-white/80"
+                    : "text-[11px] font-mono text-[#6E6B65] dark:text-[#9C978E]"
+                }
+              >
+                15
+              </Text>
+            </View>
+            <View
+              onPress={() => listening.jump(currentTime() + 30)}
+              role="button"
+              style={{ flexShrink: 0 }}
+              class="flex-row items-center gap-0.5 px-1 py-1 rounded-md active:bg-black/10"
+            >
+              <Text
+                class={
+                  tProps.cinema
+                    ? "text-[11px] font-mono text-white/80"
+                    : "text-[11px] font-mono text-[#6E6B65] dark:text-[#9C978E]"
+                }
+              >
+                30
+              </Text>
+              <Ico
+                icon={RotateCw}
+                size={12}
+                class={tProps.cinema ? "text-white/80" : "text-[#6E6B65] dark:text-[#9C978E]"}
+              />
+            </View>
+            <If when={!narrow()}>
+            <Text
+              class={
+                tProps.cinema
+                  ? "line-clamp-1 text-[11px] font-mono text-white/80 pl-0.5"
+                  : "line-clamp-1 text-[11px] font-mono text-[#75716B] dark:text-[#96928B] pl-0.5"
+              }
+            >
+              {formatClock(dragTime()??currentTime())} / {formatClock(duration())}
+            </Text>
+            </If>
+            <If when={isActuallyPlaying() && scrubWidth() >= 515}>
+              <View class="pl-0.5" style={{ flexShrink: 0 }}>
+                <SipLiveEq playing={() => isActuallyPlaying()} light={tProps.cinema} />
+              </View>
+            </If>
+          </View>
+
+          <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+            <If when={!isVideo() || videoMode()!=="embed"}>
+              <If when={scrubWidth()>325 || !isVideo()}>
+                <VolumeMenu level={level} toggle={toggleMute} cinema={tProps.cinema}/>
+              </If>
+              <RateMenu rate={rate} change={changeSpeed} cinema={tProps.cinema} onOpen={v=>surface.interacting.set(v)}/>
+            </If>
+
+            <If when={isVideo()}>
+              <View
+                onPress={() =>
+                  void updateSipTypography({ videoSubtitleOverlay: !videoOverlayOn() })
+                }
+                role="button"
+                class={
+                  videoOverlayOn()
+                    ? "rounded-md bg-[#E96F1A]/12 border border-[#E96F1A]/30 px-2 py-0.5 active:opacity-75"
+                    : tProps.cinema
+                      ? "rounded-md border border-white/20 px-2 py-0.5 active:opacity-75"
+                      : "rounded-md border border-[#E6E4DF] dark:border-[#2E2D2A] px-2 py-0.5 active:opacity-75"
+                }
+              >
+                <Text
+                  class={
+                    videoOverlayOn()
+                      ? tProps.cinema
+                        ? "text-[11px] font-semibold text-[#FFA45C]"
+                        : "text-[11px] font-semibold text-[#AF490C] dark:text-[#FFA45C]"
+                      : tProps.cinema
+                        ? "text-[11px] text-white/75"
+                        : "text-[11px] text-[#7A7670]"
+                  }
+                >
+                  {narrow()?"字幕":subMode()==="zh"?"中文字幕":subMode()==="en"?"原文字幕":"双语字幕"}
+                </Text>
+              </View>
+
+              <View
+                onPress={() => setFullscreen(!mediaFullscreen())}
+                role="button"
+                class={
+                  tProps.cinema
+                    ? "flex-row items-center gap-1 rounded-md bg-white/15 px-2.5 py-1"
+                    : "flex-row items-center gap-1 rounded-md border border-[#E2DFD7] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] px-2 py-0.5"
+                }
+              >
+                <Ico
+                  icon={mediaFullscreen() ? Minimize2 : Maximize2}
+                  size={12}
+                  class={tProps.cinema ? "text-white" : "text-[#4A4741] dark:text-[#C5C0B6]"}
+                />
+                <Text
+                  class={
+                    tProps.cinema
+                      ? "text-[11px] font-medium text-white"
+                      : "text-[11px] text-[#4A4741] dark:text-[#C5C0B6]"
+                  }
+                >
+                  {mediaFullscreen() ? "退出全屏" : "全屏"}
+                </Text>
+              </View>
+            </If>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  /** Renders the single mounted Video / Audio surface so Fullscreen never reloads the stream */
+  function MediaStageBox() {
+    const det = activeEpisodeDetail;
+    const isVideo = () => Boolean(det()?.episode.videoId);
+    const posterUrl = () =>
+      det()?.episode.cover ||
+      (det()?.episode.videoId ? `https://i.ytimg.com/vi/${det()!.episode.videoId}/hqdefault.jpg` : "");
+
+    return (
+      <If
+        when={isVideo()}
+        else={
+          /* Zero-Jitter Responsive 2-Row Apple Podcasts / SubCast Audio Player Card */
+          <View class="rounded-2xl border border-[#ECEAE5] dark:border-[#262522] bg-[#FAF9F7] dark:bg-[#171614] p-4 flex-col gap-3 overflow-hidden">
+            <View class="flex-row items-center gap-3.5 overflow-hidden">
+              <View
+                onPress={togglePlay}
+                role="button"
+                class="rounded-xl overflow-hidden bg-[#181715] items-center justify-center relative active:opacity-85"
+                style={{ width: 64, height: 64, flexShrink: 0 }}
+              >
+                <If
+                  when={Boolean(posterUrl())}
+                  else={<Ico icon={Headphones} size={24} class="text-white/75" />}
+                >
+                  <Image src={posterUrl()} class="w-full h-full object-cover" />
+                </If>
+                <View class="absolute inset-0 bg-black/25 items-center justify-center">
+                  <View class="w-7 h-7 rounded-full bg-white/95 items-center justify-center">
+                    <If
+                      when={isPlaybackLoading()}
+                      else={
+                        <Ico
+                          icon={isActuallyPlaying() ? Pause : Play}
+                          size={12}
+                          class="text-[#181715]"
+                        />
+                      }
+                    >
+                      <SipSpinner size={13} color="#181715" trackColor="rgba(24,23,21,0.18)" />
+                    </If>
+                  </View>
+                </View>
+              </View>
+              <View class="flex-1 min-w-0 overflow-hidden flex-col gap-0.5">
+                <View class="flex-row items-center gap-1.5 overflow-hidden">
+                  <Text class="flex-1 min-w-0 line-clamp-1 text-[11.5px] font-medium text-[#75716B] dark:text-[#96928B]">
+                    {det()?.show?.title || det()?.episode.showTitle || "播客"}
+                  </Text>
+                  <If when={Boolean(det()?.episode.published)}>
+                    <Text class="text-[11px] text-[#A29E97]" style={{ flexShrink: 0 }}>
+                      · {formatRelativeTime(det()?.episode.published)}
+                    </Text>
+                  </If>
+                </View>
+                <Text class="line-clamp-1 text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                  {episodeTitleZh() || det()?.episode.title}
+                </Text>
+                <If when={Boolean(episodeTitleZh())}>
+                  <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84] dark:text-[#78746E]">
+                    {det()?.episode.title}
+                  </Text>
+                </If>
+              </View>
+            </View>
+            <TransportBar embedded />
+          </View>
+        }
+      >
+        {/* 全屏只改变布局，保留同一个原生播放器。 */}
+        <View testID="video-frame" onMouseMove={surface.wake}
+          class={
+            mediaFullscreen()
+              ? "flex-1 bg-[#090908] relative overflow-hidden"
+              : "w-full rounded-xl overflow-hidden bg-[#0E0D0C] relative"
+          }
+          style={mediaFullscreen() ? undefined : { aspectRatio: 16 / 9 }}
+        >
+          <If
+            when={videoMode() === "native"}
+            else={
+              <WebView
+                html={buildYoutubeEmbedHtml(det()!.episode.videoId!, embedStartSec())}
+                class="w-full h-full"
+              />
+            }
+          >
+            <If
+              when={videoStreamUrl()}
+              else={
+                <View
+                  testID="video-surface" onPress={e=>surface.press(e.clickCount)}
+                  role="button"
+                  class="w-full h-full items-center justify-center relative"
+                >
+                  <If when={Boolean(posterUrl())}>
+                    <Image src={posterUrl()} class="w-full h-full object-cover" />
+                  </If>
+                  <View class="absolute inset-0 bg-black/38 items-center justify-center gap-2.5">
+                    <View class="w-14 h-14 rounded-full bg-white/95 items-center justify-center">
+                      <If
+                        when={resolvingStream()}
+                        else={<Ico icon={Play} size={22} class="text-[#1C1B18]" />}
+                      >
+                        <SipSpinner
+                          size={24}
+                          color="#181715"
+                          trackColor="rgba(24,23,21,0.16)"
+                          strokeWidth={2.5}
+                        />
+                      </If>
+                    </View>
+                    <Text class="text-[12px] font-medium text-white">
+                      {resolvingStream() ? "正在解析高清视频流…（再次点击可取消）" : "点击播放视频"}
+                    </Text>
+                  </View>
+                </View>
+              }
+            >
+              {(stream) => (
+                <View class="w-full h-full relative">
+                  <Video
+                    ref={(r: VideoRef) => {
+                      videoRef = r;
+                    }}
+                    src={stream()}
+                    poster={posterUrl() || undefined}
+                    paused={paused()}
+                    rate={rate()}
+                    controls={false}
+                    volume={level()}
+                    onLoadStart={() => {
+                      if (!paused()) videoBuffering.set(true);
+                    }}
+                    onLoad={(e) => {
+                      if (e.duration > 0) duration.set(e.duration);
+                      if(resumeVideo>0 && (!e.duration || resumeVideo<e.duration))videoRef?.seek(resumeVideo);
+                      resumeVideo=0;
+                    }}
+                    onBuffer={(e) => {
+                      if (!paused()) videoBuffering.set(e.isBuffering);
+                    }}
+                    onProgress={(e) => {
+                      const prev = currentTime();
+                      currentTime.set(e.currentTime);
+                      listening.progress(e.currentTime,activeSegmentIndex());
+                      persistPosition();
+                      if (e.duration > 0) duration.set(e.duration);
+                      if (
+                        !paused() &&
+                        (e.currentTime > prev + 0.01 ||
+                          Math.abs(e.currentTime - playAnchorSec) >= 0.05)
+                      ) {
+                        videoBuffering.set(false);
+                      }
+                    }}
+                    onEnd={() => {
+                      videoBuffering.set(false);
+                      paused.set(true);
+                      listening.end();
+                    }}
+                    onError={() => {
+                      videoBuffering.set(false);
+                      paused.set(true);
+                      videoMode.set("embed");
+                      notify("原生流播放受限，已自动切换为 YouTube 内嵌播放器");
+                    }}
+                    class="w-full h-full"
+                  />
+                  <View testID="video-surface" class="absolute inset-0 items-center justify-center" role="button"
+                    accessibilityLabel="单击播放或暂停，双击全屏" onPress={e=>surface.press(e.clickCount)}>
+                    <If when={paused()}>
+                      <View class="pointer-events-none w-14 h-14 rounded-full bg-black/50 items-center justify-center"><Ico icon={Play} size={23} class="text-white"/></View>
+                    </If>
+                  </View>
+                  {/* Centered YouTube-style buffering indicator while video stream is loading/stalling */}
+                  <If when={!paused() && videoBuffering()}>
+                    <View
+                      class="pointer-events-none absolute inset-0 items-center justify-center"
+                      style={{ backgroundColor: "rgba(0, 0, 0, 0.22)", zIndex: 11 }}
+                    >
+                      <View
+                        class="w-12 h-12 rounded-full items-center justify-center"
+                        style={{ backgroundColor: "rgba(18, 17, 16, 0.72)" }}
+                      >
+                        <SipSpinner
+                          size={22}
+                          color="#FFFFFF"
+                          trackColor="rgba(255,255,255,0.22)"
+                          strokeWidth={2.4}
+                        />
+                      </View>
+                    </View>
+                  </If>
+                </View>
+              )}
+            </If>
+          </If>
+
+          {/* In-Video Live Bilingual Subtitle Overlay */}
+          <InVideoSubtitleOverlay />
+
+          {/* Floating Fullscreen Top Exit Bar (only in Cinema Fullscreen) */}
+          <If when={mediaFullscreen() && surface.visible()}>
+            <View
+              class="absolute top-4 left-5 right-5 flex-row items-center justify-between"
+              style={{ zIndex: 14 }}
+            >
+              <View
+                class="rounded-lg px-3 py-1.5 max-w-[70%]"
+                style={{ backgroundColor: "rgba(12, 11, 10, 0.72)" }}
+              >
+                <Text class="line-clamp-1 text-[13px] font-medium text-white">
+                  {episodeTitleZh() || det()!.episode.title}
+                </Text>
+              </View>
+              <View
+                onPress={() => setFullscreen(false)}
+                role="button"
+                class="flex-row items-center gap-1.5 rounded-lg px-3 py-1.5"
+                style={{ backgroundColor: "rgba(12, 11, 10, 0.72)" }}
+              >
+                <Ico icon={Minimize2} size={13} class="text-white" />
+                <Text class="text-[12px] text-white">退出全屏 (Esc)</Text>
+              </View>
+            </View>
+          </If>
+
+          {/* Cinema Fullscreen Bottom Controls */}
+          <If when={mediaFullscreen() && surface.visible()}>
+            <View class="absolute left-0 right-0 bottom-0" style={{ zIndex: 14 }}>
+              <TransportBar cinema />
+            </View>
+          </If>
+        </View>
+      </If>
+    );
+  }
+
+  return (
+    <View
+      onLayout={(e) => {
+        if (e.bounds.size.width > 0) workspaceWidth.set(e.bounds.size.width);
+      }}
+      class="flex-1 min-w-0 bg-[#FFFFFF] dark:bg-[#171614] flex-row overflow-hidden relative"
+    >
+      <If
+        when={activeEpisodeDetail()}
+        else={
+          <View class="flex-1 items-center justify-center px-8 gap-4 bg-[#FFFFFF] dark:bg-[#191816]">
+            <SipPixelFriend kind="listen" />
+            <Text class="text-[15px] font-medium text-[#2E2924] dark:text-[#E5E0D8]">
+              {episodeLoading() ? "正在加载…" : "选择一期开始精听"}
+            </Text>
+            <Text class="text-[12px] text-[#8E877D] text-center">
+              支持双语字幕、影院全屏与 AI 问答
+            </Text>
+          </View>
+        }
+      >
+        {(det) => (
+          <>
+            {/* LEFT STAGE COLUMN (.ep-leftcol): Adaptive width with guaranteed readable minWidth */}
+            <View
+              class="flex-1 min-w-0 flex-col overflow-hidden relative"
+              style={{
+                minWidth:
+                  workspaceWidth() >= MIN_STAGE_WIDTH + MIN_PANEL_WIDTH + 8
+                    ? MIN_STAGE_WIDTH
+                    : 280,
+              }}
+            >
+              {/* Quiet Left-Stage Header (hidden in Fullscreen) */}
+              <If when={!mediaFullscreen()}>
+                <View
+                  desktop={{ windowDrag: true }}
+                  class="flex-row items-center justify-between px-4 border-b border-[#E7E5DF]/70 dark:border-[#262420]"
+                  style={{ height: 44 }}
+                >
+                  <View class="flex-row items-center gap-2 flex-1 overflow-hidden">
+                    <View
+                      onPress={() => sidebarVisible.update((v) => !v)}
+                      role="button"
+                      class="p-1.5 rounded-md active:bg-[#EFECE5] dark:active:bg-[#22201C]"
+                    >
+                      <Ico
+                        icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
+                        size={15}
+                        class="text-[#7A766E] dark:text-[#9C978E]"
+                      />
+                    </View>
+                    <Text class="line-clamp-1 text-[12px] text-[#7A766E] dark:text-[#9C978E]">
+                      {[
+                        det().show?.title || det().episode.showTitle || "单集",
+                        det().episode.published ? formatRelativeTime(det().episode.published) : "",
+                        det().episode.duration ? formatDuration(det().episode.duration) : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </Text>
+                  </View>
+
+                  <View class="flex-row items-center gap-1">
+                    <View
+                      onPress={() => void toggleFavorite()}
+                      role="button"
+                      class={
+                        det().isFavorite
+                          ? "p-1.5 rounded-md bg-[#F5F4F2] dark:bg-[#2A221A]"
+                          : "p-1.5 rounded-md active:bg-[#EFECE5] dark:active:bg-[#22201C]"
+                      }
+                    >
+                      <Ico
+                        icon={Bookmark}
+                        size={15}
+                        class={
+                          det().isFavorite
+                            ? SIP_ACCENT.text
+                            : "text-[#7A766E] dark:text-[#9C978E]"
+                        }
+                      />
+                    </View>
+
+                    <View ref={moreMenuOpenAnchor.ref}
+                      onPress={() => moreMenuOpen.update((v) => !v)}
+                      role="button"
+                      class={
+                        moreMenuOpen()
+                          ? "p-1.5 rounded-md bg-[#EAE7DF] dark:bg-[#262420]"
+                          : "p-1.5 rounded-md active:bg-[#EFECE5] dark:active:bg-[#22201C]"
+                      }
+                    >
+                      <Ico icon={Ellipsis} size={15} class="text-[#7A766E] dark:text-[#9C978E]" />
+                    </View>
+
+                    <If when={!panelOpen()}>
+                      <View
+                        onPress={() => panelOpen.set(true)}
+                        role="button"
+                        class="flex-row items-center gap-1 rounded-md border border-[#E2DFD7] dark:border-[#2E2C28] px-2 py-1 active:bg-[#EFECE5]"
+                      >
+                        <Ico icon={PanelRightOpen} size={13} class="text-[#4A4741] dark:text-[#C5C0B6]" />
+                        <Text class="text-[11px] text-[#4A4741] dark:text-[#C5C0B6]">字幕栏</Text>
+                      </View>
+                    </If>
+                  </View>
+                </View>
+
+                {/* Busy Status Banner */}
+                <If when={mediaBusyLabel()}>
+                  {(msg) => (
+                    <View class="bg-[#F5F4F2] dark:bg-[#241E18] border-b border-[#E7DFD2] dark:border-[#362C22] px-4 py-1.5 flex-row items-center gap-2">
+                      <Ico icon={Cpu} size={13} class={SIP_ACCENT.icon} />
+                      <Text class="text-[12px] text-[#7C2D12] dark:text-[#FCD34D]">{msg()}</Text>
+                    </View>
+                  )}
+                </If>
+              </If>
+
+              <If when={pane()!==null}>
+                <StudyDialog detail={det} index={activeSegmentIndex} jump={listening.jump} play={id=>void listening.play(id)}/>
+              </If>
+              {/* Overflow Menu */}
+              <If when={moreMenuOpen() && !mediaFullscreen()}>
+                <Popup anchor={moreMenuOpenAnchor} close={()=>moreMenuOpen.set(false)}>
+                  <View
+                    class="rounded-xl border border-[#E2DFD7] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] p-1.5 gap-0.5"
+                    style={{ width: 232 }}
+                  >
+                    <Each of={["播放","章节","字幕","导出"] as const}>{name=>
+                      <View role="button" class="rounded-lg px-2.5 py-2 hover:bg-black/[0.04]" onPress={()=>{
+                        moreMenuOpen.set(false);editLine.set(null);pane.set(name());
+                      }}>
+                        <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">{({"播放":"播放队列与定时停止","章节":"节目章节","字幕":"字幕来源与补译","导出":"导出字幕"})[name()]}</Text>
+                      </View>}
+                    </Each>
+                    <If when={Boolean(det().episode.videoId)}>
+                      <View
+                        onPress={() => {
+                          moreMenuOpen.set(false);
+                          videoMode.update((m) => (m === "native" ? "embed" : "native"));
+                        }}
+                        role="button"
+                        class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-[#F2EFE8] dark:active:bg-[#25231F]"
+                      >
+                        <Ico icon={Tv} size={13} class="text-[#6E6B65]" />
+                        <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">
+                          {videoMode() === "native" ? "切换为 YouTube 网页播放" : "使用内置播放器"}
+                        </Text>
+                      </View>
+                    </If>
+                    <If when={Boolean(det().transcript)}>
+                      <View
+                        onPress={() => {
+                          moreMenuOpen.set(false);
+                          void translateActiveEpisode(det().episode.id, "google");
+                        }}
+                        role="button"
+                        class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-[#F2EFE8] dark:active:bg-[#25231F]"
+                      >
+                        <Ico icon={Languages} size={13} class="text-[#6E6B65]" />
+                        <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">用免费翻译重译中文</Text>
+                      </View>
+                      <View
+                        onPress={() => {
+                          moreMenuOpen.set(false);
+                          void translateActiveEpisode(det().episode.id, "llm");
+                        }}
+                        role="button"
+                        class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-[#F2EFE8] dark:active:bg-[#25231F]"
+                      >
+                        <Ico icon={Feather} size={13} class={SIP_ACCENT.icon} />
+                        <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">用 AI 模型精翻字幕</Text>
+                      </View>
+                      <View
+                        onPress={() => {
+                          moreMenuOpen.set(false);
+                          copyFullTranscript();
+                        }}
+                        role="button"
+                        class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-[#F2EFE8] dark:active:bg-[#25231F]"
+                      >
+                        <Ico icon={Copy} size={13} class="text-[#6E6B65]" />
+                        <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">复制完整字幕文稿</Text>
+                      </View>
+                    </If>
+                    <View
+                      onPress={() => {
+                        moreMenuOpen.set(false);
+                        panelOpen.set(true);
+                        activeTab.set("transcript");
+                        enginePickerOpen.set(true);
+                      }}
+                      role="button"
+                      class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-[#F2EFE8] dark:active:bg-[#25231F]"
+                    >
+                      <Ico icon={Cpu} size={13} class="text-[#6E6B65]" />
+                      <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">重新转写 / 切换引擎</Text>
+                    </View>
+                    <If when={Boolean(det().episode.link || det().episode.videoId)}>
+                      <View class="my-1 border-t border-[#ECEAE3] dark:border-[#2A2825]" />
+                      <View
+                        onPress={() => {
+                          moreMenuOpen.set(false);
+                          const ep = det().episode;
+                          void openUrl(ep.link || `https://www.youtube.com/watch?v=${ep.videoId}`);
+                        }}
+                        role="button"
+                        class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-[#F2EFE8] dark:active:bg-[#25231F]"
+                      >
+                        <Ico icon={ExternalLink} size={13} class="text-[#6E6B65]" />
+                        <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">在浏览器打开原页面</Text>
+                      </View>
+                    </If>
+                  </View>
+                </Popup>
+              </If>
+
+              {/* Episode Title (only shown above Video; Audio card integrates its own clean title) */}
+              <If when={!mediaFullscreen() && Boolean(det().episode.videoId)}>
+                <View class="px-5 pt-3.5 pb-1 gap-0.5">
+                  <Text class="text-[18px] font-semibold text-[#181715] dark:text-[#F5F4F0] leading-snug">
+                    {episodeTitleZh() || det().episode.title}
+                  </Text>
+                  <If when={Boolean(episodeTitleZh())}>
+                    <Text class="text-[12.5px] text-[#8E8A84] dark:text-[#78746E] leading-snug">
+                      {det().episode.title}
+                    </Text>
+                  </If>
+                </View>
+              </If>
+
+              {/* Single Mounted Video/Audio Stage — ZERO remount when toggling Fullscreen! */}
+              <View class={mediaFullscreen() ? "flex-1 flex-col" : "px-5 pt-3"}>
+                <MediaStageBox />
+              </View>
+
+              {/* Inline Transport Controls (only for Video; Audio embeds controls inside its card) + Scrollable Below-Player Content */}
+              <If when={!mediaFullscreen()}>
+                <If when={Boolean(det().episode.videoId)}>
+                  <View class="px-5 pt-3">
+                    <TransportBar />
+                  </View>
+                </If>
+                <View class="flex-1 px-4 py-2 gap-2 overflow-hidden">
+                  {/* SubCast "below" mode: full synced transcript renders directly beneath the player */}
+                  <If when={!isSideLayout()}>
+                    <View class="flex-1 border-t border-[#EFECE7] dark:border-[#232220]">
+                      <MediaTranscriptBody
+                        detail={det}
+                        activeSegmentIndex={activeSegmentIndex}
+                        autoFetchingSub={autoFetchingSub}
+                        enginePickerOpen={enginePickerOpen}
+                        setEnginePickerOpen={(v) => enginePickerOpen.set(v)}
+                        onSeek={listening.jump}
+                        embedded
+                      />
+                    </View>
+                  </If>
+
+                  {/* Collapsible Episode Notes */}
+                  <If when={Boolean(det().episode.notes && det().episode.notes!.trim().length > 0)}>
+                    <View class="rounded-xl border border-[#E7E5DF] dark:border-[#262420] bg-[#FAF9F7] dark:bg-[#151412] overflow-hidden">
+                      <View
+                        onPress={() => notesOpen.update((v) => !v)}
+                        role="button"
+                        class="flex-row items-center justify-between px-3.5 py-2.5"
+                      >
+                        <Text class="text-[12px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                          本集简介
+                        </Text>
+                        <Ico
+                          icon={notesOpen() ? ChevronDown : ChevronRight}
+                          size={13}
+                          class="text-[#8A867E]"
+                        />
+                      </View>
+                      <If when={notesOpen()}>
+                        <Scroll style={{maxHeight:isSideLayout()?240:100}} contentClass="px-3.5 pb-3 pt-1">
+                          <Text class="text-[12px] text-[#6E6B65] dark:text-[#9C978E] leading-relaxed">
+                            {det().episode.notes!.replace(/<[^>]+>/g, " ").trim().slice(0, 1400)}
+                          </Text>
+                        </Scroll>
+                      </If>
+                    </View>
+                  </If>
+                </View>
+              </If>
+            </View>
+
+            {/* DRAGGABLE SPLITTER + SUBCAST RIGHT COMPANION PANEL (.ep-right) */}
+            <If when={panelOpen() && !mediaFullscreen()}>
+              <Splitter
+                testID="splitter-media"
+                value={effectivePanelWidth}
+                min={MIN_PANEL_WIDTH}
+                max={maxPanelWidth}
+                defaultValue={380}
+                edge="left"
+                onChange={(w) => mediaPanelWidth.set(Math.min(w, maxPanelWidth()))}
+                onCommit={(w) =>
+                  void updateSipTypography({ mediaPanelWidth: Math.min(w, maxPanelWidth()) })
+                }
+              />
+              <MediaCompanionPanel
+                detail={det}
+                width={effectivePanelWidth}
+                activeTab={activeTab}
+                setActiveTab={(t) => activeTab.set(t)}
+                activeSegmentIndex={activeSegmentIndex}
+                autoFetchingSub={autoFetchingSub}
+                enginePickerOpen={enginePickerOpen}
+                setEnginePickerOpen={(v) => enginePickerOpen.set(v)}
+                onSeek={listening.jump}
+                stopReading={readingStop}
+                beforeReading={()=>{listening.cancel();if(!paused())togglePlay();if(videoMode()==="embed")videoMode.set("native");}}
+                onCollapse={() => panelOpen.set(false)}
+              />
+            </If>
+          </>
+        )}
+      </If>
+    </View>
+  );
+}
