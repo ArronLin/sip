@@ -9,9 +9,10 @@ import {Window} from "nsh/desktop";
 import {sipApi} from "../src/api/client";
 import {SelectionBar,SelectionTranslation} from "../src/components/SelectionTools";
 import {articlePassage,bookPassage,mediaPassage,type Passage} from "../src/store/selection";
+import {activeBookDetail} from "../src/store/bookStore";
 import {HighlightsView} from "../src/components/HighlightsView";
 import {activeChannel,activeEpisodeDetail,highlights,vocabBook} from "../src/store/appStore";
-import type {BookItem,EpisodeDetail,RssArticle,VocabBookResponse,BookLookupResponse} from "../src/types";
+import type {BookDetailPayload,BookItem,EpisodeDetail,RssArticle,VocabBookResponse,BookLookupResponse} from "../src/types";
 
 const sentence="Listen to the river.";
 const article=articlePassage({id:"a",sourceName:"声音散步",link:"https://example.org/river"} as RssArticle,
@@ -22,8 +23,9 @@ const media=mediaPassage({episode:{id:"p",title:"沿河",videoId:"v"},show:{titl
   transcript:{segments:[{text:sentence,start:18,end:21}]},study:{offset:2},zh:["听听河流。"]} as unknown as EpisodeDetail,0,sentence);
 
 sipApi.bookLookup=async()=>({translation:"河流"} as BookLookupResponse);
-sipApi.addHighlight=async payload=>({highlight:{timeLabel:"",quoteZh:"",note:"",...payload,id:"q",createdAt:0}});
+sipApi.addHighlight=async payload=>({highlight:{timeLabel:"",quoteZh:"",note:"",...payload,id:payload.sourceId,createdAt:0}});
 sipApi.addVocabWord=async item=>({words:[item]} as unknown as VocabBookResponse);
+sipApi.getBookDetail=async id=>({book:{id,lastCfi:"old",lastPage:1},appearance:{},prompts:[]} as unknown as BookDetailPayload);
 sipApi.getEpisodeDetail=async id=>({episode:{id,title:"沿河",progress:80},study:{offset:3}} as unknown as EpisodeDetail);
 const selected=signal<Passage|null>(null);
 const latest=()=>highlights()[0];
@@ -37,12 +39,13 @@ mount(()=><Window id="main" title="选文" defaultSize={{width:900,height:650}}>
     </View>
     <Text class="text-[22px]">{sentence}</Text>
     <View testID="library" onPress={()=>{
-      highlights.update(items=>items.map(h=>({...h,sourceUrl:""})));
+      highlights.update(items=>items.map(h=>h.sourceKind==="media"?{...h,sourceUrl:""}:h));
       activeChannel.set({mode:"highlights",label:"金句"});
     }}><Text>金句</Text></View>
     <If when={activeChannel().mode==="highlights"}>
       <View style={{width:840,height:380}}><HighlightsView/></View>
     </If>
+    <If when={activeBookDetail()}>{d=><Text>{d().book.lastCfi+"@"+d().book.lastPage}</Text>}</If>
     <If when={activeEpisodeDetail()}>{d=><Text>{d().episode.id+"@"+d().episode.progress}</Text>}</If>
     <If when={!!word()}><Text>{[word()?.word,word()?.meaning,word()?.episodeId,word()?.sentence].join("|")}</Text></If>
     <If when={!!latest()}>

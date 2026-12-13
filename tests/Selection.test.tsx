@@ -48,12 +48,15 @@ test("翻译后收藏生词和双语金句，保留文章、书页和校准后�
   await app.waitFor("text:b|河流|河岸|sip://book/b?cfi=epubcfi(%2F6%2F4)&page=8");
   await app.waitFor("text:river||8|春日|");
   await app.waitFor("text:amber||金句|2");
+  await app.press("id:library");
+  await app.press("id:quote-source-b");
+  await app.waitFor("text:epubcfi(/6/4)@8");
   await app.press("id:media");
   await app.press("id:sample-quote");
   await app.waitFor("text:p|沿河|散步|https://www.youtube.com/watch?v=v&t=20s");
   await app.waitFor("text:Listen to the river.|听听河流。|18|00:20|20");
   await app.press("id:library");
-  await app.press("id:quote-source-q");
+  await app.press("id:quote-source-p");
   await app.waitFor("text:p@21");
 });
 

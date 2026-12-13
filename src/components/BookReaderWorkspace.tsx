@@ -1,5 +1,5 @@
 /**
- * [INPUT]: Popup 承载阅读和朗读菜单。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
+ * [INPUT]: 首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
  * [OUTPUT]: exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
  * [POS]: Dedicated reading workspace mounted inside SipShell when activeChannel().mode === "book-reader"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -29,8 +29,6 @@ import {
   inspectorVisible,
   inspectorWidth,
   notify,
-  openPosterForQuote,
-  saveHighlight,
   sidebarVisible,
   unifiedSettings,
   updateSipTypography,
@@ -40,7 +38,6 @@ import {
   activeBookLoading,
   BOOK_THEMES,
   bookAppearance,
-  bookJumpRequest,
   bookServer,
   books,
   coverCacheBust,
@@ -61,7 +58,7 @@ import type {
   MacOsVoiceItem,
 } from "../types";
 import { FONT_OPTIONS } from "../utils/fonts";
-import { HIGHLIGHT_PALETTE, parseHighlightColor } from "../utils/textHighlights";
+import { parseHighlightColor } from "../utils/textHighlights";
 import { BookReadAlongBar } from "./BookReadAlongBar";
 import {
   BookReaderInspector,
@@ -317,15 +314,6 @@ export function BookReaderWorkspace() {
         type: "syncHighlights",
         items: bookHighlightPayloads(b.id),
       });
-    }
-  });
-
-  // Handle external deep-link jumps (from HighlightsView / VocabView)
-  effect(() => {
-    const req = bookJumpRequest();
-    if (req.seq > 0 && webViewReady && openedBookId) {
-      if (req.cfi) postToCanvas({ type: "navigate", action: "gotoCfi", target: req.cfi });
-      else if (req.page) postToCanvas({ type: "navigate", action: "gotoPage", target: req.page });
     }
   });
 

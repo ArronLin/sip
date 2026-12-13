@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh (Picker, signal, computed), sipApi, appStore (activeChannel, notify, loadHighlights), types
- * [OUTPUT]: 详情与书摘通过原生缓存复用全书热门榜和条数。提供书架可见性与双来源笔记。exports reactive book library signals, BookReader state, Picker & Finder drag-and-drop importers (`importDroppedBookUris`), local folder import and WeRead matching, deep-link jumper, Calibre/Kindle modal triggers, and reading themes catalog
+ * [OUTPUT]: 从金句打开时将目标位置随书籍详情交给画布。详情与书摘通过原生缓存复用全书热门榜和条数。提供书架可见性与双来源笔记。exports reactive book library signals, BookReader state, Picker & Finder drag-and-drop importers (`importDroppedBookUris`), local folder import and WeRead matching, deep-link jumper, Calibre/Kindle modal triggers, and reading themes catalog
  * [POS]: Dedicated ebook domain store working alongside appStore without bloating appStore.ts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -79,7 +79,6 @@ export const bookAppearance = signal<BookAppearance>(DEFAULT_BOOK_APPEARANCE);
 export const bookQuickPrompts = signal<BookQuickPrompt[]>([]);
 export const activeBookDetail = signal<BookDetailPayload | null>(null);
 export const activeBookLoading = signal(false);
-export const bookJumpRequest = signal<{ cfi?: string; page?: number; seq: number }>({ seq: 0 });
 export const calibreModalOpen = signal(false);
 export const kindleModalBookId = signal<string | null>(null);
 export const metaScraperBookId = signal<string | null>(null);
@@ -184,16 +183,13 @@ export async function openBookReader(
   activeBookLoading.set(true);
   try {
     const detail = await sipApi.getBookDetail(bookId);
-    activeBookDetail.set(detail);
+    // 让首次加载直接定位。此时画布尚未就绪，发送跳转消息会丢失。
+    const target=opts?.targetCfi||opts?.targetPage;
+    activeBookDetail.set(target?{...detail,book:{...detail.book,
+      lastCfi:opts?.targetCfi||"",lastPage:opts?.targetPage||1,progressFraction:0,currentChapter:""
+    }}:detail);
     bookAppearance.set({ ...DEFAULT_BOOK_APPEARANCE, ...detail.appearance });
     bookQuickPrompts.set(detail.prompts);
-    if (opts?.targetCfi || opts?.targetPage) {
-      bookJumpRequest.update((prev) => ({
-        cfi: opts.targetCfi,
-        page: opts.targetPage,
-        seq: prev.seq + 1,
-      }));
-    }
   } catch (e) {
     notify(`打开书籍失败：${String(e)}`, "error");
   } finally {
