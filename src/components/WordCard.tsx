@@ -1,11 +1,11 @@
 /**
- * [INPUT]: 文章、书籍、字幕和漫步选词。selection 控制可用性。sipApi 共用 SubCast 的词典与生词本。
- * [OUTPUT]: 选词时保留原句和可选词范围。LookupSentence 复用原文排版并反馈拖选。PronounceButton 朗读英文或回放节目原声。点遮罩关闭词卡。 LookupSentence 提供逐词点查。WordCard、openWordCard、closeWordCard 与选词偏好。
+ * [INPUT]: 文章、书籍、字幕和漫步选词。selection 控制可用性。sipApi 共用 SubCast 的词典与生词本。SipDialog 提供统一弹窗壳。
+ * [OUTPUT]: 选词时保留原句和可选词范围。LookupSentence 复用原文排版并反馈拖选。PronounceButton 朗读英文或回放节目原声。LookupSentence 提供逐词点查。WordCard、openWordCard、closeWordCard 与选词偏好。
  * [POS]: SipShell 挂载一个词卡。按用户请求查询，确认收藏时才写入。书籍支持直送 Anki。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { type Bounds, AudioPlayer, cleanup, colorScheme, computed, Scroll, signal, Text, View } from "nsh";
-import { Dialog, Input, TextView, type TextViewInline } from "nsh/base";
+import { Input, TextView, type TextViewInline } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify, vocabBook } from "../store/appStore";
 import type { VocabLookupResult, VocabWord } from "../types";
@@ -13,6 +13,7 @@ import { formatDuration } from "../utils/format";
 import { SIP_ACCENT } from "../utils/tokens";
 import { Volume2, Square } from "./Icons";
 import { SipButton } from "./SipButton";
+import { SipDialog } from "./SipDialog";
 import { lookupTool } from "../store/selection";
 
 type Source = Pick<VocabWord,"sentence"|"episodeId"|"episodeTitle"|"start"|"end"> & {
@@ -219,61 +220,65 @@ export function WordCard(){
     }finally{saving.set(false);}
   }
   return <If when={source()}>
-    {src=><Dialog open={true} closeOnBackdropPress={false} closeOnEscape={!saving()} onOpenChange={e=>{if(!e.open)closeWordCard();}} animation="fade"
-      backdropStyle={{backgroundColor:"rgba(18,17,15,0.26)"}} class="flex-1 items-center justify-center">
-      <View testID="word-dismiss" class="absolute inset-0" accessibilityLabel="关闭词卡" role="button" onPress={closeWordCard}/>
-      <View testID="word-card" onPress={()=>{}} style={{width:456,maxWidth:"92%",maxHeight:"90%"}}
-        class="bg-white dark:bg-[#1D1B19] rounded-2xl shadow-xl p-5 gap-3.5">
-        <View class="flex-row items-center gap-2">
-          <Text class="flex-1 min-w-0 text-[21px] font-semibold text-[#181715] dark:text-white">{lemma()||"选一个词"}</Text>
-          <If when={!!result()?.ipa}><Text class={hint+" line-clamp-1"}>{result()?.ipa}</Text></If>
-          <If when={!!word()}><PronounceButton testID="word-speak" word={lemma()}/></If>
-        </View>
-        <If when={!word()}>
-          <Scroll style={{height:Math.min(200,Math.ceil(options().length/4)*38+16)}}>
-            <View class="flex-row flex-wrap gap-1.5">
-              <Each of={options()}>{token=>
-                <SipButton testID={`term-${token()}`} label={token()} variant="secondary" onPress={()=>void lookup(token())}/>
-              }</Each>
-            </View>
-          </Scroll>
+    {src=><SipDialog
+      width={464}
+      testID="word-card"
+      backdropTestID="word-dismiss"
+      closeTestID="word-close"
+      closeLabel="关闭词卡"
+      backdropTone="light"
+      closeDisabled={saving}
+      onClose={closeWordCard}
+      title={()=>lemma()||"选一个词"}
+      subtitle={()=>result()?.ipa||""}
+      headerExtra={<If when={!!word()}><PronounceButton testID="word-speak" word={lemma()}/></If>}
+      footerLeft={
+        <If when={!!word() && options().length>1}>
+          <SipButton variant="ghost" size="sm" label="换个词" onPress={()=>void lookup("")} disabled={saving}/>
         </If>
-        <If when={!!word()}>
-          <If when={loading()}><Text class={hint}>正在查词…</Text></If>
-          <If when={!loading()}>
-            <If when={failed()}><Text class={hint}>暂时查不到这个词，可以自己填写释义。</Text></If>
-            <If when={!!meaning() && !failed()} else={
-              <Input testID="word-meaning" value={meaning()} onChange={e=>meaning.set(e.value)} placeholder="填写释义"
-                class="rounded-lg border border-black/15 dark:border-white/20 px-3 py-2 text-[14px] text-[#181715] dark:text-white"/>
-            }>
-              <Text class="text-[16px] leading-[24px] text-[#24211E] dark:text-[#F5F4F0] line-clamp-4">{meaning()}</Text>
-            </If>
-          </If>
-        </If>
-        <View class="border-t border-black/[0.07] dark:border-white/10 pt-3 gap-1.5">
-          <Text class="text-[14px] leading-[22px] text-[#423D38] dark:text-[#DBD7D1] line-clamp-4">{sentence()}</Text>
-          <If when={!!src().sentenceZh}><Text class={hint+" line-clamp-3"}>{src().sentenceZh}</Text></If>
-          <View class="flex-row items-center gap-2">
-            <Text class={SIP_ACCENT.text+" flex-1 text-[11.5px] line-clamp-1"}>{vocabSource(src())}</Text>
-            <PronounceButton testID="word-clip" word={lemma()} clip={src()}/>
-          </View>
-        </View>
-        <View class="flex-row items-center gap-2">
-          <If when={!!word() && options().length>1}>
-            <SipButton variant="ghost" label="换个词" onPress={()=>void lookup("")} disabled={saving}/>
-          </If>
-          <View class="flex-1"/>
-          <SipButton testID="word-close" label="关闭" variant="ghost" onPress={closeWordCard} disabled={saving}/>
+      }
+      footerRight={
+        <>
           <If when={!!word() && !!src().showTitle?.startsWith("sip://book/")}>
-            <SipButton label="Anki" variant="secondary" onPress={sendToAnki} loading={sending}
+            <SipButton size="sm" label="Anki" variant="secondary" onPress={sendToAnki} loading={sending}
               disabled={()=>loading()||!meaning().trim()}/>
           </If>
           <If when={!!word()}>
-            <SipButton testID="word-save" label={()=>saved()?"已收藏":"收藏生词"} onPress={collect} variant="primary"
+            <SipButton testID="word-save" size="sm" label="收藏生词" done={saved} doneLabel="已收藏" onPress={collect} variant="primary"
               loading={saving} disabled={()=>loading()||saved()}/>
           </If>
+        </>
+      }
+    >
+      <If when={!word()}>
+        <Scroll style={{height:Math.min(200,Math.ceil(options().length/4)*38+16)}}>
+          <View class="flex-row flex-wrap gap-1.5">
+            <Each of={options()}>{token=>
+              <SipButton testID={`term-${token()}`} label={token()} variant="secondary" onPress={()=>void lookup(token())}/>
+            }</Each>
+          </View>
+        </Scroll>
+      </If>
+      <If when={!!word()}>
+        <If when={loading()}><Text class={hint}>正在查词…</Text></If>
+        <If when={!loading()}>
+          <If when={failed()}><Text class={hint}>暂时查不到这个词，可以自己填写释义。</Text></If>
+          <If when={!!meaning() && !failed()} else={
+            <Input testID="word-meaning" value={meaning()} onChange={e=>meaning.set(e.value)} placeholder="填写释义"
+              class="rounded-lg border border-black/15 dark:border-white/20 px-3 py-2 text-[14px] text-[#181715] dark:text-white"/>
+          }>
+            <Text class="text-[16px] leading-[24px] text-[#24211E] dark:text-[#F5F4F0] line-clamp-4">{meaning()}</Text>
+          </If>
+        </If>
+      </If>
+      <View class="border-t border-black/[0.07] dark:border-white/10 pt-3 gap-1.5">
+        <Text class="text-[14px] leading-[22px] text-[#423D38] dark:text-[#DBD7D1] line-clamp-4">{sentence()}</Text>
+        <If when={!!src().sentenceZh}><Text class={hint+" line-clamp-3"}>{src().sentenceZh}</Text></If>
+        <View class="flex-row items-center gap-2">
+          <Text class={SIP_ACCENT.text+" flex-1 text-[11.5px] line-clamp-1"}>{vocabSource(src())}</Text>
+          <PronounceButton testID="word-clip" word={lemma()} clip={src()}/>
         </View>
       </View>
-    </Dialog>}
+    </SipDialog>}
   </If>;
 }

@@ -1,18 +1,18 @@
 /**
- * [INPUT]: bookStore 共享全书热门榜。微信读书书架快照与 /weread/info 按需返回的书籍资料。
+ * [INPUT]: bookStore 共享全书热门榜。微信读书书架快照与 /weread/info 按需返回的书籍资料。SipDialog 提供统一弹窗壳。
  * [OUTPUT]: WeReadDetails 展示书籍资料和阅读入口。openWeRead 优先打开阅读器。
  * [POS]: 书架封面弹层。简介加载不阻塞本地数据、阅读和书摘入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { computed, openUrl, Scroll, signal, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
 import { bookPopular, openBookReader, popularCount } from "../store/bookStore";
 import type { WeReadBook } from "../types";
-import { BookOpen, ExternalLink, Ico, X } from "./Icons";
+import { BookOpen, ExternalLink } from "./Icons";
 import { ShelfCover, shelfProgress } from "./ShelfGrid";
 import { SipButton } from "./SipButton";
+import { SipDialog, SipDialogCloseButton, SipDialogFooter } from "./SipDialog";
 
 export async function openWeRead(book: WeReadBook) {
   for (const url of new Set([book.readerLink, book.deepLink])) {
@@ -77,21 +77,15 @@ export function WeReadDetails(p: {
     p.close();
   }
   return (
-    <Dialog
-      open={true}
-      onOpenChange={(e) => {
-        if (!e.open) p.close();
-      }}
-      animation="fade"
-      backdropStyle={{ backgroundColor: "rgba(18,17,15,0.32)" }}
-      class="flex-1 items-center justify-center"
+    <SipDialog
+      raw
+      size="xl"
+      height={452}
+      maxWidth="91%"
+      testID="weread-details"
+      onClose={p.close}
     >
-      <View
-        testID="weread-details"
-        class="rounded-2xl bg-white dark:bg-[#1C1B19] shadow-2xl overflow-hidden"
-        style={{ width: 670, maxWidth: "91%", height: 452, maxHeight: "90%" }}
-      >
-        <View class="flex-row flex-1 gap-6 px-7 pt-7 pb-5">
+      <View class="flex-row flex-1 gap-6 px-7 pt-7 pb-5">
           <View class="items-center gap-4">
             <ShelfCover book={book()} width={164} />
             <View class="w-full gap-2">
@@ -121,15 +115,7 @@ export function WeReadDetails(p: {
               <Text class="flex-1 text-[19px] font-semibold leading-[26px] line-clamp-3 text-[#211F1D] dark:text-[#F4F1EE]">
                 {book().title}
               </Text>
-              <View
-                testID="details-close"
-                onPress={p.close}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="p-1 rounded hover:bg-black/[0.05]"
-              >
-                <Ico icon={X} size={15} class="text-[#858078]" />
-              </View>
+              <SipDialogCloseButton testID="details-close" onPress={p.close} />
             </View>
             <Text class="text-[13px] text-[#534F48] dark:text-[#C6C2BC] line-clamp-1">
               {book().author || "未知作者"}
@@ -165,39 +151,46 @@ export function WeReadDetails(p: {
             </Scroll>
           </View>
         </View>
-        <View class="px-6 py-4 flex-row items-center gap-2 border-t border-black/[0.07] dark:border-white/[0.1]">
-          <SipButton variant="ghost" label={()=>`我的划线 ${p.book.noteCount}`} testID="details-mine" onPress={() => notes(false)} />
-          <SipButton variant="ghost" label={()=>`热门划线 ${hotCount()}`} testID="details-popular" onPress={() => notes(true)} />
-          <View class="flex-1" />
-          <If when={book().localBookId}>
-            <SipButton
-              label="读本地版"
-              icon={BookOpen}
-              onPress={() => {
-                const id = book().localBookId!;
-                p.close();
-                void openBookReader(id);
-              }}
-            />
-          </If>
-          <If
-            when={book().readerLink || book().deepLink}
-            else={
-              <Text class="text-[12px] text-[#807B73]">
-                {loading() ? "正在获取阅读链接…" : "暂无微信读书链接"}
-              </Text>
-            }
-          >
-            <SipButton
-              label={() => (book().readerLink ? "去微信读书阅读" : "查看微信读书详情")}
-              icon={ExternalLink}
-              testID="details-read"
-              variant="primary"
-              onPress={() => openWeRead(book())}
-            />
-          </If>
-        </View>
-      </View>
-    </Dialog>
+        <SipDialogFooter
+          class="px-6"
+          left={
+            <>
+              <SipButton variant="ghost" label={()=>`我的划线 ${p.book.noteCount}`} testID="details-mine" onPress={() => notes(false)} />
+              <SipButton variant="ghost" label={()=>`热门划线 ${hotCount()}`} testID="details-popular" onPress={() => notes(true)} />
+            </>
+          }
+          right={
+            <>
+              <If when={book().localBookId}>
+                <SipButton
+                  label="读本地版"
+                  icon={BookOpen}
+                  onPress={() => {
+                    const id = book().localBookId!;
+                    p.close();
+                    void openBookReader(id);
+                  }}
+                />
+              </If>
+              <If
+                when={book().readerLink || book().deepLink}
+                else={
+                  <Text class="text-[12px] text-[#807B73]">
+                    {loading() ? "正在获取阅读链接…" : "暂无微信读书链接"}
+                  </Text>
+                }
+              >
+                <SipButton
+                  label={() => (book().readerLink ? "去微信读书阅读" : "查看微信读书详情")}
+                  icon={ExternalLink}
+                  testID="details-read"
+                  variant="primary"
+                  onPress={() => openWeRead(book())}
+                />
+              </If>
+            </>
+          }
+        />
+    </SipDialog>
   );
 }

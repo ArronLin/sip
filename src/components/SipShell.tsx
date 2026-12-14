@@ -40,7 +40,7 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import { walk } from "../store/walk";
-import { WalkView, WalkReturn } from "./WalkView";
+import { isFromWalk, WalkView } from "./WalkView";
 import { ArticleReader } from "./ArticleReader";
 import { BookMetaScraperModal } from "./BookMetaScraperModal";
 import { BookReaderWorkspace } from "./BookReaderWorkspace";
@@ -76,10 +76,7 @@ export function SipShell(props: PosterOptions = {}) {
     void bootstrapApp();
   }
 
-  const fromWalk = () => {
-    const ch = activeChannel();
-    return "fromWalk" in ch && !!ch.fromWalk;
-  };
+  const fromWalk = isFromWalk;
   const walking = () => activeChannel().mode === "walk";
   function media(action:PlayerAction){
     if(activeChannel().mode!=="media")return false;
@@ -297,12 +294,9 @@ export function SipShell(props: PosterOptions = {}) {
         </If>
         <If when={walking()}><WalkView /></If>
         <If when={fromWalk()}>
-          <View class="flex-1 min-w-0">
-            <If when={!mediaFullscreen()}><WalkReturn /></If>
-            <If when={activeChannel().mode === "media"} else={<ArticleReader />}>
-              <MediaWorkspace />
-            </If>
-          </View>
+          <If when={activeChannel().mode === "media"} else={<ArticleReader />}>
+            <MediaWorkspace />
+          </If>
         </If>
         <If when={activeChannel().mode === "recommend"}>
           <ForYouView />

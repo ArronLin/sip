@@ -1,19 +1,19 @@
 /**
- * [INPUT]: posterDraft、Sip 海报偏好、JokaCanvas、JokaThemes、ArtControls、内存 PNG 与 NSH 图片剪贴板。
+ * [INPUT]: posterDraft、Sip 海报偏好、JokaCanvas、JokaThemes、ArtControls、SipDialog、内存 PNG 与 NSH 图片剪贴板。
  * [OUTPUT]: PosterModal 展示 48 个模板、复制图片和保存 PNG。无浏览器宿主用 PosterOptions 注入渲染器。
  * [POS]: 各金句入口共用。仅手动保存或开启自动保存后关闭时写入最后一张。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Clipboard, effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
-import { Dialog } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify, posterDraft, sipSettings } from "../store/appStore";
 import type { PosterResult } from "../types";
-import { Copy, Download, Ico, X } from "./Icons";
+import { Copy, Download } from "./Icons";
 import { createJokaCanvas } from "./JokaCanvas";
 import { jokaThemes } from "./JokaThemes";
 import { ArtFonts, ArtRatio, ArtToggle } from "./ArtControls";
 import { SipButton } from "./SipButton";
+import { SipDialog } from "./SipDialog";
 
 const shelves = [
   {name:"精选",ids:["dappled-washi","forest","duo","silk-gallery","keynote-spotlight","verse","washi","halo","klein","magazine-editorial","midnight-slip","caramel"]},
@@ -96,17 +96,34 @@ export function PosterModal(props: PosterOptions) {
   });
   return <>
     <Host/>
-    <Dialog open={!!posterDraft()} onOpenChange={e=>{if(!e.open)posterDraft.set(null);}}
-    animation="fade" backdropStyle={{backgroundColor:"rgba(22,19,16,0.42)"}} class="flex-1 items-center justify-center p-4">
-    <View testID="poster-studio" class="rounded-2xl overflow-hidden bg-white dark:bg-[#1C1B18] shadow-2xl"
-      style={{width:850,maxWidth:"96%",height:708,maxHeight:"94%"}}>
-      <View class="px-5 py-3 flex-row items-center justify-between border-b border-black/[0.07] dark:border-white/[0.1]">
-        <Text class="text-[15px] font-semibold text-[#1C1B18] dark:text-white">金句海报</Text>
-        <View testID="poster-close" role="button" style={{cursor:"pointer"}} class="rounded-md p-1 hover:bg-black/[0.05]" onPress={()=>posterDraft.set(null)}>
-          <Ico icon={X} size={16} class="text-[#8B867F]"/>
+    <SipDialog
+      open={!!posterDraft()}
+      onClose={()=>posterDraft.set(null)}
+      title="金句海报"
+      testID="poster-studio"
+      closeTestID="poster-close"
+      backdropTone="dark"
+      width={850}
+      height={708}
+      maxWidth="96%"
+      maxHeight="94%"
+      bodyClass="flex-1 min-h-0 flex-row"
+      footerLeft={
+        <View class="gap-0.5">
+          <Text class={caption}>{result()?"PNG  ·  1080 × "+result()!.height:""}</Text>
+          <Text class="text-[11px] text-[#807A72]">{path()?"已保存":sipSettings().posterAutoSave?"关闭时保存最后一张":"仅预览，未自动保存"}</Text>
         </View>
-      </View>
-      <View class="flex-1 min-h-0 flex-row">
+      }
+      footerRight={
+        <>
+          <If when={!!path()}><SipButton variant="ghost" label="打开图片" onPress={()=>void sipApi.openSystemPath(path()).catch(()=>notify("无法打开图片","error"))}/></If>
+          <SipButton testID="poster-save" icon={Download} label="保存图片" done={()=>!!path()} doneLabel="已保存"
+            loading={saving} disabled={()=>!result()||!!path()} onPress={()=>result()&&save(result()!)}/>
+          <SipButton testID="poster-copy" icon={Copy} label="复制图片" variant="primary" done={copied} doneLabel="已复制"
+            loading={copying} disabled={()=>!result()} onPress={copy}/>
+        </>
+      }
+    >
         <View class="flex-1 items-center justify-center bg-[#F3F2EF] dark:bg-[#12110F]" onLayout={e=>size.set(e.bounds.size)}>
           <If when={result()} else={
             <View class="items-center p-6 gap-3">
@@ -151,18 +168,5 @@ export function PosterModal(props: PosterOptions) {
           </View>
           <ArtToggle label="显示 Sip 标志" id="poster-logo" value={logo} change={v=>{logo.set(v);refresh();}}/>
         </Scroll>
-      </View>
-      <View class="px-5 py-3 flex-row items-center gap-2 border-t border-black/[0.07] dark:border-white/[0.1]">
-        <View class="flex-1 gap-1">
-          <Text class={caption}>{result()?"PNG  ·  1080 × "+result()!.height:""}</Text>
-          <Text class="text-[11px] text-[#807A72]">{path()?"已保存":sipSettings().posterAutoSave?"关闭时保存最后一张":"仅预览，未自动保存"}</Text>
-        </View>
-        <If when={!!path()}><SipButton variant="ghost" label="打开图片" onPress={()=>void sipApi.openSystemPath(path()).catch(()=>notify("无法打开图片","error"))}/></If>
-        <SipButton testID="poster-save" icon={Download} label="保存图片" done={()=>!!path()} doneLabel="已保存"
-          loading={saving} disabled={()=>!result()||!!path()} onPress={()=>result()&&save(result()!)}/>
-        <SipButton testID="poster-copy" icon={Copy} label="复制图片" variant="primary" done={copied} doneLabel="已复制"
-          loading={copying} disabled={()=>!result()} onPress={copy}/>
-      </View>
-    </View>
-  </Dialog></>;
+    </SipDialog></>;
 }

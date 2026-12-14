@@ -1,6 +1,6 @@
 /**
  * [INPUT]: WordCard 提供单词和例句点查。walkTranslation 提供双语切换，walk 提供抽取与回看，ShelfQuote 提供金句操作，appStore 打开阅读器与节目。
- * [OUTPUT]: WalkView 渲染一条内容。两组选项共用 WalkTab。WalkReturn 让文章与节目回到原条目。
+ * [OUTPUT]: WalkView 渲染一条内容。两组选项共用 WalkTab。isFromWalk 判断漫步来源，WalkReturn 作为内嵌返回按钮供文章与节目顶栏复用。
  * [POS]: SipShell 挂载的随机漫步页。底部切换区独立于长文滚动区。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -57,17 +57,22 @@ function WalkTab(p:{id:string; label:string; selected:()=>boolean; choose:()=>vo
   );
 }
 
+export function isFromWalk() {
+  const ch = activeChannel();
+  return "fromWalk" in ch && !!ch.fromWalk;
+}
+
 export function WalkReturn() {
   return (
-    <View desktop={{ windowDrag: true }} style={barStyle()} class={bar}>
-      <SipButton
-        variant="ghost"
-        size="sm"
-        icon={ArrowLeft}
-        label="返回随机漫步"
-        testID="walk-return"
-        onPress={() => selectChannel({ mode: "walk", label: "随机漫步" })}
-      />
+    <View
+      testID="walk-return"
+      role="button"
+      onPress={() => selectChannel({ mode: "walk", label: "随机漫步" })}
+      style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, flexShrink: 0 }}
+      class="flex-row items-center gap-1 rounded-md px-2 hover:bg-[#F4F3F0] dark:hover:bg-[#1E1D1B] active:opacity-75"
+    >
+      <Ico icon={ArrowLeft} size={13.5} class="text-[#5C5952] dark:text-[#C5C0B6]" />
+      <Text class="text-[12.5px] font-medium text-[#4A4741] dark:text-[#D4D0C8]">随机漫步</Text>
     </View>
   );
 }

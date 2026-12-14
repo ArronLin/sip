@@ -1,5 +1,5 @@
 /**
- * [INPUT]: listeningSession 控制精听与队列。StudyDialog 操作字幕和时间轴。subtitleAt 定位当前句。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Video, WebView, Clipboard, openUrl), mediaSurface 与 PlaybackControls, appStore, Splitter, MediaCompanionPanel, MediaTranscriptBody, Icons, SipPixelFriend
+ * [INPUT]: listeningSession 控制精听与队列。StudyDialog 操作字幕和时间轴。subtitleAt 定位当前句。Popup 在根层显示菜单。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Video, WebView, Clipboard, openUrl), mediaSurface 与 PlaybackControls, appStore, Splitter, MediaCompanionPanel, MediaTranscriptBody, Icons, SipPixelFriend
  * [OUTPUT]: exports MediaWorkspace 视频点按、全屏、节目倍速与逐句跳转 with in-video bilingual subtitle overlay, zero-reload native fullscreen, draggable split ratio, and collapsible companion panel
  * [POS]: Right main pane of SipShell when browsing Video & Podcast (SubCast) channels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -26,7 +26,7 @@ import {
   View,
   WebView,
 } from "nsh";
-import { SIP_ACCENT } from "../utils/tokens";
+import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { mediaSurface, subtitleAt } from "../store/playback";
 import { MEDIA_RATES, RateMenu, SeekBar, VolumeMenu } from "./PlaybackControls";
 import { sipApi } from "../api/client";
@@ -79,6 +79,7 @@ import { MediaTranscriptBody } from "./MediaTranscriptBody";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipLiveEq, SipSpinner } from "./SipArt";
 import { Splitter } from "./Splitter";
+import { isFromWalk, WalkReturn } from "./WalkView";
 
 const MIN_STAGE_WIDTH = 380;
 const MIN_PANEL_WIDTH = 290;
@@ -1124,14 +1125,40 @@ export function MediaWorkspace() {
       <If
         when={activeEpisodeDetail()}
         else={
-          <View class="flex-1 items-center justify-center px-8 gap-4 bg-[#FFFFFF] dark:bg-[#191816]">
-            <SipPixelFriend kind="listen" />
-            <Text class="text-[15px] font-medium text-[#2E2924] dark:text-[#E5E0D8]">
-              {episodeLoading() ? "正在加载…" : "选择一期开始精听"}
-            </Text>
-            <Text class="text-[12px] text-[#8E877D] text-center">
-              支持双语字幕、影院全屏与 AI 问答
-            </Text>
+          <View class="flex-1 min-w-0 flex-col bg-[#FFFFFF] dark:bg-[#191816]">
+            <If when={isFromWalk() && !mediaFullscreen()}>
+              <View
+                desktop={{ windowDrag: true }}
+                class="flex-row items-center gap-2 pr-4 border-b border-[#E7E5DF]/70 dark:border-[#262420]"
+                style={{
+                  height: 44,
+                  paddingLeft: !sidebarVisible() ? SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT : 16,
+                }}
+              >
+                <View
+                  onPress={() => sidebarVisible.update((v) => !v)}
+                  role="button"
+                  style={{ cursor: "pointer", flexShrink: 0 }}
+                  class="p-1.5 rounded-md hover:bg-[#EFECE5] dark:hover:bg-[#22201C] active:opacity-75"
+                >
+                  <Ico
+                    icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
+                    size={15}
+                    class="text-[#7A766E] dark:text-[#9C978E]"
+                  />
+                </View>
+                <WalkReturn />
+              </View>
+            </If>
+            <View class="flex-1 items-center justify-center px-8 gap-4">
+              <SipPixelFriend kind="listen" />
+              <Text class="text-[15px] font-medium text-[#2E2924] dark:text-[#E5E0D8]">
+                {episodeLoading() ? "正在加载…" : "选择一期开始精听"}
+              </Text>
+              <Text class="text-[12px] text-[#8E877D] text-center">
+                支持双语字幕、影院全屏与 AI 问答
+              </Text>
+            </View>
           </View>
         }
       >
@@ -1151,14 +1178,18 @@ export function MediaWorkspace() {
               <If when={!mediaFullscreen()}>
                 <View
                   desktop={{ windowDrag: true }}
-                  class="flex-row items-center justify-between px-4 border-b border-[#E7E5DF]/70 dark:border-[#262420]"
-                  style={{ height: 44 }}
+                  class="flex-row items-center justify-between gap-2 pr-4 border-b border-[#E7E5DF]/70 dark:border-[#262420]"
+                  style={{
+                    height: 44,
+                    paddingLeft: isFromWalk() && !sidebarVisible() ? SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT : 16,
+                  }}
                 >
-                  <View class="flex-row items-center gap-2 flex-1 overflow-hidden">
+                  <View class="flex-row items-center gap-2 flex-1 min-w-0 overflow-hidden">
                     <View
                       onPress={() => sidebarVisible.update((v) => !v)}
                       role="button"
-                      class="p-1.5 rounded-md active:bg-[#EFECE5] dark:active:bg-[#22201C]"
+                      style={{ cursor: "pointer", flexShrink: 0 }}
+                      class="p-1.5 rounded-md hover:bg-[#EFECE5] dark:hover:bg-[#22201C] active:opacity-75"
                     >
                       <Ico
                         icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
@@ -1166,6 +1197,9 @@ export function MediaWorkspace() {
                         class="text-[#7A766E] dark:text-[#9C978E]"
                       />
                     </View>
+                    <If when={isFromWalk()}>
+                      <WalkReturn />
+                    </If>
                     <Text class="line-clamp-1 text-[12px] text-[#7A766E] dark:text-[#9C978E]">
                       {[
                         det().show?.title || det().episode.showTitle || previewSession()?.title || "单集",
@@ -1189,7 +1223,7 @@ export function MediaWorkspace() {
                     </If>
                   </View>
 
-                  <View class="flex-row items-center gap-1">
+                  <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
                     <View
                       onPress={() => void toggleFavorite()}
                       role="button"

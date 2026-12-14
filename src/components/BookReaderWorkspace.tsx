@@ -27,6 +27,7 @@ import {
   escapeDismissTick,
   highlights,
   inspectorVisible,
+  INSPECTOR_MIN_WIDTH,
   inspectorWidth,
   notify,
   sidebarVisible,
@@ -1693,19 +1694,19 @@ export function BookReaderWorkspace() {
       <If when={inspectorVisible() && Boolean(book())}>
         <Splitter
           testID="splitter-book-inspector"
-          value={inspectorWidth}
-          min={290}
+          value={() => Math.max(INSPECTOR_MIN_WIDTH, inspectorWidth())}
+          min={INSPECTOR_MIN_WIDTH}
           max={540}
           defaultValue={360}
           edge="left"
-          onChange={(w) => inspectorWidth.set(w)}
-          onCommit={(w) => void updateSipTypography({ inspectorWidth: w })}
+          onChange={(w) => inspectorWidth.set(Math.max(INSPECTOR_MIN_WIDTH, w))}
+          onCommit={(w) => void updateSipTypography({ inspectorWidth: Math.max(INSPECTOR_MIN_WIDTH, w) })}
         />
         <BookReaderInspector
           book={() => book()!}
           tab={inspectorTab}
           onTabChange={(t) => inspectorTab.set(t)}
-          width={inspectorWidth}
+          width={() => Math.max(INSPECTOR_MIN_WIDTH, inspectorWidth())}
           toc={toc}
           bookmarks={bookmarks}
           chats={chats}
