@@ -28,8 +28,8 @@ import type {
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   extractSocialPlainText,
+  extractSocialThumbnail,
   parseSocialMeta,
-  resolveSocialMediaUrl,
   stripLegacyQuotedTail,
 } from "../utils/socialMeta";
 import {
@@ -622,8 +622,8 @@ export function PreviewDrawer(props: {
                     >
                       {(() => {
                         const sMeta = parseSocialMeta(art().socialMetaJson);
-                        const rawThumb = art().image || sMeta?.images?.[0] || sMeta?.video?.poster || sMeta?.linkCard?.thumb || "";
-                        const thumb = rawThumb ? resolveSocialMediaUrl(rawThumb, "image") : "";
+                        const thumbInfo = extractSocialThumbnail(art(), sMeta);
+                        const thumb = thumbInfo?.url ?? "";
                         const hasVideo = Boolean(sMeta?.video || art().videoUrl);
                         const linkCount = sMeta?.links?.length ?? (sMeta?.linkCard ? 1 : 0);
                         const cleanSummary = sMeta

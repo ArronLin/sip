@@ -11,7 +11,7 @@ assets/independent-blogs.json: Offline catalog of 1,342 Chinese independent blog
 src/lib.rs: 声明 study 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
 src/router.rs: 将 /media/study 交给 study 模块。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点。提供 `/ai/stream` 队列状态、`/ai/cancel` 任务取消与 `/agents/models`、`/agents/pool/{status,reset}` 路由。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
 src/state.rs: 打开单集库后注册快照触发器。Process-global Tokio runtime, SipRssDb SQLite handle, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), live LLM delta & queue status stream hub (`LlmStreamSink` / `streams` / `stream_statuses`), translation abort registry, and background task progress registry.
-src/rss_db.rs: 持久化分组顺序、各频道倍速和精读语速。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
+src/rss_db.rs: 持久化分组顺序、各频道倍速和精读语速，以及外文默认双语模式/排印顺序/样式配置。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
 src/obsidian_db.rs: 保存本地文件夹、划线和笔记。重命名只更新数据库。取消订阅保留笔记。
 src/obsidian_source.rs: 读取 Obsidian 目录建议。确认后索引 Markdown 与划线。监听文件变化，按偏好写回。
 src/query_dsl.rs: 解析文章搜索、划线筛选和导出条件。
@@ -44,7 +44,7 @@ src/book_tools.rs: Local book/cover/font importers (copy & link modes), native r
 src/recommender.rs: Pure-local privacy-first cross-media recommender (`/recommend/feed`, `/recommend/event`) with bilingual CJK+EN tokenizer, TF-IDF cosine similarity, Bayesian source affinity, media-aware decay, MMR diversity reranking, 15% serendipity exploration slots, and explainable local reason tags.
 
 src/weread_policy.rs: 按书记录暂停或隐藏。恢复时保留旧笔记。
-src/walk_translation.rs: 缓存标题与摘要译文及文章段落批量双语对照翻译（`translate_paragraphs`）。复用已配置的翻译服务与 Google 翻译。
+src/walk_translation.rs: 缓存标题与摘要译文及文章逐段上下文 AI 优先双语翻译（独立 `bilingual-ai-v2` 缓存键、严格 1:1 JSON 阵列对齐、复用已配置的翻译/聊天 AI 模型并以 Google 翻译作为兜底）。
 src/card_art.rs: 共用字体、颜色、文字度量、绘图与 PNG 编码。
 src/quote_poster.rs: 为无浏览器测试提供原生图片渲染。独立保存接口按用户选择写入图片。
 

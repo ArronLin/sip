@@ -135,6 +135,9 @@ fn default_max_width() -> i32 { 740 }
 fn default_list_density() -> String { "comfortable".to_string() }
 fn default_subtitle_mode() -> String { "bilingual".to_string() }
 fn default_subtitle_order() -> String { "zh-first".to_string() }
+fn default_bilingual_mode() -> String { "bilingual".to_string() }
+fn default_bilingual_order() -> String { "orig-first".to_string() }
+fn default_bilingual_style() -> String { "subtle".to_string() }
 fn default_media_layout() -> String { "side".to_string() }
 fn default_subtitle_font_size() -> i32 { 15 }
 fn default_sidebar_width() -> i32 { 226 }
@@ -214,6 +217,12 @@ pub struct SipSettings {
     pub auto_translate_titles: bool,
     #[serde(default = "default_true")]
     pub auto_bilingual: bool,
+    #[serde(default = "default_bilingual_mode")]
+    pub bilingual_default_mode: String,
+    #[serde(default = "default_bilingual_order")]
+    pub bilingual_order: String,
+    #[serde(default = "default_bilingual_style")]
+    pub bilingual_style: String,
     #[serde(default = "default_true")]
     pub auto_fetch_subtitles: bool,
     #[serde(default)]
@@ -264,6 +273,9 @@ impl Default for SipSettings {
             auto_translate_subtitles: true,
             auto_translate_titles: true,
             auto_bilingual: true,
+            bilingual_default_mode: default_bilingual_mode(),
+            bilingual_order: default_bilingual_order(),
+            bilingual_style: default_bilingual_style(),
             auto_fetch_subtitles: true,
             poster_auto_save: false,
             poster_show_logo: true,

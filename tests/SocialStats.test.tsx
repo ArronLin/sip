@@ -24,6 +24,8 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.press("id:social-quote-toggle");
   await app.waitFor("text:收起引用");
   await app.press("id:social-quote-toggle");
+  await app.waitFor("text:引用译文");
+  await app.wait(250);
 
   // 1a. 点击动态配图打开全屏图片灯箱并可关闭
   await app.waitFor("id:social-image-item");
@@ -33,9 +35,10 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.wait(200);
   expect(app.shows("id:media-lightbox-image")).toBe(false);
 
-  // 1b. 英文 X 动态自动双语对照、行内视频播放器、视频放大全屏、外链抓全文阅读与「双语对照 | 译文 | 原文」切换
+  // 1b. 英文 X 动态自动逐行双语对照、Aa 双语样式（遮罩点击显现）、T 快捷键、行内视频/全屏、外链抓全文阅读与重译按钮
   await app.press("text:OpenAI just released a new reasoning model with native tool execution.");
   await app.waitFor("id:article-bilingual-bar");
+  await app.waitFor("id:bilingual-article-body");
   await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
   await app.waitFor("id:social-video-play-btn");
   await app.waitFor("id:social-video-expand-btn");
@@ -48,6 +51,19 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.press("id:bilingual-mode-orig");
   await app.waitFor("id:bilingual-mode-bilingual");
   await app.press("id:bilingual-mode-bilingual");
+  await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
+  await app.press("text:Aa");
+  await app.waitFor("id:aa-bilingual-style-blur");
+  await app.press("id:aa-bilingual-style-blur");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:bilingual-blur-reveal >> nth=0");
+  await app.press("id:bilingual-blur-reveal >> nth=0");
+  await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
+  await app.press("text:Aa");
+  await app.waitFor("id:aa-bilingual-style-subtle");
+  await app.press("id:aa-bilingual-style-subtle");
+  await app.keyboard.press("escape");
+  await app.press("id:bilingual-retranslate-btn");
   await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
   await app.press("id:social-link-reader-btn");
   await app.waitFor("text:这是在线抓取的外链正文全文字段。");

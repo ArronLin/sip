@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
- * [OUTPUT]: L 仅在媒体页快进。 Toast 用底色区分错误。 启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with global keyboard shortcuts and zero redundant top TitleBar
+ * [OUTPUT]: L 仅在媒体页快进。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with global keyboard shortcuts and zero redundant top TitleBar
  * [POS]: Top-level UI shell orchestrating full-height 3-pane layout, Knowledge Studio views, global keymap, and modals
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -40,6 +40,7 @@ import {
   toggleArticleRead,
   updateSipTypography,
 } from "../store/appStore";
+import { bilingualToggleTick } from "../utils/bilingual";
 import { walk } from "../store/walk";
 import { isFromWalk, WalkView } from "./WalkView";
 import { ArticleReader } from "./ArticleReader";
@@ -202,6 +203,12 @@ export function SipShell(props: PosterOptions = {}) {
         if (walking()) return;
         if (activeChannel().mode !== "media" && activeArticle()) {
           articleReadAloudTick.update((n) => n + 1);
+        }
+      },
+      t: () => {
+        if (walking()) return;
+        if (activeChannel().mode !== "media" && activeArticle()) {
+          bilingualToggleTick.update((n) => n + 1);
         }
       },
       "1": () => {

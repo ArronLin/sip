@@ -1,63 +1,172 @@
 /**
  * [INPUT]: depends on SocialPostMeta, SocialVideoMeta, SocialLinkCard, RssArticle from ../types and bookServer from ../store/bookStore
- * [OUTPUT]: exports resolveSocialMediaUrl, parseSocialMeta, platformBadgeMeta, stripLegacyQuotedTail, extractSocialPlainText, and prepareSocialArticleView
+ * [OUTPUT]: exports SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, extractSocialThumbnail, parseSocialMeta, platformBadgeMeta, stripLegacyQuotedTail, extractSocialPlainText, and prepareSocialArticleView
  * [POS]: Single source of truth for parsing structured social envelopes, normalizing/re-signing proxy media URLs, cleaning legacy quote pollution, and deduplicating social headlines across StreamList, ArticleReader, SocialStreamView, Sidebar, and PreviewDrawer
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { bookServer } from "../store/bookStore";
 import type { RssArticle, SocialLinkCard, SocialPostMeta, SocialVideoMeta } from "../types";
 
+export type SocialDisplayHint = "microblog" | "visual" | "longform";
+
 export interface PlatformBadgeSpec {
   id: string;
   label: string;
+  glyph: string;
+  badgeBg: string;
+  badgeFg: string;
+  displayHint: SocialDisplayHint;
   pillClass: string;
   textClass: string;
 }
 
-const PLATFORM_SPECS: Record<string, PlatformBadgeSpec> = {
+export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
   x: {
     id: "x",
     label: "X",
+    glyph: "𝕏",
+    badgeBg: "#181715",
+    badgeFg: "#FFFFFF",
+    displayHint: "microblog",
     pillClass: "bg-[#EFECE6] dark:bg-[#252420]",
     textClass: "text-[#3D3A34] dark:text-[#D5D0C7]",
   },
   weibo: {
     id: "weibo",
     label: "微博",
+    glyph: "微",
+    badgeBg: "#E65100",
+    badgeFg: "#FFFFFF",
+    displayHint: "microblog",
     pillClass: "bg-[#FFF3E6] dark:bg-[#322315]",
     textClass: "text-[#AF490C] dark:text-[#FFA45C]",
   },
   bluesky: {
     id: "bluesky",
     label: "Bluesky",
+    glyph: "B",
+    badgeBg: "#1D7AFC",
+    badgeFg: "#FFFFFF",
+    displayHint: "microblog",
     pillClass: "bg-[#EAF3FF] dark:bg-[#19283A]",
     textClass: "text-[#1D5FA7] dark:text-[#7BB8FF]",
   },
   jike: {
     id: "jike",
     label: "即刻",
+    glyph: "J",
+    badgeBg: "#FFE411",
+    badgeFg: "#181715",
+    displayHint: "microblog",
     pillClass: "bg-[#FEF7DB] dark:bg-[#332B12]",
     textClass: "text-[#8A6500] dark:text-[#FCD34D]",
+  },
+  threads: {
+    id: "threads",
+    label: "Threads",
+    glyph: "@",
+    badgeBg: "#272522",
+    badgeFg: "#FFFFFF",
+    displayHint: "microblog",
+    pillClass: "bg-[#EFECE6] dark:bg-[#252420]",
+    textClass: "text-[#3D3A34] dark:text-[#D5D0C7]",
   },
   mastodon: {
     id: "mastodon",
     label: "Mastodon",
+    glyph: "M",
+    badgeBg: "#5B43D6",
+    badgeFg: "#FFFFFF",
+    displayHint: "microblog",
     pillClass: "bg-[#EFEAFF] dark:bg-[#241E38]",
     textClass: "text-[#5842A8] dark:text-[#B9A8FF]",
+  },
+  xiaohongshu: {
+    id: "xiaohongshu",
+    label: "小红书",
+    glyph: "红",
+    badgeBg: "#FF2442",
+    badgeFg: "#FFFFFF",
+    displayHint: "visual",
+    pillClass: "bg-[#FFEBEF] dark:bg-[#35181F]",
+    textClass: "text-[#C81B34] dark:text-[#FF7D91]",
   },
   rsshub: {
     id: "rsshub",
     label: "RSSHub",
+    glyph: "R",
+    badgeBg: "#E96F1A",
+    badgeFg: "#FFFFFF",
+    displayHint: "longform",
     pillClass: "bg-[#EFECE6] dark:bg-[#252420]",
     textClass: "text-[#5C5952] dark:text-[#B5B0A6]",
   },
 };
 
-export const PLATFORM_ORDER = ["x", "weibo", "bluesky", "jike", "mastodon", "rsshub"] as const;
+export const PLATFORM_ORDER = [
+  "x",
+  "weibo",
+  "bluesky",
+  "jike",
+  "threads",
+  "mastodon",
+  "xiaohongshu",
+  "rsshub",
+] as const;
 
 export function platformBadgeMeta(platform?: string | null): PlatformBadgeSpec {
   const key = (platform ?? "").trim().toLowerCase();
-  return PLATFORM_SPECS[key] ?? PLATFORM_SPECS.rsshub;
+  return SOCIAL_PLATFORM_REGISTRY[key] ?? SOCIAL_PLATFORM_REGISTRY.rsshub;
+}
+
+export interface SocialThumbInfo {
+  url: string;
+  kind: "image" | "video" | "link" | "quoted";
+  extraCount: number;
+}
+
+/**
+ * 4 级社交列表缩略图兜底提取：
+ * 1. 主帖首图（多图带 extraCount）；2. 主帖视频封面；3. 外链卡片图；4. 引用原帖配图/视频封面；5. art.image。
+ */
+export function extractSocialThumbnail(
+  art: RssArticle,
+  meta: SocialPostMeta | null,
+): SocialThumbInfo | null {
+  if (meta?.images && meta.images.length > 0) {
+    const first = resolveSocialMediaUrl(meta.images[0], "image");
+    if (first) {
+      return {
+        url: first,
+        kind: "image",
+        extraCount: Math.max(0, meta.images.length - 1),
+      };
+    }
+  }
+  if (meta?.video?.poster) {
+    const poster = resolveSocialMediaUrl(meta.video.poster, "image");
+    if (poster) return { url: poster, kind: "video", extraCount: 0 };
+  }
+  const linkThumb = meta?.linkCard?.thumb || meta?.links?.[0]?.thumb;
+  if (linkThumb) {
+    const url = resolveSocialMediaUrl(linkThumb, "image");
+    if (url) return { url, kind: "link", extraCount: 0 };
+  }
+  if (meta?.quoted?.images && meta.quoted.images.length > 0) {
+    const qImg = resolveSocialMediaUrl(meta.quoted.images[0], "image");
+    if (qImg) return { url: qImg, kind: "quoted", extraCount: 0 };
+  }
+  if (meta?.quoted?.video?.poster) {
+    const qPoster = resolveSocialMediaUrl(meta.quoted.video.poster, "image");
+    if (qPoster) return { url: qPoster, kind: "quoted", extraCount: 0 };
+  }
+  if (art.image) {
+    const fallback = resolveSocialMediaUrl(art.image, "image");
+    if (fallback) {
+      return { url: fallback, kind: art.videoUrl ? "video" : "image", extraCount: 0 };
+    }
+  }
+  return null;
 }
 
 const REFERER_PROXY_HOSTS = [

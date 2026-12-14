@@ -17,6 +17,7 @@ import {
   Scroll,
   signal,
   Text,
+  untracked,
   View,
 } from "nsh";
 import { colorScheme } from "nsh";
@@ -73,12 +74,14 @@ import { FONT_OPTIONS, resolveFontFamily } from "../utils/fonts";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   type BilingualMode,
-  composeBilingualHtml,
+  bilingualToggleTick,
   extractTranslatableBlocks,
   isNonChineseText,
 } from "../utils/bilingual";
 import { parseSocialMeta, platformBadgeMeta, prepareSocialArticleView } from "../utils/socialMeta";
+import { BilingualArticleBody } from "./BilingualArticleBody";
 import { ReadingType } from "./ReadingType";
+import { SocialAvatar } from "./SocialAvatar";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
   applyHighlightsToDocument,
@@ -113,6 +116,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Send,
   Square,
   Subtitles,
@@ -218,6 +222,7 @@ export function ArticleReader() {
   let audioAnchorSec = 0;
   let audioReqId = 0;
   let lastReadAloudTick = articleReadAloudTick();
+  let lastBilingualTick = bilingualToggleTick();
   let lastEscTick = escapeDismissTick();
 
   effect(() => {
@@ -247,6 +252,15 @@ export function ArticleReader() {
     }
   });
 
+  effect(() => {
+    const tick = bilingualToggleTick();
+    if (tick !== lastBilingualTick) {
+      lastBilingualTick = tick;
+      if (!isForeignBody()) return;
+      bilingualMode.update((m) => (m === "bilingual" ? "zh" : m === "zh" ? "orig" : "bilingual"));
+    }
+  });
+
   function stopTts() {
     if (ttsPlayer) {
       try {
@@ -260,8 +274,12 @@ export function ArticleReader() {
     ttsPlaying.set(false);
   }
 
+  let lastResetArticleId: string | null = null;
   effect(() => {
     const art = activeArticle();
+    const nextId = art?.id ?? null;
+    if (nextId === lastResetArticleId) return;
+    lastResetArticleId = nextId;
     readProgress.set(0);
     selectedText.set("");
     selectionAnchor.set(null);
@@ -282,7 +300,9 @@ export function ArticleReader() {
     expandedLinkUrl.set(null);
     expandedLinkHtml.set("");
     fetchingLinkUrl.set(null);
-    bilingualMode.set(sipSettings().autoBilingual === false ? "orig" : "bilingual");
+    const s = untracked(() => sipSettings());
+    const defMode = s.bilingualDefaultMode ?? (s.autoBilingual === false ? "orig" : "bilingual");
+    bilingualMode.set(defMode);
     if (art?.id) {
       const targetId = art.id;
       void sipApi
@@ -480,16 +500,14 @@ export function ArticleReader() {
     return translatableTexts.length > 0 || (qText.length > 0 && isNonChineseText(qText));
   });
 
-  effect(() => {
+  function runBilingualTranslation(force: boolean) {
     const art = activeArticle();
-    if (!art) return;
-    const mode = bilingualMode();
-    if (mode === "orig" || !isForeignBody()) return;
+    if (!art || !isForeignBody()) return;
     const rawHtml = rawOriginalHtml();
     const { translatableTexts } = extractTranslatableBlocks(rawHtml);
-    const existing = bilingualMap();
+    const existing = force ? {} : bilingualMap();
     const qText = socialMeta()?.quoted?.text?.trim() ?? "";
-    const existingQuoted = quotedZhMap();
+    const existingQuoted = force ? {} : quotedZhMap();
     const missing: string[] = [];
     for (const t of translatableTexts) {
       if (!existing[t] && !missing.includes(t)) missing.push(t);
@@ -504,7 +522,11 @@ export function ArticleReader() {
     const targetId = art.id;
     bilingualBusy.set(true);
     void sipApi
-      .translateBilingualParagraphs(missing)
+      .translateBilingualParagraphs(missing, {
+        force,
+        title: displayTitle(),
+        author: socialMeta()?.author || art.sourceName,
+      })
       .then((res) => {
         if (req !== bilingualReqId || activeArticle()?.id !== targetId) return;
         const trs = res?.translations ?? [];
@@ -528,6 +550,14 @@ export function ArticleReader() {
       .finally(() => {
         if (req === bilingualReqId) bilingualBusy.set(false);
       });
+  }
+
+  effect(() => {
+    const art = activeArticle();
+    if (!art) return;
+    const mode = bilingualMode();
+    if (mode === "orig" || !isForeignBody()) return;
+    runBilingualTranslation(false);
   });
 
   // Reactive TextViewDocument with persistent colored in-article highlights injected
@@ -543,23 +573,13 @@ export function ArticleReader() {
       baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
     } else if (isSocialArticle() && socialPrepared()) {
       const raw = socialPrepared()!.bodyForTextView;
-      const mode = bilingualMode();
-      if (isForeignBody() && mode !== "orig") {
-        baseDoc = TextView.parseHtml(composeBilingualHtml(raw, bilingualMap(), mode));
-      } else {
-        baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
-      }
+      baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
     } else {
       const raw = rawOriginalHtml();
-      const mode = bilingualMode();
-      if (art.origin !== "obsidian" && isForeignBody() && mode !== "orig") {
-        baseDoc = TextView.parseHtml(composeBilingualHtml(raw, bilingualMap(), mode));
-      } else {
-        baseDoc =
-          art.origin !== "obsidian" && /<[a-z][\s\S]*>/i.test(raw)
-            ? TextView.parseHtml(raw)
-            : TextView.parse(raw);
-      }
+      baseDoc =
+        art.origin !== "obsidian" && /<[a-z][\s\S]*>/i.test(raw)
+          ? TextView.parseHtml(raw)
+          : TextView.parse(raw);
     }
     return applyHighlightsToDocument(baseDoc, articleHighlights());
   });
@@ -765,10 +785,8 @@ export function ArticleReader() {
       blockquote: (() => {
         const dark = colorScheme() === "dark";
         return {
-          borderLeftWidth: 0,
-          backgroundColor: dark ? "#1C1B18" : "#FAF9F7",
-          borderWidth: 1,
-          borderColor: dark ? "#2C2A26" : "#EFECE7",
+          borderWidth: 0,
+          backgroundColor: dark ? "#1C1B18" : "#F7F5F0",
           color: dark ? "#D5D0C6" : "#433F3A",
           paddingLeft: 16,
           paddingRight: 16,
@@ -859,7 +877,7 @@ export function ArticleReader() {
             </View>
           </If>
 
-          {/* Automatic Bilingual Comparison Bar for Foreign Content */}
+          {/* Automatic Bilingual Comparison Bar for Foreign Content (Shortcut: T) */}
           <If when={isForeignBody()}>
             <View
               testID="article-bilingual-bar"
@@ -867,7 +885,7 @@ export function ArticleReader() {
             >
               {(["bilingual", "zh", "orig"] as BilingualMode[]).map((mode) => {
                 const active = () => bilingualMode() === mode;
-                const label = mode === "bilingual" ? "双语对照" : mode === "zh" ? "译文" : "原文";
+                const label = mode === "bilingual" ? "双语" : mode === "zh" ? "中文" : "原文";
                 return (
                   <View
                     testID={`bilingual-mode-${mode}`}
@@ -895,6 +913,19 @@ export function ArticleReader() {
                   </View>
                 );
               })}
+              <View
+                testID="bilingual-retranslate-btn"
+                onPress={() => {
+                  if (bilingualBusy()) return;
+                  if (bilingualMode() === "orig") bilingualMode.set("bilingual");
+                  runBilingualTranslation(true);
+                }}
+                role="button"
+                style={{ cursor: bilingualBusy() ? "default" : "pointer", height: 24, width: 24 }}
+                class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.07] active:opacity-75"
+              >
+                <Ico icon={RefreshCw} size={11} class="text-[#7A7670] dark:text-[#96928B]" />
+              </View>
             </View>
           </If>
         </View>
@@ -1036,7 +1067,13 @@ export function ArticleReader() {
         <Popup anchor={typoOpenAnchor} close={()=>typoOpen.set(false)}>
           <ReadingType title="文章阅读排版" hint="仅作用于正文"
             type={sipSettings} spacing={companionPrefs} onType={updateSipTypography}
-            onSpacing={updateCompanionPrefs} reset={() => void resetTypographyScope("article")} />
+            onSpacing={updateCompanionPrefs}
+            bilingual={() => ({
+              bilingualOrder: sipSettings().bilingualOrder ?? "orig-first",
+              bilingualStyle: sipSettings().bilingualStyle ?? "subtle",
+            })}
+            onBilingual={(patch) => void updateSipTypography(patch)}
+            reset={() => void resetTypographyScope("article")} />
         </Popup>
       </If>
 
@@ -1344,22 +1381,13 @@ export function ArticleReader() {
                         </If>
                         <View class="flex-row items-center justify-between gap-3">
                           <View class="flex-row items-center gap-3 flex-1 min-w-0">
-                            <If
-                              when={Boolean(m.avatar)}
-                              else={
-                                <View class="w-10 h-10 rounded-full bg-[#F3EFE8] dark:bg-[#262420] items-center justify-center border border-black/[0.06] dark:border-white/[0.08]">
-                                  <Text class="text-[14px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">
-                                    {(m.author || "动").slice(0, 1).toUpperCase()}
-                                  </Text>
-                                </View>
-                              }
-                            >
-                              <Image
-                                src={m.avatar!}
-                                class="rounded-full bg-[#F3EFE8] border border-black/[0.06]"
-                                style={{ width: 40, height: 40 }}
-                              />
-                            </If>
+                            <SocialAvatar
+                              avatar={m.avatar}
+                              author={m.author}
+                              platform={m.platform}
+                              size={40}
+                              ringBgClass="border-white dark:border-[#111110]"
+                            />
                             <View class="flex-1 min-w-0 gap-0.5">
                               <View class="flex-row items-center gap-2">
                                 <Text class="line-clamp-1 text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
@@ -1532,7 +1560,7 @@ export function ArticleReader() {
                   </View>
                 </If>
 
-                {/* Native TextView Body with persistent colored highlights */}
+                {/* Native TextView / Bilingual Line-by-Line Body with persistent colored highlights */}
                 <If
                   when={
                     articleLoading() &&
@@ -1541,16 +1569,43 @@ export function ArticleReader() {
                     (!art().contentHtml || art().contentHtml!.length < 180)
                   }
                   else={
-                    <TextView
-                      document={highlightedDoc()}
-                      selectable
-                      links="open"
-                      contextMenu={articleContextMenu()}
-                      onSelectionChange={handleSelectionChange}
-                      onContextMenuSelect={handleTextContextMenu}
-                      styles={editorialTextStyles()}
-                      class="text-[#272522] dark:text-[#EAE6DD]"
-                    />
+                    <If
+                      when={
+                        isForeignBody() &&
+                        bilingualMode() !== "orig" &&
+                        articleVersion() === "original" &&
+                        art().origin !== "obsidian"
+                      }
+                      else={
+                        <TextView
+                          document={highlightedDoc()}
+                          selectable
+                          links="open"
+                          contextMenu={articleContextMenu()}
+                          onSelectionChange={handleSelectionChange}
+                          onContextMenuSelect={handleTextContextMenu}
+                          styles={editorialTextStyles()}
+                          class="text-[#272522] dark:text-[#EAE6DD]"
+                        />
+                      }
+                    >
+                      <BilingualArticleBody
+                        rawHtml={rawOriginalHtml}
+                        translations={bilingualMap}
+                        mode={bilingualMode}
+                        order={() => sipSettings().bilingualOrder ?? "orig-first"}
+                        style={() => sipSettings().bilingualStyle ?? "subtle"}
+                        busy={bilingualBusy}
+                        fontFamily={activeFontFamily}
+                        fontSize={() => sipSettings().fontSize}
+                        lineHeight={() => sipSettings().lineHeight}
+                        highlights={articleHighlights}
+                        textStyles={editorialTextStyles}
+                        contextMenu={articleContextMenu}
+                        onSelectionChange={handleSelectionChange}
+                        onContextMenuSelect={handleTextContextMenu}
+                      />
+                    </If>
                   }
                 >
                   <SipArticleSkeleton />
@@ -1716,8 +1771,8 @@ export function ArticleReader() {
                             class="rounded-2xl border border-[#E8E4DC] dark:border-[#2C2A26] bg-[#F6F4EE] dark:bg-[#1A1916] p-4 gap-2.5"
                           >
                             <View class="flex-row items-center justify-between gap-2">
-                              <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                                <View class="rounded bg-[#EAE6DC] dark:bg-[#2B2924] px-1.5 py-0.5">
+                              <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
+                                <View class="rounded bg-[#EAE6DC] dark:bg-[#2B2924] px-1.5 py-0.5" style={{ flexShrink: 0 }}>
                                   <Text class="text-[10px] font-medium text-[#6B6760] dark:text-[#B5B0A6]">
                                     引用原帖
                                   </Text>
@@ -1726,7 +1781,7 @@ export function ArticleReader() {
                                   {q!.author}
                                 </Text>
                                 <If when={Boolean(q!.handle)}>
-                                  <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84]">
+                                  <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84] flex-1 min-w-0">
                                     {q!.handle}
                                   </Text>
                                 </If>
@@ -1743,7 +1798,7 @@ export function ArticleReader() {
                                     class="rounded-md bg-white/80 dark:bg-[#252420] border border-[#E2DDD3] dark:border-[#34312C] px-2 py-0.5 hover:opacity-85 active:opacity-75"
                                   >
                                     <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
-                                      {qExpanded ? "收起引用" : `展开引用原帖（${q!.text.length} 字）`}
+                                      {qExpanded ? "收起引用" : `展开（${q!.text.length}字）`}
                                     </Text>
                                   </View>
                                 </If>

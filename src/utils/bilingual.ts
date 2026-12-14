@@ -1,20 +1,28 @@
 /**
- * [INPUT]: 无外部模块依赖，纯文本与轻量 HTML 段落处理
- * [OUTPUT]: 提供 isNonChineseText、extractTranslatableBlocks 与 composeBilingualHtml
- * [POS]: 双语对照核心工具，供 ArticleReader 与 SocialStreamView 共用
+ * [INPUT]: depends on BilingualDisplayMode from "../types"
+ * [OUTPUT]: exports BilingualBlockKind, TranslatableBlock, isNonChineseText, extractTranslatableBlocks, and composeBilingualHtml
+ * [POS]: Core bilingual line/paragraph segmentation & non-natural-language filtering shared by BilingualArticleBody, ArticleReader, and SocialStreamView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { signal } from "nsh";
+import type { BilingualDisplayMode } from "../types";
 
-export type BilingualMode = "bilingual" | "zh" | "orig";
+export const bilingualToggleTick = signal(0);
+
+export type BilingualMode = BilingualDisplayMode;
+export type BilingualBlockKind = "heading" | "paragraph" | "list" | "quote" | "code";
 
 export interface TranslatableBlock {
+  kind: BilingualBlockKind;
   rawHtml: string;
   plainText: string;
   isBlockTag: boolean;
+  translatable: boolean;
 }
 
 const TAG_RE = /<[^>]+>/g;
-const BLOCK_SPLIT_RE = /(<(?:p|h[1-6]|li|blockquote|div)\b[^>]*>[\s\S]*?<\/(?:p|h[1-6]|li|blockquote|div)>)/gi;
+const BLOCK_SPLIT_RE =
+  /(<(?:p|h[1-6]|li|blockquote|pre|div)\b[^>]*>[\s\S]*?<\/(?:p|h[1-6]|li|blockquote|pre|div)>)/gi;
 
 function decodeBasicEntities(s: string): string {
   return s
@@ -45,28 +53,79 @@ function escapeHtml(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
-/**
- * 判断文本是否以非中文内容为主。
- * 规则：若文本存在 >= 12 个有效字符且中文汉字占比低于 15%（含纯英/日/韩/多语），则判定为非中文需翻译。
- */
-export function isNonChineseText(raw: string): boolean {
-  const plain = stripTagsToPlain(raw).replace(/https?:\/\/\S+/gi, "").trim();
-  if (plain.length < 10) return false;
-  const cjkMatches = plain.match(/[\u4E00-\u9FFF]/g);
-  const cjkCount = cjkMatches ? cjkMatches.length : 0;
-  // Japanese Kana indicates Japanese content even when Kanji is present
-  const kanaMatches = plain.match(/[\u3040-\u30FF]/g);
-  if ((kanaMatches?.length ?? 0) >= 4) return true;
-  const nonSpaceLen = plain.replace(/\s+/g, "").length;
-  if (nonSpaceLen === 0) return false;
-  // Require meaningful non-CJK text (letters or Hangul)
-  const latinOrHangul = plain.match(/[A-Za-z\uAC00-\uD7AF\u0400-\u04FF]/g)?.length ?? 0;
-  if (latinOrHangul < 8) return false;
-  return cjkCount / nonSpaceLen < 0.15;
+function detectBlockKind(part: string): BilingualBlockKind {
+  const lower = part.trim().slice(0, 18).toLowerCase();
+  if (/^<(?:pre|code)\b/.test(lower)) return "code";
+  if (/^<h[1-6]\b/.test(lower)) return "heading";
+  if (/^<li\b/.test(lower)) return "list";
+  if (/^<blockquote\b/.test(lower)) return "quote";
+  return "paragraph";
+}
+
+function isPureNoiseLine(plain: string): boolean {
+  const t = plain.trim();
+  if (!t) return true;
+  // Pure URLs, pure @handles, hashtags, or numeric/symbol strings need no translation
+  const withoutRefs = t
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/@[A-Za-z0-9_.\-]+/g, "")
+    .replace(/#[A-Za-z0-9_.\-]+/g, "")
+    .replace(/[\d.,:%$/+\-–—()[\]{}•·\s]+/g, "")
+    .trim();
+  return withoutRefs.length < 4;
 }
 
 /**
- * 将 HTML 或纯文本拆分为可独立翻译的段落单元。
+ * 判断文本是否以非中文内容为主。
+ * 规则：排除 URL/@handle/数字与代码块后，若存在足够外文字符且汉字占比低于 15%，则判定为需翻译的非中文段落。
+ */
+export function isNonChineseText(raw: string): boolean {
+  const plain = stripTagsToPlain(raw).replace(/https?:\/\/\S+/gi, "").trim();
+  if (plain.length < 8 || isPureNoiseLine(plain)) return false;
+  const cjkMatches = plain.match(/[\u4E00-\u9FFF]/g);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const kanaMatches = plain.match(/[\u3040-\u30FF]/g);
+  if ((kanaMatches?.length ?? 0) >= 3) return true;
+  const nonSpaceLen = plain.replace(/\s+/g, "").length;
+  if (nonSpaceLen === 0) return false;
+  const foreignLetters = plain.match(/[A-Za-z\uAC00-\uD7AF\u0400-\u04FF]/g)?.length ?? 0;
+  if (foreignLetters < 6) return false;
+  return cjkCount / nonSpaceLen < 0.15;
+}
+
+function splitParagraphInnerLines(part: string): string[] {
+  const trimmed = part.trim();
+  const pMatch = trimmed.match(/^<p\b[^>]*>([\s\S]*)<\/p>$/i);
+  const inner = pMatch ? pMatch[1] : (!/^</.test(trimmed) ? trimmed : null);
+  if (!inner) return [trimmed];
+
+  // Double breaks always split into separate aligned blocks
+  const byDouble = inner
+    .split(/(?:<br\s*\/?>\s*){2,}|\n{2,}/gi)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (byDouble.length > 1) {
+    return byDouble.map((seg) => `<p>${seg}</p>`);
+  }
+
+  // Single line breaks inside social threads split line-by-line when lines are distinct sentences (>= 18 chars)
+  const bySingle = inner
+    .split(/<br\s*\/?>|\n/gi)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (
+    bySingle.length > 1 &&
+    bySingle.length <= 16 &&
+    bySingle.some((seg) => stripTagsToPlain(seg).length >= 18)
+  ) {
+    return bySingle.map((seg) => `<p>${seg}</p>`);
+  }
+
+  return [pMatch ? trimmed : `<p>${trimmed}</p>`];
+}
+
+/**
+ * 将 HTML 或纯文本拆分为可独立逐行/逐段对照的翻译单元，跳过代码块、纯 URL 与数字行。
  */
 export function extractTranslatableBlocks(htmlOrText: string): {
   blocks: TranslatableBlock[];
@@ -76,21 +135,44 @@ export function extractTranslatableBlocks(htmlOrText: string): {
   const trimmed = (htmlOrText || "").trim();
   if (!trimmed) return { blocks: [], translatableTexts: [], blockToTextIdx: [] };
 
-  const rawParts = /<(?:p|h[1-6]|li|blockquote|div)\b/i.test(trimmed)
-    ? trimmed.split(BLOCK_SPLIT_RE).filter(part => part.trim().length > 0)
-    : trimmed.split(/\n{2,}/).filter(part => part.trim().length > 0);
+  const coarseParts = /<(?:p|h[1-6]|li|blockquote|pre|div)\b/i.test(trimmed)
+    ? trimmed.split(BLOCK_SPLIT_RE).filter((part) => part.trim().length > 0)
+    : trimmed.split(/\n{2,}/).filter((part) => part.trim().length > 0);
+
+  const rawParts: string[] = [];
+  for (const part of coarseParts) {
+    const kind = detectBlockKind(part);
+    if (kind === "paragraph") {
+      rawParts.push(...splitParagraphInnerLines(part));
+    } else {
+      rawParts.push(part);
+    }
+  }
 
   const blocks: TranslatableBlock[] = [];
   const translatableTexts: string[] = [];
   const blockToTextIdx: (number | null)[] = [];
 
   for (const part of rawParts) {
-    const isBlock = /^<(?:p|h[1-6]|li|blockquote|div)\b/i.test(part.trim());
+    const kind = detectBlockKind(part);
+    const isBlock = /^<(?:p|h[1-6]|li|blockquote|pre|div)\b/i.test(part.trim());
     const plain = stripTagsToPlain(part);
     const wrapped = isBlock ? part : `<p>${part.replace(/\n/g, "<br/>")}</p>`;
-    blocks.push({ rawHtml: wrapped, plainText: plain, isBlockTag: isBlock });
+    const canTranslate =
+      kind !== "code" &&
+      plain.length >= 4 &&
+      isNonChineseText(plain) &&
+      translatableTexts.length < 48;
 
-    if (plain.length >= 4 && isNonChineseText(plain) && translatableTexts.length < 48) {
+    blocks.push({
+      kind,
+      rawHtml: wrapped,
+      plainText: plain,
+      isBlockTag: isBlock,
+      translatable: canTranslate,
+    });
+
+    if (canTranslate) {
       blockToTextIdx.push(translatableTexts.length);
       translatableTexts.push(plain);
     } else {
@@ -102,13 +184,12 @@ export function extractTranslatableBlocks(htmlOrText: string): {
 }
 
 /**
- * 根据双语模式（bilingual / zh / orig）合成最终供 TextView 渲染的 HTML。
- * 中文译文使用 `<blockquote data-sip-bilingual="1">`，原生兼容 TextView 划词、高亮与深浅主题，无左竖线。
+ * 为外链全文字段或纯 HTML 输出降级合成双语 HTML。
  */
 export function composeBilingualHtml(
   htmlOrText: string,
   translations: Record<string, string>,
-  mode: BilingualMode,
+  mode: BilingualDisplayMode,
 ): string {
   if (mode === "orig") return htmlOrText;
 
@@ -127,7 +208,6 @@ export function composeBilingualHtml(
       continue;
     }
 
-    // mode === "bilingual"
     out.push(blk.rawHtml);
     if (zh && zh.trim() !== blk.plainText) {
       out.push(`<blockquote data-sip-bilingual="1">${escapeHtml(zh)}</blockquote>`);

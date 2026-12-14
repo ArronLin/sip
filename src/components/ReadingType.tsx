@@ -1,16 +1,17 @@
 /**
- * [INPUT]: 字体注册表、宿主传入的排版值和更新函数。
- * [OUTPUT]: ReadingType 提供五种字体和六项排版控制。
+ * [INPUT]: 字体注册表、宿主传入的排版值、双语排印偏好和更新函数。
+ * [OUTPUT]: ReadingType 提供五种字体、六项基础排版控制以及可选的「双语排印」（顺序与 4 套译文样式）。
  * [POS]: 文章与书摘共用 Popup 内的排版面板。各自负责保存和恢复设置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Text, View } from "nsh";
 import { FONT_OPTIONS } from "../utils/fonts";
-import type { SipSettings } from "../types";
+import type { BilingualOrder, BilingualStyle, SipSettings } from "../types";
 import type { CompanionTypographyPrefs } from "../store/appStore";
 
 type TypePrefs = Pick<SipSettings, "fontFamily" | "fontSize" | "lineHeight" | "maxWidth">;
 type SpacingPrefs = Pick<CompanionTypographyPrefs, "articlePaper" | "articleParaSpacing" | "articleLetterSpacing">;
+export type BilingualPrefs = { bilingualOrder?: BilingualOrder; bilingualStyle?: BilingualStyle };
 export type ReadingPrefs = TypePrefs & SpacingPrefs;
 export function ReadingType(p: {
   title: string;
@@ -19,6 +20,8 @@ export function ReadingType(p: {
   spacing: () => SpacingPrefs;
   onType: (v: Partial<TypePrefs>) => void;
   onSpacing: (v: Partial<SpacingPrefs>) => void;
+  bilingual?: () => BilingualPrefs;
+  onBilingual?: (v: Partial<BilingualPrefs>) => void;
   reset: () => void;
 }) {
   return (
@@ -227,6 +230,74 @@ export function ReadingType(p: {
           </Each>
         </View>
       </View>
+
+      <If when={Boolean(p.bilingual && p.onBilingual)}>
+        <View class="pt-2.5 mt-0.5 border-t border-[#F0EEEA] dark:border-[#262420] gap-2.5">
+          <View class="flex-row items-center justify-between">
+            <Text class="text-[11px] font-medium text-[#8A867E]">双语顺序</Text>
+            <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+              <Each
+                of={[
+                  { id: "orig-first" as BilingualOrder, label: "原文在上" },
+                  { id: "zh-first" as BilingualOrder, label: "中文在上" },
+                ]}
+              >
+                {(opt) => {
+                  const active = () => (p.bilingual!().bilingualOrder ?? "orig-first") === opt().id;
+                  return (
+                    <View
+                      testID={`aa-bilingual-order-${opt().id}`}
+                      onPress={() => void p.onBilingual!({ bilingualOrder: opt().id })}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class={
+                        active()
+                          ? "rounded-md bg-white dark:bg-[#171614] px-2.5 py-0.5"
+                          : "rounded-md px-2.5 py-0.5"
+                      }
+                    >
+                      <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{opt().label}</Text>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+
+          <View class="flex-row items-center justify-between">
+            <Text class="text-[11px] font-medium text-[#8A867E]">译文样式</Text>
+            <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+              <Each
+                of={[
+                  { id: "subtle" as BilingualStyle, label: "纯排" },
+                  { id: "tint" as BilingualStyle, label: "批注" },
+                  { id: "paper" as BilingualStyle, label: "微底" },
+                  { id: "blur" as BilingualStyle, label: "遮罩" },
+                ]}
+              >
+                {(opt) => {
+                  const active = () => (p.bilingual!().bilingualStyle ?? "subtle") === opt().id;
+                  return (
+                    <View
+                      testID={`aa-bilingual-style-${opt().id}`}
+                      onPress={() => void p.onBilingual!({ bilingualStyle: opt().id })}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class={
+                        active()
+                          ? "rounded-md bg-white dark:bg-[#171614] px-2 py-0.5"
+                          : "rounded-md px-2 py-0.5"
+                      }
+                    >
+                      <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{opt().label}</Text>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+        </View>
+      </If>
     </View>
   );
 }

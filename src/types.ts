@@ -1,9 +1,13 @@
 /**
  * [INPUT]: study 定义单集时间和章节。 (pure domain types matching ext/sip-native JSON serialization)
- * [OUTPUT]: previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SocialVideoMeta/SocialLinkCard/autoBilingual、本地文件夹预览、多目录导入、单书同步策略、海报预览与偏好、漫步来源标记。exports TypeScript interfaces for RSS, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
+ * [OUTPUT]: previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SocialVideoMeta/SocialLinkCard/BilingualDisplayMode/BilingualOrder/BilingualStyle/autoBilingual、本地文件夹预览、多目录导入、单书同步策略、海报预览与偏好、漫步来源标记。exports TypeScript interfaces for RSS, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
  * [POS]: Shared type contract between src/api/client.ts, src/store/appStore.ts, and all UI components
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+
+export type BilingualDisplayMode = "bilingual" | "zh" | "orig";
+export type BilingualOrder = "orig-first" | "zh-first";
+export type BilingualStyle = "subtle" | "tint" | "paper" | "blur";
 
 export interface QiaomuSource {
   id: string;
@@ -558,6 +562,9 @@ export interface SipSettings {
   autoTranslateSubtitles?: boolean;
   autoTranslateTitles?: boolean;
   autoBilingual?: boolean;
+  bilingualDefaultMode?: BilingualDisplayMode;
+  bilingualOrder?: BilingualOrder;
+  bilingualStyle?: BilingualStyle;
   posterAutoSave?: boolean;
   posterShowLogo?: boolean;
   posterDirectory?: string;

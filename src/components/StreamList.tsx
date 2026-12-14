@@ -1,6 +1,6 @@
 /**
- * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState
- * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页。exports StreamList quiet Readwise-style triage column with 3-button header, self-evident view customization drawer, and conditional filter bar
+ * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。SocialAvatar 与 extractSocialThumbnail 渲染统一社交头像角标与四级缩略图。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState
+ * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页，动态条目以头像角标、4级缩略图与轻文本附件呈现。exports StreamList quiet Readwise-style triage column with 3-button header, self-evident view customization drawer, and conditional filter bar
  * [POS]: Middle column of SipShell providing calm scannable reading/listening triage with progressive disclosure
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -40,12 +40,13 @@ import {
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   extractSocialPlainText,
+  extractSocialThumbnail,
   parseSocialMeta,
   PLATFORM_ORDER,
   platformBadgeMeta,
-  resolveSocialMediaUrl,
   stripLegacyQuotedTail,
 } from "../utils/socialMeta";
+import { SocialAvatar } from "./SocialAvatar";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
   Bookmark,
@@ -58,6 +59,7 @@ import {
   Highlighter,
   Ico,
   Layers,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -528,7 +530,10 @@ export function StreamList() {
                 {(item) => {
                   const selected = () => selectedArticleId() === item().id;
                   const sMeta = () => parseSocialMeta(item().socialMetaJson);
-                  const badge = () => sMeta() ? platformBadgeMeta(sMeta()!.platform) : null;
+                  const isSingleSocialAuthor = () => {
+                    const ch = activeChannel();
+                    return ch.mode === "social" && Boolean(ch.feedId);
+                  };
                   const cleanSummary = () => {
                     const m = sMeta();
                     if (m) {
@@ -540,16 +545,13 @@ export function StreamList() {
                       ? item().summary.replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, "$1").replace(/<\/?mark\b[^>]*>/gi, "")
                       : item().summary;
                   };
-                  const rawThumb =
-                    item().image ||
-                    sMeta()?.images?.[0] ||
-                    sMeta()?.video?.poster ||
-                    sMeta()?.linkCard?.thumb ||
-                    null;
-                  const thumbUrl = () => (rawThumb ? resolveSocialMediaUrl(rawThumb, "image") || null : null);
-                  const imgCount = () => sMeta()?.images?.length ?? 0;
+                  const thumbInfo = () => {
+                    const m = sMeta();
+                    if (m) return extractSocialThumbnail(item(), m);
+                    return item().image ? { url: item().image!, kind: "image" as const, extraCount: 0 } : null;
+                  };
+                  const linkDomain = () => sMeta()?.linkCard?.domain || sMeta()?.links?.[0]?.domain || "";
                   const hasVideo = () => Boolean(sMeta()?.video || item().videoUrl);
-                  const linkCount = () => sMeta()?.links?.length ?? (sMeta()?.linkCard ? 1 : 0);
                   return (
                     <View class="px-2 py-0.5">
                       <View
@@ -589,33 +591,64 @@ export function StreamList() {
                         }}
                       >
                         <View class="gap-1">
-                          {/* Quiet Meta Line */}
+                          {/* Quiet Meta Line: Social rows anchor cleanly on SocialAvatar; RSS rows align on unread dot + source */}
                           <View class="flex-row items-center justify-between gap-2">
-                            <View class="flex-row items-center gap-1.5 flex-1 overflow-hidden">
-                              <If when={!item().isRead}>
+                            <If
+                              when={Boolean(sMeta())}
+                              else={
+                                <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                                  <If when={!item().isRead}>
+                                    <View
+                                      class="rounded-full bg-[#E96F1A] dark:bg-[#FFA45C]"
+                                      style={{ width: 5, height: 5, flexShrink: 0 }}
+                                    />
+                                  </If>
+                                  <Text
+                                    class={
+                                      selected()
+                                        ? "line-clamp-1 text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C] flex-1 min-w-0"
+                                        : "line-clamp-1 text-[11px] font-medium text-[#7E7A74] dark:text-[#96928B] flex-1 min-w-0"
+                                    }
+                                  >
+                                    {item().sourceName}
+                                  </Text>
+                                </View>
+                              }
+                            >
+                              <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                                <If when={!isSingleSocialAuthor()}>
+                                  <SocialAvatar
+                                    avatar={sMeta()!.avatar}
+                                    author={sMeta()!.author || item().sourceName}
+                                    platform={sMeta()!.platform}
+                                    size={20}
+                                    ringBgClass={
+                                      selected()
+                                        ? "border-white dark:border-[#232220]"
+                                        : "border-[#FAF9F7] dark:border-[#141413]"
+                                    }
+                                  />
+                                </If>
+                                <Text
+                                  class={
+                                    selected()
+                                      ? "line-clamp-1 text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C] flex-1 min-w-0"
+                                      : "line-clamp-1 text-[11.5px] font-medium text-[#6B6761] dark:text-[#ABA69E] flex-1 min-w-0"
+                                  }
+                                >
+                                  {isSingleSocialAuthor()
+                                    ? `${platformBadgeMeta(sMeta()!.platform).label}${sMeta()!.isRepost ? " · 转发" : ""}`
+                                    : sMeta()!.author || item().sourceName}
+                                </Text>
+                              </View>
+                            </If>
+                            <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                              <If when={Boolean(sMeta()) && !item().isRead}>
                                 <View
                                   class="rounded-full bg-[#E96F1A] dark:bg-[#FFA45C]"
                                   style={{ width: 5, height: 5 }}
                                 />
                               </If>
-                              <If when={Boolean(badge())}>
-                                <View class={`rounded px-1.5 py-0.5 ${badge()!.pillClass}`}>
-                                  <Text class={`text-[9.5px] font-medium ${badge()!.textClass}`}>
-                                    {badge()!.label}
-                                  </Text>
-                                </View>
-                              </If>
-                              <Text
-                                class={
-                                  selected()
-                                    ? "line-clamp-1 text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C] flex-1"
-                                    : "line-clamp-1 text-[11px] font-medium text-[#7E7A74] dark:text-[#96928B] flex-1"
-                                }
-                              >
-                                {sMeta()?.author || item().sourceName}
-                              </Text>
-                            </View>
-                            <View class="flex-row items-center gap-1.5">
                               <If when={item().isBookmarked}>
                                 <Ico
                                   icon={Bookmark}
@@ -663,30 +696,18 @@ export function StreamList() {
                                   {cleanSummary()}
                                 </Text>
                               </If>
-                              <If when={Boolean(sMeta()?.quoted) || hasVideo() || linkCount() > 0}>
-                                <View class="flex-row items-center flex-wrap gap-1 pt-0.5">
-                                  <If when={hasVideo()}>
-                                    <View class="rounded bg-[#FFF1E6] dark:bg-[#332215] px-1.5 py-0.5">
-                                      <Text class="text-[10px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
-                                        ▶ 视频
-                                      </Text>
-                                    </View>
-                                  </If>
-                                  <If when={linkCount() > 0}>
-                                    <View class="rounded bg-[#EAF3FF] dark:bg-[#19283A] px-1.5 py-0.5">
-                                      <Text class="text-[10px] text-[#1D5FA7] dark:text-[#7BB8FF]">
-                                        {linkCount() > 1 ? `${linkCount()} 外链` : "外链"}
-                                      </Text>
-                                    </View>
-                                  </If>
-                                  <If when={Boolean(sMeta()?.quoted)}>
-                                    <View class="rounded bg-[#EFECE5] dark:bg-[#252420] px-1.5 py-0.5">
-                                      <Text class="line-clamp-1 text-[10px] text-[#6E6B65] dark:text-[#A39E95]">
-                                        {`↳ 引用 ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`}
-                                      </Text>
-                                    </View>
-                                  </If>
-                                </View>
+                              <If when={Boolean(sMeta()?.quoted) || Boolean(linkDomain()) || (hasVideo() && !thumbInfo())}>
+                                <Text class="line-clamp-1 text-[11px] text-[#9A968F] dark:text-[#78746E] pt-0.5">
+                                  {[
+                                    sMeta()?.quoted
+                                      ? `↳ ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`
+                                      : "",
+                                    linkDomain(),
+                                    hasVideo() && !thumbInfo() ? "▶ 视频" : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </Text>
                               </If>
                               <If
                                 when={
@@ -737,18 +758,39 @@ export function StreamList() {
                               when={
                                 !isCompact() &&
                                 sipSettings().showThumbnails &&
-                                Boolean(thumbUrl())
+                                Boolean(thumbInfo())
                               }
                             >
-                              <View class="rounded-lg overflow-hidden border border-[#EAE8E3] dark:border-[#2E2D2A] bg-[#F2F1ED] dark:bg-[#232220] relative">
+                              <View
+                                class="rounded-lg overflow-hidden border border-[#EAE8E3] dark:border-[#2E2D2A] bg-[#F2F1ED] dark:bg-[#232220] relative"
+                                style={{ width: 56, height: 56, flexShrink: 0 }}
+                              >
                                 <Image
-                                  src={thumbUrl()!}
+                                  src={thumbInfo()!.url}
                                   class="object-cover"
-                                  style={{ width: 52, height: 52 }}
+                                  style={{ width: 56, height: 56 }}
                                 />
-                                <If when={imgCount() > 1}>
+                                <If when={thumbInfo()!.kind === "video"}>
+                                  <View
+                                    class="absolute inset-0 items-center justify-center"
+                                    style={{ backgroundColor: "rgba(18, 17, 15, 0.28)" }}
+                                  >
+                                    <View
+                                      class="rounded-full items-center justify-center"
+                                      style={{ width: 22, height: 22, backgroundColor: "rgba(24, 23, 21, 0.72)" }}
+                                    >
+                                      <Ico icon={Play} size={11} class="text-white" />
+                                    </View>
+                                  </View>
+                                </If>
+                                <If when={thumbInfo()!.kind === "image" && thumbInfo()!.extraCount > 0}>
                                   <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
-                                    <Text class="text-[9px] text-white font-medium">{`1/${imgCount()}`}</Text>
+                                    <Text class="text-[9px] text-white font-medium">{`+${thumbInfo()!.extraCount}`}</Text>
+                                  </View>
+                                </If>
+                                <If when={thumbInfo()!.kind === "quoted"}>
+                                  <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
+                                    <Text class="text-[9px] text-white font-medium">↳</Text>
                                   </View>
                                 </If>
                               </View>

@@ -285,6 +285,11 @@ sipApi.listArticles = async (params) => {
   if (params.origin === "social") return { articles: [socialPost, englishSocialPost] };
   return { articles: [] };
 };
+sipApi.getArticle = async (id) => ({
+  article:
+    [socialPost, englishSocialPost, ...previewArticles].find((a) => a.id === id) ?? socialPost,
+  chat: [],
+});
 sipApi.translateBilingualParagraphs = async (paragraphs) => ({
   engine: "mock",
   translations: paragraphs.map((p) =>

@@ -2,11 +2,11 @@
 > L2 | Parent: ../AGENTS.md
 
 Member list
-types.ts: 定义可扩展社交平台连接器（`SocialPlatformSpec`）、视频与外链卡片（`SocialVideoMeta`、`SocialLinkCard`）、双语开关（`autoBilingual`）、跨模态学习统计与开关偏好。EpisodeDetail 引用 study 的章节、校准和离线音频路径。 单集详情携带上一版标识。定义 Sip 独立的转写偏好、节目倍速与朗读语速。 定义阅读、媒体、文件夹、书架、学习和设置的 IPC 数据结构。
-api/client.ts: 封装 SipEngine 请求。提供动态搜索/预览/订阅（含即刻与 Bluesky 连接测试）、全文抓取、段落批量双语对照翻译（`translateBilingualParagraphs`）、学习心跳与跨模态统计、本地订阅、选文翻译、查词、生词收藏、逐书同步和海报预览与保存。
+types.ts: 定义可扩展社交平台连接器（`SocialPlatformSpec`）、视频与外链卡片（`SocialVideoMeta`、`SocialLinkCard`）、双语排印模式/顺序/样式（`BilingualDisplayMode`、`BilingualOrder`、`BilingualStyle`、`autoBilingual`）、跨模态学习统计与开关偏好。EpisodeDetail 引用 study 的章节、校准和离线音频路径。 单集详情携带上一版标识。定义 Sip 独立的转写偏好、节目倍速与朗读语速。 定义阅读、媒体、文件夹、书架、学习和设置的 IPC 数据结构。
+api/client.ts: 封装 SipEngine 请求。提供动态搜索/预览/订阅（含即刻与 Bluesky 连接测试）、全文抓取、段落批量双语对照翻译（`translateBilingualParagraphs`，附带文章标题与作者语境）、学习心跳与跨模态统计、本地订阅、选文翻译、查词、生词收藏、逐书同步和海报预览与保存。
 utils/format.ts: 识别 X/微博/Bluesky/即刻/RSSHub 与小宇宙/播客 RSS 链接。Human-friendly date/time, media duration, timestamp parsing, and URL helpers.
-utils/socialMeta.ts: 统一解析 `social_meta_json`、解开过期本地代理并重签当前 `img-proxy`/`media-proxy` 媒体地址、平台徽章样式、清理历史引用污染并去重短长动态正文标题。
-utils/bilingual.ts: 识别非中文文本段落并合成 `<blockquote data-sip-bilingual="1">` 双语对照与纯译文 HTML，兼容 TextView 原生划词与高亮。
+utils/socialMeta.ts: 统一可扩展平台注册表（`SOCIAL_PLATFORM_REGISTRY` 含图标字标与品牌色）、4 级社交列表缩略图提取（`extractSocialThumbnail`）、`social_meta_json` 解析、代理地址重签、清理历史引用污染并去重短长动态正文标题。
+utils/bilingual.ts: 导出 `bilingualToggleTick` 快捷键信号、逐行/逐段切分非中文自然语言块（跳过代码块、纯 URL、纯数字与 `@handle`）并提供降级双语 HTML 合成，供 `BilingualArticleBody`、`ArticleReader` 与 `SipShell` 共用。
 utils/fonts.ts: Bundled WOFF2 Chinese font registry (LXGW WenKai, Noto Serif SC, Noto Sans SC, Zhuque Fangsong, PingFang SC) auto-registered by NSH.
 utils/tokens.ts: SIP_ACCENT 定义深浅色链接与强调色。Unified macOS layout geometry tokens (`TITLEBAR_SAFE_H: 36`, `TOP_BAR_H: 48`, `TRAFFIC_LIGHT_SAFE_LEFT: 84`, `TOOLBAR_BTN_H: 28`) and `NSVisualEffectView` vibrancy presets (`SIP_BACKDROP`).
 utils/textHighlights.ts: Pure TextViewDocument AST injector that paints saved user highlights directly inside article paragraphs with 4 palette colors and strips raw color tags for note cards.

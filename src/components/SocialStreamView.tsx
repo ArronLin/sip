@@ -28,7 +28,7 @@ import {
   toggleArticleBookmark,
   updateSipTypography,
 } from "../store/appStore";
-import type { RssArticle, SocialPostMeta } from "../types";
+import type { BilingualDisplayMode, RssArticle, SocialPostMeta } from "../types";
 import { resolveFontFamily } from "../utils/fonts";
 import { formatRelativeTime } from "../utils/format";
 import { isNonChineseText } from "../utils/bilingual";
@@ -40,6 +40,7 @@ import {
   resolveSocialMediaUrl,
   stripLegacyQuotedTail,
 } from "../utils/socialMeta";
+import { SocialAvatar } from "./SocialAvatar";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
   Bookmark,
@@ -146,13 +147,18 @@ export function SocialStreamView() {
   });
 
   const activeFontFamily = computed(() => resolveFontFamily(sipSettings().fontFamily));
+  const streamBilingualMode = signal<BilingualDisplayMode>(
+    sipSettings().bilingualDefaultMode ?? (sipSettings().autoBilingual === false ? "orig" : "bilingual")
+  );
+  const revealedCardIds = signal<Record<string, boolean>>({});
   const autoRequestedIds = new Set<string>();
 
   effect(() => {
-    if (sipSettings().autoBilingual === false) return;
+    const mode = streamBilingualMode();
+    if (mode === "orig") return;
     const posts = filteredPosts().slice(0, 8);
     const existing = translatedMap();
-    const pendingItems: { id: string; text: string }[] = [];
+    const pendingItems: { id: string; text: string; title: string; author: string }[] = [];
     for (const art of posts) {
       if (existing[art.id] || autoRequestedIds.has(art.id)) continue;
       const meta = resolveMetaOrFallback(art);
@@ -161,12 +167,15 @@ export function SocialStreamView() {
       );
       if (body && isNonChineseText(body)) {
         autoRequestedIds.add(art.id);
-        pendingItems.push({ id: art.id, text: body });
+        pendingItems.push({ id: art.id, text: body, title: art.title, author: meta.author });
       }
     }
     if (pendingItems.length === 0) return;
     void sipApi
-      .translateBilingualParagraphs(pendingItems.map((x) => x.text))
+      .translateBilingualParagraphs(pendingItems.map((x) => x.text), {
+        title: pendingItems[0]?.title,
+        author: pendingItems[0]?.author,
+      })
       .then((res) => {
         const trs = res?.translations ?? [];
         const updates: Record<string, string> = {};
@@ -281,6 +290,44 @@ export function SocialStreamView() {
         </View>
 
         <View class="flex-row items-center gap-2">
+          <View
+            testID="social-stream-bilingual-bar"
+            class="flex-row items-center gap-0.5 rounded-lg bg-[#F2EFE8] dark:bg-[#23211E] p-0.5"
+          >
+            <Each
+              of={[
+                { id: "bilingual" as const, label: "双语" },
+                { id: "zh" as const, label: "中文" },
+                { id: "orig" as const, label: "原文" },
+              ]}
+            >
+              {(opt) => {
+                const active = () => streamBilingualMode() === opt().id;
+                return (
+                  <View
+                    onPress={() => streamBilingualMode.set(opt().id)}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-white dark:bg-[#171614] px-2 py-1"
+                        : "rounded-md px-2 py-1 hover:opacity-85 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
+                          : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                      }
+                    >
+                      {opt().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
           <SipButton
             testID="social-view-split-btn"
             label="分栏精读"
@@ -496,24 +543,13 @@ export function SocialStreamView() {
                           style={{ cursor: "pointer" }}
                           class="flex-row items-center gap-2.5 flex-1 min-w-0"
                         >
-                          <If
-                            when={meta().avatar}
-                            else={
-                              <View class="w-9 h-9 rounded-full bg-[#F3EFE8] dark:bg-[#262420] items-center justify-center border border-black/[0.06] dark:border-white/[0.08]">
-                                <Text class="text-[13px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">
-                                  {(meta().author || "动").slice(0, 1).toUpperCase()}
-                                </Text>
-                              </View>
-                            }
-                          >
-                            {(av) => (
-                              <Image
-                                src={av()}
-                                class="rounded-full bg-[#F3EFE8] border border-black/[0.06]"
-                                style={{ width: 36, height: 36 }}
-                              />
-                            )}
-                          </If>
+                          <SocialAvatar
+                            avatar={meta().avatar}
+                            author={meta().author}
+                            platform={meta().platform}
+                            size={36}
+                            ringBgClass="border-white dark:border-[#181715]"
+                          />
                           <View class="flex-1 min-w-0">
                             <View class="flex-row items-center gap-1.5">
                               <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
@@ -541,48 +577,90 @@ export function SocialStreamView() {
                         </View>
                       </View>
 
-                      {/* Main Micro-Post Copy (Auto-collapsed to 5 lines on long posts) */}
-                      <View class="gap-1.5">
-                        <Text
-                          class={
-                            isLongBody() && !bodyExpanded()
-                              ? "line-clamp-5 text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
-                              : "text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
-                          }
-                          style={{ fontFamily: activeFontFamily() }}
-                        >
-                          {bodyText()}
-                        </Text>
-                        <If when={isLongBody()}>
-                          <View
-                            onPress={() =>
-                              expandedBodyIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
-                            }
-                            role="button"
-                            style={{ cursor: "pointer", alignSelf: "flex-start" }}
-                            class="rounded-md px-2 py-0.5 bg-[#F5F3EE] dark:bg-[#23221E] hover:opacity-85 active:opacity-75"
-                          >
-                            <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
-                              {bodyExpanded() ? "收起长文" : "展开全文"}
-                            </Text>
-                          </View>
-                        </If>
-                      </View>
+                      {/* Main Micro-Post Copy & Bilingual Translation (respects mode, order & style) */}
+                      {(() => {
+                        const mode = () => streamBilingualMode();
+                        const order = () => sipSettings().bilingualOrder ?? "orig-first";
+                        const style = () => sipSettings().bilingualStyle ?? "subtle";
+                        const hasZh = () => zhText() !== "";
+                        const showOrig = () => mode() !== "zh" || !hasZh();
+                        const showZh = () => mode() !== "orig" && hasZh();
+                        const revealed = () => Boolean(revealedCardIds()[art().id]);
 
-                      {/* Inline Bilingual Translation Card (Zero left vertical bar!) */}
-                      <If when={zhText() !== ""}>
-                        <View class="rounded-xl bg-[#FAF6F0] dark:bg-[#211E1A] border border-[#EFE6DA] dark:border-[#302B24] px-3.5 py-2.5 gap-1">
-                          <Text class="text-[10.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
-                            中文译文
-                          </Text>
-                          <Text
-                            class="text-[14px] leading-[23px] text-[#2C2925] dark:text-[#E7E3DC]"
-                            style={{ fontFamily: activeFontFamily() }}
-                          >
-                            {zhText()}
-                          </Text>
-                        </View>
-                      </If>
+                        const origNode = (
+                          <View class="gap-1.5" style={mode() === "bilingual" && order() === "zh-first" && hasZh() ? { opacity: 0.72 } : undefined}>
+                            <Text
+                              class={
+                                isLongBody() && !bodyExpanded()
+                                  ? "line-clamp-5 text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
+                                  : "text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
+                              }
+                              style={{ fontFamily: activeFontFamily() }}
+                            >
+                              {bodyText()}
+                            </Text>
+                            <If when={isLongBody()}>
+                              <View
+                                onPress={() =>
+                                  expandedBodyIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
+                                }
+                                role="button"
+                                style={{ cursor: "pointer", alignSelf: "flex-start" }}
+                                class="rounded-md px-2 py-0.5 bg-[#F5F3EE] dark:bg-[#23221E] hover:opacity-85 active:opacity-75"
+                              >
+                                <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                  {bodyExpanded() ? "收起长文" : "展开全文"}
+                                </Text>
+                              </View>
+                            </If>
+                          </View>
+                        );
+
+                        const zhNode = () => {
+                          if (style() === "blur" && mode() === "bilingual" && !revealed()) {
+                            return (
+                              <View
+                                onPress={() => revealedCardIds.update((m) => ({ ...m, [art().id]: true }))}
+                                role="button"
+                                style={{ cursor: "pointer", alignSelf: "flex-start" }}
+                                class="rounded-lg bg-[#F3F0E9] dark:bg-[#1F1E1A] hover:bg-[#EAE5DC] px-3 py-1.5"
+                              >
+                                <Text class="text-[12px] text-[#7A756C] dark:text-[#9E998E]">
+                                  点击显现中文对照
+                                </Text>
+                              </View>
+                            );
+                          }
+                          const primary = order() === "zh-first" || mode() === "zh";
+                          const textEl = (
+                            <Text
+                              class={
+                                primary
+                                  ? "text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
+                                  : style() === "tint"
+                                    ? "text-[14px] leading-[23px] text-[#7A5230] dark:text-[#D4A87E]"
+                                    : "text-[14px] leading-[23px] text-[#5D5850] dark:text-[#A9A398]"
+                              }
+                              style={{ fontFamily: activeFontFamily() }}
+                            >
+                              {zhText()}
+                            </Text>
+                          );
+                          return style() === "paper" ? (
+                            <View class="rounded-xl bg-[#F8F5EF] dark:bg-[#1B1A17] px-3.5 py-2.5">
+                              {textEl}
+                            </View>
+                          ) : textEl;
+                        };
+
+                        return (
+                          <View class="gap-1.5">
+                            <If when={showZh() && order() === "zh-first"}>{zhNode()}</If>
+                            <If when={showOrig()}>{origNode}</If>
+                            <If when={showZh() && order() !== "zh-first"}>{zhNode()}</If>
+                          </View>
+                        );
+                      })()}
 
                       {/* Inline Video / GIF Player */}
                       <If when={Boolean(meta().video || art().videoUrl)}>

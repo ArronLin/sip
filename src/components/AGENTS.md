@@ -11,8 +11,8 @@ SipButton.tsx: Shared 5-state interactive button primitive enforcing pointer cur
 SipDialog.tsx: 统一弹窗容器。导出 SipDialog、SipDialogCloseButton、SipDialogFooter 与尺寸档位；内置遮罩点击关闭、Esc 退出、顶部图标关闭和底栏左辅右主动作层级。
 Splitter.tsx: Reusable PanResponder-driven vertical column splitter supporting reactive max bounds, col-resize cursor, and double-click width reset.
 Sidebar.tsx: 书房显示电子书架、收藏夹、金句和生词本。订阅紧跟书房，动态分支收敛为「动态」并通过 `resolveSocialMediaUrl` 正常显示 `avatarUrl` 博主头像及右键菜单（立即刷新/打开主页/取消订阅）。频道与播客顶部进入全部音视频。订阅行共用头像。 按界面语言切换朱雀仿宋「细品」与圆体 Sip。探索发现位于漫步旁。电子书架入口不显示数量。底部只留设置。订阅区显示本地文件夹名与未读数。右键可重命名、刷新或取消订阅。加号进入发现。
-StreamList.tsx: 非当前单集支持加入或移出待播队列。 音视频列表按需渲染，滚到底部继续加载。 菜单由 Popup 绘制。动态模式下按已订阅平台动态呈现筛选条，支持找博主、卡片流切换、`▶ 视频`/`外链` 标签与零引用干扰单行微卡预览。文章与节目列表、筛选和搜索。本地文件夹可筛选有划线的文章。
-ArticleReader.tsx: 等信息流加载完再显示选文提示。显示 RSS、本地 Markdown 与统一社交动态（作者头像、去重标题、非中文自动双语对照与`双语对照 | 译文 | 原文`顶栏切换、`SocialVideoPlayer` 内嵌视频、多图灯箱、外链卡+`抓全文阅读`、无左竖线自动折叠带译文引用卡及完整 Aa/TTS/划线/AI 能力）。右键菜单和浮条共享工具设置。选文记录原文链接、版本与位置。漫步返回按钮内嵌顶栏，右侧伴读栏最小宽 310pt 并保护右内边距。
+StreamList.tsx: 非当前单集支持加入或移出待播队列。 音视频列表按需渲染，滚到底部继续加载。 菜单由 Popup 绘制。动态模式下按已订阅平台动态呈现筛选条，用 `SocialAvatar` 头像+11px 平台角标取代灰底文字块、4 级缩略图兜底（多图 `+N`/视频 `▶`/引用 `↳`）、单博主自动隐藏重复作者名，并采用轻量文本附件行。文章与节目列表、筛选和搜索。本地文件夹可筛选有划线的文章。
+ArticleReader.tsx: 等信息流加载完再显示选文提示。显示 RSS、本地 Markdown 与统一社交动态（`SocialAvatar` 头卡、去重标题、非中文按行 AI 语境自动双语对照与 `双语 | 中文 | 原文` + 强制重译/`T` 快捷键、`BilingualArticleBody` 4 套排印样式、`SocialVideoPlayer` 内嵌视频、多图灯箱、外链卡+`抓全文阅读`、无左竖线完整包边自动折叠引用卡及完整 Aa/TTS/划线/AI 能力）。右键菜单和浮条共享工具设置。选文记录原文链接、版本与位置。漫步返回按钮内嵌顶栏，右侧伴读栏最小宽 310pt 并保护右内边距。
 SelectionTools.tsx: SelectionBar 渲染常用工具、更多菜单、颜色和笔记。SelectionSettings 编辑位置。SelectionTranslation 使用 SipDialog 呈现分段引擎/语种切换、译文复制与收藏。
 WordCard.tsx: 使用 SipDialog。限定候选词范围。保留完整原句。词典发音与原声共用一个播放器槽。原声支持循环。PronounceButton 提供系统发音，切换时停止。 LookupSentence 把例句中的英文词映射到原文位置。接收选词与出处。查询 SubCast 词典。确认后保存到同一生词本。书籍可直接发送到 Anki。
 BookshelfView.tsx: 顶栏以书源标签区分双书架、本地导入与拖放。书架内的发现页保留原书架，支持返回和 Esc。
@@ -23,7 +23,7 @@ ShelfNotes.tsx: 按选中书籍读取个人划线与章节热门榜。保存宽�
 ShelfQuote.tsx: 漫步页按独立版式显示出处和划线人数。区分原文和想法。提供原文复制、带出处复制、海报与收藏。
 WeReadDetails.tsx: 点击封面后获取简介、出版资料和全书热门划线数。个人划线数来自书架快照。优先用阅读器链接打开书籍。
 Popup.tsx: 允许指定对齐边缘。 通过原生锚点把菜单放在滚动区域外。拦截底层点击。点空白或按 Esc 收起。
-ReadingType.tsx: 使用 Popup。书摘和文章共用的 Aa 面板。由调用方传入各自的排版偏好。
+ReadingType.tsx: 使用 Popup。书摘和文章共用的 Aa 面板（支持双语排印顺序与 4 套译文样式预设）。由调用方传入各自的排版偏好。
 WeReadShelfPanel.tsx: 微信读书筛选、同步与逐书菜单。封面打开详情，书名打开书摘。
 BookReaderWorkspace.tsx: 在画布就绪后加载目标位置。将书页选区换算成窗口坐标。向共用浮条提供章节、定位和朗读。Immersive native-shell ebook reader hosting WKWebView canvas (Foliate/PDF.js/TextBook), Quiet top/bottom HUD, 12 themes + bundled/custom fonts Aa popover, PDF 50%–300% zoom, anchored 4-color selection pill + Vercel-neutral Lookup/Translate card, EPUB3 SMIL & local audiobook Read-Along bar, and viewport-decoupled Read-Aloud TTS transport pill with sentence-level Foliate CFI & PDF highlight sync (Edge/macOS/Cloud voices + independent audition).
 BookReadAlongBar.tsx: Modular Read-Along synchronization bar supporting native EPUB3 Media Overlays (SMIL word/sentence highlight, prev/next, speed) and local audiobook attachment with SRT/VTT/LRC cue preview and proportional page sync.
@@ -58,12 +58,12 @@ SettingsFeedsPanel.tsx: 复用 FeedGroups。按需渲染订阅，合并文章源
 SettingsObsidianPanel.tsx: 发现和设置共用本地文件夹弹窗。选择后确认，按来源编辑别名和写入偏好。
 WeReadSettings.tsx: 书架弹窗与设置复用同步配置。列出暂停和隐藏的书并提供恢复。
 SettingsBrainMcpPanel.tsx: 复制连接指引与各工具示例。手动配置和测试默认收起。
-SettingsMediaTtsPanel.tsx: 区分下载、校验与选用模型。显示下载进度。 与浮条共用选文工具设置。Standalone Settings › Reading & Subtitles (含动态总开关与非中文自动双语对照开关 `autoBilingual`), Audio ASR Models (local + cloud), and TTS Read-Aloud engines with live audio preview playback.
+SettingsMediaTtsPanel.tsx: 区分下载、校验与选用模型。显示下载进度。 与浮条共用选文工具设置。Standalone Settings › Reading & Subtitles (含动态总开关、外文默认模式与默认译文排印样式), Audio ASR Models (local + cloud), and TTS Read-Aloud engines with live audio preview playback.
 SettingsAboutPanel.tsx: 显示图片与书籍资料占用。分开清理。区分阅读和音视频快捷键。Standalone Settings › Network & General (live network diagnostics, shortcuts, data paths) and About (NSH incremental OTA updater, changelog, 使用指南, WeChat & Coffee Reward QR cards).
 OnboardingOverlay.tsx: 关于页手动打开使用指南。仅点击下载时获取离线模型。
 SettingsView.tsx: 按阅读体验、内容源与连接、AI 与语音引擎、系统四组收纳设置导航。本地文件夹并入订阅与社交源。书架与设置共用微信读书面板。
 SettingsModal.tsx: Legacy settings modal retained for compatibility (superseded by SettingsView).
-SipShell.tsx: 节目页用 ⌘F 搜索字幕。Esc 先关精听弹窗和搜索。 弹窗优先于播放器快捷键。漫步视频进入全屏时保留原视图。提示不加装饰圆点。 直接进入阅读，测试窗口可注入海报渲染器。挂载词卡、工具设置与译文。弹窗关闭后漫步页响应空格换条，阅读器可返回。提示避开翻阅按钮。Borderless desktop workspace shell wiring global Readwise keymap bindings (including Cmd+K and Cmd+, for Settings), Knowledge Studio views, OnboardingOverlay, modals, and toasts.
+SipShell.tsx: 节目页用 ⌘F 搜索字幕。Esc 先关精听弹窗和搜索。 弹窗优先于播放器快捷键。`T` 键在阅读与动态页循环切换双语对照模式。漫步视频进入全屏时保留原视图。提示不加装饰圆点。 直接进入阅读，测试窗口可注入海报渲染器。挂载词卡、工具设置与译文。弹窗关闭后漫步页响应空格换条，阅读器可返回。提示避开翻阅按钮。Borderless desktop workspace shell wiring global Readwise keymap bindings (including Cmd+K and Cmd+, for Settings), Knowledge Studio views, OnboardingOverlay, modals, and toasts.
 
 WatchFolders.tsx: 浏览并选择多个目录。SipShell 启动定时检查，手动扫描共用去重逻辑。
 WebDavSettings.tsx: 书籍云同步配置卡片与后台静默同步钩子（useWebDavSync），在设置与书架弹窗复用，支持免密码本机云盘文件夹一键开启（iCloud/坚果云本地盘/自定义）、WebDAV（坚果云安全页直达 + 剪贴板填密）、子文件夹扫描开关与浏览目录入口，已配置时默认收起表单只呈摘要。
@@ -77,7 +77,9 @@ PlaybackControls.tsx: 拖动预览进度，松开定位。节目和朗读共用�
 DeepReader.tsx: 复用书籍语音引擎。按句跟读、点选、暂停、预取下一句。会话内记住位置。
 
 StudyDialog.tsx: 章节、字幕轨、补译、校准、校订、导出、下载和队列共用一个弹窗。修改带上字幕版本。
-SocialStreamView.tsx: 640 pt 居中纸感动态卡片速览视图。支持按已订阅平台筛选、长文 5 行收起、长引用 2 行收起、非中文自动双语翻译、内嵌 `SocialVideoPlayer`、多外链展示、`MediaLightbox` 全屏多图灯箱、收金句、做海报与一键切回三栏精读。
+SocialStreamView.tsx: 640 pt 居中纸感动态卡片速览视图。支持按已订阅平台筛选、`SocialAvatar` 头像角标、长文 5 行收起、长引用 2 行收起、顶栏 `双语 | 中文 | 原文` 模式切换与 4 套排印样式、内嵌 `SocialVideoPlayer`、多外链展示、`MediaLightbox` 全屏多图灯箱、收金句、做海报与一键切回三栏精读。
+SocialAvatar.tsx: 统一社交作者圆形头像与右下角 11px 平台品牌微角标组件（`X` / `微` / `B` / `J` / `M` / `红` / `R`），无头像时降级首字圆标。
+BilingualArticleBody.tsx: 出版级逐行/逐段双语对照正文渲染组件，组内紧凑对齐、组间留白呼吸，支持 `原文在上/中文在上` 与 `纯排/批注/微底/遮罩` 四套译文样式及原生划词划线高亮。
 SocialVideoPlayer.tsx: 统一行内社交视频/GIF 播放器，展示视频封面与时长角标，支持行内 NSH `<Video controls>` 播放、右上角呼起 `MediaLightbox` 全屏放大，以及解码受限时降级浏览器打开。
 MediaLightbox.tsx: 基于 NSH `<Dialog>` 的统一全屏图片画廊翻页（`object-contain`）与视频全屏播放灯箱组件。
 SocialLoginDialog.tsx: 基于 SipDialog 与 WKWebView 的应用内 X/微博/即刻一键登录弹窗。登录成功后自动通过原生 WKHTTPCookieStore 抓取登录凭证并关闭。

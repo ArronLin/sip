@@ -1088,11 +1088,19 @@ export const sipApi = {
   fetchArticleFulltext: (url: string, id?: string) =>
     rpc<{ contentHtml: string }>("/rss/article-fulltext", { url, id }),
 
-  translateBilingualParagraphs: (paragraphs: string[], force = false) =>
-    rpc<{ translations: (string | null)[]; engine: string }>("/article/bilingual-translate", {
-      paragraphs,
-      force,
-    }),
+  translateBilingualParagraphs: (
+    paragraphs: string[],
+    opts?: boolean | { force?: boolean; title?: string; author?: string },
+  ) => {
+    const normalized = typeof opts === "boolean" ? { force: opts } : (opts ?? {});
+    return rpc<{ translations: (string | null)[]; engine: string }>(
+      "/article/bilingual-translate",
+      {
+        paragraphs,
+        ...normalized,
+      },
+    );
+  },
 
   // ── Social Subscriptions (X / Weibo / Bluesky / Jike / RSSHub) ────────────
   getSocialConfig: () => rpc<SocialConfigStatus>("/social/config"),

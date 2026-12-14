@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SelectionSettings 配置常用、更多和隐藏。 recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, cleanup, computed, signal, Text, View), Input from "nsh/base", sipApi, appStore, FONT_OPTIONS, Icons
- * [OUTPUT]: SettingsReadingSection 集中设置侧栏与选区工具。exports SettingsAsrSection (local + cloud audio recognition models), and SettingsTtsSection (read-aloud TTS engines with live audio preview)
+ * [OUTPUT]: SettingsReadingSection 集中设置侧栏、默认双语显示模式与排印样式、以及选区工具。exports SettingsAsrSection (local + cloud audio recognition models), and SettingsTtsSection (read-aloud TTS engines with live audio preview)
  * [POS]: Reading/Subtitles, ASR Audio Models, and TTS Read-Aloud sections inside standalone SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -273,14 +273,6 @@ export function SettingsReadingSection() {
             }}
           />
           <ToggleChip
-            testID="toggle-auto-bilingual"
-            label="非中文内容自动双语对照"
-            checked={() => s().autoBilingual !== false}
-            onToggle={() =>
-              void updateSipTypography({ autoBilingual: s().autoBilingual === false })
-            }
-          />
-          <ToggleChip
             label="列表显示缩略图"
             checked={() => s().showThumbnails}
             onToggle={() => void updateSipTypography({ showThumbnails: !s().showThumbnails })}
@@ -299,6 +291,105 @@ export function SettingsReadingSection() {
               })
             }
           />
+        </View>
+      </View>
+
+      {/* Default Foreign-Language Bilingual Mode & Translation Style (Read-Frog inspired) */}
+      <View class="pt-3 border-t border-[#ECE9E1] dark:border-[#24231F] gap-2.5">
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
+          <View class="gap-0.5">
+            <Text class="text-[12px] font-medium text-[#4A4741] dark:text-[#CFCBC2]">
+              外文默认显示模式
+            </Text>
+            <Text class="text-[11px] text-[#8E8A84]">
+              阅读非中文文章或动态时默认套用，随时可用顶栏或按 T 切换
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+            <Each
+              of={[
+                { id: "bilingual" as const, label: "双语对照" },
+                { id: "zh" as const, label: "仅中文" },
+                { id: "orig" as const, label: "仅原文" },
+              ]}
+            >
+              {(opt) => {
+                const curMode = () =>
+                  s().bilingualDefaultMode ?? (s().autoBilingual === false ? "orig" : "bilingual");
+                const active = () => curMode() === opt().id;
+                return (
+                  <View
+                    testID={opt().id === "bilingual" ? "toggle-auto-bilingual" : `default-bilingual-${opt().id}`}
+                    onPress={() =>
+                      void updateSipTypography({
+                        bilingualDefaultMode: opt().id,
+                        autoBilingual: opt().id !== "orig",
+                      })
+                    }
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-white dark:bg-[#181715] border border-[#E5E2DA] dark:border-[#34312C] px-2.5 py-1"
+                        : "rounded-md border border-transparent px-2.5 py-1 hover:opacity-85 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
+                          : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                      }
+                    >
+                      {opt().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
+          <Text class="text-[12px] font-medium text-[#4A4741] dark:text-[#CFCBC2]">
+            默认译文排印样式
+          </Text>
+          <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+            <Each
+              of={[
+                { id: "subtle" as const, label: "雅致纯排" },
+                { id: "tint" as const, label: "温润批注" },
+                { id: "paper" as const, label: "柔纸微底" },
+                { id: "blur" as const, label: "学习遮罩" },
+              ]}
+            >
+              {(opt) => {
+                const active = () => (s().bilingualStyle ?? "subtle") === opt().id;
+                return (
+                  <View
+                    onPress={() => void updateSipTypography({ bilingualStyle: opt().id })}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-white dark:bg-[#181715] border border-[#E5E2DA] dark:border-[#34312C] px-2.5 py-1"
+                        : "rounded-md border border-transparent px-2.5 py-1 hover:opacity-85 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
+                          : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                      }
+                    >
+                      {opt().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
         </View>
       </View>
     </View>

@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use subcast_core::{
     ai,
-    ctx::NoopSink,
-    db,
+    ctx::{CoreCtx, NoopSink},
+    db, llm,
     model::{Segment, short_hash},
     ops, settings,
 };
@@ -23,6 +23,11 @@ fn usable(text: &str, original: &str) -> bool {
 fn cache_key(text: &str) -> String {
     // 与 ops::translate_texts 及共享字幕缓存保持相同的键。
     short_hash(&format!("zh-CN|{text}"), 24)
+}
+
+fn ai_cache_key(text: &str) -> String {
+    // 独立的 AI 语境高质量译文缓存键，避免被旧版 Google 机翻覆盖。
+    short_hash(&format!("bilingual-ai-v2|zh-CN|{text}"), 24)
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -152,11 +157,161 @@ pub fn has_cjk_chars(s: &str) -> bool {
     s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
+fn resolve_bilingual_ai_provider(ctx: &CoreCtx) -> Option<settings::ResolvedProvider> {
+    settings::resolve_translate_provider(ctx, None, None)
+        .filter(settings::provider_ready)
+        .or_else(|| {
+            settings::resolve_chat_provider(ctx, None, None)
+                .ok()
+                .filter(settings::provider_ready)
+        })
+}
+
+fn strip_markdown_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix("```") {
+        let body = after_open
+            .split_once('\n')
+            .map(|(_, rest)| rest)
+            .unwrap_or(after_open);
+        body.strip_suffix("```").unwrap_or(body).trim()
+    } else {
+        trimmed
+    }
+}
+
+pub(crate) fn parse_llm_translation_array(raw: &str, expected: usize) -> Option<Vec<String>> {
+    if expected == 0 {
+        return Some(Vec::new());
+    }
+    let clean = strip_markdown_fence(raw);
+    let val: Value = serde_json::from_str(clean)
+        .or_else(|_| {
+            // 容错：模型可能在 JSON 前后附带说明文字，提取最外层对象或数组
+            let obj_slice = clean
+                .find('{')
+                .and_then(|s| clean.rfind('}').map(|e| &clean[s..=e]));
+            let arr_slice = clean
+                .find('[')
+                .and_then(|s| clean.rfind(']').map(|e| &clean[s..=e]));
+            obj_slice
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .or_else(|| arr_slice.and_then(|s| serde_json::from_str::<Value>(s).ok()))
+                .ok_or(())
+        })
+        .ok()?;
+    let arr = val
+        .get("translations")
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array())?;
+    if arr.len() != expected {
+        return None;
+    }
+    Some(
+        arr.iter()
+            .map(|v| v.as_str().unwrap_or("").trim().to_string())
+            .collect(),
+    )
+}
+
+async fn translate_paragraphs_with_llm(
+    ctx: &CoreCtx,
+    provider: &settings::ResolvedProvider,
+    title: &str,
+    author: &str,
+    lines: &[String],
+) -> Option<Vec<String>> {
+    if lines.is_empty() {
+        return Some(Vec::new());
+    }
+    let req_id = format!("bilingual-{}", short_hash(&lines.join("|"), 12));
+    let ctx_header = match (author.trim().is_empty(), title.trim().is_empty()) {
+        (false, false) => format!("上下文参考：作者 {author} · 标题「{title}」\n"),
+        (false, true) => format!("上下文参考：作者 {author}\n"),
+        (true, false) => format!("上下文参考：标题「{title}」\n"),
+        (true, true) => String::new(),
+    };
+    let system_prompt = "你是面向中文知识工作者的双语出版编辑，请结合文章或推文上下文，将输入数组中的每一项外文自然、准确、信达雅地翻译成简体中文：\n\
+        1. 拒绝机械逐字直译，保持术语、人名、产品名与代码标识准确，URL、@handle 与符号保留原样；\n\
+        2. 严格保持输入数组的逐项 1:1 对应关系，不得合并或拆分数目；\n\
+        3. 仅返回合法 JSON 对象：{\"translations\": [\"中文1\", \"中文2\", ...]}，数组长度必须与输入完全一致。";
+    let numbered: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, s)| json!({ "i": i, "text": s }))
+        .collect();
+    let user_prompt = format!(
+        "{ctx_header}请逐项翻译以下 {} 条内容，严格输出 {{\"translations\": [...]}}：\n{}",
+        lines.len(),
+        serde_json::to_string_pretty(&numbered).unwrap_or_default()
+    );
+    let raw = ops::llm_chat(
+        ctx,
+        &req_id,
+        &provider.provider,
+        system_prompt,
+        &[llm::Message {
+            role: "user".into(),
+            content: user_prompt,
+        }],
+        Some(4096),
+        Some(true),
+        Some(true),
+        &NoopSink,
+    )
+    .await
+    .ok();
+
+    if let Some(ans) = raw.as_deref() {
+        if let Some(parsed) = parse_llm_translation_array(ans, lines.len()) {
+            return Some(parsed);
+        }
+    }
+
+    // 兜底：若模型未遵循 JSON 数组长度要求，回退到 batch 分段对齐引擎
+    let segments: Vec<_> = lines
+        .iter()
+        .map(|text| Segment {
+            text: text.clone(),
+            start: 0.,
+            end: 0.,
+            words: None,
+            speaker: None,
+        })
+        .collect();
+    let batch = ai::Batch {
+        ids: (0..lines.len()).collect(),
+    };
+    let mut translated = ai::translate_batch(
+        ctx,
+        provider,
+        &segments,
+        &batch,
+        title,
+        "",
+        None,
+        "zh-CN",
+        false,
+        &NoopSink,
+    )
+    .await
+    .ok()?;
+    Some(
+        batch
+            .ids
+            .iter()
+            .map(|id| translated.remove(id).unwrap_or_default())
+            .collect(),
+    )
+}
+
 /// Batch paragraph translation endpoint for automatic immersive bilingual reading.
-/// Translates up to 48 non-Chinese paragraphs, hitting SQLite cache first and falling back cleanly between AI & Google Translate.
+/// Prefers context-aware LLM translation when any AI provider is ready (separate `bilingual-ai-v2` cache key), falling back cleanly to Google Translate.
 pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
     let ctx = &state.subcast;
     let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
+    let author = payload.get("author").and_then(Value::as_str).unwrap_or("");
     let raw_list: Vec<String> = payload
         .get("paragraphs")
         .and_then(Value::as_array)
@@ -167,6 +322,20 @@ pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+
+    let cfg = settings::load_effective(ctx).unwrap_or_default();
+    let force_google = cfg["translateMode"].as_str() == Some("google");
+    let ai_provider = if force_google {
+        None
+    } else {
+        resolve_bilingual_ai_provider(ctx)
+    };
+    let plan: &[Engine] = if ai_provider.is_some() {
+        &[Model, Google]
+    } else {
+        &[Google]
+    };
+    let prefer_ai = ai_provider.is_some();
 
     let mut results: Vec<Option<String>> = vec![None; raw_list.len()];
     let mut pending: Vec<(usize, String)> = Vec::new();
@@ -179,11 +348,19 @@ pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
                 continue;
             }
             if !force {
-                if let Some(cached) = db::tr_get(&conn, &cache_key(text))
-                    .ok()
-                    .flatten()
-                    .filter(|s| usable(s, text))
-                {
+                let hit = if prefer_ai {
+                    db::tr_get(&conn, &ai_cache_key(text))
+                        .ok()
+                        .flatten()
+                        .filter(|s| usable(s, text))
+                } else {
+                    db::tr_get(&conn, &ai_cache_key(text))
+                        .ok()
+                        .flatten()
+                        .or_else(|| db::tr_get(&conn, &cache_key(text)).ok().flatten())
+                        .filter(|s| usable(s, text))
+                };
+                if let Some(cached) = hit {
                     results[idx] = Some(cached);
                     continue;
                 }
@@ -193,17 +370,20 @@ pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
     }
 
     if !pending.is_empty() {
-        let cfg = settings::load_effective(ctx).unwrap_or_default();
-        for &engine in engines(&cfg) {
+        for &engine in plan {
             if pending.is_empty() {
                 break;
             }
-            for chunk in pending.clone().chunks(14) {
+            for chunk in pending.clone().chunks(10) {
                 let lines: Vec<String> = chunk.iter().map(|(_, s)| s.clone()).collect();
-                let limit = if engine == Google { 20 } else { 24 };
+                let limit = if engine == Google { 20 } else { 32 };
                 let result = timeout(Duration::from_secs(limit), async {
                     if engine == Model {
-                        model_lines(state, &lines).await
+                        if let Some(ref prov) = ai_provider {
+                            translate_paragraphs_with_llm(ctx, prov, title, author, &lines).await
+                        } else {
+                            None
+                        }
                     } else {
                         ops::translate_texts(ctx, &lines, Some("zh-CN")).await.ok()
                     }
@@ -217,7 +397,12 @@ pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
                 for ((idx, original), zh) in chunk.iter().zip(translated) {
                     let clean_zh = zh.trim();
                     if usable(clean_zh, original) {
-                        let _ = db::tr_put(&conn, &cache_key(original), clean_zh);
+                        let key = if engine == Model {
+                            ai_cache_key(original)
+                        } else {
+                            cache_key(original)
+                        };
+                        let _ = db::tr_put(&conn, &key, clean_zh);
                         results[*idx] = Some(clean_zh.to_string());
                     }
                 }
@@ -250,5 +435,23 @@ mod tests {
         assert!(!usable("Inside Canva", "Inside Canva"));
         assert!(!usable("other English", "Inside Canva"));
         assert_ne!(cache_key("First summary"), cache_key("Revised summary"));
+        assert_ne!(ai_cache_key("Inside Canva"), cache_key("Inside Canva"));
+        assert!(!has_cjk_chars("OpenAI"));
+        assert!(has_cjk_chars("OpenAI 发布"));
+    }
+
+    #[test]
+    fn parses_llm_bilingual_json_object_and_fenced_array() {
+        let obj = r#"{"translations": ["第一句。", "第二句。"]}"#;
+        assert_eq!(
+            parse_llm_translation_array(obj, 2),
+            Some(vec!["第一句。".into(), "第二句。".into()])
+        );
+        let fenced = "```json\n[\"第一段\", \"第二段\"]\n```";
+        assert_eq!(
+            parse_llm_translation_array(fenced, 2),
+            Some(vec!["第一段".into(), "第二段".into()])
+        );
+        assert_eq!(parse_llm_translation_array(obj, 3), None);
     }
 }
