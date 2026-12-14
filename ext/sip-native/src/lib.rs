@@ -44,6 +44,7 @@ mod state;
 mod walk_translation;
 mod web_archive;
 mod weread_sync;
+mod wk_cookies;
 mod x_client;
 
 use nsh_core::prelude::*;

@@ -369,6 +369,49 @@ pub fn reset_x_circuit(state: &SipState) -> Value {
     get_social_config(state)
 }
 
+pub fn capture_webview_cookie(state: &SipState, platform: &str) -> Result<Value> {
+    let cookies = crate::wk_cookies::read_all_wk_cookies();
+    let Some(extracted) = crate::wk_cookies::extract_platform_cookie(platform, &cookies) else {
+        return Ok(json!({
+            "captured": false,
+            "config": get_social_config(state),
+        }));
+    };
+    match platform {
+        "x" => {
+            state.set_local_api_key(KEY_X_COOKIE, &extracted)?;
+            crate::x_client::reset_circuit_breaker();
+        }
+        "weibo" => {
+            state.set_local_api_key(KEY_WEIBO_COOKIE, &extracted)?;
+        }
+        _ => return Err(anyhow!("不支持一键登录捕获的平台：{platform}")),
+    }
+    Ok(json!({
+        "captured": true,
+        "config": get_social_config(state),
+    }))
+}
+
+pub fn logout_platform_cookie(state: &SipState, platform: &str) -> Result<Value> {
+    match platform {
+        "x" => {
+            state.set_local_api_key(KEY_X_COOKIE, "")?;
+            crate::x_client::reset_circuit_breaker();
+        }
+        "weibo" => {
+            state.set_local_api_key(KEY_WEIBO_COOKIE, "")?;
+        }
+        _ => return Err(anyhow!("未知平台：{platform}")),
+    }
+    let cleared = crate::wk_cookies::clear_platform_wk_cookies(platform);
+    Ok(json!({
+        "ok": true,
+        "clearedCookies": cleared,
+        "config": get_social_config(state),
+    }))
+}
+
 pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
     if let Some(base) = payload.get("rsshubBaseUrl").and_then(Value::as_str) {
         let mut settings = state.rss_db.lock().get_sip_settings();
@@ -387,9 +430,15 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
         ("rsshubKey", KEY_RSSHUB_KEY),
     ] {
         if let Some(v) = payload.get(field).and_then(Value::as_str) {
-            state.set_local_api_key(slot, v.trim())?;
+            let clean = v.trim();
+            state.set_local_api_key(slot, clean)?;
             if slot == KEY_X_COOKIE {
                 crate::x_client::reset_circuit_breaker();
+                if clean.is_empty() {
+                    crate::wk_cookies::clear_platform_wk_cookies("x");
+                }
+            } else if slot == KEY_WEIBO_COOKIE && clean.is_empty() {
+                crate::wk_cookies::clear_platform_wk_cookies("weibo");
             }
         }
     }
@@ -1008,9 +1057,9 @@ async fn fetch_x_user(
                     if !arts.is_empty() {
                         let notice = match x_cookie_err {
                             Some(ref reason) => format!(
-                                "X 小号 Cookie 暂不可用（{reason}），已自动降级为免登录公开热门快照（不含最近新推文）。"
+                                "X 小号暂不可用（{reason}），已临时切换为免登录热门快照。"
                             ),
-                            None => "当前为免登录公开热门快照（X 匿名接口仅返回历史热门，不含最近新推文）。配置 TwitterAPI.io Key（零封号风险）或只读小号 X Cookie 即可拉取实时最新时间线。".to_string(),
+                            None => "当前为免登录热门快照（不含最近新推文）。登录 X 小号或配置 TwitterAPI.io Key 即可看实时最新内容。".to_string(),
                         };
                         return Ok(SocialFetchOutcome {
                             title: name,

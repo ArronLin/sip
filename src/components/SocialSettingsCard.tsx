@@ -1,10 +1,10 @@
 /**
- * [INPUT]: depends on nsh primitives (signal, Text, View), Input from "nsh/base", sipApi, appStore (activeChannel, notify, selectChannel, sipSettings, updateSipTypography), SipButton, Icons
- * [OUTPUT]: exports SocialSettingsCard configuring the enable/disable switch, Weibo direct cookie, X TwitterAPI.io key, X sub-account Cookie with 4-layer safety guardrails & circuit breaker controls, RSSHub presets/key, and live connection tests
+ * [INPUT]: depends on nsh primitives (openUrl, signal, Text, View), Input from "nsh/base", sipApi, appStore (activeChannel, notify, selectChannel, sipSettings, updateSipTypography), SipButton, SocialLoginDialog, Icons
+ * [OUTPUT]: exports SocialSettingsCard with streamlined X one-click sub-account login first, TwitterAPI.io BYOK with referral link, Weibo one-click login, collapsible advanced Cookie/RSSHub drawer, and live connection tests
  * [POS]: Social subscription configuration panel mounted inside Settings › 订阅与分组
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { signal, Text, View } from "nsh";
+import { openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -15,8 +15,11 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import type { SocialConfigStatus } from "../types";
-import { Check, Ico } from "./Icons";
+import { Check, ChevronDown, ChevronRight, ExternalLink, Ico } from "./Icons";
 import { SipButton } from "./SipButton";
+import { SocialLoginDialog } from "./SocialLoginDialog";
+
+const TWITTERAPI_URL = "https://twitterapi.io/?ref=c4uusqqn";
 
 const field =
   "flex-1 h-8 px-2.5 rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-[#FAF9F7] dark:bg-[#141311] text-[12px] text-[#181715] dark:text-[#F5F2EB]";
@@ -29,7 +32,10 @@ export function SocialSettingsCard() {
   const twitterApiKey = signal("");
   const xAuthToken = signal("");
   const xCt0 = signal("");
+  const advancedOpen = signal(false);
+  const loginPlatform = signal<"x" | "weibo" | null>(null);
   const saving = signal(false);
+  const loggingOut = signal<"" | "x" | "weibo">("");
   const resettingCircuit = signal(false);
   const testingPlatform = signal<"" | "weibo" | "x" | "rsshub">("");
   const testResults = signal<Record<string, { ok: boolean; text: string }>>({});
@@ -84,7 +90,6 @@ export function SocialSettingsCard() {
     const raw = xAuthToken().trim();
     const ct0 = xCt0().trim();
     if (!raw) return "";
-    // User pasted full Cookie string containing auth_token=...
     if (raw.includes("=")) {
       if (ct0 && !raw.toLowerCase().includes("ct0=")) {
         return `${raw.replace(/;+\s*$/, "")}; ct0=${ct0}`;
@@ -94,13 +99,27 @@ export function SocialSettingsCard() {
     return ct0 ? `auth_token=${raw}; ct0=${ct0}` : raw;
   }
 
+  async function handleLogout(platform: "x" | "weibo") {
+    if (loggingOut()) return;
+    loggingOut.set(platform);
+    try {
+      const res = await sipApi.logoutSocialCookie(platform);
+      cfg.set(res.config);
+      notify(platform === "x" ? "已退出 X 小号并清除登录态" : "已退出微博登录态");
+    } catch (e) {
+      notify(`退出失败：${String(e)}`, "error");
+    } finally {
+      loggingOut.set("");
+    }
+  }
+
   async function handleResetCircuit() {
     if (resettingCircuit()) return;
     resettingCircuit.set(true);
     try {
       const next = await sipApi.resetSocialCircuit();
       cfg.set(next);
-      notify("已重置 X 小号 Cookie 熔断状态");
+      notify("已重置 X 小号限流冷却");
     } catch (e) {
       notify(`重置失败：${String(e)}`, "error");
     } finally {
@@ -139,10 +158,10 @@ export function SocialSettingsCard() {
       <View class="flex-row items-center justify-between gap-3">
         <View class="flex-1 gap-0.5">
           <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
-            动态订阅（X / 微博 / Bluesky / RSSHub）
+            动态订阅（X / 微博 / Bluesky）
           </Text>
           <Text class="text-[12px] text-[#7A7670] dark:text-[#9E9A93]">
-            可随时开启或关闭侧栏「动态」菜单、探索发现人物搜索与社交路由。关闭后已收藏内容保留在收藏夹。
+            开启后可在侧栏与探索发现订阅博主动态，关闭后随时可重新打开。
           </Text>
         </View>
         <View
@@ -172,144 +191,68 @@ export function SocialSettingsCard() {
       </View>
 
       <If when={enabled()}>
-        <View class="gap-4 pt-2 border-t border-black/[0.06] dark:border-white/[0.07]">
-          {/* 1. Weibo Local Direct Cookie */}
-          <View class="gap-2">
+        <View class="gap-4 pt-3 border-t border-black/[0.06] dark:border-white/[0.07]">
+          {/* 1. X (Twitter) Real-Time Section: One-Click Sub-Account Login FIRST */}
+          <View class="gap-3">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
-                微博免 RSSHub 本地直连（可选 Cookie）
+              <Text class="text-[13px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+                X (Twitter) 实时时间线
               </Text>
-              <If when={Boolean(cfg()?.weiboCookieConfigured)}>
-                <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
-                  {`已配置 ${cfg()?.weiboCookieMask}`}
-                </Text>
-              </If>
-            </View>
-            <Text class="text-[11.5px] text-[#8A867E]">
-              优先用本机网络直拉 m.weibo.cn；如遇风控，粘贴浏览器 m.weibo.cn 的 Cookie（仅存本机 0600 文件）。
-            </Text>
-            <View class="flex-row items-center gap-2">
-              <Input
-                class={field}
-                masked
-                value={weiboCookie()}
-                placeholder="粘贴 m.weibo.cn Cookie（含 SUB=...）"
-                onChange={(e) => weiboCookie.set(e.value)}
-                onSubmit={() => void savePatch({ weiboCookie: weiboCookie() }, "微博 Cookie")}
-              />
               <SipButton
-                size="xs"
-                label="保存"
-                loading={saving}
-                disabled={() => !weiboCookie().trim()}
-                onPress={() => void savePatch({ weiboCookie: weiboCookie() }, "微博 Cookie")}
-              />
-              <SipButton
+                testID="social-x-test-btn"
                 size="xs"
                 variant="secondary"
-                label="测试直连"
+                label="测试连接"
                 loadingLabel="测试中…"
-                loading={() => testingPlatform() === "weibo"}
-                onPress={() => void runTest("weibo")}
+                loading={() => testingPlatform() === "x"}
+                onPress={() => void runTest("x")}
               />
             </View>
-            <If when={Boolean(testResults().weibo)}>
-              <Text
-                class={
-                  testResults().weibo?.ok
-                    ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
-                    : "text-[11.5px] text-rose-600 dark:text-rose-400"
-                }
-              >
-                {testResults().weibo?.text}
-              </Text>
-            </If>
-          </View>
 
-          {/* 2. X (Twitter) Real-Time Sources: TwitterAPI.io & Sub-Account Cookie */}
-          <View class="gap-3 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-            <View class="gap-2">
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
-                  X (Twitter) 实时时间线 — 通道 A：TwitterAPI.io（零封号风险）
-                </Text>
-                <If when={Boolean(cfg()?.twitterApiConfigured)}>
-                  <View class="flex-row items-center gap-2">
-                    <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
-                      {`API Key ${cfg()?.twitterApiMask}`}
-                    </Text>
-                    <View
-                      onPress={() => void savePatch({ twitterApiKey: "" }, "清除 X API Key")}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
-                    >
-                      <Text class="text-[11px] text-[#8A867E]">清除</Text>
-                    </View>
-                  </View>
-                </If>
-              </View>
-              <Text class="text-[11.5px] text-[#8A867E]">
-                优先使用 TwitterAPI.io Key（稳定、支持任意 X 人物搜索且无账号风控）；未配置时自动走下方 X 小号 Cookie 或免登录公开热门快照。
-              </Text>
-              <View class="flex-row items-center gap-2">
-                <Input
-                  class={field}
-                  masked
-                  value={twitterApiKey()}
-                  placeholder="粘贴 TwitterAPI.io X-API-Key"
-                  onChange={(e) => twitterApiKey.set(e.value)}
-                  onSubmit={() => void savePatch({ twitterApiKey: twitterApiKey() }, "X API Key")}
-                />
-                <SipButton
-                  size="xs"
-                  label="保存"
-                  loading={saving}
-                  disabled={() => !twitterApiKey().trim()}
-                  onPress={() => void savePatch({ twitterApiKey: twitterApiKey() }, "X API Key")}
-                />
-                <SipButton
-                  size="xs"
-                  variant="secondary"
-                  label="测试 X"
-                  loadingLabel="测试中…"
-                  loading={() => testingPlatform() === "x"}
-                  onPress={() => void runTest("x")}
-                />
-              </View>
-            </View>
-
-            {/* Sub-Account Cookie with 4-layer safety guardrails */}
+            {/* Primary Option: One-Click Sub-Account Login */}
             <View
               testID="social-x-cookie-box"
               class="rounded-xl border border-[#ECE8E0] dark:border-[#2B2925] bg-[#FAF9F6] dark:bg-[#141311] p-3.5 gap-2.5"
             >
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
-                  通道 B：X 只读小号 Cookie 直连（免费 · 实时最新推文）
-                </Text>
-                <If when={Boolean(cfg()?.xCookieConfigured)}>
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="flex-1 gap-0.5">
                   <View class="flex-row items-center gap-2">
-                    <Text class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                      {`已配置 ${cfg()?.xCookieMask}`}
+                    <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                      方式一：登录 X 小号（免费 · 推荐）
                     </Text>
-                    <View
-                      testID="social-x-cookie-clear"
-                      onPress={() => void savePatch({ xCookie: "" }, "清除 X 小号 Cookie")}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
-                    >
-                      <Text class="text-[11px] text-[#8A867E]">清除</Text>
-                    </View>
+                    <If when={Boolean(cfg()?.xCookieConfigured)}>
+                      <View class="rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5">
+                        <Text class="text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                          {`已登录 ${cfg()?.xCookieMask}`}
+                        </Text>
+                      </View>
+                    </If>
                   </View>
-                </If>
-              </View>
+                  <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                    一键登录拉取最新实时推文。建议使用只读小号，已内置限速与熔断保护，仅存本机。
+                  </Text>
+                </View>
 
-              <View class="rounded-lg bg-amber-50/85 dark:bg-amber-950/30 border border-amber-200/75 dark:border-amber-800/50 px-3 py-2">
-                <Text class="text-[11.5px] leading-relaxed text-amber-900 dark:text-amber-200">
-                  安全护栏：请务必使用只读小号 Cookie，切勿使用主力大号。本机已内置四道防风控保护（单账号 15 分钟冷却、串行慢速间隔 ≥2.2s、本地缓存 rest_id 减半请求、遇 429/401/403 自动熔断暂停 60 分钟），Cookie 仅存于本机 0600 密钥文件。
-                </Text>
+                <View class="flex-row items-center gap-1.5">
+                  <SipButton
+                    testID="social-x-login-btn"
+                    size="xs"
+                    variant={cfg()?.xCookieConfigured ? "secondary" : "primary"}
+                    label={cfg()?.xCookieConfigured ? "切换小号" : "登录 X 小号"}
+                    onPress={() => loginPlatform.set("x")}
+                  />
+                  <If when={Boolean(cfg()?.xCookieConfigured)}>
+                    <SipButton
+                      testID="social-x-logout-btn"
+                      size="xs"
+                      variant="ghost"
+                      label="退出"
+                      loadingLabel="退出中…"
+                      loading={() => loggingOut() === "x"}
+                      onPress={() => void handleLogout("x")}
+                    />
+                  </If>
+                </View>
               </View>
 
               <If when={Boolean(cfg()?.xCircuitOpen)}>
@@ -318,7 +261,7 @@ export function SocialSettingsCard() {
                   class="flex-row items-center justify-between gap-2 rounded-lg bg-rose-50/85 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/50 px-3 py-2"
                 >
                   <Text class="flex-1 text-[11.5px] text-rose-800 dark:text-rose-200">
-                    {`熔断保护生效中（剩余约 ${Math.max(1, Math.ceil((cfg()?.xCircuitRemainingSecs ?? 0) / 60))} 分钟）：${cfg()?.xCircuitReason || "触发风控限制"}`}
+                    {`限流保护中（约剩 ${Math.max(1, Math.ceil((cfg()?.xCircuitRemainingSecs ?? 0) / 60))} 分钟）：${cfg()?.xCircuitReason || "触发风控限制"}`}
                   </Text>
                   <SipButton
                     testID="social-x-circuit-reset"
@@ -331,42 +274,67 @@ export function SocialSettingsCard() {
                   />
                 </View>
               </If>
+            </View>
 
-              <Text class="text-[11px] text-[#8A867E]">
-                在浏览器登录 x.com 小号 → 开发者工具 Application → Cookies → 复制 auth_token（ct0 可选，留空时将自动获取），或直接粘贴整段 Cookie。
+            {/* Secondary Option: TwitterAPI.io BYOK (zero account risk + referral link) */}
+            <View class="rounded-xl border border-[#ECE8E0] dark:border-[#2B2925] bg-[#FAF9F6] dark:bg-[#141311] p-3.5 gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <View class="flex-row items-center gap-2">
+                  <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                    方式二：TwitterAPI.io（零封号风险）
+                  </Text>
+                  <If when={Boolean(cfg()?.twitterApiConfigured)}>
+                    <View class="rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5">
+                      <Text class="text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                        {`已配置 ${cfg()?.twitterApiMask}`}
+                      </Text>
+                    </View>
+                  </If>
+                </View>
+
+                <View class="flex-row items-center gap-2">
+                  <If when={Boolean(cfg()?.twitterApiConfigured)}>
+                    <View
+                      onPress={() => void savePatch({ twitterApiKey: "" }, "清除 API Key")}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
+                    >
+                      <Text class="text-[11px] text-[#8A867E]">清除</Text>
+                    </View>
+                  </If>
+                  <View
+                    testID="social-twitterapi-link"
+                    onPress={() => void openUrl(TWITTERAPI_URL)}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="flex-row items-center gap-1 rounded-md px-2 py-0.5 bg-[#FFF3E6] dark:bg-[#322315] hover:opacity-85 active:opacity-70"
+                  >
+                    <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                      获取 API Key
+                    </Text>
+                    <Ico icon={ExternalLink} size={10} class="text-[#AF490C] dark:text-[#FFA45C]" />
+                  </View>
+                </View>
+              </View>
+              <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                无需登录账号，稳定拉取最新推文与实时搜人；配置后自动优先使用。
               </Text>
-
               <View class="flex-row items-center gap-2">
                 <Input
-                  testID="social-x-auth-input"
                   class={field}
                   masked
-                  value={xAuthToken()}
-                  placeholder="粘贴 auth_token 或完整 Cookie（auth_token=...; ct0=...）"
-                  onChange={(e) => xAuthToken.set(e.value)}
-                  onSubmit={() => {
-                    const val = buildXCookiePayload();
-                    if (val) void savePatch({ xCookie: val }, "X 小号 Cookie");
-                  }}
-                />
-                <Input
-                  testID="social-x-ct0-input"
-                  class="w-36 h-8 px-2.5 rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1A1917] text-[12px] text-[#181715] dark:text-[#F5F2EB]"
-                  masked
-                  value={xCt0()}
-                  placeholder="ct0（可选）"
-                  onChange={(e) => xCt0.set(e.value)}
+                  value={twitterApiKey()}
+                  placeholder="粘贴 TwitterAPI.io Key"
+                  onChange={(e) => twitterApiKey.set(e.value)}
+                  onSubmit={() => void savePatch({ twitterApiKey: twitterApiKey() }, "TwitterAPI.io Key")}
                 />
                 <SipButton
-                  testID="social-x-cookie-save"
                   size="xs"
-                  label="保存小号"
+                  label="保存"
                   loading={saving}
-                  disabled={() => !xAuthToken().trim()}
-                  onPress={() => {
-                    const val = buildXCookiePayload();
-                    if (val) void savePatch({ xCookie: val }, "X 小号 Cookie");
-                  }}
+                  disabled={() => !twitterApiKey().trim()}
+                  onPress={() => void savePatch({ twitterApiKey: twitterApiKey() }, "TwitterAPI.io Key")}
                 />
               </View>
             </View>
@@ -384,108 +352,271 @@ export function SocialSettingsCard() {
             </If>
           </View>
 
-          {/* 3. RSSHub Base URL & Presets */}
-          <View class="gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
-                RSSHub 实例地址（用于 rsshub:// 路由与兜底）
-              </Text>
-              <If when={Boolean(cfg()?.rsshubKeyConfigured)}>
-                <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
-                  {`Access Key ${cfg()?.rsshubKeyMask}`}
+          {/* 2. Weibo One-Click Login */}
+          <View class="pt-3 border-t border-black/[0.05] dark:border-white/[0.06] gap-2">
+            <View class="flex-row items-center justify-between gap-3">
+              <View class="flex-1 gap-0.5">
+                <View class="flex-row items-center gap-2">
+                  <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                    微博直连
+                  </Text>
+                  <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
+                    {cfg()?.weiboCookieConfigured ? `已登录 ${cfg()?.weiboCookieMask}` : "默认免登录可用"}
+                  </Text>
+                </View>
+                <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                  默认本机直连，遇限流时点右侧扫码登录即可。
                 </Text>
-              </If>
+              </View>
+              <View class="flex-row items-center gap-1.5">
+                <SipButton
+                  testID="social-weibo-login-btn"
+                  size="xs"
+                  variant="secondary"
+                  label={cfg()?.weiboCookieConfigured ? "重新登录" : "登录微博"}
+                  onPress={() => loginPlatform.set("weibo")}
+                />
+                <If when={Boolean(cfg()?.weiboCookieConfigured)}>
+                  <SipButton
+                    size="xs"
+                    variant="ghost"
+                    label="退出"
+                    loadingLabel="退出中…"
+                    loading={() => loggingOut() === "weibo"}
+                    onPress={() => void handleLogout("weibo")}
+                  />
+                </If>
+                <SipButton
+                  size="xs"
+                  variant="secondary"
+                  label="测试"
+                  loadingLabel="测试中…"
+                  loading={() => testingPlatform() === "weibo"}
+                  onPress={() => void runTest("weibo")}
+                />
+              </View>
             </View>
-            <View class="flex-row flex-wrap gap-1.5">
-              <Each
-                of={
-                  cfg()?.presets ?? [
-                    { label: "RSSHub 官方", url: "https://rsshub.app" },
-                    { label: "RSSForever 镜像", url: "https://rsshub.rssforever.com" },
-                    { label: "Zeabur 镜像", url: "https://rsshub-instance.zeabur.app" },
-                    { label: "本地 Docker", url: "http://127.0.0.1:1200" },
-                  ]
-                }
-              >
-                {(p) => (
-                  <View
-                    onPress={() => {
-                      rsshubUrl.set(p().url);
-                      void savePatch({ rsshubBaseUrl: p().url }, `RSSHub 实例（${p().label}）`);
-                    }}
-                    role="button"
-                    style={{ cursor: "pointer" }}
-                    class={
-                      rsshubUrl().replace(/\/$/, "") === p().url
-                        ? "rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2 py-1"
-                        : "rounded-md border border-[#E6E4DF] dark:border-[#2E2C28] bg-[#FAF9F7] dark:bg-[#141311] hover:bg-[#EFECE6] px-2 py-1"
-                    }
-                  >
-                    <Text
-                      class={
-                        rsshubUrl().replace(/\/$/, "") === p().url
-                          ? "text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
-                          : "text-[11px] text-[#5C5952] dark:text-[#B5B0A6]"
-                      }
-                    >
-                      {p().label}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Input
-                class={field}
-                value={rsshubUrl()}
-                placeholder="https://rsshub.app 或自建域名"
-                onChange={(e) => rsshubUrl.set(e.value)}
-                onSubmit={() => void savePatch({ rsshubBaseUrl: rsshubUrl() }, "RSSHub 地址")}
-              />
-              <Input
-                class={field}
-                masked
-                value={rsshubKey()}
-                placeholder="可选 Access Key"
-                onChange={(e) => rsshubKey.set(e.value)}
-              />
-              <SipButton
-                size="xs"
-                label="保存"
-                loading={saving}
-                onPress={() =>
-                  void savePatch(
-                    {
-                      rsshubBaseUrl: rsshubUrl(),
-                      ...(rsshubKey().trim() ? { rsshubKey: rsshubKey() } : {}),
-                    },
-                    "RSSHub 配置"
-                  )
-                }
-              />
-              <SipButton
-                size="xs"
-                variant="secondary"
-                label="测试"
-                loadingLabel="测试中…"
-                loading={() => testingPlatform() === "rsshub"}
-                onPress={() => void runTest("rsshub")}
-              />
-            </View>
-            <If when={Boolean(testResults().rsshub)}>
+            <If when={Boolean(testResults().weibo)}>
               <Text
                 class={
-                  testResults().rsshub?.ok
+                  testResults().weibo?.ok
                     ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
                     : "text-[11.5px] text-rose-600 dark:text-rose-400"
                 }
               >
-                {testResults().rsshub?.text}
+                {testResults().weibo?.text}
               </Text>
+            </If>
+          </View>
+
+          {/* 3. Collapsible Advanced Drawer (Manual Cookie + RSSHub) */}
+          <View class="pt-2 border-t border-black/[0.05] dark:border-white/[0.06] gap-3">
+            <View
+              testID="social-advanced-toggle"
+              onPress={() => advancedOpen.update((v) => !v)}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center justify-between py-1 active:opacity-75"
+            >
+              <View class="flex-row items-center gap-1.5">
+                <Ico
+                  icon={advancedOpen() ? ChevronDown : ChevronRight}
+                  size={13}
+                  class="text-[#7A7670]"
+                />
+                <Text class="text-[12px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                  高级选项（手动粘贴 Cookie · RSSHub 实例）
+                </Text>
+              </View>
+              <Text class="text-[11px] text-[#9A968F]">
+                {advancedOpen() ? "收起" : "展开"}
+              </Text>
+            </View>
+
+            <If when={advancedOpen()}>
+              <View class="gap-3.5 rounded-xl border border-[#ECE8E0] dark:border-[#2B2925] bg-[#FAF9F6] dark:bg-[#141311] p-3.5">
+                {/* Manual X Cookie */}
+                <View class="gap-1.5">
+                  <Text class="text-[11.5px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                    手动粘贴 X 小号 Cookie（auth_token）
+                  </Text>
+                  <View class="flex-row items-center gap-2">
+                    <Input
+                      testID="social-x-auth-input"
+                      class={field}
+                      masked
+                      value={xAuthToken()}
+                      placeholder="auth_token 或完整 Cookie"
+                      onChange={(e) => xAuthToken.set(e.value)}
+                      onSubmit={() => {
+                        const val = buildXCookiePayload();
+                        if (val) void savePatch({ xCookie: val }, "X 小号 Cookie");
+                      }}
+                    />
+                    <Input
+                      testID="social-x-ct0-input"
+                      class="w-32 h-8 px-2.5 rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1A1917] text-[12px] text-[#181715] dark:text-[#F5F2EB]"
+                      masked
+                      value={xCt0()}
+                      placeholder="ct0（可选）"
+                      onChange={(e) => xCt0.set(e.value)}
+                    />
+                    <SipButton
+                      testID="social-x-cookie-save"
+                      size="xs"
+                      label="保存"
+                      loading={saving}
+                      disabled={() => !xAuthToken().trim()}
+                      onPress={() => {
+                        const val = buildXCookiePayload();
+                        if (val) void savePatch({ xCookie: val }, "X 小号 Cookie");
+                      }}
+                    />
+                  </View>
+                </View>
+
+                {/* Manual Weibo Cookie */}
+                <View class="gap-1.5 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                  <Text class="text-[11.5px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                    手动粘贴微博 Cookie（m.weibo.cn）
+                  </Text>
+                  <View class="flex-row items-center gap-2">
+                    <Input
+                      class={field}
+                      masked
+                      value={weiboCookie()}
+                      placeholder="粘贴含 SUB=... 的 Cookie"
+                      onChange={(e) => weiboCookie.set(e.value)}
+                      onSubmit={() => void savePatch({ weiboCookie: weiboCookie() }, "微博 Cookie")}
+                    />
+                    <SipButton
+                      size="xs"
+                      label="保存"
+                      loading={saving}
+                      disabled={() => !weiboCookie().trim()}
+                      onPress={() => void savePatch({ weiboCookie: weiboCookie() }, "微博 Cookie")}
+                    />
+                  </View>
+                </View>
+
+                {/* RSSHub Base URL & Presets */}
+                <View class="gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-[11.5px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                      RSSHub 实例地址（用于 rsshub:// 路由）
+                    </Text>
+                    <If when={Boolean(cfg()?.rsshubKeyConfigured)}>
+                      <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
+                        {`Key ${cfg()?.rsshubKeyMask}`}
+                      </Text>
+                    </If>
+                  </View>
+                  <View class="flex-row flex-wrap gap-1.5">
+                    <Each
+                      of={
+                        cfg()?.presets ?? [
+                          { label: "RSSHub 官方", url: "https://rsshub.app" },
+                          { label: "RSSForever 镜像", url: "https://rsshub.rssforever.com" },
+                          { label: "Zeabur 镜像", url: "https://rsshub-instance.zeabur.app" },
+                          { label: "本地 Docker", url: "http://127.0.0.1:1200" },
+                        ]
+                      }
+                    >
+                      {(p) => (
+                        <View
+                          onPress={() => {
+                            rsshubUrl.set(p().url);
+                            void savePatch({ rsshubBaseUrl: p().url }, `RSSHub（${p().label}）`);
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class={
+                            rsshubUrl().replace(/\/$/, "") === p().url
+                              ? "rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2 py-1"
+                              : "rounded-md border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#1A1917] hover:bg-[#EFECE6] px-2 py-1"
+                          }
+                        >
+                          <Text
+                            class={
+                              rsshubUrl().replace(/\/$/, "") === p().url
+                                ? "text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
+                                : "text-[11px] text-[#5C5952] dark:text-[#B5B0A6]"
+                            }
+                          >
+                            {p().label}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                  <View class="flex-row items-center gap-2">
+                    <Input
+                      class={field}
+                      value={rsshubUrl()}
+                      placeholder="https://rsshub.app 或自建域名"
+                      onChange={(e) => rsshubUrl.set(e.value)}
+                      onSubmit={() => void savePatch({ rsshubBaseUrl: rsshubUrl() }, "RSSHub 地址")}
+                    />
+                    <Input
+                      class="w-32 h-8 px-2.5 rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1A1917] text-[12px] text-[#181715] dark:text-[#F5F2EB]"
+                      masked
+                      value={rsshubKey()}
+                      placeholder="Access Key"
+                      onChange={(e) => rsshubKey.set(e.value)}
+                    />
+                    <SipButton
+                      size="xs"
+                      label="保存"
+                      loading={saving}
+                      onPress={() =>
+                        void savePatch(
+                          {
+                            rsshubBaseUrl: rsshubUrl(),
+                            ...(rsshubKey().trim() ? { rsshubKey: rsshubKey() } : {}),
+                          },
+                          "RSSHub 配置"
+                        )
+                      }
+                    />
+                    <SipButton
+                      size="xs"
+                      variant="secondary"
+                      label="测试"
+                      loadingLabel="测试中…"
+                      loading={() => testingPlatform() === "rsshub"}
+                      onPress={() => void runTest("rsshub")}
+                    />
+                  </View>
+                  <If when={Boolean(testResults().rsshub)}>
+                    <Text
+                      class={
+                        testResults().rsshub?.ok
+                          ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
+                          : "text-[11.5px] text-rose-600 dark:text-rose-400"
+                      }
+                    >
+                      {testResults().rsshub?.text}
+                    </Text>
+                  </If>
+                </View>
+              </View>
             </If>
           </View>
         </View>
       </If>
+
+      {/* In-app One-Click Login Modal */}
+      <SocialLoginDialog
+        platform={loginPlatform}
+        onClose={() => loginPlatform.set(null)}
+        onSuccess={(nextCfg) => {
+          const p = loginPlatform();
+          cfg.set(nextCfg);
+          if (p === "x" || p === "weibo") {
+            void runTest(p);
+          }
+        }}
+      />
     </View>
   );
 }

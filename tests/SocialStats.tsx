@@ -292,6 +292,44 @@ sipApi.resetSocialCircuit = async () => {
   };
   return { ...socialCfgState };
 };
+sipApi.captureSocialCookie = async (platform) => {
+  if (platform === "x") {
+    socialCfgState = {
+      ...socialCfgState,
+      xCookieConfigured: true,
+      xCookieMask: "wk12••••8899",
+      xCircuitOpen: false,
+      xCircuitRemainingSecs: 0,
+      xCircuitReason: "",
+    };
+  } else {
+    socialCfgState = {
+      ...socialCfgState,
+      weiboCookieConfigured: true,
+      weiboCookieMask: "wb12••••8899",
+    };
+  }
+  return { captured: true, config: { ...socialCfgState } };
+};
+sipApi.logoutSocialCookie = async (platform) => {
+  if (platform === "x") {
+    socialCfgState = {
+      ...socialCfgState,
+      xCookieConfigured: false,
+      xCookieMask: "",
+      xCircuitOpen: false,
+      xCircuitRemainingSecs: 0,
+      xCircuitReason: "",
+    };
+  } else {
+    socialCfgState = {
+      ...socialCfgState,
+      weiboCookieConfigured: false,
+      weiboCookieMask: "",
+    };
+  }
+  return { ok: true, clearedCookies: 2, config: { ...socialCfgState } };
+};
 sipApi.previewSocial = async (input, title) => ({
   feedUrl: input,
   title: title || "向阳乔木",

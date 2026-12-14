@@ -960,6 +960,15 @@ export const sipApi = {
 
   resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
 
+  captureSocialCookie: (platform: "x" | "weibo") =>
+    rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", { platform }),
+
+  logoutSocialCookie: (platform: "x" | "weibo") =>
+    rpc<{ ok: boolean; clearedCookies: number; config: SocialConfigStatus }>(
+      "/social/logout-cookie",
+      { platform }
+    ),
+
   testSocialConnection: (platform: "weibo" | "x" | "rsshub") =>
     rpc<{ ok: boolean; ms: number; message: string; fetchMode?: string; notice?: string | null }>(
       "/social/test",

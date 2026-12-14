@@ -83,11 +83,11 @@ test("跨模态学习统计工作台整合全媒介指标、生物钟、成长�
   await app.waitFor("text:近一年");
 });
 
-test("X 免登录预览诚实展示热门快照提示，设置页展示小号 Cookie 安全护栏与熔断重置", async () => {
+test("X 免登录预览支持一键登录入口与跳转设置，设置页精简展示小号优先、API 获取链接与熔断重置", async () => {
   using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
   await app.setViewport(1380, 860);
 
-  // 1. 预览 X 账号时显示免登录热门快照提示条，点击直达设置页
+  // 1. 预览 X 账号时显示免登录热门快照提示条、一键登录小号按钮与 API/设置入口
   await app.waitFor("text:探索发现");
   await app.press("text:探索发现");
   await app.waitFor("id:discover-tab-social");
@@ -97,14 +97,21 @@ test("X 免登录预览诚实展示热门快照提示，设置页展示小号 Co
   await app.waitFor("id:discover-preview-panel");
   await app.waitFor("id:preview-social-notice");
   await app.waitFor("text:免登录热门快照");
+  await app.waitFor("id:preview-social-login-btn");
 
-  // 2. 点击「去配置实时源」直达设置 → 订阅与分组，校验 X 小号 Cookie 护栏与熔断重置
+  // 2. 点击「API / 设置」直达设置 → 订阅与分组，校验小号登录优先、TwitterAPI.io 链接、熔断重置与高级折叠
   await app.press("id:preview-social-config-btn");
   await app.waitFor("id:social-x-cookie-box");
-  await app.waitFor("text:通道 B：X 只读小号 Cookie 直连（免费 · 实时最新推文）");
-  await app.waitFor("text:已配置 abcd••••9876");
+  await app.waitFor("text:方式一：登录 X 小号（免费 · 推荐）");
+  await app.waitFor("text:已登录 abcd••••9876");
+  await app.waitFor("id:social-twitterapi-link");
   await app.waitFor("id:social-x-circuit-banner");
   await app.press("id:social-x-circuit-reset");
   await app.wait(250);
   expect(app.shows("id:social-x-circuit-banner")).toBe(false);
+
+  // 3. 高级选项默认收起，展开后显示手动粘贴 Cookie 与 RSSHub
+  expect(app.shows("id:social-x-auth-input")).toBe(false);
+  await app.press("id:social-advanced-toggle");
+  await app.waitFor("id:social-x-auth-input");
 });

@@ -39,6 +39,7 @@ import {
   Tv,
 } from "./Icons";
 import { SipListSkeleton } from "./SipArt";
+import { SocialLoginDialog } from "./SocialLoginDialog";
 
 function normUrl(u: string): string {
   return u.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
@@ -68,6 +69,7 @@ export function PreviewDrawer(props: {
   const socialPlatform = signal<string>("");
   const socialFetchMode = signal<string>("");
   const socialNotice = signal<string | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | null>(null);
   const openingArtId = signal<string | null>(null);
 
   const attempt = signal(0);
@@ -469,16 +471,31 @@ export function PreviewDrawer(props: {
               <Text class="flex-1 text-[12px] leading-relaxed text-amber-900 dark:text-amber-200">
                 {socialNotice()}
               </Text>
-              <View
-                testID="preview-social-config-btn"
-                onPress={() => openSettingsPage("feeds")}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="rounded-lg border border-amber-300/90 dark:border-amber-700 bg-white dark:bg-[#1E1C19] px-3 py-1.5 hover:bg-amber-50 dark:hover:bg-[#2A2620] active:opacity-75"
-              >
-                <Text class="text-[12px] font-medium text-amber-900 dark:text-amber-200">
-                  去配置实时源
-                </Text>
+              <View class="flex-row items-center gap-2">
+                <If when={socialPlatform() === "x"}>
+                  <View
+                    testID="preview-social-login-btn"
+                    onPress={() => loginPlatform.set("x")}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1.5 hover:opacity-90 active:opacity-75"
+                  >
+                    <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                      登录 X 小号
+                    </Text>
+                  </View>
+                </If>
+                <View
+                  testID="preview-social-config-btn"
+                  onPress={() => openSettingsPage("feeds")}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="rounded-lg border border-amber-300/90 dark:border-amber-700 bg-white dark:bg-[#1E1C19] px-3 py-1.5 hover:bg-amber-50 dark:hover:bg-[#2A2620] active:opacity-75"
+                >
+                  <Text class="text-[12px] font-medium text-amber-900 dark:text-amber-200">
+                    API / 设置
+                  </Text>
+                </View>
               </View>
             </View>
           </If>
@@ -661,6 +678,14 @@ export function PreviewDrawer(props: {
           </If>
         </View>
       </Scroll>
+
+      <SocialLoginDialog
+        platform={loginPlatform}
+        onClose={() => loginPlatform.set(null)}
+        onSuccess={() => {
+          attempt.update((n) => n + 1);
+        }}
+      />
     </View>
   );
 }

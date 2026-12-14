@@ -1506,6 +1506,20 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/social/config" => social::get_social_config(&state),
         "/social/config/save" => social::save_social_config(&state, &payload)?,
         "/social/reset-circuit" => social::reset_x_circuit(&state),
+        "/social/capture-cookie" => {
+            let platform = payload
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("x");
+            social::capture_webview_cookie(&state, platform)?
+        }
+        "/social/logout-cookie" => {
+            let platform = payload
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("x");
+            social::logout_platform_cookie(&state, platform)?
+        }
         "/social/test" => {
             let platform = payload
                 .get("platform")

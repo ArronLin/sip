@@ -74,7 +74,8 @@ DeepReader.tsx: 复用书籍语音引擎。按句跟读、点选、暂停、预�
 
 StudyDialog.tsx: 章节、字幕轨、补译、校准、校订、导出、下载和队列共用一个弹窗。修改带上字幕版本。
 SocialStreamView.tsx: 640 pt 居中纸感动态流。支持 X/微博/Bluesky 筛选、行内双语翻译、防盗链图床灯箱、收金句、做海报与精读切换。
-SocialSettingsCard.tsx: 在「设置 → 订阅与分组」配置动态总开关、微博直连 Cookie、X API Key 与 RSSHub 实例及连通测试。
+SocialLoginDialog.tsx: 基于 SipDialog 与 WKWebView 的应用内 X/微博一键登录弹窗。登录成功后自动通过原生 WKHTTPCookieStore 抓取 HttpOnly Cookie 并关闭。
+SocialSettingsCard.tsx: 在「设置 → 订阅与分组」精简配置动态总开关、首选一键登录 X 小号、TwitterAPI.io（含获取链接）、一键登录微博与可折叠高级 Cookie/RSSHub 选项。
 StatsView.tsx: 跨模态学习统计工作台。整合播客视频、图书、文章、动态、金句与生词；提供 24 小时 Canvas 生物钟、多模态配比、耳朵/词汇成长、可点回放年热力图与 AI 学习画像。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
