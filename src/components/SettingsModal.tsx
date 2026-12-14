@@ -119,16 +119,20 @@ export function SettingsModal() {
   return (
     <Dialog
       open={settingsOpen()}
+      closeOnBackdropPress={false}
       onOpenChange={(e) => {
         if (!e.open) settingsOpen.set(false);
       }}
+      backdropStyle={{ backgroundColor: "rgba(0, 0, 0, 0.40)" }}
       animation="fade"
+      class="flex-1 items-center justify-center p-6 relative"
     >
-      <View class="flex-1 items-center justify-center bg-black/40 p-6">
-        <View
-          class="w-full bg-[#FDFCFA] dark:bg-stone-950 rounded-2xl border border-[#E7E5DF] dark:border-stone-800 overflow-hidden flex-col"
-          style={{ maxWidth: 740, height: 600 }}
-        >
+      <View class="absolute inset-0" focusable={false} onPress={() => settingsOpen.set(false)} />
+      <View
+        onPress={() => {}}
+        class="w-full bg-[#FDFCFA] dark:bg-stone-950 rounded-2xl border border-[#E7E5DF] dark:border-stone-800 overflow-hidden flex-col shadow-2xl"
+        style={{ maxWidth: 740, height: 600 }}
+      >
           {/* Header */}
           <View class="flex-row items-center justify-between px-5 py-3.5 border-b border-[#E7E5DF] dark:border-stone-800">
             <View class="flex-row items-center gap-2">
@@ -322,7 +326,6 @@ export function SettingsModal() {
             </If>
           </Scroll>
         </View>
-      </View>
     </Dialog>
   );
 }

@@ -5,6 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { expect, open, test } from "nsh/test";
+import { inferSocialAuthPlatform } from "../src/utils/socialMeta";
 
 test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订阅与设置开关", async () => {
   using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
@@ -27,11 +28,21 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.waitFor("text:引用译文");
   await app.wait(250);
 
-  // 1a. 点击动态配图打开全屏图片灯箱并可关闭
-  await app.waitFor("id:social-image-item");
-  await app.press("id:social-image-item");
+  // 1a. 点击动态配图打开全屏图片灯箱：支持 ← / → 快捷键翻页、Esc 与点击空白遮罩关闭
+  await app.waitFor("id:social-image-item >> nth=0");
+  await app.press("id:social-image-item >> nth=0");
   await app.waitFor("id:media-lightbox-image");
-  await app.press("id:media-lightbox-close");
+  await app.waitFor("text:图片预览 · 1 / 2");
+  await app.keyboard.press("right");
+  await app.waitFor("text:图片预览 · 2 / 2");
+  await app.keyboard.press("left");
+  await app.waitFor("text:图片预览 · 1 / 2");
+  await app.press("id:media-lightbox-backdrop");
+  await app.wait(200);
+  expect(app.shows("id:media-lightbox-image")).toBe(false);
+  await app.press("id:social-image-item >> nth=0");
+  await app.waitFor("id:media-lightbox-image");
+  await app.keyboard.press("escape");
   await app.wait(200);
   expect(app.shows("id:media-lightbox-image")).toBe(false);
 
@@ -169,4 +180,12 @@ test("X 免登录预览支持一键登录入口与跳转设置，设置页精简
   expect(app.shows("id:social-x-auth-input")).toBe(false);
   await app.press("id:social-advanced-toggle");
   await app.waitFor("id:social-x-auth-input");
+});
+
+test("inferSocialAuthPlatform 准确识别即刻/微博/X 鉴权与读取失败信号", () => {
+  expect(inferSocialAuthPlatform("无法读取该即刻主页（m.okjike.com 返回 HTTP 404）")).toBe("jike");
+  expect(inferSocialAuthPlatform("微博暂未返回用户数据（可能需要填写微博 Cookie）")).toBe("weibo");
+  expect(inferSocialAuthPlatform("未能从 X 拉取书签（可能登录态已过期）")).toBe("x");
+  expect(inferSocialAuthPlatform("404 Not Found", "https://web.okjike.com/u/123")).toBe("jike");
+  expect(inferSocialAuthPlatform("RSS 解析超时", "https://example.com/feed.xml")).toBeNull();
 });

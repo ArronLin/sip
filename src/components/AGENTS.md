@@ -63,7 +63,7 @@ SettingsAboutPanel.tsx: 显示图片与书籍资料占用。分开清理。区�
 OnboardingOverlay.tsx: 关于页手动打开使用指南。仅点击下载时获取离线模型。
 SettingsView.tsx: 按阅读体验、内容源与连接、AI 与语音引擎、系统四组收纳设置导航。本地文件夹并入订阅与社交源。书架与设置共用微信读书面板。
 SettingsModal.tsx: Legacy settings modal retained for compatibility (superseded by SettingsView).
-SipShell.tsx: 节目页用 ⌘F 搜索字幕。Esc 先关精听弹窗和搜索。 弹窗优先于播放器快捷键。`T` 键在阅读与动态页循环切换双语对照模式。漫步视频进入全屏时保留原视图。提示不加装饰圆点。 直接进入阅读，测试窗口可注入海报渲染器。挂载词卡、工具设置与译文。弹窗关闭后漫步页响应空格换条，阅读器可返回。提示避开翻阅按钮。Borderless desktop workspace shell wiring global Readwise keymap bindings (including Cmd+K and Cmd+, for Settings), Knowledge Studio views, OnboardingOverlay, modals, and toasts.
+SipShell.tsx: 节目页用 ⌘F 搜索字幕。Esc 先关精听弹窗、登录弹窗、灯箱和搜索。 弹窗与全屏灯箱优先于播放器/列表快捷键，`←`/`→`/`h`/`l` 在图片灯箱激活时直接切图且屏蔽背景单键。`T` 键在阅读与动态页循环切换双语对照模式。漫步视频进入全屏时保留原视图。提示不加装饰圆点。 直接进入阅读，测试窗口可注入海报渲染器。挂载词卡、工具设置、译文与按需触发的全局 `SocialLoginDialog`。弹窗关闭后漫步页响应空格换条，阅读器可返回。提示避开翻阅按钮。Borderless desktop workspace shell wiring global Readwise keymap bindings (including Cmd+K and Cmd+, for Settings), Knowledge Studio views, OnboardingOverlay, modals, and toasts.
 
 WatchFolders.tsx: 浏览并选择多个目录。SipShell 启动定时检查，手动扫描共用去重逻辑。
 WebDavSettings.tsx: 书籍云同步配置卡片与后台静默同步钩子（useWebDavSync），在设置与书架弹窗复用，支持免密码本机云盘文件夹一键开启（iCloud/坚果云本地盘/自定义）、WebDAV（坚果云安全页直达 + 剪贴板填密）、子文件夹扫描开关与浏览目录入口，已配置时默认收起表单只呈摘要。
@@ -80,9 +80,9 @@ StudyDialog.tsx: 章节、字幕轨、补译、校准、校订、导出、下载
 SocialStreamView.tsx: 640 pt 居中纸感动态卡片速览视图。支持按已订阅平台筛选、`SocialAvatar` 头像角标、长文 5 行收起、长引用 2 行收起、顶栏 `双语 | 中文 | 原文` 模式切换与 4 套排印样式、内嵌 `SocialVideoPlayer`、多外链展示、`MediaLightbox` 全屏多图灯箱、收金句、做海报与一键切回三栏精读。
 SocialAvatar.tsx: 统一社交作者圆形头像与右下角 11px 平台品牌微角标组件（`X` / `微` / `B` / `J` / `M` / `红` / `R`），无头像时降级首字圆标。
 BilingualArticleBody.tsx: 出版级逐行/逐段双语对照正文渲染组件，组内紧凑对齐、组间留白呼吸，支持 `原文在上/中文在上` 与 `纯排/批注/微底/遮罩` 四套译文样式及原生划词划线高亮。
-SocialVideoPlayer.tsx: 统一行内社交视频/GIF 播放器，展示视频封面与时长角标，支持行内 NSH `<Video controls>` 播放、右上角呼起 `MediaLightbox` 全屏放大，以及解码受限时降级浏览器打开。
-MediaLightbox.tsx: 基于 NSH `<Dialog>` 的统一全屏图片画廊翻页（`object-contain`）与视频全屏播放灯箱组件。
-SocialLoginDialog.tsx: 基于 SipDialog 与 WKWebView 的应用内 X/微博/即刻一键登录弹窗。登录成功后自动通过原生 WKHTTPCookieStore 抓取登录凭证并关闭。
+SocialVideoPlayer.tsx: 统一行内社交视频/GIF 播放器，展示视频封面与时长角标，支持行内 NSH `<Video controls>` 播放、右上角呼起 `MediaLightbox` 全屏放大，以及解码受限时自动无缝切换 Safari UA `WKWebView` 内嵌播放或浏览器打开。
+MediaLightbox.tsx: 基于 NSH `<Dialog>` 的统一全屏图片画廊翻页（`object-contain` + `pointerEvents: "none"` 穿透空白点关 + `←`/`→`/`Esc`/页码条）与视频全屏播放（含自动 Safari `WKWebView` 降级）灯箱组件。
+SocialLoginDialog.tsx: 基于 SipDialog 与 Safari UA `WKWebView` 的应用内 X/微博/即刻一键登录弹窗（支持自定义引导副标题 `reason`）。登录成功后自动通过原生 `WKHTTPCookieStore` 抓取登录凭证、关闭弹窗并续传原订阅/预览动作。
 SocialSettingsCard.tsx: 在「设置 → 订阅与社交源」精简配置动态总开关、首选一键登录 X 小号、TwitterAPI.io（含获取链接）、微博/即刻扫码直连、Bluesky 免登录直连与可折叠高级 Cookie/RSSHub 选项。
 StatsView.tsx: 跨模态学习统计工作台。整合播客视频、图书、文章、动态、金句与生词；提供 24 小时 Canvas 生物钟、多模态配比、耳朵/词汇成长、可点回放年热力图与 AI 学习画像。
 

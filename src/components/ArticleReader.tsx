@@ -63,6 +63,7 @@ import {
   sidebarVisible,
   sipSettings,
   subscribeSmart,
+  tryPromptSocialLogin,
   toggleArticleBookmark,
   toggleArticleRead,
   translatedTitles,
@@ -181,13 +182,23 @@ export function ArticleReader() {
     }
   }
 
-  async function subscribeFromPreview() {
+  async function subscribeFromPreview(retried = false) {
     const sess = previewSession();
     if (!sess || !sess.url || previewSubBusy()) return;
     previewSubBusy.set(true);
     try {
       await subscribeSmart(sess.url, sess.kind === "social" ? "social" : "rss", undefined, true);
     } catch (e) {
+      if (
+        await tryPromptSocialLogin(e, {
+          url: sess.url,
+          label: sess.title || sess.url,
+          retried,
+          onRetry: () => subscribeFromPreview(true),
+        })
+      ) {
+        return;
+      }
       notify(`订阅失败：${String(e)}`, "error");
     } finally {
       previewSubBusy.set(false);

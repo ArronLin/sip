@@ -8,12 +8,10 @@ import { cleanup, effect, signal, Text, View, WebView, type WebViewRef } from "n
 import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
 import type { SocialConfigStatus } from "../types";
+import { MAC_SAFARI_UA } from "../utils/socialMeta";
 import { RefreshCw } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
-
-const MAC_SAFARI_UA =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
 
 const LOGIN_URL: Record<"x" | "weibo" | "jike", string> = {
   x: "https://x.com/i/flow/login",
@@ -24,6 +22,7 @@ const LOGIN_URL: Record<"x" | "weibo" | "jike", string> = {
 
 export function SocialLoginDialog(props: {
   platform: () => "x" | "weibo" | "jike" | null;
+  reason?: () => string | null;
   onClose: () => void;
   onSuccess: (config: SocialConfigStatus) => void;
 }) {
@@ -99,13 +98,15 @@ export function SocialLoginDialog(props: {
                 ? "登录即刻账号"
                 : "登录微博"
           }
-          subtitle={() =>
-            plat() === "x"
+          subtitle={() => {
+            const custom = props.reason?.();
+            if (custom) return custom;
+            return plat() === "x"
               ? "凭证仅保存在本机，与浏览器主号隔离；登录成功后自动关闭。"
               : plat() === "jike"
                 ? "使用即刻 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
-                : "支持微博 App 扫码或密码登录，凭证仅保存在本机。"
-          }
+                : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
+          }}
           bodyClass="flex-1 flex-col overflow-hidden bg-white dark:bg-[#141311]"
           footerLeft={
             <View class="flex-row items-center gap-2">

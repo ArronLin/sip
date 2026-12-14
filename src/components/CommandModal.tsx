@@ -357,6 +357,7 @@ export function CommandModal() {
   return (
     <Dialog
       open={commandOpen()}
+      closeOnBackdropPress={false}
       onOpenChange={(e) => {
         if (!e.open) {
           commandOpen.set(false);
@@ -365,9 +366,19 @@ export function CommandModal() {
       }}
       animation="fade"
       backdropStyle={{ backgroundColor: "rgba(24, 19, 15, 0.40)" }}
-      class="flex-1 items-center pt-20 px-4"
+      class="flex-1 items-center pt-20 px-4 relative"
     >
       <View
+        testID="command-backdrop"
+        onPress={() => {
+          commandOpen.set(false);
+          query.set("");
+        }}
+        focusable={false}
+        class="absolute inset-0"
+      />
+      <View
+        onPress={() => {}}
         macos={SIP_BACKDROP.popover}
         class="w-full rounded-2xl bg-[#FFFEFB]/90 dark:bg-[#1A1816]/90 border border-black/[0.09] dark:border-white/[0.11] overflow-hidden flex-col shadow-2xl"
         style={{ width: 600, maxWidth: "92%", maxHeight: 520 }}

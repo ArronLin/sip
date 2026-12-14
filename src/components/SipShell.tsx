@@ -21,6 +21,7 @@ import {
   inspectorTab,
   inspectorVisible,
   lightboxActive,
+  lightboxNavTick,
   mediaFullscreen,
   navigateStream,
   onboardingOpen,
@@ -34,6 +35,7 @@ import {
   sidebarVisible,
   sidebarWidth,
   sipSettings,
+  socialLoginPrompt,
   streamWidth,
   toastMessage,
   toggleArticleBookmark,
@@ -66,6 +68,7 @@ import { LocalFolderDialog, dismissFolderDialog } from "./SettingsObsidianPanel"
 import { SelectionTranslation, closeTranslation, translatingSelection } from "./SelectionTools";
 import { WordCard, closeWordCard, wordCardVisible } from "./WordCard";
 import { Sidebar } from "./Sidebar";
+import { SocialLoginDialog } from "./SocialLoginDialog";
 import { SocialStreamView } from "./SocialStreamView";
 import { Splitter } from "./Splitter";
 import { StatsView } from "./StatsView";
@@ -104,7 +107,8 @@ export function SipShell(props: PosterOptions = {}) {
   keymap.bind(
     "escape",
     () => {
-      if(configuringTools()){configuringTools.set(false);return;}
+      if (configuringTools()) { configuringTools.set(false); return; }
+      if (socialLoginPrompt()) { socialLoginPrompt.set(null); return; }
       if (closeTranslation() || closeWordCard() || dismissFolderDialog()) return;
       if (groupDialogOpen()) { groupDialogOpen.set(false); return; }
       if (onboardingOpen()) {
@@ -127,14 +131,14 @@ export function SipShell(props: PosterOptions = {}) {
         searchOpen.set(false);
         return;
       }
-      if (pane()){pane.set(null);return;}
-      if(finding()){finding.set(false);return;}
-      if (fromWalk() && !lightboxActive() && !mediaFullscreen()) {
-        void selectChannel({ mode: "walk", label: "随机漫步" });
-        return;
-      }
+      if (pane()) { pane.set(null); return; }
+      if (finding()) { finding.set(false); return; }
       if (lightboxActive()) {
         escapeDismissTick.update((n) => n + 1);
+        return;
+      }
+      if (fromWalk() && !mediaFullscreen()) {
+        void selectChannel({ mode: "walk", label: "随机漫步" });
         return;
       }
       escapeDismissTick.update((n) => n + 1);
@@ -144,28 +148,77 @@ export function SipShell(props: PosterOptions = {}) {
   );
   keymap.bind(
     {
-      j: () => {if(!media("back"))navigateStream(1);},
-      k: () => {if(!media("toggle"))navigateStream(-1);},
-      down: () => {if(!media("next"))navigateStream(1);},
-      up: () => {if(!media("previous"))navigateStream(-1);},
-      "shift+left":()=>{media("shortBack");},
-      "shift+right":()=>{media("shortForward");},
-      "=":()=>{media("louder");},
-      "-":()=>{media("quieter");},
-      "mod+=":()=>{media("larger");},
-      "mod+-":()=>{media("smaller");},
-      "shift+.":()=>{media("faster");},
-      "shift+,":()=>{media("slower");},
-      n: () => navigateStream(1),
-      p: () => navigateStream(-1),
-      left: () => media("back") || cardDeckNavTick.update((s) => ({ dir: -1, n: s.n + 1 })),
-      right: () => media("forward") || cardDeckNavTick.update((s) => ({ dir: 1, n: s.n + 1 })),
+      j: () => {
+        if (lightboxActive()) return;
+        if (!media("back")) navigateStream(1);
+      },
+      k: () => {
+        if (lightboxActive()) return;
+        if (!media("toggle")) navigateStream(-1);
+      },
+      down: () => {
+        if (lightboxActive()) return;
+        if (!media("next")) navigateStream(1);
+      },
+      up: () => {
+        if (lightboxActive()) return;
+        if (!media("previous")) navigateStream(-1);
+      },
+      "shift+left": () => {
+        if (!lightboxActive()) media("shortBack");
+      },
+      "shift+right": () => {
+        if (!lightboxActive()) media("shortForward");
+      },
+      "=": () => {
+        if (!lightboxActive()) media("louder");
+      },
+      "-": () => {
+        if (!lightboxActive()) media("quieter");
+      },
+      "mod+=": () => {
+        if (!lightboxActive()) media("larger");
+      },
+      "mod+-": () => {
+        if (!lightboxActive()) media("smaller");
+      },
+      "shift+.": () => {
+        if (!lightboxActive()) media("faster");
+      },
+      "shift+,": () => {
+        if (!lightboxActive()) media("slower");
+      },
+      n: () => {
+        if (!lightboxActive()) navigateStream(1);
+      },
+      p: () => {
+        if (!lightboxActive()) navigateStream(-1);
+      },
+      left: () => {
+        if (lightboxActive()) {
+          lightboxNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
+          return;
+        }
+        if (!media("back")) {
+          cardDeckNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
+        }
+      },
+      right: () => {
+        if (lightboxActive()) {
+          lightboxNavTick.update((s) => ({ dir: 1, n: s.n + 1 }));
+          return;
+        }
+        if (!media("forward")) {
+          cardDeckNavTick.update((s) => ({ dir: 1, n: s.n + 1 }));
+        }
+      },
     },
     { when: "notEditing", repeat: true, overFocused: "pointer" }
   );
   keymap.bind(
     {
       "[": () => {
+        if (lightboxActive()) return;
         if (!sidebarVisible()) {
           sidebarVisible.set(true);
           sidebarCollapsed.set(false);
@@ -173,63 +226,96 @@ export function SipShell(props: PosterOptions = {}) {
           sidebarCollapsed.update((v) => !v);
         }
       },
-      "]": () => inspectorVisible.update((v) => !v),
-      "/": () => searchOpen.set(true),
-      e: () => { if (!walking() && !fromWalk()) void archiveAndAdvance(); },
+      "]": () => {
+        if (!lightboxActive()) inspectorVisible.update((v) => !v);
+      },
+      "/": () => {
+        if (!lightboxActive()) searchOpen.set(true);
+      },
+      e: () => {
+        if (!lightboxActive() && !walking() && !fromWalk()) void archiveAndAdvance();
+      },
       s: () => {
-        if (walking()) return;
+        if (lightboxActive() || walking()) return;
         const art = activeArticle();
         if (art) void toggleArticleBookmark(art);
       },
       b: () => {
-        if (walking()) return;
+        if (lightboxActive() || walking()) return;
         const art = activeArticle();
         if (art) void toggleArticleBookmark(art);
       },
-      f:()=>{media("full");},
-      c:()=>{media("captions");},
-      l:()=>{media("forward");},
+      f: () => {
+        if (!lightboxActive()) media("full");
+      },
+      c: () => {
+        if (!lightboxActive()) media("captions");
+      },
+      l: () => {
+        if (lightboxActive()) {
+          lightboxNavTick.update((s) => ({ dir: 1, n: s.n + 1 }));
+          return;
+        }
+        media("forward");
+      },
       m: () => {
-        if (media("mute") || walking()) return;
+        if (lightboxActive() || media("mute") || walking()) return;
         const art = activeArticle();
         if (art) void toggleArticleRead(art);
       },
       o: () => {
-        if (walking()) return;
+        if (lightboxActive() || walking()) return;
         const art = activeArticle();
         if (art?.link) void openUrl(art.link);
       },
       r: () => {
-        if (walking()) return;
+        if (lightboxActive() || walking()) return;
         if (activeChannel().mode !== "media" && activeArticle()) {
           articleReadAloudTick.update((n) => n + 1);
         }
       },
       t: () => {
-        if (walking()) return;
+        if (lightboxActive() || walking()) return;
         if (activeChannel().mode !== "media" && activeArticle()) {
           bilingualToggleTick.update((n) => n + 1);
         }
       },
       "1": () => {
-        if (walking()) return;
+        if (lightboxActive() || walking()) return;
         if (activeArticle()?.rewriteBody) articleVersion.set("rewrite");
       },
       "2": () => {
-        if (walking()) return;
+        if (lightboxActive() || walking()) return;
         if (activeArticle()?.translationMd) articleVersion.set("translation");
       },
       "3": () => {
-        if (walking()) return;
+        if (lightboxActive() || walking()) return;
         if (activeArticle()) articleVersion.set("original");
       },
       h: () => {
+        if (lightboxActive()) {
+          lightboxNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
+          return;
+        }
         if (walking()) return;
         inspectorTab.set("notes");
         inspectorVisible.set(true);
       },
       space: () => {
-        if (configuringTools() || translatingSelection() || wordCardVisible() || commandOpen() || posterDraft() || settingsOpen() || searchOpen() || groupDialogOpen() || onboardingOpen()) return;
+        if (
+          lightboxActive() ||
+          configuringTools() ||
+          translatingSelection() ||
+          wordCardVisible() ||
+          commandOpen() ||
+          posterDraft() ||
+          settingsOpen() ||
+          searchOpen() ||
+          groupDialogOpen() ||
+          onboardingOpen() ||
+          socialLoginPrompt()
+        )
+          return;
         if (walking()) {
           void walk.next();
           return;
@@ -349,6 +435,16 @@ export function SipShell(props: PosterOptions = {}) {
       <BookMetaScraperModal />
       <XBookmarkDeleteDialog />
       <OnboardingOverlay />
+      <SocialLoginDialog
+        platform={() => socialLoginPrompt()?.platform ?? null}
+        reason={() => socialLoginPrompt()?.reason ?? null}
+        onClose={() => socialLoginPrompt.set(null)}
+        onSuccess={() => {
+          const cb = socialLoginPrompt()?.onSuccess;
+          socialLoginPrompt.set(null);
+          if (cb) void cb();
+        }}
+      />
 
       {/* Warm Espresso Floating Toast with Smooth Spring Entrance */}
       <If when={toastMessage()}>

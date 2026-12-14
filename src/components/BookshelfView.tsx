@@ -688,9 +688,10 @@ function ShelfContent(props: { onDiscover: () => void }) {
       </If>
 
       <If when={options()}>
-        <Dialog open={true} onOpenChange={e=>{if(!e.open)options.set(false);}} animation="fade"
-          backdropStyle={{backgroundColor:"rgba(18,17,15,0.32)"}} class="flex-1 items-center justify-center">
-          <View style={{width:660,maxWidth:"92%",maxHeight:"92%",height:592}} class="bg-white dark:bg-[#1D1B19] rounded-2xl shadow-2xl overflow-hidden">
+        <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)options.set(false);}} animation="fade"
+          backdropStyle={{backgroundColor:"rgba(18,17,15,0.32)"}} class="flex-1 items-center justify-center relative">
+          <View class="absolute inset-0" focusable={false} onPress={()=>options.set(false)} />
+          <View onPress={()=>{}} style={{width:660,maxWidth:"92%",maxHeight:"92%",height:592}} class="bg-white dark:bg-[#1D1B19] rounded-2xl shadow-2xl overflow-hidden">
             <Scroll class="flex-1" contentClass="p-5"><WeReadSettings/></Scroll>
             <View class="flex-row justify-end px-5 py-3 border-t border-black/[0.07] dark:border-white/[0.08]">
               <SipButton testID="wr-close" variant="primary" label="返回书架" onPress={()=>options.set(false)}/>

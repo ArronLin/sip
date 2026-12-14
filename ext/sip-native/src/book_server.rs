@@ -22,6 +22,8 @@ const FONT_SERIF: &[u8] = include_bytes!("../assets/fonts/notoserif.otf");
 const FONT_SANS: &[u8] = include_bytes!("../assets/fonts/notosans.otf");
 const FONT_ZHUQUE: &[u8] = include_bytes!("../assets/fonts/zhuque.woff2");
 
+const MAC_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+
 pub struct BookAssetServer {
     pub port: u16,
     pub token: String,
@@ -116,32 +118,162 @@ impl BookAssetServer {
     }
 }
 
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain
+        || (host.len() > domain.len()
+            && host.ends_with(domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
 fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
     let parsed = reqwest::Url::parse(url).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
     let host = parsed.host_str()?.to_ascii_lowercase();
-    if host.ends_with("sinaimg.cn")
-        || host.ends_with("weibo.cn")
-        || host.ends_with("weibocdn.com")
-        || host.ends_with("weibo.com")
+    if ["sinaimg.cn", "weibo.cn", "weibocdn.com", "weibo.com", "miaopai.com"]
+        .iter()
+        .any(|d| host_matches(&host, d))
     {
         return Some("https://weibo.com/");
     }
-    if host.ends_with("twimg.com") || host.ends_with("x.com") || host.ends_with("twitter.com") {
+    if ["twimg.com", "x.com", "twitter.com"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
         return Some("https://x.com/");
     }
-    if host.ends_with("qpic.cn") || host.ends_with("qlogo.cn") {
+    if ["qpic.cn", "qlogo.cn"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
         return Some("https://mp.weixin.qq.com/");
     }
-    if host.ends_with("bsky.app") || host.ends_with("bsky.network") {
+    if ["bsky.app", "bsky.network"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
         return Some("https://bsky.app/");
     }
-    if host.ends_with("ruguoapp.com") || host.ends_with("okjike.com") {
+    if ["ruguoapp.com", "okjike.com", "jike.city"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
         return Some("https://web.okjike.com/");
     }
+    if ["xhscdn.com", "xiaohongshu.com"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
+        return Some("https://www.xiaohongshu.com/");
+    }
+    if ["bilivideo.com", "bilivideo.cn", "hdslb.com", "akamaized.net"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
+        return Some("https://www.bilibili.com/");
+    }
+    if ["cdninstagram.com", "fbcdn.net", "threads.net"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
+        return Some("https://www.threads.net/");
+    }
+    if host_matches(&host, "pximg.net") {
+        return Some("https://www.pixiv.net/");
+    }
     None
+}
+
+fn build_media_proxy_path(abs_url: &str, token: &str) -> String {
+    let path_low = reqwest::Url::parse(abs_url)
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_else(|_| abs_url.to_ascii_lowercase());
+    let leaf = if path_low.ends_with(".m3u8") {
+        "playlist.m3u8"
+    } else if path_low.ends_with(".ts") {
+        "seg.ts"
+    } else if path_low.ends_with(".m4s") {
+        "seg.m4s"
+    } else if path_low.ends_with(".aac") {
+        "seg.aac"
+    } else if path_low.ends_with(".key") {
+        "seg.key"
+    } else {
+        "stream.mp4"
+    };
+    format!(
+        "/media-proxy/{leaf}?token={token}&url={}",
+        urlencoding::encode(abs_url)
+    )
+}
+
+fn resolve_m3u8_target(base: Option<&reqwest::Url>, raw: &str, token: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let abs = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else if let Some(b) = base {
+        b.join(trimmed)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| trimmed.to_string())
+    } else {
+        trimmed.to_string()
+    };
+    if allowed_proxy_referer(&abs).is_some() {
+        build_media_proxy_path(&abs, token)
+    } else {
+        abs
+    }
+}
+
+fn rewrite_m3u8_playlist(body: &str, base_url: &str, token: &str) -> String {
+    let base = reqwest::Url::parse(base_url).ok();
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            out.push(line.to_string());
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            if let Some(mut pos) = line.find("URI=\"") {
+                let mut rebuilt = String::new();
+                let mut rest = line;
+                loop {
+                    rebuilt.push_str(&rest[..pos + 5]);
+                    let after_open = &rest[pos + 5..];
+                    if let Some(close_idx) = after_open.find('"') {
+                        let raw_uri = &after_open[..close_idx];
+                        rebuilt.push_str(&resolve_m3u8_target(base.as_ref(), raw_uri, token));
+                        rebuilt.push('"');
+                        rest = &after_open[close_idx + 1..];
+                        if let Some(next_pos) = rest.find("URI=\"") {
+                            pos = next_pos;
+                        } else {
+                            rebuilt.push_str(rest);
+                            break;
+                        }
+                    } else {
+                        rebuilt.push_str(after_open);
+                        break;
+                    }
+                }
+                out.push(rebuilt);
+            } else {
+                out.push(line.to_string());
+            }
+            continue;
+        }
+        out.push(resolve_m3u8_target(base.as_ref(), trimmed, token));
+    }
+    let mut joined = out.join("\n");
+    if body.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
 }
 
 fn parse_query_param(query: &str, key: &str) -> Option<String> {
@@ -417,7 +549,7 @@ async fn handle_conn(
         return serve_file_with_range(&mut stream, &canon_file, mime, None).await;
     }
 
-    if path_only == "/media-proxy" {
+    if path_only == "/media-proxy" || path_only.starts_with("/media-proxy/") {
         let tok = parse_query_param(query, "token").unwrap_or_default();
         if tok != expected_token {
             return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "").await;
@@ -426,39 +558,98 @@ async fn handle_conn(
         let Some(referer) = allowed_proxy_referer(&target_url) else {
             return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Host not allowed", "").await;
         };
-        let mut req = http
-            .get(&target_url)
-            .header("Referer", referer)
-            .header("Accept", "*/*");
+        let is_head = method.eq_ignore_ascii_case("HEAD");
+        let origin = referer.trim_end_matches('/');
+        let mut req = if is_head {
+            http.head(&target_url)
+        } else {
+            http.get(&target_url)
+        }
+        .header("User-Agent", MAC_SAFARI_UA)
+        .header("Referer", referer)
+        .header("Origin", origin)
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .header("Accept", "*/*");
         if let Some(ref r) = range_hdr {
             req = req.header("Range", r.as_str());
         }
         match req.send().await {
-            Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 206 => {
+            Ok(mut resp) if resp.status().is_success() || resp.status().as_u16() == 206 => {
                 let code = resp.status().as_u16();
                 let status_line = if code == 206 { "206 Partial Content" } else { "200 OK" };
+                let default_mime = if target_url.to_ascii_lowercase().contains(".m3u8") {
+                    "application/vnd.apple.mpegurl"
+                } else {
+                    "video/mp4"
+                };
                 let mime = resp
                     .headers()
                     .get(reqwest::header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
-                    .unwrap_or("video/mp4")
+                    .unwrap_or(default_mime)
                     .to_string();
-                let mut extra = String::from("Accept-Ranges: bytes\r\n");
+                let is_m3u8 = !is_head
+                    && (mime.to_ascii_lowercase().contains("mpegurl")
+                        || target_url.to_ascii_lowercase().contains(".m3u8"));
+                if is_m3u8 {
+                    let mut raw = Vec::new();
+                    let mut too_large = false;
+                    while let Ok(Some(chunk)) = resp.chunk().await {
+                        if raw.len() + chunk.len() > 2 * 1024 * 1024 {
+                            too_large = true;
+                            break;
+                        }
+                        raw.extend_from_slice(&chunk);
+                    }
+                    if too_large {
+                        return write_bytes_response(
+                            &mut stream,
+                            "502 Bad Gateway",
+                            "text/plain",
+                            b"Playlist too large",
+                            "",
+                        )
+                        .await;
+                    }
+                    let text = String::from_utf8_lossy(&raw);
+                    let rewritten = rewrite_m3u8_playlist(&text, &target_url, expected_token);
+                    return write_bytes_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/vnd.apple.mpegurl",
+                        rewritten.as_bytes(),
+                        "",
+                    )
+                    .await;
+                }
+                let mut hdr = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n"
+                );
+                if let Some(cl) = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    hdr.push_str(&format!("Content-Length: {cl}\r\n"));
+                }
                 if let Some(cr) = resp
                     .headers()
                     .get(reqwest::header::CONTENT_RANGE)
                     .and_then(|v| v.to_str().ok())
                 {
-                    extra.push_str(&format!("Content-Range: {cr}\r\n"));
+                    hdr.push_str(&format!("Content-Range: {cr}\r\n"));
                 }
-                match resp.bytes().await {
-                    Ok(bytes) if bytes.len() <= 64 * 1024 * 1024 => {
-                        return write_bytes_response(&mut stream, status_line, &mime, &bytes, &extra).await;
-                    }
-                    _ => {
-                        return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Media too large or unreadable", "").await;
+                hdr.push_str("\r\n");
+                stream.write_all(hdr.as_bytes()).await?;
+                if !is_head {
+                    while let Ok(Some(chunk)) = resp.chunk().await {
+                        if stream.write_all(&chunk).await.is_err() {
+                            break;
+                        }
                     }
                 }
+                stream.flush().await?;
+                return Ok(());
             }
             _ => {
                 return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Upstream media error", "").await;
@@ -475,9 +666,13 @@ async fn handle_conn(
         let Some(referer) = allowed_proxy_referer(&target_url) else {
             return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Host not allowed", "").await;
         };
+        let origin = referer.trim_end_matches('/');
         let req = http
             .get(&target_url)
+            .header("User-Agent", MAC_SAFARI_UA)
             .header("Referer", referer)
+            .header("Origin", origin)
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
             .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
@@ -526,4 +721,69 @@ async fn handle_conn(
     }
 
     write_bytes_response(&mut stream, "404 Not Found", "text/plain", b"Not Found", "").await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_proxy_referer_covers_social_and_media_cdns() {
+        assert_eq!(
+            allowed_proxy_referer("https://video.twimg.com/ext_tw_video/1/vid.mp4"),
+            Some("https://x.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://video.bsky.app/watch/did/playlist.m3u8"),
+            Some("https://bsky.app/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://f.video.weibocdn.com/o0/abc.mp4"),
+            Some("https://weibo.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://ws.miaopai.com/stream.mp4"),
+            Some("https://weibo.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://cdnv2.ruguoapp.com/video/1.mp4"),
+            Some("https://web.okjike.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://v.jike.city/media/2.m3u8"),
+            Some("https://web.okjike.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://sns-video-bd.xhscdn.com/stream/3.mp4"),
+            Some("https://www.xiaohongshu.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://upos-sz-mirror.bilivideo.com/upgcxcode/1.mp4"),
+            Some("https://www.bilibili.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://scontent.cdninstagram.com/v/t50/video.mp4"),
+            Some("https://www.threads.net/")
+        );
+        assert_eq!(allowed_proxy_referer("https://evil.example.com/a.mp4"), None);
+        assert_eq!(allowed_proxy_referer("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn rewrite_m3u8_playlist_resolves_relative_segments_and_keys() {
+        let m3u8 = "#EXTM3U\n\
+            #EXT-X-KEY:METHOD=AES-128,URI=\"keys/enc.key\"\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=800000\n\
+            720p/sub.m3u8\n\
+            #EXTINF:4.0,\n\
+            seg001.ts\n";
+        let rewritten = rewrite_m3u8_playlist(
+            m3u8,
+            "https://cdnv2.ruguoapp.com/hls/master.m3u8?v=1",
+            "tok123",
+        );
+        assert!(rewritten.contains("/media-proxy/seg.key?token=tok123&url=https%3A%2F%2Fcdnv2.ruguoapp.com%2Fhls%2Fkeys%2Fenc.key"));
+        assert!(rewritten.contains("/media-proxy/playlist.m3u8?token=tok123&url=https%3A%2F%2Fcdnv2.ruguoapp.com%2Fhls%2F720p%2Fsub.m3u8"));
+        assert!(rewritten.contains("/media-proxy/seg.ts?token=tok123&url=https%3A%2F%2Fcdnv2.ruguoapp.com%2Fhls%2Fseg001.ts"));
+    }
 }

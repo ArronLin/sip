@@ -17,6 +17,7 @@ import {
   companionPrefs,
   escapeDismissTick,
   lightboxActive,
+  lightboxNavTick,
   notify,
   openSettingsPage,
   sipSettings,
@@ -120,6 +121,7 @@ export function MediaCardDeckPanel(props: {
   let lastTargetKey: string | null = null;
   let loadSeq = 0;
   let lastNavN = cardDeckNavTick().n;
+  let lastLightboxNavN = lightboxNavTick().n;
   let lastEscTick = escapeDismissTick();
 
   effect(() => {
@@ -167,6 +169,15 @@ export function MediaCardDeckPanel(props: {
     if (tick.n !== lastNavN) {
       lastNavN = tick.n;
       stepSlide(tick.dir);
+    }
+  });
+  effect(() => {
+    const tick = lightboxNavTick();
+    if (tick.n !== lastLightboxNavN) {
+      lastLightboxNavN = tick.n;
+      if (lightboxOpen()) {
+        stepSlide(tick.dir);
+      }
     }
   });
 

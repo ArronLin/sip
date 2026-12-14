@@ -97,8 +97,9 @@ export function CalibreImportModal() {
 
   return (
     <If when={calibreModalOpen()}>
-      <Dialog open={true} onOpenChange={e=>{if(!e.open)calibreModalOpen.set(false);}} animation="fade"
-        backdropStyle={{backgroundColor:"rgba(0,0,0,0.40)"}} class="flex-1 items-center justify-center p-6">
+      <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)calibreModalOpen.set(false);}} animation="fade"
+        backdropStyle={{backgroundColor:"rgba(0,0,0,0.40)"}} class="flex-1 items-center justify-center p-6 relative">
+        <View class="absolute inset-0" focusable={false} onPress={() => calibreModalOpen.set(false)} />
         <View
           onPress={() => {}}
           class="w-full max-w-[680px] max-h-[82%] rounded-2xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] shadow-2xl flex-col overflow-hidden"
@@ -296,8 +297,9 @@ export function KindleSendModal() {
 
   return (
     <If when={Boolean(kindleModalBookId())}>
-      <Dialog open={true} onOpenChange={e=>{if(!e.open)kindleModalBookId.set(null);}} animation="fade"
-        backdropStyle={{backgroundColor:"rgba(0,0,0,0.40)"}} class="flex-1 items-center justify-center p-6">
+      <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)kindleModalBookId.set(null);}} animation="fade"
+        backdropStyle={{backgroundColor:"rgba(0,0,0,0.40)"}} class="flex-1 items-center justify-center p-6 relative">
+        <View class="absolute inset-0" focusable={false} onPress={() => kindleModalBookId.set(null)} />
         <View
           onPress={() => {}}
           class="w-full max-w-[580px] max-h-[88%] rounded-2xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] p-5 gap-3.5 shadow-2xl overflow-hidden flex-col"

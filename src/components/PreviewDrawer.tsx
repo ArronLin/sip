@@ -18,6 +18,7 @@ import {
   selectChannel,
   subscribeSmart,
   translatedTitles,
+  tryPromptSocialLogin,
 } from "../store/appStore";
 import type {
   DiscoverPreviewTarget,
@@ -29,6 +30,7 @@ import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   extractSocialPlainText,
   extractSocialThumbnail,
+  inferSocialAuthPlatform,
   parseSocialMeta,
   stripLegacyQuotedTail,
 } from "../utils/socialMeta";
@@ -75,7 +77,7 @@ export function PreviewDrawer(props: {
   const socialPlatform = signal<string>("");
   const socialFetchMode = signal<string>("");
   const socialNotice = signal<string | null>(null);
-  const loginPlatform = signal<"x" | "weibo" | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | "jike" | null>(null);
   const openingArtId = signal<string | null>(null);
 
   const attempt = signal(0);
@@ -124,14 +126,16 @@ export function PreviewDrawer(props: {
         refreshing.set(false);
       }
     } else if (t.kind === "social") {
+      const socialUrl = t.input;
+      const socialLabel = t.title || t.handle || t.input;
       loading.set(true);
       socialAvatar.set(t.avatar ?? null);
       socialHandle.set(t.handle ?? "");
       socialPlatform.set(t.platform ?? "");
       try {
-        const res = await sipApi.previewSocial(t.input, t.title);
+        const res = await sipApi.previewSocial(socialUrl, t.title);
         rssTitle.set(res.title || t.title);
-        rssFeedUrl.set(res.feedUrl || t.input);
+        rssFeedUrl.set(res.feedUrl || socialUrl);
         rssSiteUrl.set(res.siteUrl ?? null);
         if (res.avatar) socialAvatar.set(res.avatar);
         if (res.handle) socialHandle.set(res.handle);
@@ -145,7 +149,13 @@ export function PreviewDrawer(props: {
             .map((a) => ({ id: a.id, text: a.title }))
         );
       } catch (e) {
-        error.set(String(e));
+        const prompted = await tryPromptSocialLogin(e, {
+          url: socialUrl,
+          label: socialLabel,
+          retried: attempt() > 0,
+          onRetry: () => attempt.update((n) => n + 1),
+        });
+        error.set(prompted ? null : String(e));
       } finally {
         loading.set(false);
       }
@@ -163,7 +173,13 @@ export function PreviewDrawer(props: {
             .map((a) => ({ id: a.id, text: a.title }))
         );
       } catch (e) {
-        error.set(String(e));
+        const prompted = await tryPromptSocialLogin(e, {
+          url: t.url,
+          label: t.title || t.url,
+          retried: attempt() > 0,
+          onRetry: () => attempt.update((n) => n + 1),
+        });
+        error.set(prompted ? null : String(e));
       } finally {
         loading.set(false);
       }
@@ -197,7 +213,7 @@ export function PreviewDrawer(props: {
     );
   }
 
-  async function handleSubscribe() {
+  async function handleSubscribe(retried = false) {
     const t = props.target();
     if (subscribing()) return;
     subscribing.set(true);
@@ -210,6 +226,16 @@ export function PreviewDrawer(props: {
         await subscribeSmart(rssFeedUrl() || t.url, "rss", t.subtitle, false);
       }
     } catch (e) {
+      if (
+        await tryPromptSocialLogin(e, {
+          url: t.kind === "social" ? t.input : undefined,
+          label: displayTitle(),
+          retried,
+          onRetry: () => handleSubscribe(true),
+        })
+      ) {
+        return;
+      }
       notify(`订阅失败：${String(e)}`, "error");
     } finally {
       subscribing.set(false);
@@ -451,21 +477,45 @@ export function PreviewDrawer(props: {
           </If>
 
           <If when={!loading() && error()}>
-            <View class="rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/25 p-5 flex-col gap-3">
-              <Text class="text-[13px] text-rose-700 dark:text-rose-300">
-                {`加载预览失败：${error()}`}
-              </Text>
-              <View class="flex-row items-center gap-2">
-                <View
-                  onPress={() => attempt.update((n) => n + 1)}
-                  role="button"
-                  class="flex-row items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5"
-                >
-                  <Ico icon={RefreshCw} size={12} class="text-rose-700 dark:text-rose-300" />
-                  <Text class="text-[12px] font-medium text-rose-700 dark:text-rose-300">重试</Text>
+            {(() => {
+              const t = props.target();
+              const authPlat = inferSocialAuthPlatform(
+                error(),
+                t.kind === "social" ? t.input : t.kind === "rss" ? t.url : null
+              );
+              const authLabel =
+                authPlat === "x" ? "一键登录 X" : authPlat === "jike" ? "扫码登录即刻" : authPlat === "weibo" ? "扫码登录微博" : "";
+              return (
+                <View class="rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/25 p-5 flex-col gap-3">
+                  <Text class="text-[13px] text-rose-700 dark:text-rose-300">
+                    {`加载预览失败：${error()}`}
+                  </Text>
+                  <View class="flex-row items-center gap-2">
+                    <If when={Boolean(authPlat)}>
+                      <View
+                        onPress={() => loginPlatform.set(authPlat)}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1.5 hover:opacity-90 active:opacity-75"
+                      >
+                        <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                          {authLabel}
+                        </Text>
+                      </View>
+                    </If>
+                    <View
+                      onPress={() => attempt.update((n) => n + 1)}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5"
+                    >
+                      <Ico icon={RefreshCw} size={12} class="text-rose-700 dark:text-rose-300" />
+                      <Text class="text-[12px] font-medium text-rose-700 dark:text-rose-300">重试</Text>
+                    </View>
+                  </View>
                 </View>
-              </View>
-            </View>
+              );
+            })()}
           </If>
 
           {/* Honest Notice Banner (e.g. X no-login syndication popular snapshot) */}

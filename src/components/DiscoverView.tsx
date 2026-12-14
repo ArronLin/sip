@@ -24,6 +24,7 @@ import {
   selectChannel,
   sipSettings,
   subscribeSmart,
+  tryPromptSocialLogin,
   unifiedSettings,
 } from "../store/appStore";
 import type {
@@ -278,13 +279,24 @@ export function DiscoverView() {
     url: string,
     kind: "media" | "rss" | "social",
     label: string,
-    group?: string
+    group?: string,
+    retried = false
   ) {
     if (busyKey()) return;
     busyKey.set(url);
     try {
       await subscribeSmart(url, kind, group, false);
     } catch (e) {
+      if (
+        await tryPromptSocialLogin(e, {
+          url,
+          label,
+          retried,
+          onRetry: () => handleQuickSubscribe(url, kind, label, group, true),
+        })
+      ) {
+        return;
+      }
       notify(`订阅「${label}」失败：${String(e)}`, "error");
     } finally {
       busyKey.set(null);
@@ -314,7 +326,7 @@ export function DiscoverView() {
     }
   }
 
-  async function handleLinkDirectSubscribe() {
+  async function handleLinkDirectSubscribe(retried = false) {
     const raw = trimmedQuery();
     if (!raw || !looksLikeLink(raw) || linkBusy()) return;
     linkBusy.set(true);
@@ -330,6 +342,16 @@ export function DiscoverView() {
       await subscribeSmart(normalized, isSocial ? "social" : undefined, undefined, true);
       query.set("");
     } catch (e) {
+      if (
+        await tryPromptSocialLogin(e, {
+          url: raw,
+          label: raw,
+          retried,
+          onRetry: () => handleLinkDirectSubscribe(true),
+        })
+      ) {
+        return;
+      }
       notify(`订阅失败：${String(e)}`, "error");
     } finally {
       linkBusy.set(false);

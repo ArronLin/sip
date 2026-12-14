@@ -31,9 +31,10 @@ export function EngineDialog(p:{existing:boolean;close:()=>void;start:(choice:st
     :(cfg?.localModels??[]).map(m=>({id:m.id,name:m.name.replace(/（(中文)?推荐）/,""),note:!m.installed?"需下载 "+m.sizeMb+" MB":m.id==="qwen3-asr"?"中文推荐":""})));
   const selected=()=>cloud()?service():model();
   function settings(){p.close();openSettingsPage("asr");}
-  return <Dialog open={true} onOpenChange={e=>{if(!e.open)p.close()}} animation="fade"
-    backdropStyle={{backgroundColor:"rgba(18,17,15,0.32)"}} class="flex-1 items-center justify-center">
-    <View testID="engine-dialog" class="rounded-2xl bg-white dark:bg-[#1C1B19] shadow-2xl gap-3 p-5"
+  return <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)p.close()}} animation="fade"
+    backdropStyle={{backgroundColor:"rgba(18,17,15,0.32)"}} class="flex-1 items-center justify-center relative">
+    <View class="absolute inset-0" focusable={false} onPress={p.close} />
+    <View testID="engine-dialog" onPress={()=>{}} class="rounded-2xl bg-white dark:bg-[#1C1B19] shadow-2xl gap-3 p-5"
       style={{width:456,maxWidth:"91%",height:470,maxHeight:"90%"}}>
       <Text class="text-[16px] font-semibold text-[#24211F] dark:text-white">{p.existing?"重新识别字幕":"选择识别引擎"}</Text>
       <If when={p.existing}><Text class={hint}>识别期间可继续阅读。新版需重新翻译和精读。每期只保留上一版，可随时切回。</Text></If>

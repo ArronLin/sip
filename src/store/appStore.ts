@@ -28,6 +28,7 @@ import type {
   VocabBookResponse,
 } from "../types";
 import { isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
+import { inferSocialAuthPlatform } from "../utils/socialMeta";
 import { hydrateBooksFromBootstrap } from "./bookStore";
 import {
   refreshXStatus,
@@ -94,8 +95,16 @@ export const xhsModalEpisodeId = signal<string | null>(null);
 export const articleReadAloudTick = signal(0);
 export const mediaFullscreen = signal(false);
 export const cardDeckNavTick = signal<{ dir: -1 | 1; n: number }>({ dir: 1, n: 0 });
+export const lightboxNavTick = signal<{ dir: -1 | 1; n: number }>({ dir: 1, n: 0 });
 export const escapeDismissTick = signal(0);
 export const lightboxActive = signal(false);
+
+export interface PendingSocialLoginRequest {
+  platform: "x" | "weibo" | "jike";
+  reason?: string;
+  onSuccess?: () => void | Promise<void>;
+}
+export const socialLoginPrompt = signal<PendingSocialLoginRequest | null>(null);
 export const availableUpdate = signal<{
   kind: "pkg" | "app";
   version: string;
@@ -1981,4 +1990,49 @@ export async function updateSipTypography(patch: Partial<SipSettings>) {
   } catch (e) {
     notify(`保存阅读偏好失败：${String(e)}`, "error");
   }
+}
+
+export async function tryPromptSocialLogin(
+  err: unknown,
+  opts: {
+    url?: string | null;
+    label?: string;
+    retried?: boolean;
+    onRetry?: () => void | Promise<void>;
+  } = {},
+): Promise<boolean> {
+  if (opts.retried) return false;
+  const platform = inferSocialAuthPlatform(err, opts.url);
+  if (!platform) return false;
+
+  const cfg = await sipApi.getSocialConfig().catch(() => null);
+  const isLoggedIn =
+    platform === "x"
+      ? Boolean(cfg?.xCookieConfigured)
+      : platform === "weibo"
+        ? Boolean(cfg?.weiboCookieConfigured)
+        : Boolean(cfg?.jikeCookieConfigured);
+
+  const msg = String(err ?? "");
+  const explicitAuthHint =
+    msg.includes("过期") ||
+    msg.includes("重新登录") ||
+    msg.includes("限流") ||
+    msg.includes("Cookie") ||
+    msg.includes("cookie") ||
+    msg.includes("一键登录");
+
+  if (isLoggedIn && !explicitAuthHint) return false;
+
+  const platName = platform === "x" ? "X" : platform === "jike" ? "即刻" : "微博";
+  const reason = opts.label
+    ? `读取「${opts.label}」需要先登录${platName}，登录成功后将自动继续`
+    : `请先登录${platName}，登录成功后将自动继续`;
+
+  socialLoginPrompt.set({
+    platform,
+    reason,
+    onSuccess: opts.onRetry,
+  });
+  return true;
 }

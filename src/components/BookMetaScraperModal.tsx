@@ -110,8 +110,9 @@ export function BookMetaScraperModal() {
 
   return (
     <If when={Boolean(metaScraperBookId())}>
-      <Dialog open={true} onOpenChange={e=>{if(!e.open)metaScraperBookId.set(null);}} animation="fade"
-        backdropStyle={{backgroundColor:"rgba(0,0,0,0.40)"}} class="flex-1 items-center justify-center p-6">
+      <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)metaScraperBookId.set(null);}} animation="fade"
+        backdropStyle={{backgroundColor:"rgba(0,0,0,0.40)"}} class="flex-1 items-center justify-center p-6 relative">
+        <View class="absolute inset-0" focusable={false} onPress={() => metaScraperBookId.set(null)} />
         <View
           onPress={() => {}}
           class="w-full max-w-[740px] max-h-[84%] rounded-2xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] shadow-2xl flex-col overflow-hidden"

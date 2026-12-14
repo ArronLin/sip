@@ -2915,9 +2915,9 @@ pub fn social_picks() -> Vec<SocialSearchPerson> {
         ("bluesky", "Simon Willison", "@simonwillison.net", "https://bsky.app/profile/simonwillison.net", "Bluesky 同步更新的 AI 工程日志（免登录免费直连）。", "独立开发"),
         ("bluesky", "Ethan Mollick", "@emollick.bsky.social", "https://bsky.app/profile/emollick.bsky.social", "AI 研究与教学一线实测（Bluesky 免费直连）。", "AI 应用"),
         ("bluesky", "Paul Graham (Archive)", "@paulg.bsky.social", "https://bsky.app/profile/paulg.bsky.social", "创业与写作精华分享。", "创业与写作"),
-        ("jike", "孟岩", "jike:5582722b", "https://web.okjike.com/u/5582722be4b0cd5b6292a58e", "且慢创始人，《有知有行》与投资认知长文作者（即刻直连 / RSSHub）。", "投资与思考"),
         ("jike", "瓦恁", "jike:82D23B32", "https://web.okjike.com/u/82D23B32-CF36-4C59-AD6F-D05E3552CBF3", "即刻 CEO，产品设计、创业复盘与 AI 工具观察。", "产品与思考"),
-        ("jike", "Fonter", "jike:59e5b27d", "https://web.okjike.com/u/59e5b27d9c4b0e0011c12011", "独立开发者与科技资讯策展。", "独立开发"),
+        ("jike", "歸藏", "jike:0ae2afa7", "https://web.okjike.com/u/0ae2afa7-9b10-4b3a-ab7e-15fbf847038d", "AI、大模型、独立开发与产品设计一线观察。", "AI 前沿"),
+        ("jike", "李继刚", "jike:752D3103", "https://web.okjike.com/u/752D3103-1107-43A0-BA49-20EC29D09E36", "提示词架构师、深度思考与知识工具写作。", "思维与创作"),
     ];
     rows.iter()
         .map(|(platform, name, handle, url, bio, cat)| SocialSearchPerson {

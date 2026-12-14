@@ -1,14 +1,14 @@
 /**
- * [INPUT]: depends on effect/Image/openUrl/signal/Text/Video/View from "nsh", Icons (ExternalLink, Ico, Maximize2, Play), SocialVideoMeta from "../types", lightboxActive from "../store/appStore", resolveSocialMediaUrl from "../utils/socialMeta", and MediaLightbox from "./MediaLightbox"
- * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with fullscreen zoom across ArticleReader and SocialStreamView
- * [POS]: Shared inline video player component supporting MP4/HLS proxy URLs, poster previews, fullscreen lightbox playback, and fallback browser launch
+ * [INPUT]: depends on effect/Image/openUrl/signal/Text/Video/View/WebView from "nsh", Icons (ExternalLink, Globe, Ico, Maximize2, Play), SocialVideoMeta from "../types", lightboxActive from "../store/appStore", MAC_SAFARI_UA and resolveSocialMediaUrl from "../utils/socialMeta", and MediaLightbox from "./MediaLightbox"
+ * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with fullscreen zoom and seamless Safari WKWebView fallback across ArticleReader and SocialStreamView
+ * [POS]: Shared inline video player component supporting direct X/Bluesky streaming, proxy MP4/HLS URLs, poster previews, fullscreen lightbox playback, and WKWebView/browser fallback
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { effect, Image, openUrl, signal, Text, Video, View } from "nsh";
+import { effect, Image, openUrl, signal, Text, Video, View, WebView } from "nsh";
 import { lightboxActive } from "../store/appStore";
 import type { SocialVideoMeta } from "../types";
-import { resolveSocialMediaUrl } from "../utils/socialMeta";
-import { ExternalLink, Ico, Maximize2, Play } from "./Icons";
+import { MAC_SAFARI_UA, resolveSocialMediaUrl } from "../utils/socialMeta";
+import { ExternalLink, Globe, Ico, Maximize2, Play } from "./Icons";
 import { MediaLightbox } from "./MediaLightbox";
 
 function formatDurationBadge(sec?: number | null, isGif?: boolean): string {
@@ -28,6 +28,8 @@ export function SocialVideoPlayer(props: {
 }) {
   const playing = signal(false);
   const failed = signal(false);
+  const webFallback = signal(false);
+  const webError = signal(false);
   const fullscreen = signal(false);
 
   // Reset player state when switching to a different post/video
@@ -35,6 +37,8 @@ export function SocialVideoPlayer(props: {
     const _u = props.video.url;
     playing.set(false);
     failed.set(false);
+    webFallback.set(false);
+    webError.set(false);
     fullscreen.set(false);
   });
 
@@ -68,37 +72,116 @@ export function SocialVideoPlayer(props: {
           <If
             when={!failed()}
             else={
-              <View class="w-full h-full items-center justify-center gap-2.5 bg-[#1B1A18] px-4">
-                <Text class="text-[12.5px] font-medium text-[#E5E1D8] text-center">
-                  内嵌播放器暂无法解码该视频流
-                </Text>
-                <View class="flex-row items-center gap-2">
-                  <View
-                    onPress={() => {
-                      const target = fallbackHref();
-                      if (props.onOpenOrigin) props.onOpenOrigin();
-                      else if (target) void openUrl(target);
-                    }}
-                    role="button"
-                    style={{ cursor: "pointer" }}
-                    class="flex-row items-center gap-1.5 rounded-lg bg-[#E96F1A] hover:opacity-90 active:opacity-75 px-3 py-1.5"
-                  >
-                    <Ico icon={ExternalLink} size={13} class="text-white" />
-                    <Text class="text-[12px] font-medium text-white">在浏览器观看</Text>
+              <If
+                when={!webFallback()}
+                else={
+                  <View class="relative w-full h-full bg-[#141413]">
+                    <WebView
+                      src={fallbackHref()}
+                      userAgent={MAC_SAFARI_UA}
+                      class="w-full h-full"
+                      onError={() => {
+                        webError.set(true);
+                        webFallback.set(false);
+                      }}
+                    />
+                    <View
+                      class="flex-row items-center gap-1.5"
+                      style={{
+                        position: "absolute",
+                        top: 10,
+                        right: 10,
+                      }}
+                    >
+                      <View
+                        class="flex-row items-center gap-1 rounded-full border border-white/20 px-2.5 py-1"
+                        style={{ backgroundColor: "rgba(20, 19, 17, 0.78)" }}
+                      >
+                        <Ico icon={Globe} size={11} class="text-[#FFA45C]" />
+                        <Text class="text-[11px] font-medium text-white">网页播放</Text>
+                      </View>
+                      <View
+                        onPress={() => {
+                          const target = fallbackHref();
+                          if (props.onOpenOrigin) props.onOpenOrigin();
+                          else if (target) void openUrl(target);
+                        }}
+                        role="button"
+                        style={{
+                          cursor: "pointer",
+                          backgroundColor: "rgba(20, 19, 17, 0.78)",
+                        }}
+                        class="flex-row items-center gap-1 rounded-full border border-white/20 px-2.5 py-1 hover:opacity-90 active:opacity-75"
+                      >
+                        <Ico icon={ExternalLink} size={11} class="text-white" />
+                        <Text class="text-[11px] font-medium text-white">浏览器打开</Text>
+                      </View>
+                      <View
+                        onPress={() => {
+                          webFallback.set(false);
+                          webError.set(false);
+                          failed.set(false);
+                          playing.set(false);
+                        }}
+                        role="button"
+                        style={{
+                          cursor: "pointer",
+                          backgroundColor: "rgba(20, 19, 17, 0.78)",
+                        }}
+                        class="rounded-full border border-white/20 px-2.5 py-1 hover:opacity-90 active:opacity-75"
+                      >
+                        <Text class="text-[11px] font-medium text-white">返回封面</Text>
+                      </View>
+                    </View>
                   </View>
-                  <View
-                    onPress={() => {
-                      failed.set(false);
-                      playing.set(false);
-                    }}
-                    role="button"
-                    style={{ cursor: "pointer" }}
-                    class="rounded-lg bg-white/10 hover:bg-white/15 active:opacity-75 px-2.5 py-1.5"
-                  >
-                    <Text class="text-[12px] text-[#E5E1D8]">返回封面</Text>
+                }
+              >
+                <View class="w-full h-full items-center justify-center gap-2.5 bg-[#1B1A18] px-4">
+                  <Text class="text-[12.5px] font-medium text-[#E5E1D8] text-center">
+                    {webError() ? "网页视频加载受阻，可在外部浏览器观看" : "内嵌播放器暂无法解码该视频流"}
+                  </Text>
+                  <View class="flex-row flex-wrap items-center justify-center gap-2">
+                    <View
+                      testID="social-video-webview-btn"
+                      onPress={() => {
+                        webError.set(false);
+                        webFallback.set(true);
+                      }}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-lg bg-[#E96F1A] hover:opacity-90 active:opacity-75 px-3 py-1.5"
+                    >
+                      <Ico icon={Globe} size={13} class="text-white" />
+                      <Text class="text-[12px] font-medium text-white">应用内网页播放</Text>
+                    </View>
+                    <View
+                      onPress={() => {
+                        const target = fallbackHref();
+                        if (props.onOpenOrigin) props.onOpenOrigin();
+                        else if (target) void openUrl(target);
+                      }}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-lg bg-white/12 hover:bg-white/18 active:opacity-75 px-2.5 py-1.5"
+                    >
+                      <Ico icon={ExternalLink} size={12.5} class="text-[#E5E1D8]" />
+                      <Text class="text-[12px] text-[#E5E1D8]">浏览器打开</Text>
+                    </View>
+                    <View
+                      onPress={() => {
+                        failed.set(false);
+                        webError.set(false);
+                        playing.set(false);
+                      }}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="rounded-lg bg-white/8 hover:bg-white/14 active:opacity-75 px-2.5 py-1.5"
+                    >
+                      <Text class="text-[12px] text-[#C5C0B6]">返回封面</Text>
+                    </View>
                   </View>
                 </View>
-              </View>
+              </If>
             }
           >
             <View class="relative w-full h-full">
@@ -108,7 +191,12 @@ export function SocialVideoPlayer(props: {
                 poster={posterUrl() || undefined}
                 controls={true}
                 paused={false}
-                onError={() => failed.set(true)}
+                onError={() => {
+                  failed.set(true);
+                  if (/^https?:\/\//i.test(fallbackHref()) && !webError()) {
+                    webFallback.set(true);
+                  }
+                }}
                 class="w-full h-full"
               />
               <View

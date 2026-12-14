@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on SocialPostMeta, SocialVideoMeta, SocialLinkCard, RssArticle from ../types and bookServer from ../store/bookStore
- * [OUTPUT]: exports SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, extractSocialThumbnail, parseSocialMeta, platformBadgeMeta, stripLegacyQuotedTail, extractSocialPlainText, and prepareSocialArticleView
- * [POS]: Single source of truth for parsing structured social envelopes, normalizing/re-signing proxy media URLs, cleaning legacy quote pollution, and deduplicating social headlines across StreamList, ArticleReader, SocialStreamView, Sidebar, and PreviewDrawer
+ * [OUTPUT]: exports MAC_SAFARI_UA, SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, extractSocialThumbnail, parseSocialMeta, platformBadgeMeta, inferSocialAuthPlatform, stripLegacyQuotedTail, extractSocialPlainText, and prepareSocialArticleView
+ * [POS]: Single source of truth for parsing structured social envelopes, normalizing/re-signing proxy media URLs, inferring auth prompts, cleaning legacy quote pollution, and deduplicating social headlines across StreamList, ArticleReader, SocialStreamView, Sidebar, PreviewDrawer, DiscoverView, and SocialLoginDialog
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { bookServer } from "../store/bookStore";
@@ -169,6 +169,9 @@ export function extractSocialThumbnail(
   return null;
 }
 
+export const MAC_SAFARI_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+
 const REFERER_PROXY_HOSTS = [
   "sinaimg.cn",
   "weibocdn.com",
@@ -180,11 +183,21 @@ const REFERER_PROXY_HOSTS = [
   "pximg.net",
   "jike.city",
   "ruguoapp.com",
+  "okjike.com",
+  "xhscdn.com",
+  "xiaohongshu.com",
+  "bilivideo.com",
+  "bilivideo.cn",
+  "hdslb.com",
+  "cdninstagram.com",
+  "fbcdn.net",
   "twimg.com",
 ];
 
 function unwrapLegacyLocalProxy(raw: string): string {
-  const m = raw.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/(?:img-proxy|media-proxy)\?([^#]+)/i);
+  const m = raw.match(
+    /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/(?:img-proxy|media-proxy)(?:\/[^?]+)?\?([^#]+)/i,
+  );
   if (!m) return raw;
   try {
     const params = new URLSearchParams(m[1]);
@@ -211,14 +224,30 @@ function needsProxyForHost(url: string, kind: "image" | "video"): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();
     if (kind === "video") {
-      return host.endsWith("twimg.com")
-        || host.endsWith("weibocdn.com")
-        || host.endsWith("sinaimg.cn")
-        || host.endsWith("miaopai.com")
-        || host.endsWith("jike.city")
-        || host.endsWith("ruguoapp.com")
-        || host.endsWith("bsky.app")
-        || host.endsWith("bsky.network");
+      // X (video.twimg.com) 与 Bluesky (video.bsky.app HLS .m3u8) 允许匿名/跨域直连且含 Range/相对分片，
+      // 对校验 Referer 防盗链的微博/即刻/小红书/B站视频走带浏览器请求头的流式代理。
+      return (
+        host === "weibocdn.com" ||
+        host.endsWith(".weibocdn.com") ||
+        host === "sinaimg.cn" ||
+        host.endsWith(".sinaimg.cn") ||
+        host === "miaopai.com" ||
+        host.endsWith(".miaopai.com") ||
+        host === "jike.city" ||
+        host.endsWith(".jike.city") ||
+        host === "ruguoapp.com" ||
+        host.endsWith(".ruguoapp.com") ||
+        host === "okjike.com" ||
+        host.endsWith(".okjike.com") ||
+        host === "xhscdn.com" ||
+        host.endsWith(".xhscdn.com") ||
+        host === "xiaohongshu.com" ||
+        host.endsWith(".xiaohongshu.com") ||
+        host === "bilivideo.com" ||
+        host.endsWith(".bilivideo.com") ||
+        host === "bilivideo.cn" ||
+        host.endsWith(".bilivideo.cn")
+      );
     }
     return REFERER_PROXY_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
   } catch {
@@ -230,7 +259,7 @@ function needsProxyForHost(url: string, kind: "image" | "video"): boolean {
  * 统一解析并修正社交媒体头像、图片、视频 URL：
  * 1. 自动解开旧版 SQLite 中残留的过期 `127.0.0.1:<oldPort>/img-proxy?...`；
  * 2. 补齐 Bluesky CDN 的 `@jpeg` 后缀与微博/twimg HTTPS；
- * 3. 对需要防盗链 Referer 或 Range 代理的宿主，使用当前运行的 `bookServer` 动态重写为 `/img-proxy` 或 `/media-proxy`。
+ * 3. X/Bluesky 视频直连播放（保留 HLS 相对路径与 CDN Range），微博/即刻防盗链视频走带容器后缀的流式 `/media-proxy/stream.mp4`。
  */
 export function resolveSocialMediaUrl(raw?: string | null, kind: "image" | "video" = "image"): string {
   if (!raw) return "";
@@ -240,7 +269,18 @@ export function resolveSocialMediaUrl(raw?: string | null, kind: "image" | "vide
   const srv = bookServer();
   if (!srv?.baseUrl || !srv?.token) return canonical;
   if (!needsProxyForHost(canonical, kind)) return canonical;
-  const endpoint = kind === "video" ? "media-proxy" : "img-proxy";
+  const lower = canonical.toLowerCase();
+  const pathPart = lower.split("?")[0] ?? lower;
+  const endpoint =
+    kind === "video"
+      ? pathPart.endsWith(".m3u8") || lower.includes(".m3u8")
+        ? "media-proxy/playlist.m3u8"
+        : pathPart.endsWith(".ts")
+          ? "media-proxy/seg.ts"
+          : pathPart.endsWith(".m4s")
+            ? "media-proxy/seg.m4s"
+            : "media-proxy/stream.mp4"
+      : "img-proxy";
   return `${srv.baseUrl}/${endpoint}?token=${encodeURIComponent(srv.token)}&url=${encodeURIComponent(canonical)}`;
 }
 
@@ -391,4 +431,60 @@ export function prepareSocialArticleView(
     bodyForTextView: cleanedHtml,
     plainBody: plain,
   };
+}
+
+/**
+ * Infers which social platform login flow ("x" | "weibo" | "jike") should be offered
+ * when a subscription or preview fetch fails due to missing/expired session credentials or 401/403/404 gates.
+ */
+export function inferSocialAuthPlatform(
+  err: unknown,
+  hintUrl?: string | null,
+): "x" | "weibo" | "jike" | null {
+  const msg = String(err ?? "").toLowerCase();
+  const hint = (hintUrl ?? "").toLowerCase();
+  const hasFailSignal =
+    msg.includes("登录") ||
+    msg.includes("cookie") ||
+    msg.includes("401") ||
+    msg.includes("403") ||
+    msg.includes("404") ||
+    msg.includes("限流") ||
+    msg.includes("无法读取") ||
+    msg.includes("未返回") ||
+    msg.includes("未能从") ||
+    msg.includes("过期") ||
+    msg.includes("失败");
+  if (!hasFailSignal) return null;
+
+  if (
+    msg.includes("即刻") ||
+    msg.includes("okjike") ||
+    msg.includes("jike") ||
+    hint.includes("okjike.com") ||
+    hint.startsWith("jike:")
+  ) {
+    return "jike";
+  }
+  if (
+    msg.includes("微博") ||
+    msg.includes("weibo") ||
+    hint.includes("weibo.com") ||
+    hint.includes("weibo.cn") ||
+    hint.startsWith("weibo:")
+  ) {
+    return "weibo";
+  }
+  if (
+    msg.includes("twitter") ||
+    msg.includes("x.com") ||
+    msg.includes("书签") ||
+    msg.includes("一键登录 x") ||
+    hint.includes("x.com") ||
+    hint.includes("twitter.com") ||
+    hint.startsWith("x:")
+  ) {
+    return "x";
+  }
+  return null;
 }

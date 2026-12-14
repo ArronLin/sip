@@ -71,7 +71,10 @@ const socialPost: RssArticle = {
     author: "向阳乔木",
     handle: "@vista8",
     avatar: "https://pbs.twimg.com/profile_images/1/avatar_400x400.jpg",
-    images: ["https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:demo/bafkreidemo@jpeg"],
+    images: [
+      "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:demo/bafkreidemo@jpeg",
+      "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:demo/bafkreidemo2@jpeg",
+    ],
     quoted: {
       author: "Dario Amodei",
       handle: "@AnthropicAI",
