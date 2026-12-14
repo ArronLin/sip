@@ -19,11 +19,14 @@ use std::time::{Duration, Instant};
 /// X's public static web client bearer token (embedded in x.com main JS bundle, not a user secret).
 const X_WEB_BEARER: &str = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 
-const DEFAULT_USER_BY_SCREEN_NAME_QID: &str = "xmU6X_CKVnQ5lSrCbAmJsg";
-const DEFAULT_USER_TWEETS_QID: &str = "E3opIU6bubble_fallback_placeholder";
+const TWITTER_OPENAPI_PLACEHOLDER_URL: &str =
+    "https://raw.githubusercontent.com/fa0311/twitter-openapi/refs/heads/main/src/config/placeholder.json";
+
+const DEFAULT_USER_BY_SCREEN_NAME_QID: &str = "AMIBMjtxEEATh4z8V9GtRg";
+const DEFAULT_USER_TWEETS_QID: &str = "7_KBXBpG0zBPRN6UCIV0-w";
 const FALLBACK_USER_BY_SCREEN_NAME_QIDS: &[&str] = &[
-    "xmU6X_CKVnQ5lSrCbAmJsg",
     "AMIBMjtxEEATh4z8V9GtRg",
+    "xmU6X_CKVnQ5lSrCbAmJsg",
     "G3KGOASz96M-Qu0nwmGXNg",
     "NimuplG1OB7Fd2btCLdBOw",
 ];
@@ -31,13 +34,12 @@ const FALLBACK_USER_TWEETS_QIDS: &[&str] = &[
     "7_KBXBpG0zBPRN6UCIV0-w",
     "QWF3SzpHmykQHsQMixG0cg",
     "V1ze5q3ijDS1VeLwFR0m7g",
-    "eS7gz5U8j782022923456A",
 ];
 const FALLBACK_BOOKMARKS_QIDS: &[&str] = &[
+    "fjf5b5Lu82lYMSBRhppK2g",
     "tmd4ifV8RHltL8ygqrZTvw",
     "qToeLeMs43Q8cr7tVTAmaQ",
     "xLjCVdfNFzrPYl2OCLinKZ",
-    "sLjCVdfNFzrPYl2OCLinKZ",
 ];
 const FALLBACK_DELETE_BOOKMARK_QIDS: &[&str] = &["Wlmlj2-xzyS1GN3a6cj-mQ"];
 
@@ -58,11 +60,12 @@ struct XGuardState {
     handle_last_fetch: HashMap<String, Instant>,
     /// Handle (lowercase) -> cached numeric rest_id (avoids repeating UserByScreenName)
     rest_id_cache: HashMap<String, String>,
-    /// Dynamic queryId cache discovered from x.com JS bundle
+    /// Dynamic queryId & features cache discovered from twitter-openapi / x.com bundles
     qid_user_by_screen_name: Option<String>,
     qid_user_tweets: Option<String>,
     qid_bookmarks: Option<String>,
     qid_delete_bookmark: Option<String>,
+    op_features: HashMap<String, String>,
     qid_fetched_at: Option<Instant>,
     /// Circuit breaker (epoch secs) when X returns 429 / 401 / 403
     circuit_open_until_epoch: i64,
@@ -170,50 +173,88 @@ async fn wait_serial_pace() {
 }
 
 fn user_features_json() -> String {
+    if let Some(live) = GUARD.lock().op_features.get("UserByScreenName").cloned() {
+        return live;
+    }
     json!({
         "hidden_profile_subscriptions_enabled": true,
-        "rweb_tipjar_consumption_enabled": true,
-        "responsive_web_graphql_exclude_directive_enabled": true,
+        "profile_label_improvements_pcf_label_in_post_enabled": true,
+        "responsive_web_profile_redirect_enabled": true,
+        "rweb_tipjar_consumption_enabled": false,
         "verified_phone_label_enabled": false,
         "subscriptions_verification_info_is_identity_verified_enabled": true,
         "subscriptions_verification_info_verified_since_enabled": true,
         "highlights_tweets_tab_ui_enabled": true,
         "responsive_web_twitter_article_notes_tab_enabled": true,
-        "subscriptions_feature_can_gift_premium": true,
+        "subscriptions_feature_can_gift_premium": false,
         "creator_subscriptions_tweet_preview_api_enabled": true,
-        "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
         "responsive_web_graphql_timeline_navigation_enabled": true
     })
     .to_string()
 }
 
+fn tweets_features_json_for(op: &str) -> String {
+    if let Some(live) = GUARD.lock().op_features.get(op).cloned() {
+        return live;
+    }
+    const FLAGS: &[(&str, bool)] = &[
+        ("rweb_video_screen_enabled", false),
+        ("rweb_cashtags_enabled", true),
+        ("profile_label_improvements_pcf_label_in_post_enabled", true),
+        ("responsive_web_profile_redirect_enabled", true),
+        ("rweb_tipjar_consumption_enabled", false),
+        ("verified_phone_label_enabled", false),
+        ("creator_subscriptions_tweet_preview_api_enabled", true),
+        ("responsive_web_graphql_timeline_navigation_enabled", true),
+        ("responsive_web_graphql_exclude_directive_enabled", true),
+        ("responsive_web_graphql_skip_user_profile_image_extensions_enabled", false),
+        ("premium_content_api_read_enabled", false),
+        ("communities_web_enable_tweet_community_results_fetch", true),
+        ("c9s_tweet_anatomy_moderator_badge_enabled", true),
+        ("responsive_web_grok_analyze_button_fetch_trends_enabled", false),
+        ("responsive_web_grok_analyze_post_followups_enabled", true),
+        ("rweb_cashtags_composer_attachment_enabled", true),
+        ("responsive_web_jetfuel_frame", true),
+        ("rweb_sports_post_context_enabled", true),
+        ("x_elections_post_context_enabled", true),
+        ("responsive_web_grok_share_attachment_enabled", true),
+        ("responsive_web_grok_annotations_enabled", true),
+        ("articles_preview_enabled", true),
+        ("responsive_web_edit_tweet_api_enabled", true),
+        ("rweb_conversational_replies_downvote_enabled", false),
+        ("graphql_is_translatable_rweb_tweet_is_translatable_enabled", true),
+        ("view_counts_everywhere_api_enabled", true),
+        ("longform_notetweets_consumption_enabled", true),
+        ("responsive_web_twitter_article_tweet_consumption_enabled", true),
+        ("content_disclosure_indicator_enabled", true),
+        ("content_disclosure_ai_generated_indicator_enabled", true),
+        ("responsive_web_grok_show_grok_translated_post", true),
+        ("responsive_web_grok_analysis_button_from_backend", true),
+        ("post_ctas_fetch_enabled", true),
+        ("freedom_of_speech_not_reach_fetch_enabled", true),
+        ("standardized_nudges_misinfo", true),
+        ("tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled", true),
+        ("longform_notetweets_rich_text_read_enabled", true),
+        ("longform_notetweets_inline_media_enabled", false),
+        ("responsive_web_nested_quote_preview_enabled", true),
+        ("responsive_web_grok_image_annotation_enabled", true),
+        ("responsive_web_grok_imagine_annotation_enabled", true),
+        ("responsive_web_made_on_x_label_enabled", false),
+        ("responsive_web_grok_community_note_auto_translation_is_enabled", true),
+        ("responsive_web_enhance_cards_enabled", false),
+        ("tweetypie_unmention_optimization_enabled", true),
+        ("rweb_video_timestamps_enabled", true),
+        ("responsive_web_media_download_video_enabled", true),
+    ];
+    let mut map = serde_json::Map::with_capacity(FLAGS.len());
+    for &(k, v) in FLAGS {
+        map.insert(k.to_string(), Value::Bool(v));
+    }
+    Value::Object(map).to_string()
+}
+
 fn tweets_features_json() -> String {
-    json!({
-        "rweb_tipjar_consumption_enabled": true,
-        "responsive_web_graphql_exclude_directive_enabled": true,
-        "verified_phone_label_enabled": false,
-        "creator_subscriptions_tweet_preview_api_enabled": true,
-        "responsive_web_graphql_timeline_navigation_enabled": true,
-        "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-        "communities_web_enable_tweet_community_results_fetch": true,
-        "c9s_tweet_anatomy_moderator_badge_enabled": true,
-        "articles_preview_enabled": true,
-        "responsive_web_edit_tweet_api_enabled": true,
-        "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-        "view_counts_everywhere_api_enabled": true,
-        "longform_notetweets_consumption_enabled": true,
-        "responsive_web_twitter_article_tweet_consumption_enabled": true,
-        "tweet_awards_web_tipping_enabled": false,
-        "creator_subscriptions_quote_tweet_preview_api_enabled": false,
-        "freedom_of_speech_not_reach_fetch_enabled": true,
-        "standardized_nudges_misinfo": true,
-        "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-        "rweb_video_timestamps_enabled": true,
-        "longform_notetweets_rich_text_read_enabled": true,
-        "longform_notetweets_inline_media_enabled": true,
-        "responsive_web_enhance_cards_enabled": false
-    })
-    .to_string()
+    tweets_features_json_for("UserTweets")
 }
 
 async fn ensure_ct0(state: &SipState, parsed: &ParsedXCookie) -> Result<(String, String)> {
@@ -242,7 +283,8 @@ async fn ensure_ct0(state: &SipState, parsed: &ParsedXCookie) -> Result<(String,
     Err(anyhow!("未能自动获取 ct0，请在设置里同时填入 auth_token 和 ct0"))
 }
 
-/// Self-healing discovery of live X Web GraphQL queryIds from x.com main JS bundle (cached 24h).
+/// Self-healing discovery of live X Web GraphQL queryIds & feature maps
+/// (1. community twitter-openapi placeholder.json, 2. x.com JS bundles, cached 12h).
 async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>, Vec<String>) {
     {
         let g = GUARD.lock();
@@ -252,7 +294,7 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
                 &g.qid_user_tweets,
                 g.qid_fetched_at,
             ) {
-                if at.elapsed() < Duration::from_secs(24 * 3600) {
+                if at.elapsed() < Duration::from_secs(12 * 3600) {
                     return (vec![u.clone()], vec![t.clone()]);
                 }
             }
@@ -263,18 +305,67 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
     let mut found_t: Option<String> = None;
     let mut found_bm: Option<String> = None;
     let mut found_del_bm: Option<String> = None;
+    let mut found_features: HashMap<String, String> = HashMap::new();
 
-    if let Ok(resp) = state.http.get("https://x.com/").send().await {
-        if let Ok(html) = resp.text().await {
-            static MAIN_JS_RE: Lazy<Regex> = Lazy::new(|| {
-                Regex::new(r#"https://abs\.twimg\.com/responsive-web/client-web[^"']*/main\.[a-zA-Z0-9]+\.js"#).unwrap()
-            });
-            if let Some(m) = MAIN_JS_RE.find(&html) {
-                if let Ok(js_resp) = state.http.get(m.as_str()).send().await {
+    // Stage 1: Community-maintained twitter-openapi placeholder.json (complete queryId + exact feature flags)
+    if let Ok(resp) = state
+        .http
+        .get(TWITTER_OPENAPI_PLACEHOLDER_URL)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                for op in ["UserByScreenName", "UserTweets", "Bookmarks", "DeleteBookmark"] {
+                    if let Some(entry) = v.get(op) {
+                        if let Some(qid) = entry
+                            .get("queryId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            match op {
+                                "UserByScreenName" => found_u = Some(qid.to_string()),
+                                "UserTweets" => found_t = Some(qid.to_string()),
+                                "Bookmarks" => found_bm = Some(qid.to_string()),
+                                "DeleteBookmark" => found_del_bm = Some(qid.to_string()),
+                                _ => {}
+                            }
+                        }
+                        if let Some(feats) = entry.get("features").filter(|f| f.is_object()) {
+                            if !feats.as_object().is_some_and(|m| m.is_empty()) {
+                                found_features.insert(op.to_string(), feats.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Stage 2: Direct x.com JS bundle fallback (supports both /i/jf/ client-web and x-web Vite bundles)
+    if found_bm.is_none() || found_t.is_none() {
+        static SCRIPT_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r#"https://abs\.twimg\.com/(?:responsive-web/client-web|x-web/x-web)[^"'\s<>]+\.js"#).unwrap()
+        });
+        static QID_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r#"queryId:\s*"([A-Za-z0-9_-]+)"[^}]{0,200}operationName:\s*"(UserByScreenName|UserTweets|Bookmarks|DeleteBookmark)""#).unwrap()
+        });
+        for page_url in ["https://x.com/i/jf/", "https://x.com/"] {
+            let Ok(resp) = state.http.get(page_url).timeout(Duration::from_secs(8)).send().await else {
+                continue;
+            };
+            let Ok(html) = resp.text().await else {
+                continue;
+            };
+            let scripts: Vec<String> = SCRIPT_RE
+                .find_iter(&html)
+                .map(|m| m.as_str().to_string())
+                .take(4)
+                .collect();
+            for s_url in scripts {
+                if let Ok(js_resp) = state.http.get(&s_url).timeout(Duration::from_secs(10)).send().await {
                     if let Ok(js) = js_resp.text().await {
-                        static QID_RE: Lazy<Regex> = Lazy::new(|| {
-                            Regex::new(r#"queryId:"([A-Za-z0-9_-]+)",operationName:"(UserByScreenName|UserTweets|Bookmarks|DeleteBookmark)""#).unwrap()
-                        });
                         for cap in QID_RE.captures_iter(&js) {
                             let qid = cap.get(1).map(|c| c.as_str().to_string()).unwrap_or_default();
                             let op = cap.get(2).map(|c| c.as_str()).unwrap_or("");
@@ -282,15 +373,18 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
                                 continue;
                             }
                             match op {
-                                "UserByScreenName" => found_u = Some(qid),
-                                "UserTweets" => found_t = Some(qid),
-                                "Bookmarks" => found_bm = Some(qid),
-                                "DeleteBookmark" => found_del_bm = Some(qid),
+                                "UserByScreenName" if found_u.is_none() => found_u = Some(qid),
+                                "UserTweets" if found_t.is_none() => found_t = Some(qid),
+                                "Bookmarks" if found_bm.is_none() => found_bm = Some(qid),
+                                "DeleteBookmark" if found_del_bm.is_none() => found_del_bm = Some(qid),
                                 _ => {}
                             }
                         }
                     }
                 }
+            }
+            if found_bm.is_some() && found_t.is_some() {
+                break;
             }
         }
     }
@@ -308,6 +402,9 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
         }
         if let Some(ref d) = found_del_bm {
             g.qid_delete_bookmark = Some(d.clone());
+        }
+        for (k, v) in found_features {
+            g.op_features.insert(k, v);
         }
         if found_u.is_some() || found_t.is_some() || found_bm.is_some() || found_del_bm.is_some() {
             g.qid_fetched_at = Some(Instant::now());
@@ -332,9 +429,12 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
         t_list.push(t);
     }
     for &f in FALLBACK_USER_TWEETS_QIDS {
-        if f != DEFAULT_USER_TWEETS_QID && !t_list.iter().any(|x| x == f) {
+        if !t_list.iter().any(|x| x == f) {
             t_list.push(f.to_string());
         }
+    }
+    if t_list.is_empty() {
+        t_list.push(DEFAULT_USER_TWEETS_QID.to_string());
     }
 
     (u_list, t_list)
@@ -356,19 +456,23 @@ async fn x_gql_get(
         .header("x-twitter-auth-type", "OAuth2Session")
         .header("x-twitter-active-user", "yes")
         .header("x-twitter-client-language", "zh-cn")
+        .header("Origin", "https://x.com")
         .header("Referer", "https://x.com/")
         .header("Accept", "*/*")
+        .header("Sec-Fetch-Dest", "empty")
+        .header("Sec-Fetch-Mode", "cors")
+        .header("Sec-Fetch-Site", "same-origin")
         .send()
         .await?;
     let status = resp.status().as_u16();
     if status == 429 {
         trip_circuit("X 返回 429 限流，已自动熔断暂停 60 分钟以保护账号安全");
-        return Err(anyhow!("X 触发频率限制（429），已自动暂停小号直连 60 分钟以保护账号"));
+        return Err(anyhow!("X 触发频率限制（429），已自动暂停直连 60 分钟以保护账号"));
     }
     if status == 401 || status == 403 {
-        trip_circuit("X 返回未授权或风控校验（401/403），已自动熔断暂停 60 分钟；请检查小号登录状态或更换 Cookie");
+        trip_circuit("X 返回未授权或风控校验（401/403），已自动熔断暂停 60 分钟；请检查登录状态或重新登录");
         return Err(anyhow!(
-            "X Cookie 失效或触发风控校验（HTTP {status}），已自动暂停直连 60 分钟以保护账号"
+            "X 登录态失效或触发风控校验（HTTP {status}），请重新登录 X 后重试"
         ));
     }
     let body = resp.text().await.unwrap_or_default();
@@ -393,8 +497,12 @@ async fn x_gql_post(
         .header("x-twitter-auth-type", "OAuth2Session")
         .header("x-twitter-active-user", "yes")
         .header("x-twitter-client-language", "zh-cn")
+        .header("Origin", "https://x.com")
         .header("Referer", "https://x.com/i/bookmarks")
         .header("Content-Type", "application/json")
+        .header("Sec-Fetch-Dest", "empty")
+        .header("Sec-Fetch-Mode", "cors")
+        .header("Sec-Fetch-Site", "same-origin")
         .json(payload)
         .send()
         .await?;
@@ -412,8 +520,8 @@ async fn x_gql_post(
     Ok((status, v))
 }
 
-async fn bookmark_query_ids(state: &SipState) -> (Vec<String>, Vec<String>) {
-    let _ = discover_live_query_ids(state, false).await;
+async fn bookmark_query_ids(state: &SipState, force: bool) -> (Vec<String>, Vec<String>) {
+    let _ = discover_live_query_ids(state, force).await;
     let g = GUARD.lock();
     let mut bm = Vec::new();
     if let Some(ref q) = g.qid_bookmarks {
@@ -434,6 +542,17 @@ async fn bookmark_query_ids(state: &SipState) -> (Vec<String>, Vec<String>) {
         }
     }
     (bm, del)
+}
+
+fn summarize_gql_error(status: u16, v: &Value) -> String {
+    if let Some(msg) = v
+        .pointer("/errors/0/message")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("HTTP {status}: {}", msg.chars().take(140).collect::<String>());
+    }
+    format!("HTTP {status}")
 }
 
 fn parse_x_created_at_ms(raw: &str) -> i64 {
@@ -753,18 +872,24 @@ pub async fn fetch_x_user_via_cookie(
     if rest_id.is_none() {
         let vars = json!({
             "screen_name": clean,
-            "withSafetyModeUserFields": true
+            "withGrokTranslatedBio": true
+        })
+        .to_string();
+        let toggles = json!({
+            "withPayments": false,
+            "withAuxiliaryUserLabels": true
         })
         .to_string();
         let feats = user_features_json();
         for qid in &u_qids {
             let url = format!(
-                "https://x.com/i/api/graphql/{qid}/UserByScreenName?variables={}&features={}",
+                "https://x.com/i/api/graphql/{qid}/UserByScreenName?variables={}&features={}&fieldToggles={}",
                 urlencoding::encode(&vars),
-                urlencoding::encode(&feats)
+                urlencoding::encode(&feats),
+                urlencoding::encode(&toggles)
             );
             let (status, v) = x_gql_get(state, &url, &cookie_hdr, &ct0).await?;
-            if status == 404 {
+            if matches!(status, 400 | 404 | 422) {
                 continue;
             }
             if status == 200 {
@@ -796,30 +921,30 @@ pub async fn fetch_x_user_via_cookie(
         }
     }
 
-    let uid = rest_id.ok_or_else(|| anyhow!("未能解析 X 用户 @{clean} 的 ID（请检查用户名或 Cookie）"))?;
+    let uid = rest_id.ok_or_else(|| anyhow!("未能解析 X 用户 @{clean} 的 ID（请检查用户名或登录状态）"))?;
 
     // Step 2: Fetch chronological UserTweets
     let tweet_vars = json!({
         "userId": uid,
         "count": 20,
         "includePromotedContent": false,
-        "withQuickPromoteTweetFields": false,
+        "withQuickPromoteEligibilityTweetFields": true,
         "withVoice": true,
         "withV2Timeline": true
     })
     .to_string();
+    let tweet_toggles = json!({ "withArticlePlainText": false }).to_string();
     let tweet_feats = tweets_features_json();
+    let mut last_err = String::new();
 
     for qid in &t_qids {
         let url = format!(
-            "https://x.com/i/api/graphql/{qid}/UserTweets?variables={}&features={}",
+            "https://x.com/i/api/graphql/{qid}/UserTweets?variables={}&features={}&fieldToggles={}",
             urlencoding::encode(&tweet_vars),
-            urlencoding::encode(&tweet_feats)
+            urlencoding::encode(&tweet_feats),
+            urlencoding::encode(&tweet_toggles)
         );
         let (status, v) = x_gql_get(state, &url, &cookie_hdr, &ct0).await?;
-        if status == 404 {
-            continue;
-        }
         if status == 200 {
             let (name, avatar, arts) = parse_graphql_user_tweets(
                 |u| state.book_server.proxy_image_url(u),
@@ -834,10 +959,19 @@ pub async fn fetch_x_user_via_cookie(
                 return Ok((name, avatar, arts));
             }
         }
+        last_err = summarize_gql_error(status, &v);
+        if matches!(status, 400 | 404 | 422) {
+            continue;
+        }
     }
 
     Err(anyhow!(
-        "X GraphQL 未返回 @{clean} 的最新推文（可能 X 接口哈希已轮换或小号需要验证）"
+        "X GraphQL 未返回 @{clean} 的最新推文（{}）",
+        if last_err.is_empty() {
+            "返回为空".to_string()
+        } else {
+            last_err
+        }
     ))
 }
 
@@ -1060,14 +1194,15 @@ pub async fn fetch_x_bookmarks_via_cookie(
     }
 
     let (ct0, cookie_hdr) = ensure_ct0(state, &parsed).await?;
-    let (bm_qids, _) = bookmark_query_ids(state).await;
-    let feats = tweets_features_json();
+    let (mut bm_qids, _) = bookmark_query_ids(state, false).await;
+    let mut feats = tweets_features_json_for("Bookmarks");
     let pages = max_pages.clamp(1, 5);
 
     let mut working_qid: Option<String> = None;
     let mut cursor: Option<String> = None;
     let mut all_items: Vec<XBookmarkInput> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut last_err = String::new();
 
     for page in 0..pages {
         let mut vars = json!({
@@ -1078,42 +1213,66 @@ pub async fn fetch_x_bookmarks_via_cookie(
             vars["cursor"] = json!(c);
         }
         let vars_str = vars.to_string();
-        let candidates: Vec<String> = match &working_qid {
-            Some(q) => vec![q.clone()],
-            None => bm_qids.clone(),
-        };
 
         let mut page_ok = false;
         let mut page_items = Vec::new();
         let mut next_cur: Option<String> = None;
 
-        for qid in candidates {
-            let url = format!(
-                "https://x.com/i/api/graphql/{qid}/Bookmarks?variables={}&features={}",
-                urlencoding::encode(&vars_str),
-                urlencoding::encode(&feats)
-            );
-            let (status, v) = x_gql_get(state, &url, &cookie_hdr, &ct0).await?;
-            if status == 404 {
-                continue;
+        for round in 0..2 {
+            if round == 1 {
+                if page > 0 || working_qid.is_some() {
+                    break;
+                }
+                // Force refresh live queryIds & feature flags once on stale response
+                let (fresh_bm, _) = bookmark_query_ids(state, true).await;
+                bm_qids = fresh_bm;
+                feats = tweets_features_json_for("Bookmarks");
             }
-            if status == 200 {
-                let (items, cur) = parse_graphql_bookmarks(
-                    |u| state.book_server.proxy_image_url(u),
-                    &v,
+            let candidates: Vec<String> = match &working_qid {
+                Some(q) => vec![q.clone()],
+                None => bm_qids.clone(),
+            };
+
+            for qid in candidates {
+                let url = format!(
+                    "https://x.com/i/api/graphql/{qid}/Bookmarks?variables={}&features={}",
+                    urlencoding::encode(&vars_str),
+                    urlencoding::encode(&feats)
                 );
-                working_qid = Some(qid);
-                page_items = items;
-                next_cur = cur;
-                page_ok = true;
+                let (status, v) = x_gql_get(state, &url, &cookie_hdr, &ct0).await?;
+                if status == 200
+                    && (v.pointer("/data/bookmark_timeline_v2").is_some()
+                        || v.pointer("/data/bookmark_timeline").is_some())
+                {
+                    let (items, cur) = parse_graphql_bookmarks(
+                        |u| state.book_server.proxy_image_url(u),
+                        &v,
+                    );
+                    working_qid = Some(qid);
+                    page_items = items;
+                    next_cur = cur;
+                    page_ok = true;
+                    break;
+                }
+                last_err = summarize_gql_error(status, &v);
+                if matches!(status, 400 | 404 | 422) {
+                    continue;
+                }
+            }
+            if page_ok {
                 break;
             }
         }
 
         if !page_ok {
             if page == 0 {
+                let detail = if last_err.is_empty() {
+                    "接口返回为空".to_string()
+                } else {
+                    last_err
+                };
                 return Err(anyhow!(
-                    "未能从 X 拉取书签（可能登录态已过期或接口哈希轮换，请重新登录 X 后重试）"
+                    "未能从 X 拉取书签（{detail}）。若刚换过设备或密码，请点「退出」后重新登录 X。"
                 ));
             }
             break;
@@ -1150,7 +1309,7 @@ pub async fn delete_bookmark_via_cookie(state: &SipState, tweet_id: &str) -> Res
     }
 
     let (ct0, cookie_hdr) = ensure_ct0(state, &parsed).await?;
-    let (_, del_qids) = bookmark_query_ids(state).await;
+    let (_, del_qids) = bookmark_query_ids(state, false).await;
     for qid in del_qids {
         let url = format!("https://x.com/i/api/graphql/{qid}/DeleteBookmark");
         let body = json!({
@@ -1158,7 +1317,7 @@ pub async fn delete_bookmark_via_cookie(state: &SipState, tweet_id: &str) -> Res
             "queryId": qid
         });
         let (status, v) = x_gql_post(state, &url, &cookie_hdr, &ct0, &body).await?;
-        if status == 404 {
+        if matches!(status, 400 | 404 | 422) {
             continue;
         }
         if status == 200 && v.get("errors").is_none() {
