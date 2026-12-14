@@ -26,7 +26,12 @@ import type {
   RssArticle,
 } from "../types";
 import { formatDuration, formatRelativeTime } from "../utils/format";
-import { extractSocialPlainText, parseSocialMeta, stripLegacyQuotedTail } from "../utils/socialMeta";
+import {
+  extractSocialPlainText,
+  parseSocialMeta,
+  resolveSocialMediaUrl,
+  stripLegacyQuotedTail,
+} from "../utils/socialMeta";
 import {
   ArrowLeft,
   Check,
@@ -617,7 +622,10 @@ export function PreviewDrawer(props: {
                     >
                       {(() => {
                         const sMeta = parseSocialMeta(art().socialMetaJson);
-                        const thumb = art().image || sMeta?.images?.[0] || sMeta?.linkCard?.thumb || "";
+                        const rawThumb = art().image || sMeta?.images?.[0] || sMeta?.video?.poster || sMeta?.linkCard?.thumb || "";
+                        const thumb = rawThumb ? resolveSocialMediaUrl(rawThumb, "image") : "";
+                        const hasVideo = Boolean(sMeta?.video || art().videoUrl);
+                        const linkCount = sMeta?.links?.length ?? (sMeta?.linkCard ? 1 : 0);
                         const cleanSummary = sMeta
                           ? extractSocialPlainText(stripLegacyQuotedTail(art().summary || art().contentHtml || "", Boolean(sMeta.quoted)))
                           : art().summary;
@@ -664,6 +672,20 @@ export function PreviewDrawer(props: {
                                   <View class="rounded bg-[#F3EFE8] dark:bg-[#262420] px-1.5 py-0.5">
                                     <Text class="text-[10px] text-[#7A7670] dark:text-[#B5B0A6]">
                                       {`${sMeta!.images.length} 图`}
+                                    </Text>
+                                  </View>
+                                </If>
+                                <If when={hasVideo}>
+                                  <View class="rounded bg-[#FFF1E6] dark:bg-[#332215] px-1.5 py-0.5">
+                                    <Text class="text-[10px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                      ▶ 视频
+                                    </Text>
+                                  </View>
+                                </If>
+                                <If when={linkCount > 0}>
+                                  <View class="rounded bg-[#EAF3FF] dark:bg-[#19283A] px-1.5 py-0.5">
+                                    <Text class="text-[10px] text-[#1D5FA7] dark:text-[#7BB8FF]">
+                                      {linkCount > 1 ? `${linkCount} 外链` : "外链"}
                                     </Text>
                                   </View>
                                 </If>

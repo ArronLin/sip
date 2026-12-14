@@ -1,0 +1,158 @@
+/**
+ * [INPUT]: depends on View/Text/Image/Video/openUrl/signal/effect from "nsh", Play/ExternalLink/Ico from "./Icons", and SocialVideoMeta from "../types"
+ * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback across ArticleReader and SocialStreamView
+ * [POS]: Shared inline video player component supporting MP4/HLS proxy URLs, poster previews, and fallback browser launch
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { effect, Image, openUrl, signal, Text, Video, View } from "nsh";
+import type { SocialVideoMeta } from "../types";
+import { ExternalLink, Ico, Play } from "./Icons";
+import { resolveSocialMediaUrl } from "../utils/socialMeta";
+
+function formatDurationBadge(sec?: number | null, isGif?: boolean): string {
+  if (isGif) return "GIF";
+  if (!sec || sec <= 0 || !Number.isFinite(sec)) return "视频";
+  const total = Math.round(sec);
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+export function SocialVideoPlayer(props: {
+  video: SocialVideoMeta;
+  compact?: boolean;
+  onOpenOrigin?: () => void;
+  originUrl?: string | null;
+}) {
+  const playing = signal(false);
+  const failed = signal(false);
+
+  // Reset player state when switching to a different post/video
+  effect(() => {
+    const _u = props.video.url;
+    playing.set(false);
+    failed.set(false);
+  });
+
+  const videoUrl = () => resolveSocialMediaUrl(props.video.url, "video");
+  const posterUrl = () => (props.video.poster ? resolveSocialMediaUrl(props.video.poster, "image") : "");
+
+  const ratioHeight = () => {
+    const maxH = props.compact ? 260 : 380;
+    const minH = props.compact ? 170 : 220;
+    const w = props.video.width ?? 0;
+    const h = props.video.height ?? 0;
+    if (w > 0 && h > 0) {
+      const targetW = props.compact ? 420 : 620;
+      const scaled = Math.round((h / w) * targetW);
+      return Math.max(minH, Math.min(maxH, scaled));
+    }
+    return props.compact ? 220 : 300;
+  };
+
+  const fallbackHref = () => props.originUrl || props.video.url;
+
+  return (
+    <View
+      testID="social-video-card"
+      class="w-full rounded-xl overflow-hidden border border-[#E6E3DB] dark:border-[#2E2D2A] bg-[#141413]"
+      style={{ height: ratioHeight() }}
+    >
+      <If
+        when={!playing()}
+        else={
+          <If
+            when={!failed()}
+            else={
+              <View class="w-full h-full items-center justify-center gap-2.5 bg-[#1B1A18] px-4">
+                <Text class="text-[12.5px] font-medium text-[#E5E1D8] text-center">
+                  内嵌播放器暂无法解码该视频流
+                </Text>
+                <View class="flex-row items-center gap-2">
+                  <View
+                    onPress={() => {
+                      const target = fallbackHref();
+                      if (props.onOpenOrigin) props.onOpenOrigin();
+                      else if (target) void openUrl(target);
+                    }}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="flex-row items-center gap-1.5 rounded-lg bg-[#E96F1A] hover:opacity-90 active:opacity-75 px-3 py-1.5"
+                  >
+                    <Ico icon={ExternalLink} size={13} class="text-white" />
+                    <Text class="text-[12px] font-medium text-white">在浏览器观看</Text>
+                  </View>
+                  <View
+                    onPress={() => {
+                      failed.set(false);
+                      playing.set(false);
+                    }}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="rounded-lg bg-white/10 hover:bg-white/15 active:opacity-75 px-2.5 py-1.5"
+                  >
+                    <Text class="text-[12px] text-[#E5E1D8]">返回封面</Text>
+                  </View>
+                </View>
+              </View>
+            }
+          >
+            <Video
+              testID="social-video-native"
+              src={videoUrl()}
+              poster={posterUrl() || undefined}
+              controls={true}
+              paused={false}
+              onError={() => failed.set(true)}
+              class="w-full h-full"
+            />
+          </If>
+        }
+      >
+        <View
+          testID="social-video-play-btn"
+          onPress={() => playing.set(true)}
+          role="button"
+          style={{ cursor: "pointer" }}
+          class="w-full h-full items-center justify-center relative active:opacity-90"
+        >
+          <If when={Boolean(posterUrl())}>
+            <Image
+              src={posterUrl()}
+              class="w-full h-full object-cover"
+              style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+            />
+          </If>
+          <View
+            class="w-full h-full items-center justify-center"
+            style={{ backgroundColor: "rgba(18, 17, 15, 0.28)" }}
+          >
+            <View
+              class="rounded-full items-center justify-center border border-white/25"
+              style={{
+                width: props.compact ? 46 : 56,
+                height: props.compact ? 46 : 56,
+                backgroundColor: "rgba(24, 23, 21, 0.72)",
+              }}
+            >
+              <Ico icon={Play} size={props.compact ? 20 : 24} class="text-white" />
+            </View>
+            <View
+              class="rounded-md px-2 py-0.5 border border-white/15"
+              style={{
+                position: "absolute",
+                right: 10,
+                bottom: 10,
+                backgroundColor: "rgba(20, 19, 17, 0.78)",
+              }}
+            >
+              <Text class="text-[11px] font-medium text-[#F5F4F0]">
+                {formatDurationBadge(props.video.durationSec, props.video.isGif)}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </If>
+    </View>
+  );
+}

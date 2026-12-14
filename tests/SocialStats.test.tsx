@@ -25,6 +25,19 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.waitFor("text:收起引用");
   await app.press("id:social-quote-toggle");
 
+  // 1b. 英文 X 动态自动双语对照、行内视频播放器、外链抓全文阅读与「双语对照 | 译文 | 原文」切换
+  await app.press("text:OpenAI just released a new reasoning model with native tool execution.");
+  await app.waitFor("id:article-bilingual-bar");
+  await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
+  await app.waitFor("id:social-video-play-btn");
+  await app.waitFor("id:social-link-reader-btn");
+  await app.press("id:bilingual-mode-orig");
+  await app.waitFor("id:bilingual-mode-bilingual");
+  await app.press("id:bilingual-mode-bilingual");
+  await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
+  await app.press("id:social-link-reader-btn");
+  await app.waitFor("text:这是在线抓取的外链正文全文字段。");
+
   // 2. 支持一键切到「卡片速览」并切回三栏，以及进入发现页按即刻/人名搜博主
   await app.press("id:social-view-cards-btn");
   await app.waitFor("id:social-stream-view");

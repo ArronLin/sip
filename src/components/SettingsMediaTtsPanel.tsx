@@ -273,6 +273,14 @@ export function SettingsReadingSection() {
             }}
           />
           <ToggleChip
+            testID="toggle-auto-bilingual"
+            label="非中文内容自动双语对照"
+            checked={() => s().autoBilingual !== false}
+            onToggle={() =>
+              void updateSipTypography({ autoBilingual: s().autoBilingual === false })
+            }
+          />
+          <ToggleChip
             label="列表显示缩略图"
             checked={() => s().showThumbnails}
             onToggle={() => void updateSipTypography({ showThumbnails: !s().showThumbnails })}

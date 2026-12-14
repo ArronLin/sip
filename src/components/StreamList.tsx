@@ -38,7 +38,14 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import { formatDuration, formatRelativeTime } from "../utils/format";
-import { extractSocialPlainText, parseSocialMeta, PLATFORM_ORDER, platformBadgeMeta, stripLegacyQuotedTail } from "../utils/socialMeta";
+import {
+  extractSocialPlainText,
+  parseSocialMeta,
+  PLATFORM_ORDER,
+  platformBadgeMeta,
+  resolveSocialMediaUrl,
+  stripLegacyQuotedTail,
+} from "../utils/socialMeta";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
   Bookmark,
@@ -533,8 +540,16 @@ export function StreamList() {
                       ? item().summary.replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, "$1").replace(/<\/?mark\b[^>]*>/gi, "")
                       : item().summary;
                   };
-                  const thumbUrl = () => item().image || sMeta()?.images?.[0] || sMeta()?.linkCard?.thumb || null;
+                  const rawThumb =
+                    item().image ||
+                    sMeta()?.images?.[0] ||
+                    sMeta()?.video?.poster ||
+                    sMeta()?.linkCard?.thumb ||
+                    null;
+                  const thumbUrl = () => (rawThumb ? resolveSocialMediaUrl(rawThumb, "image") || null : null);
                   const imgCount = () => sMeta()?.images?.length ?? 0;
+                  const hasVideo = () => Boolean(sMeta()?.video || item().videoUrl);
+                  const linkCount = () => sMeta()?.links?.length ?? (sMeta()?.linkCard ? 1 : 0);
                   return (
                     <View class="px-2 py-0.5">
                       <View
@@ -648,13 +663,29 @@ export function StreamList() {
                                   {cleanSummary()}
                                 </Text>
                               </If>
-                              <If when={Boolean(sMeta()?.quoted)}>
-                                <View class="flex-row items-center gap-1 pt-0.5">
-                                  <View class="rounded bg-[#EFECE5] dark:bg-[#252420] px-1.5 py-0.5">
-                                    <Text class="line-clamp-1 text-[10px] text-[#6E6B65] dark:text-[#A39E95]">
-                                      {`↳ 引用 ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`}
-                                    </Text>
-                                  </View>
+                              <If when={Boolean(sMeta()?.quoted) || hasVideo() || linkCount() > 0}>
+                                <View class="flex-row items-center flex-wrap gap-1 pt-0.5">
+                                  <If when={hasVideo()}>
+                                    <View class="rounded bg-[#FFF1E6] dark:bg-[#332215] px-1.5 py-0.5">
+                                      <Text class="text-[10px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                        ▶ 视频
+                                      </Text>
+                                    </View>
+                                  </If>
+                                  <If when={linkCount() > 0}>
+                                    <View class="rounded bg-[#EAF3FF] dark:bg-[#19283A] px-1.5 py-0.5">
+                                      <Text class="text-[10px] text-[#1D5FA7] dark:text-[#7BB8FF]">
+                                        {linkCount() > 1 ? `${linkCount()} 外链` : "外链"}
+                                      </Text>
+                                    </View>
+                                  </If>
+                                  <If when={Boolean(sMeta()?.quoted)}>
+                                    <View class="rounded bg-[#EFECE5] dark:bg-[#252420] px-1.5 py-0.5">
+                                      <Text class="line-clamp-1 text-[10px] text-[#6E6B65] dark:text-[#A39E95]">
+                                        {`↳ 引用 ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`}
+                                      </Text>
+                                    </View>
+                                  </If>
                                 </View>
                               </If>
                               <If

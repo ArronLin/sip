@@ -213,6 +213,8 @@ pub struct SipSettings {
     #[serde(default = "default_true")]
     pub auto_translate_titles: bool,
     #[serde(default = "default_true")]
+    pub auto_bilingual: bool,
+    #[serde(default = "default_true")]
     pub auto_fetch_subtitles: bool,
     #[serde(default)]
     pub poster_auto_save: bool,
@@ -261,6 +263,7 @@ impl Default for SipSettings {
             auto_generate_guide: false,
             auto_translate_subtitles: true,
             auto_translate_titles: true,
+            auto_bilingual: true,
             auto_fetch_subtitles: true,
             poster_auto_save: false,
             poster_show_logo: true,

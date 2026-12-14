@@ -1,6 +1,6 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
- * [OUTPUT]: 用收藏夹保存文章。 exports ArticleReader with Readwise-style header, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
+ * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，SocialVideoPlayer 提供行内视频播放。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照，支持行内视频播放与外链抓全文。 exports ArticleReader with Readwise-style header, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -71,6 +71,12 @@ import {
 } from "../store/appStore";
 import { FONT_OPTIONS, resolveFontFamily } from "../utils/fonts";
 import { formatDuration, formatRelativeTime } from "../utils/format";
+import {
+  type BilingualMode,
+  composeBilingualHtml,
+  extractTranslatableBlocks,
+  isNonChineseText,
+} from "../utils/bilingual";
 import { parseSocialMeta, platformBadgeMeta, prepareSocialArticleView } from "../utils/socialMeta";
 import { ReadingType } from "./ReadingType";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
@@ -97,6 +103,7 @@ import {
   Highlighter,
   Ico,
   ImageIcon,
+  Languages,
   Layers,
   Link2,
   PanelLeftClose,
@@ -115,6 +122,7 @@ import {
   X,
 } from "./Icons";
 import { MediaCardDeckPanel } from "./MediaCardDeckPanel";
+import { SocialVideoPlayer } from "./SocialVideoPlayer";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipArticleSkeleton, SipLiveEq, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
@@ -147,6 +155,14 @@ export function ArticleReader() {
   const labelInput = signal("");
   const mediaBridgeBusy = signal(false);
   const previewSubBusy = signal(false);
+  const bilingualMode = signal<BilingualMode>("bilingual");
+  const bilingualMap = signal<Record<string, string>>({});
+  const bilingualBusy = signal(false);
+  const quotedZhMap = signal<Record<string, string>>({});
+  const expandedLinkUrl = signal<string | null>(null);
+  const expandedLinkHtml = signal<string>("");
+  const fetchingLinkUrl = signal<string | null>(null);
+  let bilingualReqId = 0;
 
   async function openInMediaBridge(url: string) {
     if (!url || mediaBridgeBusy()) return;
@@ -249,6 +265,14 @@ export function ArticleReader() {
     expandedQuoteId.set(null);
     lightboxImage.set(null);
     lightboxActive.set(false);
+    bilingualReqId++;
+    bilingualMap.set({});
+    bilingualBusy.set(false);
+    quotedZhMap.set({});
+    expandedLinkUrl.set(null);
+    expandedLinkHtml.set("");
+    fetchingLinkUrl.set(null);
+    bilingualMode.set(sipSettings().autoBilingual === false ? "orig" : "bilingual");
     if (art?.id) {
       const targetId = art.id;
       void sipApi
@@ -424,6 +448,78 @@ export function ArticleReader() {
     return prepareSocialArticleView(art, socialMeta(), resolvedTitle);
   });
 
+  const rawOriginalHtml = computed(() => {
+    const art = activeArticle();
+    if (!art) return "";
+    if (isSocialArticle() && socialPrepared()) {
+      return socialPrepared()!.bodyForTextView;
+    }
+    return (
+      art.contentHtml ||
+      `<p>${art.summary || "暂无正文内容，可在右上角「⋯」打开原文。"}</p>`
+    );
+  });
+
+  const isForeignBody = computed(() => {
+    const art = activeArticle();
+    if (!art) return false;
+    if (articleVersion() !== "original") return false;
+    if (art.translationMd) return false;
+    const { translatableTexts } = extractTranslatableBlocks(rawOriginalHtml());
+    const qText = socialMeta()?.quoted?.text ?? "";
+    return translatableTexts.length > 0 || (qText.length > 0 && isNonChineseText(qText));
+  });
+
+  effect(() => {
+    const art = activeArticle();
+    if (!art) return;
+    const mode = bilingualMode();
+    if (mode === "orig" || !isForeignBody()) return;
+    const rawHtml = rawOriginalHtml();
+    const { translatableTexts } = extractTranslatableBlocks(rawHtml);
+    const existing = bilingualMap();
+    const qText = socialMeta()?.quoted?.text?.trim() ?? "";
+    const existingQuoted = quotedZhMap();
+    const missing: string[] = [];
+    for (const t of translatableTexts) {
+      if (!existing[t] && !missing.includes(t)) missing.push(t);
+    }
+    const needQuote = qText.length >= 4 && isNonChineseText(qText) && !existingQuoted[qText];
+    if (needQuote && !missing.includes(qText)) {
+      missing.push(qText);
+    }
+    if (missing.length === 0) return;
+
+    const req = ++bilingualReqId;
+    const targetId = art.id;
+    bilingualBusy.set(true);
+    void sipApi
+      .translateBilingualParagraphs(missing)
+      .then((res) => {
+        if (req !== bilingualReqId || activeArticle()?.id !== targetId) return;
+        const trs = res?.translations ?? [];
+        const nextMap: Record<string, string> = {};
+        let nextQ: string | null = null;
+        missing.forEach((orig, idx) => {
+          const zh = trs[idx]?.trim();
+          if (zh) {
+            nextMap[orig] = zh;
+            if (needQuote && orig === qText) nextQ = zh;
+          }
+        });
+        if (Object.keys(nextMap).length > 0) {
+          bilingualMap.update((prev) => ({ ...prev, ...nextMap }));
+        }
+        if (nextQ) {
+          quotedZhMap.update((prev) => ({ ...prev, [qText]: nextQ! }));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (req === bilingualReqId) bilingualBusy.set(false);
+      });
+  });
+
   // Reactive TextViewDocument with persistent colored in-article highlights injected
   const highlightedDoc = computed(() => {
     const art = activeArticle();
@@ -437,15 +533,23 @@ export function ArticleReader() {
       baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
     } else if (isSocialArticle() && socialPrepared()) {
       const raw = socialPrepared()!.bodyForTextView;
-      baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
+      const mode = bilingualMode();
+      if (isForeignBody() && mode !== "orig") {
+        baseDoc = TextView.parseHtml(composeBilingualHtml(raw, bilingualMap(), mode));
+      } else {
+        baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
+      }
     } else {
-      const raw =
-        art.contentHtml ||
-        `<p>${art.summary || "暂无正文内容，可在右上角「⋯」打开原文。"}</p>`;
-      baseDoc =
-        art.origin !== "obsidian" && /<[a-z][\s\S]*>/i.test(raw)
-          ? TextView.parseHtml(raw)
-          : TextView.parse(raw);
+      const raw = rawOriginalHtml();
+      const mode = bilingualMode();
+      if (art.origin !== "obsidian" && isForeignBody() && mode !== "orig") {
+        baseDoc = TextView.parseHtml(composeBilingualHtml(raw, bilingualMap(), mode));
+      } else {
+        baseDoc =
+          art.origin !== "obsidian" && /<[a-z][\s\S]*>/i.test(raw)
+            ? TextView.parseHtml(raw)
+            : TextView.parse(raw);
+      }
     }
     return applyHighlightsToDocument(baseDoc, articleHighlights());
   });
@@ -648,19 +752,23 @@ export function ArticleReader() {
         fontSize: Math.round(fs * 1.1),
         lineHeight: Math.round(fs * 1.5),
       },
-      blockquote: {
-        borderLeftWidth: 0,
-        backgroundColor: "#FAF9F7",
-        borderWidth: 1,
-        borderColor: "#EFECE7",
-        paddingLeft: 16,
-        paddingRight: 16,
-        paddingTop: 12,
-        paddingBottom: 12,
-        borderRadius: 12,
-        marginTop: 12,
-        marginBottom: 16,
-      },
+      blockquote: (() => {
+        const dark = colorScheme() === "dark";
+        return {
+          borderLeftWidth: 0,
+          backgroundColor: dark ? "#1C1B18" : "#FAF9F7",
+          borderWidth: 1,
+          borderColor: dark ? "#2C2A26" : "#EFECE7",
+          color: dark ? "#D5D0C6" : "#433F3A",
+          paddingLeft: 16,
+          paddingRight: 16,
+          paddingTop: 12,
+          paddingBottom: 12,
+          borderRadius: 12,
+          marginTop: 12,
+          marginBottom: 16,
+        };
+      })(),
       link: {
         color: SIP_ACCENT.link(colorScheme()),
       },
@@ -738,6 +846,45 @@ export function ArticleReader() {
                 <VersionChip id="translation" label="中文翻译" />
               </If>
               <VersionChip id="original" label="原文" />
+            </View>
+          </If>
+
+          {/* Automatic Bilingual Comparison Bar for Foreign Content */}
+          <If when={isForeignBody()}>
+            <View
+              testID="article-bilingual-bar"
+              class="flex-row items-center gap-0.5 rounded-lg bg-[#F4F3F0] dark:bg-[#1C1B19] p-0.5"
+            >
+              {(["bilingual", "zh", "orig"] as BilingualMode[]).map((mode) => {
+                const active = () => bilingualMode() === mode;
+                const label = mode === "bilingual" ? "双语对照" : mode === "zh" ? "译文" : "原文";
+                return (
+                  <View
+                    testID={`bilingual-mode-${mode}`}
+                    onPress={() => bilingualMode.set(mode)}
+                    role="button"
+                    style={{ cursor: "pointer", height: 24 }}
+                    class={
+                      active()
+                        ? "flex-row items-center gap-1 rounded-md bg-white dark:bg-[#2B2926] border border-[#E5E3DD] dark:border-[#393631] px-2"
+                        : "flex-row items-center gap-1 rounded-md border border-transparent px-2 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-75"
+                    }
+                  >
+                    <If when={mode === "bilingual" && bilingualBusy()}>
+                      <SipSpinner size={10} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
+                    </If>
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
+                          : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                      }
+                    >
+                      {label}
+                    </Text>
+                  </View>
+                );
+              })}
             </View>
           </If>
         </View>
@@ -1345,8 +1492,8 @@ export function ArticleReader() {
                   </View>
                 </If>
 
-                {/* Inline Video Bridge */}
-                <If when={Boolean(art().videoUrl)}>
+                {/* Inline Video Bridge (Podcast/YouTube only; Social posts use inline SocialVideoPlayer) */}
+                <If when={Boolean(art().videoUrl) && !isSocialArticle() && art().origin !== "x_bookmark"}>
                   <View class="flex-row items-center justify-between rounded-xl border border-[#E5E2DA] dark:border-[#2A2825] bg-[#F7F6F3] dark:bg-[#1C1B18] px-4 py-3 gap-3">
                     <View class="flex-1 gap-0.5">
                       <Text class="text-[13px] font-medium text-[#1C1B18] dark:text-[#F0EDE6]">
@@ -1399,16 +1546,32 @@ export function ArticleReader() {
                   <SipArticleSkeleton />
                 </If>
 
-                {/* Social Media Gallery, Link Card & Collapsible Quoted Post (Zero left vertical bars!) */}
+                {/* Social Media Video, Gallery, Link Cards & Collapsible Quoted Post (Zero left vertical bars!) */}
                 <If when={isSocialArticle() && Boolean(socialMeta())}>
                   {(() => {
                     const m = socialMeta()!;
                     const q = m.quoted;
-                    const lc = m.linkCard;
-                    const qLong = Boolean(q && (q.text.length > 120 || q.images.length > 0));
+                    const resolvedVideo =
+                      m.video ??
+                      (art().videoUrl
+                        ? { url: art().videoUrl!, poster: m.images[0] || art().image || null }
+                        : null);
+                    const allLinks =
+                      m.links && m.links.length > 0
+                        ? m.links
+                        : m.linkCard
+                          ? [m.linkCard]
+                          : [];
+                    const qLong = Boolean(q && (q.text.length > 120 || q.images.length > 0 || Boolean(q.video)));
                     const qExpanded = expandedQuoteId() === art().id;
+                    const qZh = q?.text ? quotedZhMap()[q.text.trim()] : undefined;
                     return (
                       <View class="gap-4">
+                        {/* Native Inline Video / GIF Player */}
+                        <If when={Boolean(resolvedVideo)}>
+                          <SocialVideoPlayer video={resolvedVideo!} originUrl={art().link} />
+                        </If>
+
                         {/* Image Gallery with Click-to-Zoom Lightbox */}
                         <If when={sipSettings().showImages && m.images.length > 0}>
                           <View class="flex-row flex-wrap gap-2.5">
@@ -1442,37 +1605,98 @@ export function ArticleReader() {
                           </View>
                         </If>
 
-                        {/* External Link Card */}
-                        <If when={Boolean(lc)}>
-                          <View
-                            onPress={() => void openUrl(lc!.url)}
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-3.5 rounded-2xl border border-[#E6E3DC] dark:border-[#2B2925] bg-[#F8F7F3] dark:bg-[#191816] p-3.5 hover:bg-[#F3F1EB] dark:hover:bg-[#22211D]"
-                          >
-                            <If when={Boolean(lc!.thumb)}>
-                              <Image
-                                src={lc!.thumb!}
-                                class="rounded-xl object-cover bg-[#ECEAE4]"
-                                style={{ width: 64, height: 64, flexShrink: 0 }}
-                              />
-                            </If>
-                            <View class="flex-1 min-w-0 gap-1">
-                              <View class="flex-row items-center gap-1.5">
-                                <Ico icon={Link2} size={11} class="text-[#8E8A84]" />
-                                <Text class="text-[11px] text-[#8E8A84]">{lc!.domain || "外链"}</Text>
+                        {/* External Link Cards with Inline Full-Text Reader */}
+                        <Each of={allLinks}>
+                          {(lc) => {
+                            const isExpanded = () => expandedLinkUrl() === lc().url;
+                            const isFetching = () => fetchingLinkUrl() === lc().url;
+                            const toggleFulltext = async () => {
+                              if (isExpanded()) {
+                                expandedLinkUrl.set(null);
+                                expandedLinkHtml.set("");
+                                return;
+                              }
+                              if (isFetching()) return;
+                              fetchingLinkUrl.set(lc().url);
+                              try {
+                                const res = await sipApi.fetchArticleFulltext(lc().url);
+                                const html = res?.contentHtml?.trim() || "<p>未能提取外链正文，请点击「原链接」查看。</p>";
+                                expandedLinkUrl.set(lc().url);
+                                expandedLinkHtml.set(html);
+                              } catch (err) {
+                                notify(`抓取外链正文失败：${String(err)}`, "error");
+                              } finally {
+                                fetchingLinkUrl.set(null);
+                              }
+                            };
+                            return (
+                              <View class="rounded-2xl border border-[#E6E3DC] dark:border-[#2B2925] bg-[#F8F7F3] dark:bg-[#191816] p-3.5 gap-3">
+                                <View class="flex-row items-center gap-3.5">
+                                  <If when={Boolean(lc().thumb)}>
+                                    <Image
+                                      src={lc().thumb!}
+                                      class="rounded-xl object-cover bg-[#ECEAE4]"
+                                      style={{ width: 64, height: 64, flexShrink: 0 }}
+                                    />
+                                  </If>
+                                  <View class="flex-1 min-w-0 gap-1">
+                                    <View class="flex-row items-center gap-1.5">
+                                      <Ico icon={Link2} size={11} class="text-[#8E8A84]" />
+                                      <Text class="text-[11px] text-[#8E8A84]">{lc().domain || "外链"}</Text>
+                                    </View>
+                                    <Text class="line-clamp-2 text-[14px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                                      {lc().title || lc().url}
+                                    </Text>
+                                    <If when={Boolean(lc().description)}>
+                                      <Text class="line-clamp-2 text-[12px] text-[#6E6B65] dark:text-[#9E9A93]">
+                                        {lc().description}
+                                      </Text>
+                                    </If>
+                                  </View>
+                                  <View class="flex-col items-end gap-1.5" style={{ flexShrink: 0 }}>
+                                    <View
+                                      testID="social-link-reader-btn"
+                                      onPress={() => void toggleFulltext()}
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="flex-row items-center gap-1 rounded-lg border border-[#DCD8CE] dark:border-[#34312C] bg-white dark:bg-[#23221F] hover:bg-[#F3F1EB] active:opacity-75 px-2.5 py-1"
+                                    >
+                                      <If when={isFetching()} else={<Ico icon={Languages} size={11} class={SIP_ACCENT.icon} />}>
+                                        <SipSpinner size={11} color={SIP_ACCENT.mark} />
+                                      </If>
+                                      <Text class="text-[11px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                                        {isFetching() ? "抓取中…" : isExpanded() ? "收起全文" : "抓全文阅读"}
+                                      </Text>
+                                    </View>
+                                    <View
+                                      onPress={() => void openUrl(lc().url)}
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="flex-row items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-75"
+                                    >
+                                      <Text class="text-[11px] text-[#7A7670] dark:text-[#9E9A93]">原链接</Text>
+                                      <Ico icon={ExternalLink} size={10} class="text-[#7A7670] dark:text-[#9E9A93]" />
+                                    </View>
+                                  </View>
+                                </View>
+                                <If when={isExpanded() && expandedLinkHtml() !== ""}>
+                                  <View
+                                    testID="social-link-fulltext"
+                                    class="pt-3 border-t border-[#E6E3DC] dark:border-[#2B2925]"
+                                  >
+                                    <TextView
+                                      document={TextView.parseHtml(expandedLinkHtml())}
+                                      selectable
+                                      links="open"
+                                      styles={editorialTextStyles()}
+                                      class="text-[#272522] dark:text-[#EAE6DD]"
+                                    />
+                                  </View>
+                                </If>
                               </View>
-                              <Text class="line-clamp-2 text-[14px] font-medium text-[#181715] dark:text-[#F5F4F0]">
-                                {lc!.title}
-                              </Text>
-                              <If when={Boolean(lc!.description)}>
-                                <Text class="line-clamp-2 text-[12px] text-[#6E6B65] dark:text-[#9E9A93]">
-                                  {lc!.description}
-                                </Text>
-                              </If>
-                            </View>
-                          </View>
-                        </If>
+                            );
+                          }}
+                        </Each>
 
                         {/* Collapsible Quoted Post Attachment (Zero left vertical accent bar!) */}
                         <If when={Boolean(q)}>
@@ -1536,6 +1760,21 @@ export function ArticleReader() {
                               >
                                 {q!.text}
                               </Text>
+                            </If>
+
+                            <If when={Boolean(qZh) && bilingualMode() !== "orig"}>
+                              <View class="rounded-xl bg-white/75 dark:bg-[#23221E] border border-[#E6E2D8] dark:border-[#32302B] px-3 py-2 gap-0.5">
+                                <Text class="text-[10.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                  引用译文
+                                </Text>
+                                <Text class="text-[13px] leading-[21px] text-[#3C3934] dark:text-[#D5D0C6]">
+                                  {qZh}
+                                </Text>
+                              </View>
+                            </If>
+
+                            <If when={(!qLong || qExpanded) && Boolean(q!.video)}>
+                              <SocialVideoPlayer video={q!.video!} compact originUrl={q!.url || art().link} />
                             </If>
 
                             <If when={(!qLong || qExpanded) && q!.images.length > 0}>

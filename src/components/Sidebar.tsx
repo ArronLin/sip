@@ -7,6 +7,7 @@
 import { SIP_ACCENT } from "../utils/tokens";
 import { computed, effect, locale, openUrl, Scroll, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
+import { resolveSocialMediaUrl } from "../utils/socialMeta";
 import { groupDialogOpen, SubscriptionMark } from "./FeedGroups";
 import { showFolderDialog } from "./SettingsObsidianPanel";
 import { Input } from "nsh/base";
@@ -246,7 +247,7 @@ export function Sidebar() {
     badge?: () => string;
     accentBadge?: boolean;
     indent?: number;
-    subscription?: { id: string; title: string; cover?: string | null };
+    subscription?: { id: string; title: string; cover?: string | null; avatarUrl?: string | null };
     onContextMenu?: (e: { pagePosition: { x: number; y: number } }) => void;
     onPress: () => void;
   }) {
@@ -280,7 +281,13 @@ export function Sidebar() {
               }
             />
           </View>
-          }>{item => <SubscriptionMark id={item().id} title={item().title} cover={item().cover}/>}</If>
+          }>{item => {
+            const resolvedCover = () => {
+              const raw = item().cover || item().avatarUrl || null;
+              return raw ? resolveSocialMediaUrl(raw, "image") : null;
+            };
+            return <SubscriptionMark id={item().id} title={item().title} cover={resolvedCover()} />;
+          }}</If>
           <Text
             class={
               props.active()

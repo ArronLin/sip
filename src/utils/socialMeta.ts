@@ -1,10 +1,11 @@
 /**
- * [INPUT]: depends on SocialPostMeta and RssArticle from ../types
- * [OUTPUT]: exports parseSocialMeta, platformBadgeMeta, cleanLegacySocialHtml, splitSocialHeadline, and extractSocialPlainText
- * [POS]: Single source of truth for parsing structured social envelopes, cleaning legacy quote pollution, and deduplicating social headlines across StreamList, ArticleReader, SocialStreamView, and PreviewDrawer
+ * [INPUT]: depends on SocialPostMeta, SocialVideoMeta, SocialLinkCard, RssArticle from ../types and bookServer from ../store/bookStore
+ * [OUTPUT]: exports resolveSocialMediaUrl, parseSocialMeta, platformBadgeMeta, stripLegacyQuotedTail, extractSocialPlainText, and prepareSocialArticleView
+ * [POS]: Single source of truth for parsing structured social envelopes, normalizing/re-signing proxy media URLs, cleaning legacy quote pollution, and deduplicating social headlines across StreamList, ArticleReader, SocialStreamView, Sidebar, and PreviewDrawer
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import type { RssArticle, SocialPostMeta } from "../types";
+import { bookServer } from "../store/bookStore";
+import type { RssArticle, SocialLinkCard, SocialPostMeta, SocialVideoMeta } from "../types";
 
 export interface PlatformBadgeSpec {
   id: string;
@@ -59,21 +60,134 @@ export function platformBadgeMeta(platform?: string | null): PlatformBadgeSpec {
   return PLATFORM_SPECS[key] ?? PLATFORM_SPECS.rsshub;
 }
 
+const REFERER_PROXY_HOSTS = [
+  "sinaimg.cn",
+  "weibocdn.com",
+  "miaopai.com",
+  "weibo.com",
+  "weibo.cn",
+  "qpic.cn",
+  "qlogo.cn",
+  "pximg.net",
+  "jike.city",
+  "ruguoapp.com",
+  "twimg.com",
+];
+
+function unwrapLegacyLocalProxy(raw: string): string {
+  const m = raw.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/(?:img-proxy|media-proxy)\?([^#]+)/i);
+  if (!m) return raw;
+  try {
+    const params = new URLSearchParams(m[1]);
+    const orig = params.get("url");
+    return orig && /^https?:\/\//i.test(orig) ? orig : raw;
+  } catch {
+    return raw;
+  }
+}
+
+function normalizeCanonicalSocialUrl(raw: string): string {
+  let u = unwrapLegacyLocalProxy(raw.trim());
+  if (u.startsWith("http://") && (u.includes("sinaimg.cn") || u.includes("twimg.com") || u.includes("bsky.app") || u.includes("jike.city") || u.includes("ruguoapp.com"))) {
+    u = `https://${u.slice("http://".length)}`;
+  }
+  if (u.includes("cdn.bsky.app/img/") && !/@(jpeg|jpg|png|webp)(\?|$)/i.test(u)) {
+    const qIdx = u.indexOf("?");
+    u = qIdx >= 0 ? `${u.slice(0, qIdx)}@jpeg${u.slice(qIdx)}` : `${u}@jpeg`;
+  }
+  return u;
+}
+
+function needsProxyForHost(url: string, kind: "image" | "video"): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (kind === "video") {
+      return host.endsWith("twimg.com")
+        || host.endsWith("weibocdn.com")
+        || host.endsWith("sinaimg.cn")
+        || host.endsWith("miaopai.com")
+        || host.endsWith("jike.city")
+        || host.endsWith("ruguoapp.com")
+        || host.endsWith("bsky.app")
+        || host.endsWith("bsky.network");
+    }
+    return REFERER_PROXY_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 统一解析并修正社交媒体头像、图片、视频 URL：
+ * 1. 自动解开旧版 SQLite 中残留的过期 `127.0.0.1:<oldPort>/img-proxy?...`；
+ * 2. 补齐 Bluesky CDN 的 `@jpeg` 后缀与微博/twimg HTTPS；
+ * 3. 对需要防盗链 Referer 或 Range 代理的宿主，使用当前运行的 `bookServer` 动态重写为 `/img-proxy` 或 `/media-proxy`。
+ */
+export function resolveSocialMediaUrl(raw?: string | null, kind: "image" | "video" = "image"): string {
+  if (!raw) return "";
+  const canonical = normalizeCanonicalSocialUrl(raw);
+  if (!canonical) return "";
+  if (!/^https?:\/\//i.test(canonical)) return canonical;
+  const srv = bookServer();
+  if (!srv?.baseUrl || !srv?.token) return canonical;
+  if (!needsProxyForHost(canonical, kind)) return canonical;
+  const endpoint = kind === "video" ? "media-proxy" : "img-proxy";
+  return `${srv.baseUrl}/${endpoint}?token=${encodeURIComponent(srv.token)}&url=${encodeURIComponent(canonical)}`;
+}
+
+function resolveVideoMeta(v?: SocialVideoMeta | null): SocialVideoMeta | null {
+  if (!v || !v.url) return null;
+  const resolvedUrl = resolveSocialMediaUrl(v.url, "video");
+  if (!resolvedUrl) return null;
+  return {
+    ...v,
+    url: resolvedUrl,
+    poster: v.poster ? resolveSocialMediaUrl(v.poster, "image") : null,
+  };
+}
+
+function resolveLinkCard(c?: SocialLinkCard | null): SocialLinkCard | null {
+  if (!c || !c.url) return null;
+  return {
+    ...c,
+    thumb: c.thumb ? resolveSocialMediaUrl(c.thumb, "image") : null,
+  };
+}
+
 export function parseSocialMeta(raw?: string | null): SocialPostMeta | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as SocialPostMeta;
     if (!parsed || typeof parsed !== "object") return null;
+    const rawLinks = Array.isArray(parsed.links) ? parsed.links : [];
+    const primaryCard = resolveLinkCard(parsed.linkCard ?? null);
+    const mergedLinks: SocialLinkCard[] = [];
+    const seen = new Set<string>();
+    for (const item of [...(primaryCard ? [primaryCard] : []), ...rawLinks]) {
+      const resolved = resolveLinkCard(item);
+      if (resolved && !seen.has(resolved.url)) {
+        seen.add(resolved.url);
+        mergedLinks.push(resolved);
+      }
+    }
     return {
       ...parsed,
-      images: Array.isArray(parsed.images) ? parsed.images : [],
+      avatar: parsed.avatar ? resolveSocialMediaUrl(parsed.avatar, "image") : null,
+      images: (Array.isArray(parsed.images) ? parsed.images : [])
+        .map((img) => resolveSocialMediaUrl(img, "image"))
+        .filter(Boolean),
+      video: resolveVideoMeta(parsed.video ?? null),
       quoted: parsed.quoted
         ? {
             ...parsed.quoted,
-            images: Array.isArray(parsed.quoted.images) ? parsed.quoted.images : [],
+            images: (Array.isArray(parsed.quoted.images) ? parsed.quoted.images : [])
+              .map((img) => resolveSocialMediaUrl(img, "image"))
+              .filter(Boolean),
+            video: resolveVideoMeta(parsed.quoted.video ?? null),
           }
         : null,
-      linkCard: parsed.linkCard ?? null,
+      linkCard: mergedLinks[0] ?? null,
+      links: mergedLinks,
     };
   } catch {
     return null;

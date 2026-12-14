@@ -147,6 +147,91 @@ pub async fn translate(state: &SipState, payload: &Value) -> Value {
     out
 }
 
+#[allow(dead_code)]
+pub fn has_cjk_chars(s: &str) -> bool {
+    s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+}
+
+/// Batch paragraph translation endpoint for automatic immersive bilingual reading.
+/// Translates up to 48 non-Chinese paragraphs, hitting SQLite cache first and falling back cleanly between AI & Google Translate.
+pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
+    let ctx = &state.subcast;
+    let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let raw_list: Vec<String> = payload
+        .get("paragraphs")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .take(48)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut results: Vec<Option<String>> = vec![None; raw_list.len()];
+    let mut pending: Vec<(usize, String)> = Vec::new();
+    let mut used_engine = "cache".to_string();
+
+    {
+        let conn = ctx.db.lock();
+        for (idx, text) in raw_list.iter().enumerate() {
+            if text.is_empty() || text.chars().count() > 2400 {
+                continue;
+            }
+            if !force {
+                if let Some(cached) = db::tr_get(&conn, &cache_key(text))
+                    .ok()
+                    .flatten()
+                    .filter(|s| usable(s, text))
+                {
+                    results[idx] = Some(cached);
+                    continue;
+                }
+            }
+            pending.push((idx, text.clone()));
+        }
+    }
+
+    if !pending.is_empty() {
+        let cfg = settings::load_effective(ctx).unwrap_or_default();
+        for &engine in engines(&cfg) {
+            if pending.is_empty() {
+                break;
+            }
+            for chunk in pending.clone().chunks(14) {
+                let lines: Vec<String> = chunk.iter().map(|(_, s)| s.clone()).collect();
+                let limit = if engine == Google { 20 } else { 24 };
+                let result = timeout(Duration::from_secs(limit), async {
+                    if engine == Model {
+                        model_lines(state, &lines).await
+                    } else {
+                        ops::translate_texts(ctx, &lines, Some("zh-CN")).await.ok()
+                    }
+                })
+                .await;
+                let Ok(Some(translated)) = result else {
+                    continue;
+                };
+                used_engine = if engine == Model { "model" } else { "google" }.to_string();
+                let conn = ctx.db.lock();
+                for ((idx, original), zh) in chunk.iter().zip(translated) {
+                    let clean_zh = zh.trim();
+                    if usable(clean_zh, original) {
+                        let _ = db::tr_put(&conn, &cache_key(original), clean_zh);
+                        results[*idx] = Some(clean_zh.to_string());
+                    }
+                }
+            }
+            pending.retain(|(idx, _)| results[*idx].is_none());
+        }
+    }
+
+    json!({
+        "translations": results,
+        "engine": used_engine,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

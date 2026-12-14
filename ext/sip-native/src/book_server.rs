@@ -417,6 +417,55 @@ async fn handle_conn(
         return serve_file_with_range(&mut stream, &canon_file, mime, None).await;
     }
 
+    if path_only == "/media-proxy" {
+        let tok = parse_query_param(query, "token").unwrap_or_default();
+        if tok != expected_token {
+            return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "").await;
+        }
+        let target_url = parse_query_param(query, "url").unwrap_or_default();
+        let Some(referer) = allowed_proxy_referer(&target_url) else {
+            return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Host not allowed", "").await;
+        };
+        let mut req = http
+            .get(&target_url)
+            .header("Referer", referer)
+            .header("Accept", "*/*");
+        if let Some(ref r) = range_hdr {
+            req = req.header("Range", r.as_str());
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 206 => {
+                let code = resp.status().as_u16();
+                let status_line = if code == 206 { "206 Partial Content" } else { "200 OK" };
+                let mime = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("video/mp4")
+                    .to_string();
+                let mut extra = String::from("Accept-Ranges: bytes\r\n");
+                if let Some(cr) = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    extra.push_str(&format!("Content-Range: {cr}\r\n"));
+                }
+                match resp.bytes().await {
+                    Ok(bytes) if bytes.len() <= 64 * 1024 * 1024 => {
+                        return write_bytes_response(&mut stream, status_line, &mime, &bytes, &extra).await;
+                    }
+                    _ => {
+                        return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Media too large or unreadable", "").await;
+                    }
+                }
+            }
+            _ => {
+                return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Upstream media error", "").await;
+            }
+        }
+    }
+
     if path_only == "/img-proxy" {
         let tok = parse_query_param(query, "token").unwrap_or_default();
         if tok != expected_token {

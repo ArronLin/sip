@@ -1,11 +1,13 @@
 /**
  * [INPUT]: depends on SipEngine from "sip-native" and domain interfaces from ../types
- * [OUTPUT]: study 连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。节目接口提供偏移量和后续页标识。 独立保存 Cohere 选择。分组移动返回保存后的顺序。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
+ * [OUTPUT]: study 连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。节目接口提供偏移量和后续页标识。 独立保存 Cohere 选择。分组移动返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
  * [POS]: Single IPC gateway between TSX store/components and the Rust ext/sip-native engine
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SipEngine } from "sip-native";
 import type {
+  AgentModelOption,
+  AgentPoolStatus,
   AmbientConnection,
   ArticleArchiveStatus,
   BookAppearance,
@@ -99,7 +101,10 @@ export const sipApi = {
 
   tasks: () => rpc<{ tasks: TaskStatus[] }>("/tasks"),
 
-  readAiStream: (key: string) => rpc<{ text: string }>("/ai/stream", { key }),
+  readAiStream: (key: string) => rpc<{ text: string; status?: string }>("/ai/stream", { key }),
+
+  cancelAiJob: (payload: { requestId?: string; taskId?: string }) =>
+    rpc<{ ok: boolean }>("/ai/cancel", payload),
 
   // ── RSS & Readwise Triage ─────────────────────────────────────────────────
   syncQiaomu: (
@@ -522,6 +527,17 @@ export const sipApi = {
   }) => rpc<UnifiedSettings>("/settings/save", payload),
 
   detectAgents: () => rpc<{ agents: LocalAgentInfo[] }>("/agents/detect"),
+
+  fetchAgentModels: (kind: string) =>
+    rpc<{ models: AgentModelOption[]; providerId: string; savedIds: string[] }>("/agents/models", {
+      kind,
+    }),
+
+  getAgentPoolStatus: () =>
+    rpc<{ pools: AgentPoolStatus[]; maxConcurrency: number }>("/agents/pool/status"),
+
+  resetAgentPool: (kind?: string) =>
+    rpc<{ ok: boolean; pools: AgentPoolStatus[] }>("/agents/pool/reset", { kind }),
 
   testLlm: (providerId: string, model?: string) =>
     rpc<{ ok: boolean; reply: string; ms: number; model: string }>("/settings/test-llm", {
@@ -1071,6 +1087,12 @@ export const sipApi = {
 
   fetchArticleFulltext: (url: string, id?: string) =>
     rpc<{ contentHtml: string }>("/rss/article-fulltext", { url, id }),
+
+  translateBilingualParagraphs: (paragraphs: string[], force = false) =>
+    rpc<{ translations: (string | null)[]; engine: string }>("/article/bilingual-translate", {
+      paragraphs,
+      force,
+    }),
 
   // ── Social Subscriptions (X / Weibo / Bluesky / Jike / RSSHub) ────────────
   getSocialConfig: () => rpc<SocialConfigStatus>("/social/config"),

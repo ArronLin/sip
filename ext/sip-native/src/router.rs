@@ -87,7 +87,15 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         }
         "/ai/stream" => {
             let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
-            json!({ "text": state.read_stream(key) })
+            json!({
+                "text": state.read_stream(key),
+                "status": state.read_stream_status(key),
+            })
+        }
+        "/ai/cancel" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            let task_id = payload.get("taskId").and_then(Value::as_str);
+            media::cancel_ai_job(&state, request_id, task_id)
         }
 
         // ── Qiaomu RSS & Personal RSS ────────────────────────────────────────
@@ -868,6 +876,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .block_on(media::retranslate_line(&state, id, index))?
         }
         "/walk/translate" => state.rt.block_on(crate::walk_translation::translate(&state, &payload)),
+        "/article/bilingual-translate" => {
+            state.rt.block_on(crate::walk_translation::translate_paragraphs(&state, &payload))
+        }
         "/media/translate-titles" => {
             let items: Vec<(String, String)> = payload
                 .get("items")
@@ -1113,6 +1124,18 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/settings/get" => media::get_unified_settings(&state)?,
         "/settings/save" => media::save_unified_settings(&state, &payload)?,
         "/agents/detect" => state.rt.block_on(media::detect_local_agents())?,
+        "/agents/models" => {
+            let kind = payload
+                .get("kind")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 kind"))?;
+            state.rt.block_on(media::fetch_local_agent_models(&state, kind))?
+        }
+        "/agents/pool/status" => media::get_agent_pool_status(),
+        "/agents/pool/reset" => {
+            let kind = payload.get("kind").and_then(Value::as_str);
+            state.rt.block_on(media::reset_agent_pool(&state, kind))?
+        }
         "/settings/test-llm" => {
             let provider_id = payload
                 .get("providerId")
@@ -1295,6 +1318,30 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .ok_or_else(|| anyhow!("缺少 book id"))?;
             let book = state.rt.block_on(book_webdav::ensure_book_downloaded(&state, id))?;
             json!({ "book": book })
+        }
+        "/books/webdav/browse" => {
+            let rel_path = payload
+                .get("relPath")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            state
+                .rt
+                .block_on(book_webdav::webdav_browse_dir(&state, rel_path))?
+        }
+        "/books/webdav/import-remote" => {
+            let items: Vec<book_webdav::RemotePickItem> = payload
+                .get("items")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default();
+            let download_now = payload
+                .get("downloadNow")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state
+                .rt
+                .block_on(book_webdav::webdav_import_remote_items(&state, items, download_now))?
         }
         "/books/webdav/release-local" => {
             let id = payload

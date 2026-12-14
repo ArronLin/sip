@@ -38,6 +38,16 @@ fn extract_xsrf_from_cookie(cookie: &str) -> Option<String> {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SocialVideoMeta {
+    pub url: String,
+    pub poster: Option<String>,
+    pub duration_ms: Option<i64>,
+    #[serde(default)]
+    pub is_gif: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SocialQuotedPost {
     pub author: String,
     pub handle: String,
@@ -45,6 +55,8 @@ pub struct SocialQuotedPost {
     pub url: Option<String>,
     #[serde(default)]
     pub images: Vec<String>,
+    #[serde(default)]
+    pub video: Option<SocialVideoMeta>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,9 +94,13 @@ pub struct SocialPostMeta {
     pub avatar: Option<String>,
     #[serde(default)]
     pub images: Vec<String>,
+    #[serde(default)]
+    pub video: Option<SocialVideoMeta>,
     pub quoted: Option<SocialQuotedPost>,
     #[serde(default)]
     pub link_card: Option<SocialLinkCard>,
+    #[serde(default)]
+    pub links: Vec<SocialLinkCard>,
     #[serde(default)]
     pub repost_by: Option<String>,
     #[serde(default)]
@@ -606,20 +622,42 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
     Ok(get_social_config(state))
 }
 
-fn proxy_if_needed(state: &SipState, url: &str) -> String {
-    let low = url.to_ascii_lowercase();
-    if low.contains("sinaimg.cn")
-        || low.contains("weibo.cn")
-        || low.contains("weibocdn.com")
-        || low.contains("twimg.com")
-        || low.contains("qpic.cn")
-        || low.contains("ruguoapp.com")
-        || low.contains("okjike.com")
-    {
-        state.book_server.proxy_image_url(url)
-    } else {
-        url.to_string()
+/// Normalizes remote media/avatar URLs for durable SQLite storage (no ephemeral loopback ports/tokens).
+pub fn normalize_social_media_url(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s.is_empty() {
+        return s;
     }
+    if s.starts_with("http://127.0.0.1:") && (s.contains("/img-proxy?") || s.contains("/media-proxy?")) {
+        if let Ok(parsed) = reqwest::Url::parse(&s) {
+            if let Some((_, val)) = parsed.query_pairs().find(|(k, _)| k == "url") {
+                s = val.into_owned();
+            }
+        }
+    }
+    if let Some(rest) = s.strip_prefix("http://") {
+        let low = rest.to_ascii_lowercase();
+        if low.contains("sinaimg.cn")
+            || low.contains("weibocdn.com")
+            || low.contains("twimg.com")
+            || low.contains("ruguoapp.com")
+        {
+            s = format!("https://{rest}");
+        }
+    }
+    s
+}
+
+fn proxy_if_needed(_state: &SipState, url: &str) -> String {
+    normalize_social_media_url(url)
+}
+
+/// Extracts domain from a URL (without `www.`).
+pub fn domain_from_url(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+        .unwrap_or_default()
 }
 
 /// Strips trailing bare t.co shortlinks when structured media/quote cards are already attached.
@@ -636,18 +674,60 @@ pub fn clean_social_text(raw: &str, has_attachment: bool) -> String {
     s.to_string()
 }
 
-/// Converts clean multi-paragraph plain social prose into semantic `<p>` HTML so TextView preserves dialogues and spacing.
+/// Escapes HTML text while converting `https?://...` URLs into clickable `<a>` links inside `<p>` blocks.
+fn linkify_escaped_segment(line: &str) -> String {
+    static URL_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r#"https?://[^\s<>"'`]+"#).unwrap());
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let mut out = String::new();
+    let mut last = 0usize;
+    for m in URL_RE.find_iter(line) {
+        out.push_str(&esc(&line[last..m.start()]));
+        let mut raw_url = m.as_str();
+        let mut trailing = "";
+        while let Some(ch) = raw_url.chars().last() {
+            if matches!(ch, '.' | ',' | ';' | ')' | ']' | '!' | '。' | '，' | '）') {
+                let split_at = raw_url.len() - ch.len_utf8();
+                trailing = &m.as_str()[split_at..];
+                raw_url = &raw_url[..split_at];
+            } else {
+                break;
+            }
+        }
+        let clean_disp = raw_url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_start_matches("www.");
+        let display: String = if clean_disp.chars().count() > 44 {
+            let clipped: String = clean_disp.chars().take(43).collect();
+            format!("{clipped}…")
+        } else {
+            clean_disp.to_string()
+        };
+        out.push_str(&format!(
+            r#"<a href="{}">{}</a>{}"#,
+            esc(raw_url),
+            esc(&display),
+            esc(trailing)
+        ));
+        last = m.end();
+    }
+    out.push_str(&esc(&line[last..]));
+    out
+}
+
+/// Converts clean multi-paragraph plain social prose into semantic `<p>` HTML with clickable URLs.
 pub fn plain_social_text_to_html(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return String::new();
     }
     let normalized = trimmed.replace("\r\n", "\n").replace('\r', "\n");
-    let escape_html = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
     let mut blocks: Vec<String> = Vec::new();
     for para in normalized.split("\n\n") {
         let p = para.trim();
@@ -658,17 +738,34 @@ pub fn plain_social_text_to_html(text: &str) -> String {
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .map(escape_html)
+            .map(linkify_escaped_segment)
             .collect();
         if !lines.is_empty() {
             blocks.push(format!("<p>{}</p>", lines.join("<br/>")));
         }
     }
     if blocks.is_empty() {
-        format!("<p>{}</p>", escape_html(trimmed))
+        format!("<p>{}</p>", linkify_escaped_segment(trimmed))
     } else {
         blocks.join("\n")
     }
+}
+
+fn recover_weibo_html_links(html: &str) -> String {
+    static WEIBO_A_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?is)<a[^>]+href=["'](https?://[^"']+)["'][^>]*>\s*(?:<span[^>]*>.*?</span>)?\s*(网页链接|查看图片|秒拍视频)\s*</a>"#).unwrap()
+    });
+    WEIBO_A_RE
+        .replace_all(html, |caps: &regex::Captures| {
+            let label = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+            let href = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            if label == "网页链接" && !href.contains("sinaimg.cn") {
+                format!(" {href} ")
+            } else {
+                String::new()
+            }
+        })
+        .into_owned()
 }
 
 fn strip_tags_keep_breaks(html: &str) -> String {
@@ -753,6 +850,128 @@ fn parse_weibo_time_ms(raw: &str) -> i64 {
     now
 }
 
+fn extract_weibo_video_and_links(
+    proxy_fn: &dyn Fn(&str) -> String,
+    mblog: &Value,
+    plain: &mut String,
+) -> (Option<SocialVideoMeta>, Vec<SocialLinkCard>) {
+    let mut video: Option<SocialVideoMeta> = None;
+    let mut links: Vec<SocialLinkCard> = Vec::new();
+    let mut seen_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if let Some(pi) = mblog.get("page_info") {
+        let obj_type = pi
+            .get("object_type")
+            .or_else(|| pi.get("type"))
+            .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let poster = pi
+            .pointer("/page_pic/url")
+            .or_else(|| pi.get("page_pic").filter(|v| v.is_string()))
+            .or_else(|| pi.pointer("/pic_info/pic_big/url"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(&proxy_fn);
+        if let Some(mi) = pi.get("media_info") {
+            let v_url = mi
+                .get("mp4_720p_mp4")
+                .or_else(|| mi.get("mp4_hd_url"))
+                .or_else(|| mi.get("stream_url_hd"))
+                .or_else(|| mi.get("mp4_sd_url"))
+                .or_else(|| mi.get("stream_url"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.starts_with("http"))
+                .map(|u| normalize_social_media_url(&u));
+            if let Some(url) = v_url {
+                let dur = mi.get("duration").and_then(Value::as_i64).map(|d| d * 1000);
+                video = Some(SocialVideoMeta {
+                    url,
+                    poster: poster.clone(),
+                    duration_ms: dur,
+                    is_gif: obj_type == "gif",
+                });
+            }
+        }
+        if video.is_none() && obj_type != "video" {
+            if let Some(page_url) = pi
+                .get("page_url")
+                .or_else(|| pi.get("short_url"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.starts_with("http") && !s.contains("weibo.com/p/photo"))
+            {
+                let low = page_url.to_ascii_lowercase();
+                if seen_urls.insert(low) {
+                    let title = pi
+                        .get("page_title")
+                        .or_else(|| pi.get("content1"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(page_url)
+                        .trim()
+                        .to_string();
+                    let description = pi
+                        .get("content2")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    links.push(SocialLinkCard {
+                        url: page_url.to_string(),
+                        title,
+                        description,
+                        thumb: poster,
+                        domain: domain_from_url(page_url),
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(urls) = mblog.get("url_struct").and_then(Value::as_array) {
+        for u in urls {
+            let ori = u
+                .get("ori_url")
+                .or_else(|| u.get("long_url"))
+                .or_else(|| u.get("short_url"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if ori.is_empty() || !ori.starts_with("http") {
+                continue;
+            }
+            let low = ori.to_ascii_lowercase();
+            if low.contains("sinaimg.cn") || low.contains("photo.weibo") || (low.contains("video.weibo") && video.is_some()) {
+                continue;
+            }
+            if let Some(short) = u.get("short_url").and_then(Value::as_str) {
+                if !short.is_empty() && plain.contains(short) && ori != short {
+                    *plain = plain.replace(short, ori);
+                }
+            }
+            if seen_urls.insert(low) {
+                let title = u
+                    .get("url_title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "网页链接")
+                    .unwrap_or(ori)
+                    .to_string();
+                links.push(SocialLinkCard {
+                    url: ori.to_string(),
+                    title,
+                    description: String::new(),
+                    thumb: None,
+                    domain: domain_from_url(ori),
+                });
+            }
+        }
+    }
+
+    (video, links)
+}
+
 fn parse_weibo_cards_json(
     state: &SipState,
     feed_id: &str,
@@ -781,7 +1000,7 @@ fn parse_weibo_cards_json(
             .get("text")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let plain = strip_tags_keep_breaks(raw_html);
+        let mut plain = strip_tags_keep_breaks(&recover_weibo_html_links(raw_html));
         let created_at = mblog
             .get("created_at")
             .and_then(Value::as_str)
@@ -802,10 +1021,14 @@ fn parse_weibo_cards_json(
                 }
             }
         }
+        let (video, links) = extract_weibo_video_and_links(&|u| proxy_if_needed(state, u), mblog, &mut plain);
 
         let quoted = mblog.get("retweeted_status").and_then(|rt| {
-            let rt_text = strip_tags_keep_breaks(rt.get("text").and_then(Value::as_str).unwrap_or(""));
-            if rt_text.is_empty() {
+            let mut rt_text = strip_tags_keep_breaks(&recover_weibo_html_links(
+                rt.get("text").and_then(Value::as_str).unwrap_or(""),
+            ));
+            let (rt_video, _) = extract_weibo_video_and_links(&|u| proxy_if_needed(state, u), rt, &mut rt_text);
+            if rt_text.is_empty() && rt_video.is_none() {
                 return None;
             }
             let rt_user = rt
@@ -838,6 +1061,7 @@ fn parse_weibo_cards_json(
                     Some(format!("https://m.weibo.cn/detail/{rt_id}"))
                 },
                 images: rt_imgs,
+                video: rt_video,
             })
         });
 
@@ -855,8 +1079,10 @@ fn parse_weibo_cards_json(
             handle: format!("uid:{uid}"),
             avatar: avatar.clone(),
             images: images.clone(),
+            video: video.clone(),
             quoted: quoted.clone(),
-            link_card: None,
+            link_card: links.first().cloned(),
+            links: links.clone(),
             repost_by: if quoted.is_some() { Some(author.clone()) } else { None },
             likes: mblog.get("attitudes_count").and_then(Value::as_i64).unwrap_or(0),
             reposts: mblog.get("reposts_count").and_then(Value::as_i64).unwrap_or(0),
@@ -876,6 +1102,11 @@ fn parse_weibo_cards_json(
         } else {
             String::new()
         };
+        let cover_img = images
+            .first()
+            .cloned()
+            .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
+            .or_else(|| links.first().and_then(|c| c.thumb.clone()));
 
         out.push(RssArticle {
             id: format!("social:wb:{mid}"),
@@ -886,9 +1117,9 @@ fn parse_weibo_cards_json(
             title_zh: None,
             summary: summary_text,
             link,
-            image: images.first().cloned(),
+            image: cover_img,
             audio_url: None,
-            video_url: None,
+            video_url: video.as_ref().map(|v| v.url.clone()),
             published: Some(created_at.to_string()),
             published_ts: ts,
             content_html: Some(plain_social_text_to_html(&clean_plain)),
@@ -980,13 +1211,15 @@ fn parse_weibo_desktop_ajax_list(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
 
-        let raw_text = mblog
+        let mut raw_text = mblog
             .get("text_raw")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|| {
-                strip_tags_keep_breaks(mblog.get("text").and_then(Value::as_str).unwrap_or(""))
+                strip_tags_keep_breaks(&recover_weibo_html_links(
+                    mblog.get("text").and_then(Value::as_str).unwrap_or(""),
+                ))
             });
         let created_at = mblog.get("created_at").and_then(Value::as_str).unwrap_or("");
         let ts = parse_weibo_time_ms(created_at);
@@ -1016,16 +1249,20 @@ fn parse_weibo_desktop_ajax_list(
         }
 
         let images = extract_weibo_desktop_pics(&proxy_fn, mblog, 9);
+        let (video, links) = extract_weibo_video_and_links(&proxy_fn, mblog, &mut raw_text);
         let quoted = mblog.get("retweeted_status").and_then(|rt| {
-            let rt_text = rt
+            let mut rt_text = rt
                 .get("text_raw")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| {
-                    strip_tags_keep_breaks(rt.get("text").and_then(Value::as_str).unwrap_or(""))
+                    strip_tags_keep_breaks(&recover_weibo_html_links(
+                        rt.get("text").and_then(Value::as_str).unwrap_or(""),
+                    ))
                 });
-            if rt_text.is_empty() {
+            let (rt_video, _) = extract_weibo_video_and_links(&proxy_fn, rt, &mut rt_text);
+            if rt_text.is_empty() && rt_video.is_none() {
                 return None;
             }
             let rt_user = rt
@@ -1050,6 +1287,7 @@ fn parse_weibo_desktop_ajax_list(
                     Some(format!("https://m.weibo.cn/detail/{rt_id}"))
                 },
                 images: rt_imgs,
+                video: rt_video,
             })
         });
 
@@ -1059,8 +1297,10 @@ fn parse_weibo_desktop_ajax_list(
             handle: format!("uid:{uid}"),
             avatar: avatar.clone(),
             images: images.clone(),
+            video: video.clone(),
             quoted: quoted.clone(),
-            link_card: None,
+            link_card: links.first().cloned(),
+            links: links.clone(),
             repost_by: if quoted.is_some() { Some(author.clone()) } else { None },
             likes: mblog.get("attitudes_count").and_then(Value::as_i64).unwrap_or(0),
             reposts: mblog.get("reposts_count").and_then(Value::as_i64).unwrap_or(0),
@@ -1080,6 +1320,11 @@ fn parse_weibo_desktop_ajax_list(
         } else {
             String::new()
         };
+        let cover_img = images
+            .first()
+            .cloned()
+            .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
+            .or_else(|| links.first().and_then(|c| c.thumb.clone()));
 
         out.push(RssArticle {
             id: format!("social:wb:{mid}"),
@@ -1090,9 +1335,9 @@ fn parse_weibo_desktop_ajax_list(
             title_zh: None,
             summary: summary_text,
             link,
-            image: images.first().cloned(),
+            image: cover_img,
             audio_url: None,
-            video_url: None,
+            video_url: video.as_ref().map(|v| v.url.clone()),
             published: Some(created_at.to_string()),
             published_ts: ts,
             content_html: Some(plain_social_text_to_html(&clean_raw)),
@@ -1328,7 +1573,7 @@ fn parse_twitterapi_tweets(
             avatar = author_obj
                 .get("profilePicture")
                 .and_then(Value::as_str)
-                .map(|u| proxy_if_needed(state, u));
+                .map(|u| proxy_if_needed(state, &u.replace("_normal", "_400x400")));
         }
         let created = tw.get("createdAt").and_then(Value::as_str).unwrap_or("");
         let ts = parse_weibo_time_ms(created);
@@ -1338,22 +1583,16 @@ fn parse_twitterapi_tweets(
             .map(String::from)
             .unwrap_or_else(|| format!("https://x.com/{uname}/status/{tid}"));
 
-        let mut images = Vec::new();
-        if let Some(media) = tw
-            .pointer("/extendedEntities/media")
-            .or_else(|| tw.pointer("/entities/media"))
-            .and_then(Value::as_array)
-        {
-            for m in media.iter().take(4) {
-                if let Some(u) = m.get("media_url_https").and_then(Value::as_str) {
-                    images.push(proxy_if_needed(state, u));
-                }
-            }
-        }
+        let (images, video, _) = crate::x_client::extract_x_media(tw, &normalize_social_media_url);
 
         let quoted = tw.get("quoted_tweet").and_then(|qt| {
-            let qt_text = qt.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            if qt_text.is_empty() {
+            let (q_imgs, q_vid, _) = crate::x_client::extract_x_media(qt, &normalize_social_media_url);
+            let (qt_text, _) = crate::x_client::expand_x_urls_and_cards(
+                qt,
+                qt.get("text").and_then(Value::as_str).unwrap_or("").trim(),
+                None,
+            );
+            if qt_text.is_empty() && q_imgs.is_empty() && q_vid.is_none() {
                 return None;
             }
             let q_author = qt
@@ -1371,13 +1610,20 @@ fn parse_twitterapi_tweets(
                 handle: q_handle,
                 text: qt_text,
                 url: qt.get("url").and_then(Value::as_str).map(String::from),
-                images: Vec::new(),
+                images: q_imgs,
+                video: q_vid,
             })
         });
 
+        let raw_tw_text = tw.get("text").and_then(Value::as_str).unwrap_or("");
+        let (expanded_tw_text, links) = crate::x_client::expand_x_urls_and_cards(
+            tw,
+            raw_tw_text,
+            quoted.as_ref().and_then(|q| q.url.as_deref()),
+        );
         let text = clean_social_text(
-            tw.get("text").and_then(Value::as_str).unwrap_or(""),
-            !images.is_empty() || quoted.is_some(),
+            &expanded_tw_text,
+            !images.is_empty() || video.is_some() || quoted.is_some(),
         );
         let meta = SocialPostMeta {
             platform: "x".to_string(),
@@ -1385,8 +1631,10 @@ fn parse_twitterapi_tweets(
             handle: format!("@{uname}"),
             avatar: avatar.clone(),
             images: images.clone(),
+            video: video.clone(),
             quoted: quoted.clone(),
-            link_card: None,
+            link_card: links.first().cloned(),
+            links: links.clone(),
             repost_by: None,
             likes: tw.get("likeCount").and_then(Value::as_i64).unwrap_or(0),
             reposts: tw.get("retweetCount").and_then(Value::as_i64).unwrap_or(0),
@@ -1401,6 +1649,11 @@ fn parse_twitterapi_tweets(
         } else {
             String::new()
         };
+        let cover_img = images
+            .first()
+            .cloned()
+            .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
+            .or_else(|| links.first().and_then(|c| c.thumb.clone()));
 
         out.push(RssArticle {
             id: format!("social:x:{tid}"),
@@ -1411,9 +1664,9 @@ fn parse_twitterapi_tweets(
             title_zh: None,
             summary: summary_text,
             link,
-            image: images.first().cloned(),
+            image: cover_img,
             audio_url: None,
-            video_url: None,
+            video_url: video.as_ref().map(|v| v.url.clone()),
             published: Some(created.to_string()),
             published_ts: ts,
             content_html: Some(plain_social_text_to_html(&text)),
@@ -1657,9 +1910,9 @@ fn parse_x_syndication_html(
             avatar = user
                 .get("profile_image_url_https")
                 .and_then(Value::as_str)
-                .map(|u| proxy_if_needed(state, &u.replace("_normal", "_bigger")));
+                .map(|u| proxy_if_needed(state, &u.replace("_normal", "_400x400")));
         }
-        let text = tw
+        let raw_text = tw
             .get("full_text")
             .or_else(|| tw.get("text"))
             .and_then(Value::as_str)
@@ -1669,33 +1922,30 @@ fn parse_x_syndication_html(
         let created = tw.get("created_at").and_then(Value::as_str).unwrap_or("");
         let ts = parse_weibo_time_ms(created);
         let link = format!("https://x.com/{uname}/status/{tid}");
-        let mut images = Vec::new();
-        if let Some(media) = tw
-            .pointer("/extended_entities/media")
-            .or_else(|| tw.pointer("/entities/media"))
-            .and_then(Value::as_array)
-        {
-            for m in media.iter().take(4) {
-                if let Some(u) = m.get("media_url_https").and_then(Value::as_str) {
-                    images.push(proxy_if_needed(state, u));
-                }
-            }
-        }
+        let (images, video, _) = crate::x_client::extract_x_media(tw, &normalize_social_media_url);
+        let (expanded_syn, links) = crate::x_client::expand_x_urls_and_cards(tw, &raw_text, None);
+        let clean_syn = clean_social_text(&expanded_syn, !images.is_empty() || video.is_some());
         let meta = SocialPostMeta {
             platform: "x".to_string(),
             author: name.clone(),
             handle: format!("@{uname}"),
             avatar: avatar.clone(),
             images: images.clone(),
+            video: video.clone(),
             quoted: None,
-            link_card: None,
+            link_card: links.first().cloned(),
+            links: links.clone(),
             repost_by: None,
             likes: tw.get("favorite_count").and_then(Value::as_i64).unwrap_or(0),
             reposts: tw.get("retweet_count").and_then(Value::as_i64).unwrap_or(0),
             replies: tw.get("reply_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost: false,
         };
-        let clean_syn = clean_social_text(&text, !images.is_empty());
+        let cover_img = images
+            .first()
+            .cloned()
+            .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
+            .or_else(|| links.first().and_then(|c| c.thumb.clone()));
         out.push(RssArticle {
             id: format!("social:x:{tid}"),
             source_id: feed_id.to_string(),
@@ -1705,9 +1955,9 @@ fn parse_x_syndication_html(
             title_zh: None,
             summary: clean_syn.chars().take(280).collect(),
             link,
-            image: images.first().cloned(),
+            image: cover_img,
             audio_url: None,
-            video_url: None,
+            video_url: video.as_ref().map(|v| v.url.clone()),
             published: Some(created.to_string()),
             published_ts: ts,
             content_html: Some(plain_social_text_to_html(&clean_syn)),
@@ -1757,9 +2007,9 @@ fn at_uri_to_bsky_url(uri: &str, handle: &str) -> Option<String> {
 pub fn extract_bsky_embed(
     embed: &Value,
     depth: usize,
-) -> (Vec<String>, Option<SocialLinkCard>, Option<SocialQuotedPost>) {
+) -> (Vec<String>, Option<SocialVideoMeta>, Option<SocialLinkCard>, Option<SocialQuotedPost>) {
     if embed.is_null() {
-        return (Vec::new(), None, None);
+        return (Vec::new(), None, None, None);
     }
     let mut images = Vec::new();
     for arr_ptr in ["/images", "/media/images"] {
@@ -1788,10 +2038,7 @@ pub fn extract_bsky_embed(
                     .and_then(Value::as_str)
                     .map(normalize_bsky_img)
                     .filter(|s| !s.is_empty());
-                let domain = reqwest::Url::parse(uri)
-                    .ok()
-                    .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
-                    .unwrap_or_default();
+                let domain = domain_from_url(uri);
                 link_card = Some(SocialLinkCard {
                     url: uri.to_string(),
                     title: ext
@@ -1814,14 +2061,32 @@ pub fn extract_bsky_embed(
         }
     }
 
-    if images.is_empty() {
-        for thumb_ptr in ["/thumbnail", "/media/thumbnail"] {
-            if let Some(u) = embed.pointer(thumb_ptr).and_then(Value::as_str) {
-                let norm = normalize_bsky_img(u);
-                if !norm.is_empty() {
-                    images.push(norm);
-                    break;
-                }
+    let mut video: Option<SocialVideoMeta> = None;
+    for vid_node in [Some(embed), embed.pointer("/media")] {
+        let Some(vn) = vid_node else { continue };
+        let playlist = vn
+            .get("playlist")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("http"))
+            .map(String::from);
+        let poster = vn
+            .get("thumbnail")
+            .and_then(Value::as_str)
+            .map(normalize_bsky_img)
+            .filter(|s| !s.is_empty());
+        if let Some(pl) = playlist {
+            video = Some(SocialVideoMeta {
+                url: pl,
+                poster,
+                duration_ms: None,
+                is_gif: false,
+            });
+            break;
+        } else if images.is_empty() {
+            if let Some(p) = poster {
+                images.push(p);
+                break;
             }
         }
     }
@@ -1851,11 +2116,11 @@ pub fn extract_bsky_embed(
                 .trim()
                 .to_string();
             let q_uri = rec_node.get("uri").and_then(Value::as_str).unwrap_or("");
-            let (q_imgs, _, _) = rec_node
+            let (q_imgs, q_vid, _, _) = rec_node
                 .pointer("/embeds/0")
                 .map(|em| extract_bsky_embed(em, 1))
                 .unwrap_or_default();
-            if q_text.is_empty() && q_imgs.is_empty() {
+            if q_text.is_empty() && q_imgs.is_empty() && q_vid.is_none() {
                 None
             } else {
                 Some(SocialQuotedPost {
@@ -1868,6 +2133,7 @@ pub fn extract_bsky_embed(
                     text: q_text,
                     url: at_uri_to_bsky_url(q_uri, q_handle),
                     images: q_imgs,
+                    video: q_vid,
                 })
             }
         } else {
@@ -1877,7 +2143,7 @@ pub fn extract_bsky_embed(
         None
     };
 
-    (images, link_card, quoted)
+    (images, video, link_card, quoted)
 }
 
 async fn fetch_bluesky_user(
@@ -1931,18 +2197,45 @@ async fn fetch_bluesky_user(
             avatar = a_avatar.clone();
         }
         let record = post.get("record").unwrap_or(&Value::Null);
-        let text = record.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let mut text = record.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let created = record.get("createdAt").and_then(Value::as_str).unwrap_or("");
         let ts = chrono::DateTime::parse_from_rfc3339(created)
             .map(|d| d.timestamp_millis())
             .unwrap_or(0);
         let link = format!("https://bsky.app/profile/{a_handle}/post/{rkey}");
 
-        let (images, link_card, quoted) = extract_bsky_embed(post.get("embed").unwrap_or(&Value::Null), 0);
+        let (images, video, link_card, quoted) = extract_bsky_embed(post.get("embed").unwrap_or(&Value::Null), 0);
+        let mut links: Vec<SocialLinkCard> = link_card.iter().cloned().collect();
+        if let Some(facets) = record.get("facets").and_then(Value::as_array) {
+            for f in facets {
+                if let Some(features) = f.get("features").and_then(Value::as_array) {
+                    for feat in features {
+                        if feat.get("$type").and_then(Value::as_str) == Some("app.bsky.richtext.facet#link") {
+                            if let Some(f_uri) = feat.get("uri").and_then(Value::as_str).filter(|s| s.starts_with("http")) {
+                                if !text.contains(f_uri) {
+                                    text.push_str(&format!("\n{f_uri}"));
+                                }
+                                if !links.iter().any(|l| l.url.eq_ignore_ascii_case(f_uri)) {
+                                    let dom = domain_from_url(f_uri);
+                                    links.push(SocialLinkCard {
+                                        url: f_uri.to_string(),
+                                        title: if dom.is_empty() { f_uri.to_string() } else { dom.clone() },
+                                        description: String::new(),
+                                        thumb: None,
+                                        domain: dom,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let cover_image = images
             .first()
             .cloned()
-            .or_else(|| link_card.as_ref().and_then(|c| c.thumb.clone()));
+            .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
+            .or_else(|| links.first().and_then(|c| c.thumb.clone()));
 
         let is_repost = item.get("reason").is_some_and(|r| !r.is_null());
         let repost_by = item
@@ -1957,8 +2250,10 @@ async fn fetch_bluesky_user(
             handle: format!("@{a_handle}"),
             avatar: a_avatar,
             images,
+            video: video.clone(),
             quoted,
-            link_card: link_card.clone(),
+            link_card: links.first().cloned(),
+            links: links.clone(),
             repost_by,
             likes: post.get("likeCount").and_then(Value::as_i64).unwrap_or(0),
             reposts: post.get("repostCount").and_then(Value::as_i64).unwrap_or(0),
@@ -1968,7 +2263,7 @@ async fn fetch_bluesky_user(
 
         let summary_text = if !text.is_empty() {
             text.chars().take(280).collect()
-        } else if let Some(ref c) = link_card {
+        } else if let Some(c) = links.first() {
             c.title.clone()
         } else {
             String::new()
@@ -1985,7 +2280,7 @@ async fn fetch_bluesky_user(
             link,
             image: cover_image,
             audio_url: None,
-            video_url: None,
+            video_url: video.as_ref().map(|v| v.url.clone()),
             published: Some(created.to_string()),
             published_ts: ts,
             content_html: Some(plain_social_text_to_html(&text)),
@@ -2064,9 +2359,28 @@ fn parse_jike_next_data(
                 }
             }
         }
-        if images.is_empty() {
-            if let Some(u) = p.pointer("/video/image/picUrl").and_then(Value::as_str) {
-                images.push(proxy_fn(u));
+        let jike_vid_url = p
+            .pointer("/video/url")
+            .or_else(|| p.pointer("/video/hlsUrl"))
+            .or_else(|| p.pointer("/originalVideo/url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("http"))
+            .map(&proxy_fn);
+        let jike_vid_poster = p
+            .pointer("/video/image/picUrl")
+            .or_else(|| p.pointer("/video/image/thumbnailUrl"))
+            .and_then(Value::as_str)
+            .map(&proxy_fn);
+        let jike_video = jike_vid_url.map(|url| SocialVideoMeta {
+            url,
+            poster: jike_vid_poster.clone(),
+            duration_ms: p.pointer("/video/duration").and_then(Value::as_i64).map(|d| d * 1000),
+            is_gif: false,
+        });
+        if images.is_empty() && jike_video.is_none() {
+            if let Some(u) = jike_vid_poster {
+                images.push(u);
             }
         }
 
@@ -2115,13 +2429,16 @@ fn parse_jike_next_data(
                     Some(format!("https://m.okjike.com/originalPosts/{q_id}"))
                 },
                 images: Vec::new(),
+                video: None,
             })
         });
 
         let cover_image = images
             .first()
             .cloned()
+            .or_else(|| jike_video.as_ref().and_then(|v| v.poster.clone()))
             .or_else(|| link_card.as_ref().and_then(|c| c.thumb.clone()));
+        let links: Vec<SocialLinkCard> = link_card.iter().cloned().collect();
 
         let meta = SocialPostMeta {
             platform: "jike".to_string(),
@@ -2129,8 +2446,10 @@ fn parse_jike_next_data(
             handle: format!("jike:{}", user_id.chars().take(12).collect::<String>()),
             avatar: avatar.clone(),
             images,
+            video: jike_video.clone(),
             quoted,
             link_card: link_card.clone(),
+            links,
             repost_by: None,
             likes: p.get("likeCount").and_then(Value::as_i64).unwrap_or(0),
             reposts: p.get("repostCount").and_then(Value::as_i64).unwrap_or(0),
@@ -2155,7 +2474,7 @@ fn parse_jike_next_data(
             link,
             image: cover_image,
             audio_url: None,
-            video_url: None,
+            video_url: jike_video.as_ref().map(|v| v.url.clone()),
             published: Some(created.to_string()),
             published_ts: ts,
             content_html: Some(plain_social_text_to_html(&clean_text)),
@@ -2265,19 +2584,70 @@ async fn fetch_social_rss_xml(
             .into_iter()
             .map(|u| proxy_if_needed(state, &u))
             .collect();
+        static VID_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r#"(?i)<(?:video|source)[^>]+src=["'](https?://[^"']+)["']"#).unwrap()
+        });
+        static A_LINK_RE: Lazy<Regex> = Lazy::new(|| {
+            Regex::new(r#"(?is)<a[^>]+href=["'](https?://[^"']+)["'][^>]*>([^<]*)</a>"#).unwrap()
+        });
+        let vid_url = art
+            .video_url
+            .clone()
+            .filter(|s| s.starts_with("http"))
+            .or_else(|| {
+                VID_RE
+                    .captures(html)
+                    .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
+            })
+            .map(|u| normalize_social_media_url(&u));
+        let rss_video = vid_url.clone().map(|url| SocialVideoMeta {
+            url,
+            poster: imgs.first().cloned().or_else(|| art.image.clone()),
+            duration_ms: None,
+            is_gif: false,
+        });
+        let mut links: Vec<SocialLinkCard> = Vec::new();
+        for cap in A_LINK_RE.captures_iter(html) {
+            let href = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let anchor_txt = cap.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            let dom = domain_from_url(href);
+            if href.is_empty()
+                || href == art.link
+                || links.iter().any(|l| l.url.eq_ignore_ascii_case(href))
+            {
+                continue;
+            }
+            links.push(SocialLinkCard {
+                url: href.to_string(),
+                title: if !anchor_txt.is_empty() && anchor_txt.chars().count() >= 4 {
+                    anchor_txt.to_string()
+                } else {
+                    dom.clone()
+                },
+                description: String::new(),
+                thumb: None,
+                domain: dom,
+            });
+            if links.len() >= 4 {
+                break;
+            }
+        }
         if art.image.is_none() {
             art.image = imgs.first().cloned();
         } else if let Some(ref im) = art.image {
             art.image = Some(proxy_if_needed(state, im));
         }
+        art.video_url = vid_url;
         let meta = SocialPostMeta {
             platform: platform.to_string(),
             author: title.clone(),
             handle: handle.to_string(),
             avatar: avatar.clone(),
             images: imgs,
+            video: rss_video,
             quoted: None,
-            link_card: None,
+            link_card: links.first().cloned(),
+            links,
             repost_by: None,
             likes: 0,
             reposts: 0,
@@ -2472,7 +2842,9 @@ pub async fn refresh_social_feed(state: &SipState, feed: &PersonalFeed) -> Resul
         Ok(outcome) => {
             let count = outcome.articles.len();
             let mut updated = feed.clone();
-            if updated.title.trim().is_empty() {
+            if updated.title.trim().is_empty()
+                || (updated.title.trim().starts_with('@') && !outcome.title.trim().starts_with('@'))
+            {
                 updated.title = outcome.title;
             }
             if outcome.avatar.is_some() {
@@ -3024,16 +3396,17 @@ mod tests {
         );
 
         // 1. images#view
-        let (imgs, card, q) = extract_bsky_embed(&json!({
+        let (imgs, vid1, card, q) = extract_bsky_embed(&json!({
             "$type": "app.bsky.embed.images#view",
             "images": [{ "fullsize": "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:1/bafkrei111" }]
         }), 0);
         assert_eq!(imgs, vec!["https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:1/bafkrei111@jpeg"]);
+        assert!(vid1.is_none());
         assert!(card.is_none());
         assert!(q.is_none());
 
         // 2. recordWithMedia#view (media images + quoted record)
-        let (imgs2, _, q2) = extract_bsky_embed(&json!({
+        let (imgs2, _, _, q2) = extract_bsky_embed(&json!({
             "$type": "app.bsky.embed.recordWithMedia#view",
             "media": {
                 "$type": "app.bsky.embed.images#view",
@@ -3055,7 +3428,7 @@ mod tests {
         assert_eq!(quoted.url.as_deref(), Some("https://bsky.app/profile/orig.bsky.social/post/3abc"));
 
         // 3. external#view
-        let (_, card3, _) = extract_bsky_embed(&json!({
+        let (_, _, card3, _) = extract_bsky_embed(&json!({
             "$type": "app.bsky.embed.external#view",
             "external": {
                 "uri": "https://simonwillison.net/2026/12/test/",
@@ -3068,12 +3441,23 @@ mod tests {
         assert_eq!(c3.domain, "simonwillison.net");
         assert_eq!(c3.thumb.as_deref(), Some("https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:3/bafkrei333@jpeg"));
 
-        // 4. video#view
-        let (imgs4, _, _) = extract_bsky_embed(&json!({
+        // 4. video#view (thumbnail fallback + HLS playlist video)
+        let (imgs4, vid4, _, _) = extract_bsky_embed(&json!({
             "$type": "app.bsky.embed.video#view",
             "thumbnail": "https://video.cdn.bsky.app/hls/did:plc:4/thumb.jpg"
         }), 0);
+        assert!(vid4.is_none());
         assert_eq!(imgs4, vec!["https://video.cdn.bsky.app/hls/did:plc:4/thumb.jpg"]);
+
+        let (imgs5, vid5, _, _) = extract_bsky_embed(&json!({
+            "$type": "app.bsky.embed.video#view",
+            "playlist": "https://video.bsky.app/watch/did:plc:4/playlist.m3u8",
+            "thumbnail": "https://video.cdn.bsky.app/hls/did:plc:4/thumb.jpg"
+        }), 0);
+        assert!(imgs5.is_empty());
+        let v5 = vid5.unwrap();
+        assert_eq!(v5.url, "https://video.bsky.app/watch/did:plc:4/playlist.m3u8");
+        assert_eq!(v5.poster.as_deref(), Some("https://video.cdn.bsky.app/hls/did:plc:4/thumb.jpg"));
     }
 
     #[test]
@@ -3117,17 +3501,23 @@ mod tests {
                 "text_raw": "旧一条微博动态",
                 "user": { "screen_name": "雷军", "avatar_hd": "https://tvax1.sinaimg.cn/a.jpg" },
                 "retweeted_status": { "idstr": "4999", "text_raw": "被转发的长原博正文不应该污染主正文", "user": { "screen_name": "原博主" } },
+                "url_struct": [{ "short_url": "http://t.cn/A6x", "ori_url": "https://mi.com/su7", "url_title": "小米 SU7 介绍" }],
                 "attitudes_count": 100
             }),
             json!({
                 "idstr": "5002",
                 "mblogid": "AbCd2",
                 "created_at": "Sun Dec 13 18:00:00 +0800 2026",
-                "text_raw": "最新一条微博动态",
+                "text_raw": "最新一条微博动态 https://mi.com/video",
                 "user": { "screen_name": "雷军", "avatar_hd": "https://tvax1.sinaimg.cn/a.jpg" },
                 "pic_ids": ["p1"],
                 "pic_infos": {
                     "p1": { "largest": { "url": "https://wx1.sinaimg.cn/large/p1.jpg" } }
+                },
+                "page_info": {
+                    "object_type": "video",
+                    "page_pic": { "url": "https://wx1.sinaimg.cn/large/vp.jpg" },
+                    "media_info": { "mp4_720p_mp4": "https://f.video.weibocdn.com/test.mp4", "duration": 22 }
                 },
                 "attitudes_count": 500
             }),
@@ -3139,7 +3529,11 @@ mod tests {
         assert_eq!(arts.len(), 2);
         assert_eq!(arts[0].id, "social:wb:5002");
         assert_eq!(arts[0].image.as_deref(), Some("/p?u=https://wx1.sinaimg.cn/large/p1.jpg"));
+        assert_eq!(arts[0].video_url.as_deref(), Some("https://f.video.weibocdn.com/test.mp4"));
+        assert!(arts[0].content_html.as_deref().unwrap().contains("<a href=\"https://mi.com/video\">"));
         assert_eq!(arts[1].id, "social:wb:5001");
         assert!(!arts[1].content_html.as_deref().unwrap().contains("被转发的长原博正文"));
+        let meta1: SocialPostMeta = serde_json::from_str(arts[1].social_meta_json.as_deref().unwrap()).unwrap();
+        assert_eq!(meta1.links[0].title, "小米 SU7 介绍");
     }
 }

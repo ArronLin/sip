@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 定义单集时间和章节。 (pure domain types matching ext/sip-native JSON serialization)
- * [OUTPUT]: previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含本地文件夹预览、多目录导入、单书同步策略、海报预览与偏好、漫步来源标记。exports TypeScript interfaces for RSS, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
+ * [OUTPUT]: previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SocialVideoMeta/SocialLinkCard/autoBilingual、本地文件夹预览、多目录导入、单书同步策略、海报预览与偏好、漫步来源标记。exports TypeScript interfaces for RSS, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
  * [POS]: Shared type contract between src/api/client.ts, src/store/appStore.ts, and all UI components
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -29,12 +29,22 @@ export interface PersonalFeed {
   avatarUrl?: string | null;
 }
 
+export interface SocialVideoMeta {
+  url: string;
+  poster?: string | null;
+  durationSec?: number | null;
+  width?: number | null;
+  height?: number | null;
+  isGif?: boolean;
+}
+
 export interface SocialQuotedPost {
   author: string;
   handle: string;
   text: string;
   url?: string | null;
   images: string[];
+  video?: SocialVideoMeta | null;
 }
 
 export interface SocialLinkCard {
@@ -63,8 +73,10 @@ export interface SocialPostMeta {
   handle: string;
   avatar?: string | null;
   images: string[];
+  video?: SocialVideoMeta | null;
   quoted?: SocialQuotedPost | null;
   linkCard?: SocialLinkCard | null;
+  links?: SocialLinkCard[];
   repostBy?: string | null;
   likes: number;
   reposts: number;
@@ -545,6 +557,7 @@ export interface SipSettings {
   autoGenerateGuide?: boolean;
   autoTranslateSubtitles?: boolean;
   autoTranslateTitles?: boolean;
+  autoBilingual?: boolean;
   posterAutoSave?: boolean;
   posterShowLogo?: boolean;
   posterDirectory?: string;
@@ -613,6 +626,19 @@ export interface LocalAgentInfo {
   path: string;
   version: string;
   login: "ready" | "needsLogin" | "unknown";
+}
+
+export interface AgentModelOption {
+  id: string;
+  name: string;
+}
+
+export interface AgentPoolStatus {
+  kind: string;
+  active: number;
+  queued: number;
+  idle: number;
+  maxParallel: number;
 }
 
 export interface NetworkCheckItem {

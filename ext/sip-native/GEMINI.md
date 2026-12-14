@@ -9,7 +9,7 @@ assets/starter-books/covers/catalog.json: 记录六张封面的来源、许可�
 src/hackerbooks.rs: 按键读取内置书目。与发现页、推荐池和封面服务共用一份索引。
 assets/independent-blogs.json: Offline catalog of 1,342 Chinese independent blogs with RSS URLs and tags.
 src/lib.rs: 声明 study 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
-src/router.rs: 将 /media/study 交给 study 模块。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序与分页参数。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
+src/router.rs: 将 /media/study 交给 study 模块。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
 src/state.rs: 打开单集库后注册快照触发器。Process-global Tokio runtime, SipRssDb SQLite handle, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), live LLM delta stream hub (`LlmStreamSink` / `streams`), HTTP/1.1-safe RSS client, and background task progress registry.
 src/rss_db.rs: 持久化分组顺序、各频道倍速和精读语速。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
 src/obsidian_db.rs: 保存本地文件夹、划线和笔记。重命名只更新数据库。取消订阅保留笔记。
@@ -37,14 +37,14 @@ src/book_meta.rs: 查找作者和封面。按目录检查新书，以文件指�
 src/book_read_along.rs: Local audiobook attachment (`mp3`/`m4b`/`m4a`/`wav`/`ogg`/`flac`) and companion `.srt`/`.vtt`/`.lrc` timestamp cue parser backing Read-Along sync.
 src/kindle_sync.rs: Bidirectional Kindle/KOReader synchronization engine parsing KOReader `.sdr/metadata.*.lua` and bilingual Kindle `My Clippings.txt` via SSH, USB, or local file with highlight deduplication and KOReader progress pushback.
 assets/sip-joka.js: 内嵌 Joka 渲染器和授权声明。由 book-engine/build-joka.mjs 生成。
-src/book_server.rs: /joka/ 为海报提供本机页面、脚本和标志。/fonts/ 提供离线字体。/hackerbooks/{id} 读取内置缩略图。Zero-CORS Tokio HTTP/1.1 loopback asset server (`127.0.0.1:0` + random session token) serving embedded offline Foliate/PDF.js/TextBook engine, bundled/custom fonts, cover images, HTTP Range-streamed book & audiobook files, allowlisted `/img-proxy` (weibo/x/wechat/bluesky/jike), and root-allowlisted `/vault-asset` local Obsidian images.
+src/book_server.rs: /joka/ 为海报提供本机页面、脚本和标志。/fonts/ 提供离线字体。/hackerbooks/{id} 读取内置缩略图。Zero-CORS Tokio HTTP/1.1 loopback asset server (`127.0.0.1:0` + random session token) serving embedded offline Foliate/PDF.js/TextBook engine, bundled/custom fonts, cover images, HTTP Range-streamed book & audiobook files, allowlisted `/img-proxy` and HTTP `Range`/`206 Partial Content` `/media-proxy` (weibo/x/wechat/bluesky/jike), and root-allowlisted `/vault-asset` local Obsidian images.
 src/book_ai.rs: translateOnly 区分短选文翻译与查词。Book AI Companion streaming Q&A, local smart note-title extraction, Google Translate + AI context-aware lookup/translation, AnkiConnect (`127.0.0.1:8765`) live sync, and Obsidian-compatible `type: reading-note` Markdown exporter.
 src/book_discovery.rs: Three-source book discovery client for personal Hacker Books lists, Project Gutenberg OPDS search & EPUB import, and Qiaomu Ebook Library (`ebook-mcp.qiaomu.ai`) with 0600 refresh token & SHA-256 verification.
 src/book_tools.rs: Local book/cover/font importers (copy & link modes), native read-only `rusqlite` Calibre `metadata.db` searcher/importer, wireless Kindle delivery (KOReader & Native with USB pairing & offline EPUB→AZW3 conversion), and macOS native `say` + unified TTS synthesis.
 src/recommender.rs: Pure-local privacy-first cross-media recommender (`/recommend/feed`, `/recommend/event`) with bilingual CJK+EN tokenizer, TF-IDF cosine similarity, Bayesian source affinity, media-aware decay, MMR diversity reranking, 15% serendipity exploration slots, and explainable local reason tags.
 
 src/weread_policy.rs: 按书记录暂停或隐藏。恢复时保留旧笔记。
-src/walk_translation.rs: 缓存标题与摘要译文。复用已配置的翻译服务与 Google 翻译。
+src/walk_translation.rs: 缓存标题与摘要译文及文章段落批量双语对照翻译（`translate_paragraphs`）。复用已配置的翻译服务与 Google 翻译。
 src/card_art.rs: 共用字体、颜色、文字度量、绘图与 PNG 编码。
 src/quote_poster.rs: 为无浏览器测试提供原生图片渲染。独立保存接口按用户选择写入图片。
 
@@ -55,8 +55,8 @@ src/cohere_worker.rs: 加载 transcribe.cpp。切分语音，把词时间换算�
 assets/transcribe-macos-arm64/: 内置 Apple 芯片运行库和许可声明。权重按需下载。
 
 src/study.rs: 复用 SubCast 的字幕轨、章节、自动校准、离线下载和片段识别。按版本写入单句校订，按播放时间提取原声。
-src/social.rs: 可扩展平台连接器注册表（`SocialPlatformSpec`：X / 微博 / Bluesky / 即刻 / RSSHub），纯化正文信封（quote 与 linkCard 分离存储于 `social_meta_json`）、Bluesky 4 种 embed 与 `@jpeg` 图片修复、即刻 SSR + RSSHub 直连、一键登录 Cookie 捕获/登出与人物搜索订阅。
-src/x_client.rs: X Cookie 直连 GraphQL 引擎（UserByScreenName、UserTweets、Bookmarks、DeleteBookmark），内置动态 queryId 自愈与四道防风控护栏（15 分钟单源冷却、串行慢速抖动、rest_id 缓存、429/401/403 熔断 60 分钟）。
+src/social.rs: 可扩展平台连接器注册表（`SocialPlatformSpec`：X / 微博 / Bluesky / 即刻 / RSSHub），纯化正文信封（`video` / `links` / `quote` / `linkCard` 存储规范 HTTPS URL，不再写入临时端口代理地址）、X/微博/Bluesky/即刻/RSSHub 全平台外链展开与视频流提取、Bluesky 4 种 embed 与 `@jpeg` 修复、即刻 SSR + RSSHub 直连、一键登录与人物搜索订阅，并在刷新时自动将 `@handle` 源标题升级为博主真实昵称。
+src/x_client.rs: X Cookie 直连 GraphQL 引擎（UserByScreenName、UserTweets、Bookmarks、DeleteBookmark），适配 2026 `/core/` 用户资料与 `/avatar/image_url` 头像路径、`video_info/variants` MP4 视频流提取、`t.co` 外链与 Link Card 展开，内置动态 queryId 自愈与四道防风控护栏（缺失头像或过期代理缓存自动跳过冷却）。
 src/wk_cookies.rs: 封装 macOS 原生 WKHTTPCookieStore 读取与清理，自动提取 X `auth_token`/`ct0`、微博 `SUB` 与即刻 `x-jike-access-token` 登录态。
 src/macos_cookies.m: macOS Objective-C WebKit 桥接，主队列安全读取与清除 WKWebsiteDataStore.defaultDataStore Cookie。
 src/stats.rs: 聚合播客视频、电子书、微信读书、文章、动态、金句与生词数据。记录跨模态学习心跳并生成 AI 学习画像。

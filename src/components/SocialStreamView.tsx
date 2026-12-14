@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Overlay, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, Icons, format, fonts, SipArt, SipButton, SipPixelFriend
- * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, and RSSHub micro-posts with inline translation, lightbox gallery, quote/poster bridge, and deep-read handoff
+ * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Overlay, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta, SocialVideoPlayer, Icons, format, fonts, SipArt, SipButton, SipPixelFriend
+ * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, and RSSHub micro-posts with automatic bilingual translation, inline video playback, multi-link cards, lightbox gallery, quote/poster bridge, and deep-read handoff
  * [POS]: Full-width calm social stream workspace inside SipShell when activeChannel().mode === "social"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -31,11 +31,13 @@ import {
 import type { RssArticle, SocialPostMeta } from "../types";
 import { resolveFontFamily } from "../utils/fonts";
 import { formatRelativeTime } from "../utils/format";
+import { isNonChineseText } from "../utils/bilingual";
 import {
   extractSocialPlainText,
   parseSocialMeta,
   PLATFORM_ORDER,
   platformBadgeMeta,
+  resolveSocialMediaUrl,
   stripLegacyQuotedTail,
 } from "../utils/socialMeta";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
@@ -59,17 +61,23 @@ import {
 import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipPixelFriend } from "./SipPixelFriend";
+import { SocialVideoPlayer } from "./SocialVideoPlayer";
 
 function resolveMetaOrFallback(art: RssArticle): SocialPostMeta {
+  const img = art.image ? resolveSocialMediaUrl(art.image, "image") : "";
   return (
     parseSocialMeta(art.socialMetaJson) ?? {
       platform: "rsshub",
       author: art.sourceName,
       handle: "",
       avatar: null,
-      images: art.image ? [art.image] : [],
+      images: img ? [img] : [],
+      video: art.videoUrl
+        ? { url: resolveSocialMediaUrl(art.videoUrl, "video"), poster: img || null }
+        : null,
       quoted: null,
       linkCard: null,
+      links: [],
       repostBy: null,
       likes: 0,
       reposts: 0,
@@ -135,6 +143,40 @@ export function SocialStreamView() {
   });
 
   const activeFontFamily = computed(() => resolveFontFamily(sipSettings().fontFamily));
+  const autoRequestedIds = new Set<string>();
+
+  effect(() => {
+    if (sipSettings().autoBilingual === false) return;
+    const posts = filteredPosts().slice(0, 8);
+    const existing = translatedMap();
+    const pendingItems: { id: string; text: string }[] = [];
+    for (const art of posts) {
+      if (existing[art.id] || autoRequestedIds.has(art.id)) continue;
+      const meta = resolveMetaOrFallback(art);
+      const body = extractSocialPlainText(
+        stripLegacyQuotedTail(art.contentHtml || art.summary || art.title, Boolean(meta.quoted))
+      );
+      if (body && isNonChineseText(body)) {
+        autoRequestedIds.add(art.id);
+        pendingItems.push({ id: art.id, text: body });
+      }
+    }
+    if (pendingItems.length === 0) return;
+    void sipApi
+      .translateBilingualParagraphs(pendingItems.map((x) => x.text))
+      .then((res) => {
+        const trs = res?.translations ?? [];
+        const updates: Record<string, string> = {};
+        pendingItems.forEach((item, idx) => {
+          const zh = trs[idx]?.trim();
+          if (zh) updates[item.id] = zh;
+        });
+        if (Object.keys(updates).length > 0) {
+          translatedMap.update((m) => ({ ...m, ...updates }));
+        }
+      })
+      .catch(() => {});
+  });
 
   async function handleRefresh() {
     if (refreshing()) return;
@@ -163,8 +205,8 @@ export function SocialStreamView() {
     if (!text) return;
     translatingId.set(art.id);
     try {
-      const res = await sipApi.translateWalk({ id: art.id, summary: text });
-      const zh = res.summary?.trim();
+      const res = await sipApi.translateBilingualParagraphs([text], true);
+      const zh = res?.translations?.[0]?.trim();
       if (zh) {
         translatedMap.update((m) => ({ ...m, [art.id]: zh }));
       } else {
@@ -537,39 +579,63 @@ export function SocialStreamView() {
                         </View>
                       </If>
 
-                      {/* External Link Preview Card */}
-                      <If when={Boolean(meta().linkCard)}>
-                        <View
-                          onPress={() => void openUrl(meta().linkCard!.url)}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-3 rounded-xl border border-[#ECE8DF] dark:border-[#2E2C28] bg-[#FAF9F6] dark:bg-[#1D1C19] p-3 hover:bg-[#F3F1EB] dark:hover:bg-[#24231F]"
-                        >
-                          <If when={Boolean(meta().linkCard!.thumb)}>
-                            <Image
-                              src={meta().linkCard!.thumb!}
-                              class="rounded-lg object-cover bg-[#ECEAE4]"
-                              style={{ width: 56, height: 56, flexShrink: 0 }}
-                            />
-                          </If>
-                          <View class="flex-1 min-w-0 gap-0.5">
-                            <View class="flex-row items-center gap-1">
-                              <Ico icon={Link2} size={10} class="text-[#8E8A84]" />
-                              <Text class="text-[10.5px] text-[#8E8A84]">
-                                {meta().linkCard!.domain || "外链"}
-                              </Text>
-                            </View>
-                            <Text class="line-clamp-1 text-[13px] font-medium text-[#1F1D1A] dark:text-[#F0EDE6]">
-                              {meta().linkCard!.title}
-                            </Text>
-                            <If when={Boolean(meta().linkCard!.description)}>
-                              <Text class="line-clamp-1 text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
-                                {meta().linkCard!.description}
-                              </Text>
-                            </If>
-                          </View>
-                        </View>
+                      {/* Inline Video / GIF Player */}
+                      <If when={Boolean(meta().video || art().videoUrl)}>
+                        <SocialVideoPlayer
+                          video={
+                            meta().video ?? {
+                              url: resolveSocialMediaUrl(art().videoUrl!, "video"),
+                              poster: meta().images[0] || (art().image ? resolveSocialMediaUrl(art().image!, "image") : null),
+                            }
+                          }
+                          compact
+                          originUrl={art().link}
+                        />
                       </If>
+
+                      {/* External Link Preview Cards */}
+                      <Each
+                        of={
+                          meta().links && meta().links!.length > 0
+                            ? meta().links!
+                            : meta().linkCard
+                              ? [meta().linkCard!]
+                              : []
+                        }
+                      >
+                        {(lc) => (
+                          <View
+                            onPress={() => void openUrl(lc().url)}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="flex-row items-center gap-3 rounded-xl border border-[#ECE8DF] dark:border-[#2E2C28] bg-[#FAF9F6] dark:bg-[#1D1C19] p-3 hover:bg-[#F3F1EB] dark:hover:bg-[#24231F]"
+                          >
+                            <If when={Boolean(lc().thumb)}>
+                              <Image
+                                src={lc().thumb!}
+                                class="rounded-lg object-cover bg-[#ECEAE4]"
+                                style={{ width: 56, height: 56, flexShrink: 0 }}
+                              />
+                            </If>
+                            <View class="flex-1 min-w-0 gap-0.5">
+                              <View class="flex-row items-center gap-1">
+                                <Ico icon={Link2} size={10} class="text-[#8E8A84]" />
+                                <Text class="text-[10.5px] text-[#8E8A84]">
+                                  {lc().domain || "外链"}
+                                </Text>
+                              </View>
+                              <Text class="line-clamp-1 text-[13px] font-medium text-[#1F1D1A] dark:text-[#F0EDE6]">
+                                {lc().title || lc().url}
+                              </Text>
+                              <If when={Boolean(lc().description)}>
+                                <Text class="line-clamp-1 text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                                  {lc().description}
+                                </Text>
+                              </If>
+                            </View>
+                          </View>
+                        )}
+                      </Each>
 
                       {/* Quoted / Reposted Soft Surface Card (Auto-collapsed to 2 lines, zero left vertical bar!) */}
                       <If when={Boolean(meta().quoted)}>
@@ -582,7 +648,7 @@ export function SocialStreamView() {
                               </Text>
                               <Text class="line-clamp-1 text-[11px] text-[#8E8A84]">{meta().quoted!.handle}</Text>
                             </View>
-                            <If when={meta().quoted!.text.length > 100}>
+                            <If when={meta().quoted!.text.length > 100 || Boolean(meta().quoted!.video)}>
                               <View
                                 onPress={() =>
                                   expandedQuoteIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
@@ -606,6 +672,13 @@ export function SocialStreamView() {
                           >
                             {meta().quoted!.text}
                           </Text>
+                          <If when={quoteExpanded() && Boolean(meta().quoted!.video)}>
+                            <SocialVideoPlayer
+                              video={meta().quoted!.video!}
+                              compact
+                              originUrl={meta().quoted!.url || art().link}
+                            />
+                          </If>
                         </View>
                       </If>
 

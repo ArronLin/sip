@@ -48,7 +48,7 @@ const socialFeed: PersonalFeed = {
   feedKind: "social",
   platform: "x",
   handle: "@vista8",
-  avatarUrl: null,
+  avatarUrl: "https://pbs.twimg.com/profile_images/1/avatar_400x400.jpg",
 };
 
 const socialPost: RssArticle = {
@@ -70,7 +70,7 @@ const socialPost: RssArticle = {
     platform: "x",
     author: "向阳乔木",
     handle: "@vista8",
-    avatar: null,
+    avatar: "https://pbs.twimg.com/profile_images/1/avatar_400x400.jpg",
     images: ["https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:demo/bafkreidemo@jpeg"],
     quoted: {
       author: "Dario Amodei",
@@ -80,10 +80,73 @@ const socialPost: RssArticle = {
       images: [],
     },
     linkCard: null,
+    links: [],
     repostBy: null,
     likes: 128,
     reposts: 24,
     replies: 12,
+    isRepost: false,
+  }),
+};
+
+const englishSocialPost: RssArticle = {
+  id: "social:x:1002",
+  sourceId: socialFeed.id,
+  sourceName: "向阳乔木",
+  origin: "social",
+  title: "OpenAI just released a new reasoning model with native tool execution.",
+  summary: "OpenAI just released a new reasoning model with native tool execution.",
+  link: "https://x.com/vista8/status/1002",
+  publishedTs: Date.now() - 1800_000,
+  contentHtml:
+    "<p>OpenAI just released a new reasoning model with native tool execution.</p><p>Developers can stream video and links directly inside local readers.</p>",
+  image: "https://pbs.twimg.com/media/poster.jpg",
+  videoUrl: "https://video.twimg.com/ext_tw_video/1/pu/vid/720x720/demo.mp4",
+  isRead: false,
+  isBookmarked: false,
+  hasRewrite: false,
+  hasTranslation: false,
+  socialMetaJson: JSON.stringify({
+    platform: "x",
+    author: "向阳乔木",
+    handle: "@vista8",
+    avatar: "https://pbs.twimg.com/profile_images/1/avatar_400x400.jpg",
+    images: [],
+    video: {
+      url: "https://video.twimg.com/ext_tw_video/1/pu/vid/720x720/demo.mp4",
+      poster: "https://pbs.twimg.com/media/poster.jpg",
+      durationSec: 42,
+      width: 720,
+      height: 720,
+      isGif: false,
+    },
+    quoted: {
+      author: "Sam Altman",
+      handle: "@sama",
+      text: "Shipping local-first bilingual readers makes technical threads far easier to digest.",
+      url: "https://x.com/sama/status/888",
+      images: [],
+    },
+    linkCard: {
+      url: "https://openai.com/blog/demo",
+      title: "Introducing New Reasoning Model",
+      description: "Fast local workflows.",
+      thumb: null,
+      domain: "openai.com",
+    },
+    links: [
+      {
+        url: "https://openai.com/blog/demo",
+        title: "Introducing New Reasoning Model",
+        description: "Fast local workflows.",
+        thumb: null,
+        domain: "openai.com",
+      },
+    ],
+    repostBy: null,
+    likes: 256,
+    reposts: 44,
+    replies: 19,
     isRepost: false,
   }),
 };
@@ -219,9 +282,26 @@ sipApi.saveSettings = async (patch) => {
   return { ...s, sip: { ...s.sip, ...sipCfg } };
 };
 sipApi.listArticles = async (params) => {
-  if (params.origin === "social") return { articles: [socialPost] };
+  if (params.origin === "social") return { articles: [socialPost, englishSocialPost] };
   return { articles: [] };
 };
+sipApi.translateBilingualParagraphs = async (paragraphs) => ({
+  engine: "mock",
+  translations: paragraphs.map((p) =>
+    p.includes("OpenAI just released")
+      ? "OpenAI 刚刚发布了支持原生工具调用的新推理模型。"
+      : p.includes("Developers can stream")
+        ? "开发者可以直接在本地阅读器中观看视频和外链全文。"
+        : p.includes("Shipping local-first")
+          ? "本地优先的双语阅读器让技术长串更容易消化。"
+          : p.includes("deliberately long English quoted")
+            ? "这是一条关于对齐、安全基准、算力扩展与多模态产品工艺的长英文引用帖。"
+            : `译：${p}`
+  ),
+});
+sipApi.fetchArticleFulltext = async () => ({
+  contentHtml: "<p>这是在线抓取的外链正文全文字段。</p>",
+});
 sipApi.previewRss = async (url, title) => ({
   feedUrl: url,
   title: title || "向阳乔木推荐看",
