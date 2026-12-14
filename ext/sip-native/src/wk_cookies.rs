@@ -114,13 +114,13 @@ pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Opti
             }
         }
         "weibo" => {
-            let sub = pick_cookie(cookies, "SUB", &["weibo.cn", "weibo.com"])?;
+            let sub = pick_cookie(cookies, "SUB", &["weibo.com", "weibo.cn"])?;
             if sub.len() < 10 {
                 return None;
             }
             let mut parts = vec![format!("SUB={sub}")];
-            for extra in ["SUBP", "SSOLoginState", "MLOGIN", "XSRF-TOKEN"] {
-                if let Some(val) = pick_cookie(cookies, extra, &["weibo.cn", "weibo.com"]) {
+            for extra in ["SUBP", "SCF", "ALF", "SSOLoginState", "MLOGIN", "XSRF-TOKEN"] {
+                if let Some(val) = pick_cookie(cookies, extra, &["weibo.com", "weibo.cn"]) {
                     parts.push(format!("{extra}={val}"));
                 }
             }
@@ -166,14 +166,14 @@ mod tests {
     }
 
     #[test]
-    fn extracts_weibo_sub_and_prefers_weibo_cn() {
+    fn extracts_weibo_sub_and_prefers_weibo_com() {
         let cookies = vec![
-            mk("SUB", "_2A25_weibo_com_old", ".weibo.com", true),
-            mk("SUB", "_2A25_weibo_cn_fresh", ".weibo.cn", true),
-            mk("SUBP", "0033WrSXqPxfM725", ".weibo.cn", false),
-            mk("MLOGIN", "1", ".weibo.cn", false),
+            mk("SUB", "_2A25_weibo_cn_alt", ".weibo.cn", true),
+            mk("SUB", "_2A25_weibo_com_fresh", ".weibo.com", true),
+            mk("SUBP", "0033WrSXqPxfM725", ".weibo.com", false),
+            mk("XSRF-TOKEN", "tok123", ".weibo.com", false),
         ];
         let got = extract_platform_cookie("weibo", &cookies).unwrap();
-        assert_eq!(got, "SUB=_2A25_weibo_cn_fresh; SUBP=0033WrSXqPxfM725; MLOGIN=1");
+        assert_eq!(got, "SUB=_2A25_weibo_com_fresh; SUBP=0033WrSXqPxfM725; XSRF-TOKEN=tok123");
     }
 }

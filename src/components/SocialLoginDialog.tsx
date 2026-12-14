@@ -18,7 +18,7 @@ const MAC_SAFARI_UA =
 const LOGIN_URL: Record<"x" | "weibo", string> = {
   x: "https://x.com/i/flow/login",
   weibo:
-    "https://passport.weibo.com/sso/signin?entry=wapsso&source=wapssowb&url=https%3A%2F%2Fm.weibo.cn%2F",
+    "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2F",
 };
 
 export function SocialLoginDialog(props: {

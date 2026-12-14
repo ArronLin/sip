@@ -19,6 +19,21 @@ pub const KEY_X_COOKIE: &str = "social_x_cookie";
 pub const KEY_RSSHUB_KEY: &str = "social_rsshub_key";
 
 const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+const DESKTOP_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+
+fn extract_xsrf_from_cookie(cookie: &str) -> Option<String> {
+    for part in cookie.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim().eq_ignore_ascii_case("XSRF-TOKEN") {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -689,32 +704,291 @@ fn parse_weibo_cards_json(
     out
 }
 
+fn extract_weibo_desktop_pics(
+    proxy_fn: &dyn Fn(&str) -> String,
+    item: &Value,
+    max_pics: usize,
+) -> Vec<String> {
+    let mut images = Vec::new();
+    let Some(pic_infos) = item.get("pic_infos").and_then(Value::as_object) else {
+        return images;
+    };
+    let ordered_ids: Vec<String> = item
+        .get("pic_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| pic_infos.keys().cloned().collect());
+
+    for pid in ordered_ids.into_iter().take(max_pics) {
+        if let Some(info) = pic_infos.get(&pid) {
+            if let Some(u) = info
+                .pointer("/largest/url")
+                .or_else(|| info.pointer("/original/url"))
+                .or_else(|| info.pointer("/large/url"))
+                .or_else(|| info.pointer("/bmiddle/url"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                images.push(proxy_fn(u));
+            }
+        }
+    }
+    images
+}
+
+fn parse_weibo_desktop_ajax_list(
+    proxy_fn: impl Fn(&str) -> String,
+    feed_id: &str,
+    uid: &str,
+    fallback_name: &str,
+    fallback_avatar: Option<String>,
+    list: &[Value],
+) -> (String, Option<String>, Vec<RssArticle>) {
+    let mut display_name = fallback_name.to_string();
+    let mut avatar = fallback_avatar;
+    let mut out = Vec::new();
+
+    for mblog in list.iter().take(25) {
+        let mid = mblog
+            .get("idstr")
+            .or_else(|| mblog.get("id"))
+            .or_else(|| mblog.get("mid"))
+            .and_then(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
+            .unwrap_or_default();
+        if mid.is_empty() {
+            continue;
+        }
+        let mblogid = mblog
+            .get("mblogid")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+
+        let raw_text = mblog
+            .get("text_raw")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| {
+                strip_tags_keep_breaks(mblog.get("text").and_then(Value::as_str).unwrap_or(""))
+            });
+        let created_at = mblog.get("created_at").and_then(Value::as_str).unwrap_or("");
+        let ts = parse_weibo_time_ms(created_at);
+        let link = match mblogid {
+            Some(bid) => format!("https://weibo.com/{uid}/{bid}"),
+            None => format!("https://m.weibo.cn/detail/{mid}"),
+        };
+
+        let user = mblog.get("user").unwrap_or(&Value::Null);
+        let author = user
+            .get("screen_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&display_name)
+            .to_string();
+        if display_name == uid && !author.is_empty() {
+            display_name = author.clone();
+        }
+        if avatar.is_none() {
+            avatar = user
+                .get("avatar_hd")
+                .or_else(|| user.get("avatar_large"))
+                .or_else(|| user.get("profile_image_url"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|u| proxy_fn(u));
+        }
+
+        let images = extract_weibo_desktop_pics(&proxy_fn, mblog, 9);
+        let quoted = mblog.get("retweeted_status").and_then(|rt| {
+            let rt_text = rt
+                .get("text_raw")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| {
+                    strip_tags_keep_breaks(rt.get("text").and_then(Value::as_str).unwrap_or(""))
+                });
+            if rt_text.is_empty() {
+                return None;
+            }
+            let rt_user = rt
+                .pointer("/user/screen_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("原博主")
+                .to_string();
+            let rt_id = rt
+                .get("idstr")
+                .or_else(|| rt.get("id"))
+                .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
+                .unwrap_or_default();
+            let rt_imgs = extract_weibo_desktop_pics(&proxy_fn, rt, 4);
+            Some(SocialQuotedPost {
+                author: rt_user.clone(),
+                handle: format!("@{rt_user}"),
+                text: rt_text,
+                url: if rt_id.is_empty() {
+                    None
+                } else {
+                    Some(format!("https://m.weibo.cn/detail/{rt_id}"))
+                },
+                images: rt_imgs,
+            })
+        });
+
+        let meta = SocialPostMeta {
+            platform: "weibo".to_string(),
+            author: author.clone(),
+            handle: format!("uid:{uid}"),
+            avatar: avatar.clone(),
+            images: images.clone(),
+            quoted: quoted.clone(),
+            likes: mblog.get("attitudes_count").and_then(Value::as_i64).unwrap_or(0),
+            reposts: mblog.get("reposts_count").and_then(Value::as_i64).unwrap_or(0),
+            replies: mblog.get("comments_count").and_then(Value::as_i64).unwrap_or(0),
+            is_repost: quoted.is_some(),
+        };
+
+        let mut full_text = raw_text.clone();
+        if let Some(ref q) = quoted {
+            full_text.push_str(&format!("\n\n> 转发 @{}：\n> {}", q.author, q.text));
+        }
+
+        out.push(RssArticle {
+            id: format!("social:wb:{mid}"),
+            source_id: feed_id.to_string(),
+            source_name: author.clone(),
+            origin: "social".to_string(),
+            title: make_post_title(&raw_text, &author),
+            title_zh: None,
+            summary: raw_text.chars().take(280).collect(),
+            link,
+            image: images.first().cloned(),
+            audio_url: None,
+            video_url: None,
+            published: Some(created_at.to_string()),
+            published_ts: ts,
+            content_html: Some(full_text),
+            rewrite_title: None,
+            rewrite_body: None,
+            translation_md: None,
+            is_read: false,
+            is_bookmarked: false,
+            has_rewrite: false,
+            has_translation: false,
+            local_path: None,
+            labels: vec!["微博".to_string()],
+            doc_note: None,
+            triage_status: String::new(),
+            reading_minutes: 1,
+            highlight_count: 0,
+            social_meta_json: serde_json::to_string(&meta).ok(),
+        });
+    }
+
+    out.sort_by(|a, b| b.published_ts.cmp(&a.published_ts));
+    (display_name, avatar, out)
+}
+
+async fn fetch_weibo_desktop_ajax(
+    state: &SipState,
+    feed_id: &str,
+    uid: &str,
+    cookie: &str,
+) -> Result<(String, Option<String>, Vec<RssArticle>)> {
+    let url = format!("https://weibo.com/ajax/statuses/mymblog?uid={uid}&page=1&feature=0");
+    let mut req = state
+        .http
+        .get(&url)
+        .header("User-Agent", DESKTOP_UA)
+        .header("Referer", format!("https://weibo.com/u/{uid}"))
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("Accept", "application/json, text/plain, */*")
+        .header("Cookie", cookie);
+    if let Some(xsrf) = extract_xsrf_from_cookie(cookie) {
+        req = req.header("X-XSRF-TOKEN", xsrf);
+    }
+    let resp = req.send().await?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        return Err(anyhow!("weibo.com 返回 HTTP {status}"));
+    }
+    let body = resp.text().await?;
+    let v: Value = serde_json::from_str(&body)
+        .map_err(|_| anyhow!("weibo.com 未返回 JSON（登录态可能已过期，请重新登录微博）"))?;
+    if v.get("ok").and_then(Value::as_i64) != Some(1) {
+        return Err(anyhow!("weibo.com 登录态失效或风控拦截，请重新登录微博"));
+    }
+    let list = v
+        .pointer("/data/list")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let (name, avatar, articles) = parse_weibo_desktop_ajax_list(
+        |u| proxy_if_needed(state, u),
+        feed_id,
+        uid,
+        uid,
+        None,
+        &list,
+    );
+    Ok((name, avatar, articles))
+}
+
 async fn fetch_weibo_user(
     state: &SipState,
     feed_id: &str,
     uid: &str,
 ) -> Result<(String, Option<String>, String, Vec<RssArticle>)> {
     let cookie = get_secret(state, KEY_WEIBO_COOKIE);
+    let mut errs: Vec<String> = Vec::new();
+
+    // Strategy 1: Desktop weibo.com Ajax API when logged in with Weibo Cookie (most reliable, no m.weibo.cn 432)
+    if let Some(ref c) = cookie {
+        match fetch_weibo_desktop_ajax(state, feed_id, uid, c).await {
+            Ok((name, avatar, articles)) if !articles.is_empty() => {
+                return Ok((name, avatar, format!("https://weibo.com/u/{uid}"), articles));
+            }
+            Ok(_) => errs.push("weibo.com 未返回动态".to_string()),
+            Err(e) => errs.push(e.to_string()),
+        }
+    }
+
+    // Strategy 2: Mobile m.weibo.cn API (with MWeibo-Pwa & optional Cookie/XSRF)
     let profile_url = format!("https://m.weibo.cn/api/container/getIndex?type=uid&value={uid}");
     let mut req = state
         .http
         .get(&profile_url)
         .header("User-Agent", MOBILE_UA)
         .header("Referer", format!("https://m.weibo.cn/u/{uid}"))
+        .header("MWeibo-Pwa", "1")
         .header("X-Requested-With", "XMLHttpRequest")
         .header("Accept", "application/json, text/plain, */*");
     if let Some(ref c) = cookie {
         req = req.header("Cookie", c);
+        if let Some(xsrf) = extract_xsrf_from_cookie(c) {
+            req = req.header("X-XSRF-TOKEN", xsrf);
+        }
     }
 
     let direct_res: Result<(String, Option<String>, Vec<RssArticle>)> = async {
         let resp = req.send().await?;
         if !resp.status().is_success() {
-            return Err(anyhow!("微博接口返回 HTTP {}", resp.status().as_u16()));
+            return Err(anyhow!("m.weibo.cn 返回 HTTP {}", resp.status().as_u16()));
         }
         let v: Value = resp.json().await?;
         if v.get("ok").and_then(Value::as_i64) != Some(1) {
-            return Err(anyhow!("微博暂未返回用户数据（可能需要填写微博 Cookie）"));
+            return Err(anyhow!("m.weibo.cn 未返回用户数据"));
         }
         let user_info = v.pointer("/data/userInfo").unwrap_or(&Value::Null);
         let screen_name = user_info
@@ -748,14 +1022,18 @@ async fn fetch_weibo_user(
             .get(&timeline_url)
             .header("User-Agent", MOBILE_UA)
             .header("Referer", format!("https://m.weibo.cn/u/{uid}"))
+            .header("MWeibo-Pwa", "1")
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Accept", "application/json, text/plain, */*");
         if let Some(ref c) = cookie {
             t_req = t_req.header("Cookie", c);
+            if let Some(xsrf) = extract_xsrf_from_cookie(c) {
+                t_req = t_req.header("X-XSRF-TOKEN", xsrf);
+            }
         }
         let t_resp = t_req.send().await?;
         if !t_resp.status().is_success() {
-            return Err(anyhow!("微博动态流返回 HTTP {}", t_resp.status().as_u16()));
+            return Err(anyhow!("m.weibo.cn 动态流返回 HTTP {}", t_resp.status().as_u16()));
         }
         let tv: Value = t_resp.json().await?;
         let cards = tv
@@ -773,19 +1051,20 @@ async fn fetch_weibo_user(
             Ok((name, avatar, format!("https://weibo.com/u/{uid}"), articles))
         }
         direct_err => {
-            // Fallback to configured RSSHub instance
+            // Strategy 3: Fallback to configured RSSHub instance
             let rh_url = expand_rsshub_url(state, &format!("weibo/user/{uid}"));
             if let Ok((title, site, arts)) =
                 fetch_social_rss_xml(state, feed_id, &rh_url, "weibo", &format!("uid:{uid}"), None).await
             {
                 return Ok((title, None, site.unwrap_or_else(|| format!("https://weibo.com/u/{uid}")), arts));
             }
-            let detail = match direct_err {
+            match direct_err {
                 Ok((name, avatar, empty)) => return Ok((name, avatar, format!("https://weibo.com/u/{uid}"), empty)),
-                Err(e) => e.to_string(),
-            };
+                Err(e) => errs.push(e.to_string()),
+            }
             Err(anyhow!(
-                "无法读取该微博动态（{detail}）。可在「设置 → 订阅与分组 → 动态与社交源」填入微博 Cookie 或自建 RSSHub 地址。"
+                "无法读取该微博动态（{}）。请在「设置 → 订阅与分组 → 动态订阅」点击「重新登录微博」或配置自建 RSSHub。",
+                errs.join("；")
             ))
         }
     }
@@ -2069,5 +2348,39 @@ mod tests {
         assert!(picks.iter().any(|p| p.platform == "x" && p.handle == "@vista8"));
         assert!(picks.iter().any(|p| p.platform == "weibo" && p.name == "雷军"));
         assert!(picks.iter().any(|p| p.platform == "bluesky"));
+    }
+
+    #[test]
+    fn parses_weibo_desktop_ajax_mymblog_items() {
+        let list = vec![
+            json!({
+                "idstr": "5001",
+                "mblogid": "AbCd1",
+                "created_at": "Sat Dec 12 08:00:00 +0800 2026",
+                "text_raw": "旧一条微博动态",
+                "user": { "screen_name": "雷军", "avatar_hd": "https://tvax1.sinaimg.cn/a.jpg" },
+                "attitudes_count": 100
+            }),
+            json!({
+                "idstr": "5002",
+                "mblogid": "AbCd2",
+                "created_at": "Sun Dec 13 18:00:00 +0800 2026",
+                "text_raw": "最新一条微博动态",
+                "user": { "screen_name": "雷军", "avatar_hd": "https://tvax1.sinaimg.cn/a.jpg" },
+                "pic_ids": ["p1"],
+                "pic_infos": {
+                    "p1": { "largest": { "url": "https://wx1.sinaimg.cn/large/p1.jpg" } }
+                },
+                "attitudes_count": 500
+            }),
+        ];
+        let (name, av, arts) =
+            parse_weibo_desktop_ajax_list(|u| format!("/p?u={u}"), "social:wb", "1749127163", "1749127163", None, &list);
+        assert_eq!(name, "雷军");
+        assert!(av.is_some());
+        assert_eq!(arts.len(), 2);
+        assert_eq!(arts[0].id, "social:wb:5002");
+        assert_eq!(arts[0].image.as_deref(), Some("/p?u=https://wx1.sinaimg.cn/large/p1.jpg"));
+        assert_eq!(arts[1].id, "social:wb:5001");
     }
 }
