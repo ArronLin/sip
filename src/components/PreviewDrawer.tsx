@@ -13,6 +13,7 @@ import {
   notify,
   openPreviewArticle,
   openPreviewEpisode,
+  openSettingsPage,
   personalFeeds,
   selectChannel,
   subscribeSmart,
@@ -65,6 +66,8 @@ export function PreviewDrawer(props: {
   const socialAvatar = signal<string | null>(null);
   const socialHandle = signal<string>("");
   const socialPlatform = signal<string>("");
+  const socialFetchMode = signal<string>("");
+  const socialNotice = signal<string | null>(null);
   const openingArtId = signal<string | null>(null);
 
   const attempt = signal(0);
@@ -74,6 +77,8 @@ export function PreviewDrawer(props: {
     previewShow.set(null);
     previewEpisodes.set([]);
     rssArticles.set([]);
+    socialFetchMode.set("");
+    socialNotice.set(null);
 
     if (t.kind === "media") {
       loading.set(true);
@@ -123,6 +128,8 @@ export function PreviewDrawer(props: {
         if (res.avatar) socialAvatar.set(res.avatar);
         if (res.handle) socialHandle.set(res.handle);
         if (res.platform) socialPlatform.set(res.platform);
+        socialFetchMode.set(res.fetchMode ?? "");
+        socialNotice.set(res.notice ?? null);
         rssArticles.set(res.articles);
         ensureBilingualTitles(
           res.articles
@@ -313,6 +320,30 @@ export function PreviewDrawer(props: {
                 </View>
                 <If
                   when={
+                    props.target().kind === "social" &&
+                    (socialFetchMode() === "x_cookie" || socialFetchMode() === "twitterapi")
+                  }
+                >
+                  <View class="rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5">
+                    <Text class="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      {socialFetchMode() === "x_cookie" ? "小号直连 · 实时最新" : "API · 实时最新"}
+                    </Text>
+                  </View>
+                </If>
+                <If
+                  when={
+                    props.target().kind === "social" &&
+                    socialFetchMode() === "syndication_popular"
+                  }
+                >
+                  <View class="rounded-md bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5">
+                    <Text class="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                      免登录热门快照
+                    </Text>
+                  </View>
+                </If>
+                <If
+                  when={
                     props.target().kind === "media" &&
                     (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).hasDeep
                   }
@@ -425,6 +456,29 @@ export function PreviewDrawer(props: {
                   <Ico icon={RefreshCw} size={12} class="text-rose-700 dark:text-rose-300" />
                   <Text class="text-[12px] font-medium text-rose-700 dark:text-rose-300">重试</Text>
                 </View>
+              </View>
+            </View>
+          </If>
+
+          {/* Honest Notice Banner (e.g. X no-login syndication popular snapshot) */}
+          <If when={!loading() && !error() && Boolean(socialNotice())}>
+            <View
+              testID="preview-social-notice"
+              class="flex-row items-center justify-between gap-3 rounded-2xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/75 dark:bg-amber-950/25 px-4 py-3"
+            >
+              <Text class="flex-1 text-[12px] leading-relaxed text-amber-900 dark:text-amber-200">
+                {socialNotice()}
+              </Text>
+              <View
+                testID="preview-social-config-btn"
+                onPress={() => openSettingsPage("feeds")}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg border border-amber-300/90 dark:border-amber-700 bg-white dark:bg-[#1E1C19] px-3 py-1.5 hover:bg-amber-50 dark:hover:bg-[#2A2620] active:opacity-75"
+              >
+                <Text class="text-[12px] font-medium text-amber-900 dark:text-amber-200">
+                  去配置实时源
+                </Text>
               </View>
             </View>
           </If>

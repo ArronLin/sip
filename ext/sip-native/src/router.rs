@@ -1505,6 +1505,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         // ── Social (X / Weibo / Bluesky / RSSHub) ────────────────────────────
         "/social/config" => social::get_social_config(&state),
         "/social/config/save" => social::save_social_config(&state, &payload)?,
+        "/social/reset-circuit" => social::reset_x_circuit(&state),
         "/social/test" => {
             let platform = payload
                 .get("platform")

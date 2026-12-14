@@ -51,7 +51,8 @@ src/cohere_worker.rs: 加载 transcribe.cpp。切分语音，把词时间换算�
 assets/transcribe-macos-arm64/: 内置 Apple 芯片运行库和许可声明。权重按需下载。
 
 src/study.rs: 复用 SubCast 的字幕轨、章节、自动校准、离线下载和片段识别。按版本写入单句校订，按播放时间提取原声。
-src/social.rs: 解析 X、微博、Bluesky 与 RSSHub 路由。支持微博免 RSSHub 直连、TwitterAPI.io/公开镜像/RSSHub 分级拉取与人物搜索订阅。
+src/social.rs: 解析 X、微博、Bluesky 与 RSSHub 路由。支持微博免 RSSHub 直连、TwitterAPI.io/X 小号 Cookie/自建 RSSHub/公开镜像分级拉取、降级源按时间倒序与透明提示及人物搜索订阅。
+src/x_client.rs: X 只读小号 Cookie 直连 GraphQL 引擎（UserByScreenName + UserTweets），内置动态 queryId 自愈与四道防风控护栏（15 分钟单源冷却、串行慢速抖动、rest_id 缓存、429/401/403 熔断 60 分钟）。
 src/stats.rs: 聚合播客视频、电子书、微信读书、文章、动态、金句与生词数据。记录跨模态学习心跳并生成 AI 学习画像。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

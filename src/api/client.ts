@@ -958,8 +958,13 @@ export const sipApi = {
     rsshubKey?: string;
   }) => rpc<SocialConfigStatus>("/social/config/save", patch),
 
+  resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
+
   testSocialConnection: (platform: "weibo" | "x" | "rsshub") =>
-    rpc<{ ok: boolean; ms: number; message: string }>("/social/test", { platform }),
+    rpc<{ ok: boolean; ms: number; message: string; fetchMode?: string; notice?: string | null }>(
+      "/social/test",
+      { platform }
+    ),
 
   searchSocialPeople: (query: string, platform = "all") =>
     rpc<{ results: SocialSearchPerson[]; curatedOnly: boolean }>("/social/search", {

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (signal, Text, View), Input from "nsh/base", sipApi, appStore (activeChannel, notify, selectChannel, sipSettings, updateSipTypography), SipButton, Icons
- * [OUTPUT]: exports SocialSettingsCard configuring the enable/disable switch, RSSHub base URL/presets/key, Weibo direct cookie, X TwitterAPI.io key / cookie, and live connection tests
+ * [OUTPUT]: exports SocialSettingsCard configuring the enable/disable switch, Weibo direct cookie, X TwitterAPI.io key, X sub-account Cookie with 4-layer safety guardrails & circuit breaker controls, RSSHub presets/key, and live connection tests
  * [POS]: Social subscription configuration panel mounted inside Settings › 订阅与分组
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -27,8 +27,10 @@ export function SocialSettingsCard() {
   const rsshubKey = signal("");
   const weiboCookie = signal("");
   const twitterApiKey = signal("");
-  const xCookie = signal("");
+  const xAuthToken = signal("");
+  const xCt0 = signal("");
   const saving = signal(false);
+  const resettingCircuit = signal(false);
   const testingPlatform = signal<"" | "weibo" | "x" | "rsshub">("");
   const testResults = signal<Record<string, { ok: boolean; text: string }>>({});
 
@@ -65,13 +67,44 @@ export function SocialSettingsCard() {
       }
       if (patch.weiboCookie !== undefined) weiboCookie.set("");
       if (patch.twitterApiKey !== undefined) twitterApiKey.set("");
-      if (patch.xCookie !== undefined) xCookie.set("");
+      if (patch.xCookie !== undefined) {
+        xAuthToken.set("");
+        xCt0.set("");
+      }
       if (patch.rsshubKey !== undefined) rsshubKey.set("");
       notify(`已保存${label}`);
     } catch (e) {
       notify(`保存失败：${String(e)}`, "error");
     } finally {
       saving.set(false);
+    }
+  }
+
+  function buildXCookiePayload(): string {
+    const raw = xAuthToken().trim();
+    const ct0 = xCt0().trim();
+    if (!raw) return "";
+    // User pasted full Cookie string containing auth_token=...
+    if (raw.includes("=")) {
+      if (ct0 && !raw.toLowerCase().includes("ct0=")) {
+        return `${raw.replace(/;+\s*$/, "")}; ct0=${ct0}`;
+      }
+      return raw;
+    }
+    return ct0 ? `auth_token=${raw}; ct0=${ct0}` : raw;
+  }
+
+  async function handleResetCircuit() {
+    if (resettingCircuit()) return;
+    resettingCircuit.set(true);
+    try {
+      const next = await sipApi.resetSocialCircuit();
+      cfg.set(next);
+      notify("已重置 X 小号 Cookie 熔断状态");
+    } catch (e) {
+      notify(`重置失败：${String(e)}`, "error");
+    } finally {
+      resettingCircuit.set(false);
     }
   }
 
@@ -91,6 +124,9 @@ export function SocialSettingsCard() {
       }));
     } finally {
       testingPlatform.set("");
+      if (platform === "x") {
+        void loadConfig();
+      }
     }
   }
 
@@ -190,46 +226,151 @@ export function SocialSettingsCard() {
             </If>
           </View>
 
-          {/* 2. X (Twitter) BYOK API Key / Cookie */}
-          <View class="gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
-                X (Twitter) 订阅与人物搜索（推荐 TwitterAPI.io Key）
-              </Text>
-              <If when={Boolean(cfg()?.twitterApiConfigured)}>
-                <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
-                  {`API Key ${cfg()?.twitterApiMask}`}
+          {/* 2. X (Twitter) Real-Time Sources: TwitterAPI.io & Sub-Account Cookie */}
+          <View class="gap-3 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+            <View class="gap-2">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                  X (Twitter) 实时时间线 — 通道 A：TwitterAPI.io（零封号风险）
                 </Text>
+                <If when={Boolean(cfg()?.twitterApiConfigured)}>
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {`API Key ${cfg()?.twitterApiMask}`}
+                    </Text>
+                    <View
+                      onPress={() => void savePatch({ twitterApiKey: "" }, "清除 X API Key")}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
+                    >
+                      <Text class="text-[11px] text-[#8A867E]">清除</Text>
+                    </View>
+                  </View>
+                </If>
+              </View>
+              <Text class="text-[11.5px] text-[#8A867E]">
+                优先使用 TwitterAPI.io Key（稳定、支持任意 X 人物搜索且无账号风控）；未配置时自动走下方 X 小号 Cookie 或免登录公开热门快照。
+              </Text>
+              <View class="flex-row items-center gap-2">
+                <Input
+                  class={field}
+                  masked
+                  value={twitterApiKey()}
+                  placeholder="粘贴 TwitterAPI.io X-API-Key"
+                  onChange={(e) => twitterApiKey.set(e.value)}
+                  onSubmit={() => void savePatch({ twitterApiKey: twitterApiKey() }, "X API Key")}
+                />
+                <SipButton
+                  size="xs"
+                  label="保存"
+                  loading={saving}
+                  disabled={() => !twitterApiKey().trim()}
+                  onPress={() => void savePatch({ twitterApiKey: twitterApiKey() }, "X API Key")}
+                />
+                <SipButton
+                  size="xs"
+                  variant="secondary"
+                  label="测试 X"
+                  loadingLabel="测试中…"
+                  loading={() => testingPlatform() === "x"}
+                  onPress={() => void runTest("x")}
+                />
+              </View>
+            </View>
+
+            {/* Sub-Account Cookie with 4-layer safety guardrails */}
+            <View
+              testID="social-x-cookie-box"
+              class="rounded-xl border border-[#ECE8E0] dark:border-[#2B2925] bg-[#FAF9F6] dark:bg-[#141311] p-3.5 gap-2.5"
+            >
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                  通道 B：X 只读小号 Cookie 直连（免费 · 实时最新推文）
+                </Text>
+                <If when={Boolean(cfg()?.xCookieConfigured)}>
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                      {`已配置 ${cfg()?.xCookieMask}`}
+                    </Text>
+                    <View
+                      testID="social-x-cookie-clear"
+                      onPress={() => void savePatch({ xCookie: "" }, "清除 X 小号 Cookie")}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
+                    >
+                      <Text class="text-[11px] text-[#8A867E]">清除</Text>
+                    </View>
+                  </View>
+                </If>
+              </View>
+
+              <View class="rounded-lg bg-amber-50/85 dark:bg-amber-950/30 border border-amber-200/75 dark:border-amber-800/50 px-3 py-2">
+                <Text class="text-[11.5px] leading-relaxed text-amber-900 dark:text-amber-200">
+                  安全护栏：请务必使用只读小号 Cookie，切勿使用主力大号。本机已内置四道防风控保护（单账号 15 分钟冷却、串行慢速间隔 ≥2.2s、本地缓存 rest_id 减半请求、遇 429/401/403 自动熔断暂停 60 分钟），Cookie 仅存于本机 0600 密钥文件。
+                </Text>
+              </View>
+
+              <If when={Boolean(cfg()?.xCircuitOpen)}>
+                <View
+                  testID="social-x-circuit-banner"
+                  class="flex-row items-center justify-between gap-2 rounded-lg bg-rose-50/85 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/50 px-3 py-2"
+                >
+                  <Text class="flex-1 text-[11.5px] text-rose-800 dark:text-rose-200">
+                    {`熔断保护生效中（剩余约 ${Math.max(1, Math.ceil((cfg()?.xCircuitRemainingSecs ?? 0) / 60))} 分钟）：${cfg()?.xCircuitReason || "触发风控限制"}`}
+                  </Text>
+                  <SipButton
+                    testID="social-x-circuit-reset"
+                    size="xs"
+                    variant="secondary"
+                    label="重置冷却"
+                    loadingLabel="重置中…"
+                    loading={resettingCircuit}
+                    onPress={() => void handleResetCircuit()}
+                  />
+                </View>
               </If>
+
+              <Text class="text-[11px] text-[#8A867E]">
+                在浏览器登录 x.com 小号 → 开发者工具 Application → Cookies → 复制 auth_token（ct0 可选，留空时将自动获取），或直接粘贴整段 Cookie。
+              </Text>
+
+              <View class="flex-row items-center gap-2">
+                <Input
+                  testID="social-x-auth-input"
+                  class={field}
+                  masked
+                  value={xAuthToken()}
+                  placeholder="粘贴 auth_token 或完整 Cookie（auth_token=...; ct0=...）"
+                  onChange={(e) => xAuthToken.set(e.value)}
+                  onSubmit={() => {
+                    const val = buildXCookiePayload();
+                    if (val) void savePatch({ xCookie: val }, "X 小号 Cookie");
+                  }}
+                />
+                <Input
+                  testID="social-x-ct0-input"
+                  class="w-36 h-8 px-2.5 rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1A1917] text-[12px] text-[#181715] dark:text-[#F5F2EB]"
+                  masked
+                  value={xCt0()}
+                  placeholder="ct0（可选）"
+                  onChange={(e) => xCt0.set(e.value)}
+                />
+                <SipButton
+                  testID="social-x-cookie-save"
+                  size="xs"
+                  label="保存小号"
+                  loading={saving}
+                  disabled={() => !xAuthToken().trim()}
+                  onPress={() => {
+                    const val = buildXCookiePayload();
+                    if (val) void savePatch({ xCookie: val }, "X 小号 Cookie");
+                  }}
+                />
+              </View>
             </View>
-            <Text class="text-[11.5px] text-[#8A867E]">
-              配置 TwitterAPI.io Key 后可实时搜索任意 X 账号并稳定拉取时间线；未配置时自动尝试公开镜像或下方 RSSHub。
-            </Text>
-            <View class="flex-row items-center gap-2">
-              <Input
-                class={field}
-                masked
-                value={twitterApiKey()}
-                placeholder="粘贴 TwitterAPI.io X-API-Key"
-                onChange={(e) => twitterApiKey.set(e.value)}
-                onSubmit={() => void savePatch({ twitterApiKey: twitterApiKey() }, "X API Key")}
-              />
-              <SipButton
-                size="xs"
-                label="保存"
-                loading={saving}
-                disabled={() => !twitterApiKey().trim()}
-                onPress={() => void savePatch({ twitterApiKey: twitterApiKey() }, "X API Key")}
-              />
-              <SipButton
-                size="xs"
-                variant="secondary"
-                label="测试 X"
-                loadingLabel="测试中…"
-                loading={() => testingPlatform() === "x"}
-                onPress={() => void runTest("x")}
-              />
-            </View>
+
             <If when={Boolean(testResults().x)}>
               <Text
                 class={

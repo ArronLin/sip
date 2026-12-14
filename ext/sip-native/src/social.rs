@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on state::SipState, rss_db::{PersonalFeed, RssArticle}, rss_api::{parse_feed_xml, sha256_short}, reqwest, regex, serde_json, chrono
- * [OUTPUT]: exports X / Weibo / Bluesky / RSSHub social target resolver, live person search, direct & RSSHub fetchers, credential management, and connection test
+ * [INPUT]: depends on state::SipState, rss_db::{PersonalFeed, RssArticle}, rss_api::{parse_feed_xml, sha256_short}, x_client, reqwest, regex, serde_json, chrono
+ * [OUTPUT]: exports X / Weibo / Bluesky / RSSHub social target resolver, live person search, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, and connection test
  * [POS]: Native social subscription engine in ext/sip-native unifying micro-posts into Sip's local RSS/Knowledge pipeline
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -340,6 +340,7 @@ pub fn get_social_config(state: &SipState) -> Value {
     let (has_tw, tw_mask) = mask_secret(get_secret(state, KEY_TWITTERAPI_KEY));
     let (has_x, x_mask) = mask_secret(get_secret(state, KEY_X_COOKIE));
     let (has_rh, rh_mask) = mask_secret(get_secret(state, KEY_RSSHUB_KEY));
+    let (x_circuit_open, x_circuit_rem, x_circuit_reason) = crate::x_client::circuit_status();
     json!({
         "showSocial": settings.show_social,
         "rsshubBaseUrl": clean_rsshub_base(&settings.rsshub_base_url),
@@ -349,6 +350,9 @@ pub fn get_social_config(state: &SipState) -> Value {
         "twitterApiMask": tw_mask,
         "xCookieConfigured": has_x,
         "xCookieMask": x_mask,
+        "xCircuitOpen": x_circuit_open,
+        "xCircuitRemainingSecs": x_circuit_rem,
+        "xCircuitReason": x_circuit_reason,
         "rsshubKeyConfigured": has_rh,
         "rsshubKeyMask": rh_mask,
         "presets": [
@@ -358,6 +362,11 @@ pub fn get_social_config(state: &SipState) -> Value {
             { "label": "本地 Docker", "url": "http://127.0.0.1:1200" }
         ]
     })
+}
+
+pub fn reset_x_circuit(state: &SipState) -> Value {
+    crate::x_client::reset_circuit_breaker();
+    get_social_config(state)
 }
 
 pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
@@ -379,6 +388,9 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
     ] {
         if let Some(v) = payload.get(field).and_then(Value::as_str) {
             state.set_local_api_key(slot, v.trim())?;
+            if slot == KEY_X_COOKIE {
+                crate::x_client::reset_circuit_breaker();
+            }
         }
     }
     Ok(get_social_config(state))
@@ -871,16 +883,27 @@ fn parse_twitterapi_tweets(
     (display_name, avatar, out)
 }
 
+struct SocialFetchOutcome {
+    title: String,
+    avatar: Option<String>,
+    site_url: Option<String>,
+    articles: Vec<RssArticle>,
+    fetch_mode: &'static str,
+    notice: Option<String>,
+}
+
 async fn fetch_x_user(
     state: &SipState,
     feed_id: &str,
     handle: &str,
-) -> Result<(String, Option<String>, String, Vec<RssArticle>)> {
+    bypass_cooldown: bool,
+) -> Result<SocialFetchOutcome> {
     let clean = handle.trim().trim_start_matches('@');
     let site_url = format!("https://x.com/{clean}");
     let mut errs: Vec<String> = Vec::new();
+    let mut x_cookie_err: Option<String> = None;
 
-    // Strategy 1: TwitterAPI.io (BYOK — highest reliability)
+    // Strategy 1: TwitterAPI.io (BYOK — highest reliability, zero account ban risk)
     if let Some(api_key) = get_secret(state, KEY_TWITTERAPI_KEY) {
         let url = format!(
             "https://api.twitterapi.io/twitter/user/last_tweets?userName={}",
@@ -895,9 +918,18 @@ async fn fetch_x_user(
         {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(v) = resp.json::<Value>().await {
-                    let (name, avatar, arts) = parse_twitterapi_tweets(state, feed_id, clean, &v);
+                    let (name, avatar, mut arts) =
+                        parse_twitterapi_tweets(state, feed_id, clean, &v);
+                    arts.sort_by(|a, b| b.published_ts.cmp(&a.published_ts));
                     if !arts.is_empty() {
-                        return Ok((name, avatar, site_url, arts));
+                        return Ok(SocialFetchOutcome {
+                            title: name,
+                            avatar,
+                            site_url: Some(site_url),
+                            articles: arts,
+                            fetch_mode: "twitterapi",
+                            notice: None,
+                        });
                     }
                 }
             }
@@ -906,7 +938,57 @@ async fn fetch_x_user(
         }
     }
 
-    // Strategy 2: X Public Syndication (__NEXT_DATA__ timeline embed, works without key for many accounts)
+    // Strategy 2: Local X Sub-Account Cookie direct GraphQL (chronological latest + 4 safety guardrails)
+    if get_secret(state, KEY_X_COOKIE).is_some() {
+        match crate::x_client::fetch_x_user_via_cookie(state, feed_id, clean, bypass_cooldown).await
+        {
+            Ok((name, avatar, arts)) if !arts.is_empty() => {
+                return Ok(SocialFetchOutcome {
+                    title: name,
+                    avatar,
+                    site_url: Some(site_url),
+                    articles: arts,
+                    fetch_mode: "x_cookie",
+                    notice: None,
+                });
+            }
+            Ok(_) => {
+                let msg = "未返回推文".to_string();
+                errs.push(format!("X Cookie {msg}"));
+                x_cookie_err = Some(msg);
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                errs.push(format!("X Cookie {msg}"));
+                x_cookie_err = Some(msg);
+            }
+        }
+    }
+
+    // Strategy 3: Custom self-hosted RSSHub (if configured away from default public rsshub.app)
+    let rsshub_base = clean_rsshub_base(&state.rss_db.lock().get_sip_settings().rsshub_base_url);
+    let custom_rsshub = rsshub_base != "https://rsshub.app";
+    if custom_rsshub {
+        let rh_url = expand_rsshub_url(state, &format!("twitter/user/{clean}"));
+        match fetch_social_rss_xml(state, feed_id, &rh_url, "x", &format!("@{clean}"), None).await
+        {
+            Ok((title, site, mut arts)) if !arts.is_empty() => {
+                arts.sort_by(|a, b| b.published_ts.cmp(&a.published_ts));
+                return Ok(SocialFetchOutcome {
+                    title,
+                    avatar: None,
+                    site_url: Some(site.unwrap_or(site_url)),
+                    articles: arts,
+                    fetch_mode: "rsshub",
+                    notice: None,
+                });
+            }
+            Ok(_) => errs.push("自建 RSSHub 未返回内容".to_string()),
+            Err(e) => errs.push(format!("自建 RSSHub {e}")),
+        }
+    }
+
+    // Strategy 4: X Public Syndication (__NEXT_DATA__ timeline embed — no login, popular historical snapshot sorted newest-first)
     let syn_url = format!(
         "https://syndication.twitter.com/srv/timeline-profile/screen-name/{}",
         urlencoding::encode(clean)
@@ -924,24 +1006,49 @@ async fn fetch_x_user(
                     parse_x_syndication_html(state, feed_id, clean, &html)
                 {
                     if !arts.is_empty() {
-                        return Ok((name, avatar, site_url, arts));
+                        let notice = match x_cookie_err {
+                            Some(ref reason) => format!(
+                                "X 小号 Cookie 暂不可用（{reason}），已自动降级为免登录公开热门快照（不含最近新推文）。"
+                            ),
+                            None => "当前为免登录公开热门快照（X 匿名接口仅返回历史热门，不含最近新推文）。配置 TwitterAPI.io Key（零封号风险）或只读小号 X Cookie 即可拉取实时最新时间线。".to_string(),
+                        };
+                        return Ok(SocialFetchOutcome {
+                            title: name,
+                            avatar,
+                            site_url: Some(site_url),
+                            articles: arts,
+                            fetch_mode: "syndication_popular",
+                            notice: Some(notice),
+                        });
                     }
                 }
             }
         }
     }
 
-    // Strategy 3: Configured RSSHub instance
-    let rh_url = expand_rsshub_url(state, &format!("twitter/user/{clean}"));
-    match fetch_social_rss_xml(state, feed_id, &rh_url, "x", &format!("@{clean}"), None).await {
-        Ok((title, site, arts)) => {
-            return Ok((title, None, site.unwrap_or(site_url), arts));
+    // Strategy 5: Default RSSHub fallback (if not already tried above)
+    if !custom_rsshub {
+        let rh_url = expand_rsshub_url(state, &format!("twitter/user/{clean}"));
+        match fetch_social_rss_xml(state, feed_id, &rh_url, "x", &format!("@{clean}"), None).await
+        {
+            Ok((title, site, mut arts)) if !arts.is_empty() => {
+                arts.sort_by(|a, b| b.published_ts.cmp(&a.published_ts));
+                return Ok(SocialFetchOutcome {
+                    title,
+                    avatar: None,
+                    site_url: Some(site.unwrap_or(site_url)),
+                    articles: arts,
+                    fetch_mode: "rsshub",
+                    notice: None,
+                });
+            }
+            Ok(_) => errs.push("RSSHub 未返回内容".to_string()),
+            Err(e) => errs.push(format!("RSSHub {e}")),
         }
-        Err(e) => errs.push(format!("RSSHub {e}")),
     }
 
     Err(anyhow!(
-        "暂未能拉取 @{clean} 的 X 动态（{}）。X 对未登录抓取限制极严，请在「设置 → 订阅与分组 → 动态与社交源」配置 TwitterAPI.io Key 或自建 RSSHub 实例。",
+        "暂未能拉取 @{clean} 的 X 动态（{}）。请在「设置 → 订阅与分组 → 动态与社交源」配置只读小号 X Cookie、TwitterAPI.io Key 或自建 RSSHub 实例。",
         if errs.is_empty() {
             "公开接口受限".to_string()
         } else {
@@ -1064,6 +1171,7 @@ fn parse_x_syndication_html(
             social_meta_json: serde_json::to_string(&meta).ok(),
         });
     }
+    out.sort_by(|a, b| b.published_ts.cmp(&a.published_ts));
     Some((display_name, avatar, out))
 }
 
@@ -1251,24 +1359,45 @@ async fn fetch_by_target(
     state: &SipState,
     feed_id: &str,
     target: &SocialTarget,
-) -> Result<(String, Option<String>, Option<String>, Vec<RssArticle>)> {
+    bypass_cooldown: bool,
+) -> Result<SocialFetchOutcome> {
     match target {
         SocialTarget::WeiboUid { uid } => {
             let (name, av, site, arts) = fetch_weibo_user(state, feed_id, uid).await?;
-            Ok((name, av, Some(site), arts))
+            Ok(SocialFetchOutcome {
+                title: name,
+                avatar: av,
+                site_url: Some(site),
+                articles: arts,
+                fetch_mode: "weibo_direct",
+                notice: None,
+            })
         }
         SocialTarget::WeiboName { name } => {
             let uid = resolve_weibo_name_to_uid(state, name).await?;
             let (uname, av, site, arts) = fetch_weibo_user(state, feed_id, &uid).await?;
-            Ok((uname, av, Some(site), arts))
+            Ok(SocialFetchOutcome {
+                title: uname,
+                avatar: av,
+                site_url: Some(site),
+                articles: arts,
+                fetch_mode: "weibo_direct",
+                notice: None,
+            })
         }
         SocialTarget::X { handle } => {
-            let (name, av, site, arts) = fetch_x_user(state, feed_id, handle).await?;
-            Ok((name, av, Some(site), arts))
+            fetch_x_user(state, feed_id, handle, bypass_cooldown).await
         }
         SocialTarget::Bluesky { handle } => {
             let (name, av, site, arts) = fetch_bluesky_user(state, feed_id, handle).await?;
-            Ok((name, av, Some(site), arts))
+            Ok(SocialFetchOutcome {
+                title: name,
+                avatar: av,
+                site_url: Some(site),
+                articles: arts,
+                fetch_mode: "bluesky_public",
+                notice: None,
+            })
         }
         SocialTarget::RssHub { route } => {
             let url = expand_rsshub_url(state, route);
@@ -1281,7 +1410,14 @@ async fn fetch_by_target(
                 None,
             )
             .await?;
-            Ok((title, None, site, arts))
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site,
+                articles: arts,
+                fetch_mode: "rsshub",
+                notice: None,
+            })
         }
         SocialTarget::DirectFeed {
             url,
@@ -1290,7 +1426,14 @@ async fn fetch_by_target(
         } => {
             let (title, site, arts) =
                 fetch_social_rss_xml(state, feed_id, url, platform, handle, None).await?;
-            Ok((title, None, site, arts))
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site,
+                articles: arts,
+                fetch_mode: "direct_feed",
+                notice: None,
+            })
         }
     }
 }
@@ -1300,21 +1443,23 @@ pub async fn preview_social(state: &SipState, input: &str, custom_title: Option<
         .ok_or_else(|| anyhow!("无法识别的动态链接或路由：{input}"))?;
     let canonical = target.canonical_url();
     let feed_id = format!("preview-social:{}", sha256_short(&canonical.to_lowercase()));
-    let (title, avatar, site_url, mut articles) = fetch_by_target(state, &feed_id, &target).await?;
-    articles.truncate(25);
+    let mut outcome = fetch_by_target(state, &feed_id, &target, false).await?;
+    outcome.articles.truncate(25);
     let final_title = custom_title
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .unwrap_or(title);
+        .unwrap_or(outcome.title);
     Ok(json!({
         "feedUrl": canonical,
         "title": final_title,
         "platform": target.platform(),
         "handle": target.handle_label(),
-        "avatar": avatar,
-        "siteUrl": site_url,
-        "articles": articles,
+        "avatar": outcome.avatar,
+        "siteUrl": outcome.site_url,
+        "fetchMode": outcome.fetch_mode,
+        "notice": outcome.notice,
+        "articles": outcome.articles,
     }))
 }
 
@@ -1328,39 +1473,32 @@ pub async fn subscribe_social(
         .ok_or_else(|| anyhow!("请输入 X / 微博 / Bluesky 主页链接或 rsshub:// 路由"))?;
     let canonical = target.canonical_url();
     let feed_id = format!("social:{}", sha256_short(&canonical.to_lowercase()));
-    let (fetched_title, avatar, site_url, articles) = match fetch_by_target(state, &feed_id, &target).await {
-        Ok(res) => res,
-        Err(err) => {
-            // If user explicitly subscribes to a curated or valid handle even while rate-limited,
-            // surface the clear diagnostic error so they know how to configure credentials.
-            return Err(err);
-        }
-    };
+    let outcome = fetch_by_target(state, &feed_id, &target, false).await?;
     let final_title = custom_title
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .unwrap_or(fetched_title);
+        .unwrap_or(outcome.title);
     let now = chrono::Utc::now().timestamp_millis();
     let feed = PersonalFeed {
         id: feed_id,
         title: final_title,
         url: canonical,
         group_name: group_name.unwrap_or("").trim().to_string(),
-        site_url,
+        site_url: outcome.site_url,
         updated_at: now,
         last_error: None,
-        unread_count: articles.len() as i64,
+        unread_count: outcome.articles.len() as i64,
         feed_kind: "social".to_string(),
         platform: target.platform().to_string(),
         handle: target.handle_label(),
-        avatar_url: avatar,
+        avatar_url: outcome.avatar,
     };
-    let count = articles.len();
+    let count = outcome.articles.len();
     {
         let mut db = state.rss_db.lock();
         db.upsert_personal_feed(&feed)?;
-        db.upsert_articles(&articles)?;
+        db.upsert_articles(&outcome.articles)?;
     }
     Ok((feed, count))
 }
@@ -1368,24 +1506,24 @@ pub async fn subscribe_social(
 pub async fn refresh_social_feed(state: &SipState, feed: &PersonalFeed) -> Result<usize> {
     let target = resolve_social_target(&feed.url)
         .ok_or_else(|| anyhow!("无法解析动态订阅地址：{}", feed.url))?;
-    match fetch_by_target(state, &feed.id, &target).await {
-        Ok((title, avatar, site_url, articles)) => {
-            let count = articles.len();
+    match fetch_by_target(state, &feed.id, &target, false).await {
+        Ok(outcome) => {
+            let count = outcome.articles.len();
             let mut updated = feed.clone();
             if updated.title.trim().is_empty() {
-                updated.title = title;
+                updated.title = outcome.title;
             }
-            if avatar.is_some() {
-                updated.avatar_url = avatar;
+            if outcome.avatar.is_some() {
+                updated.avatar_url = outcome.avatar;
             }
-            if site_url.is_some() {
-                updated.site_url = site_url;
+            if outcome.site_url.is_some() {
+                updated.site_url = outcome.site_url;
             }
             updated.updated_at = chrono::Utc::now().timestamp_millis();
             updated.last_error = None;
             let mut db = state.rss_db.lock();
             db.upsert_personal_feed(&updated)?;
-            db.upsert_articles(&articles)?;
+            db.upsert_articles(&outcome.articles)?;
             Ok(count)
         }
         Err(e) => {
@@ -1792,11 +1930,35 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
             }))
         }
         "x" => {
-            let (name, _, _, arts) = fetch_x_user(state, "test:x", "OpenAI").await?;
+            let outcome = fetch_x_user(state, "test:x", "OpenAI", true).await?;
+            let msg = match outcome.fetch_mode {
+                "twitterapi" => format!(
+                    "TwitterAPI.io 实时通道成功（已读取「{}」最新 {} 条）",
+                    outcome.title,
+                    outcome.articles.len()
+                ),
+                "x_cookie" => format!(
+                    "X 小号 Cookie 直连成功（实时最新时间线 · 已读取「{}」最新 {} 条）",
+                    outcome.title,
+                    outcome.articles.len()
+                ),
+                "rsshub" => format!(
+                    "RSSHub 通道成功（已读取「{}」最新 {} 条）",
+                    outcome.title,
+                    outcome.articles.len()
+                ),
+                _ => format!(
+                    "免登录公开快照可达（仅历史热门 · 已读取「{}」{} 条；如需实时最新请配置 X 小号 Cookie 或 TwitterAPI.io Key）",
+                    outcome.title,
+                    outcome.articles.len()
+                ),
+            };
             Ok(json!({
                 "ok": true,
                 "ms": started.elapsed().as_millis() as i64,
-                "message": format!("X 连接成功（已读取「{name}」最新 {} 条）", arts.len()),
+                "fetchMode": outcome.fetch_mode,
+                "notice": outcome.notice,
+                "message": msg,
             }))
         }
         "rsshub" => {

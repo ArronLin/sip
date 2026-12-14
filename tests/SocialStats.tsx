@@ -250,6 +250,60 @@ sipApi.searchSocialPeople = async (q) => ({
     },
   ].filter((p) => !q || `${p.name} ${p.handle} ${p.bio}`.toLowerCase().includes(q.toLowerCase())),
 });
+let socialCfgState = {
+  showSocial: true,
+  rsshubBaseUrl: "https://rsshub.app",
+  weiboCookieConfigured: false,
+  weiboCookieMask: "",
+  twitterApiConfigured: false,
+  twitterApiMask: "",
+  xCookieConfigured: true,
+  xCookieMask: "abcd••••9876",
+  xCircuitOpen: true,
+  xCircuitRemainingSecs: 2400,
+  xCircuitReason: "X 触发限流（HTTP 429），已自动熔断暂停 60 分钟保护小号",
+  rsshubKeyConfigured: false,
+  rsshubKeyMask: "",
+  presets: [
+    { label: "RSSHub 官方", url: "https://rsshub.app" },
+    { label: "本地 Docker", url: "http://127.0.0.1:1200" },
+  ],
+};
+sipApi.getSocialConfig = async () => ({ ...socialCfgState });
+sipApi.saveSocialConfig = async (patch) => {
+  if (patch.xCookie !== undefined) {
+    socialCfgState = {
+      ...socialCfgState,
+      xCookieConfigured: Boolean(patch.xCookie.trim()),
+      xCookieMask: patch.xCookie.trim() ? "new1••••9999" : "",
+      xCircuitOpen: false,
+      xCircuitRemainingSecs: 0,
+      xCircuitReason: "",
+    };
+  }
+  return { ...socialCfgState };
+};
+sipApi.resetSocialCircuit = async () => {
+  socialCfgState = {
+    ...socialCfgState,
+    xCircuitOpen: false,
+    xCircuitRemainingSecs: 0,
+    xCircuitReason: "",
+  };
+  return { ...socialCfgState };
+};
+sipApi.previewSocial = async (input, title) => ({
+  feedUrl: input,
+  title: title || "向阳乔木",
+  platform: "x",
+  handle: "@vista8",
+  avatar: null,
+  siteUrl: "https://x.com/vista8",
+  fetchMode: "syndication_popular",
+  notice:
+    "当前为免登录公开热门快照（X 匿名接口仅返回历史热门，不含最近新推文）。配置 TwitterAPI.io Key（零封号风险）或只读小号 X Cookie 即可拉取实时最新时间线。",
+  articles: [socialPost],
+});
 sipApi.getStatsOverview = async (r = "month") => ({ ...statsData, range: r });
 sipApi.recordLearningHeartbeat = async () => ({ ok: true });
 sipApi.translateTitles = async () => ({ titles: {} });

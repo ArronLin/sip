@@ -73,6 +73,9 @@ export interface SocialConfigStatus {
   twitterApiMask: string;
   xCookieConfigured: boolean;
   xCookieMask: string;
+  xCircuitOpen?: boolean;
+  xCircuitRemainingSecs?: number;
+  xCircuitReason?: string;
   rsshubKeyConfigured: boolean;
   rsshubKeyMask: string;
   presets: { label: string; url: string }[];
@@ -85,6 +88,8 @@ export interface SocialPreviewResult {
   handle: string;
   avatar?: string | null;
   siteUrl?: string | null;
+  fetchMode?: string;
+  notice?: string | null;
   articles: RssArticle[];
 }
 

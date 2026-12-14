@@ -82,3 +82,29 @@ test("跨模态学习统计工作台整合全媒介指标、生物钟、成长�
   await app.press("id:stats-range-year");
   await app.waitFor("text:近一年");
 });
+
+test("X 免登录预览诚实展示热门快照提示，设置页展示小号 Cookie 安全护栏与熔断重置", async () => {
+  using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
+  await app.setViewport(1380, 860);
+
+  // 1. 预览 X 账号时显示免登录热门快照提示条，点击直达设置页
+  await app.waitFor("text:探索发现");
+  await app.press("text:探索发现");
+  await app.waitFor("id:discover-tab-social");
+  await app.press("id:discover-tab-social");
+  await app.waitFor("text:向阳乔木");
+  await app.press("text:向阳乔木");
+  await app.waitFor("id:discover-preview-panel");
+  await app.waitFor("id:preview-social-notice");
+  await app.waitFor("text:免登录热门快照");
+
+  // 2. 点击「去配置实时源」直达设置 → 订阅与分组，校验 X 小号 Cookie 护栏与熔断重置
+  await app.press("id:preview-social-config-btn");
+  await app.waitFor("id:social-x-cookie-box");
+  await app.waitFor("text:通道 B：X 只读小号 Cookie 直连（免费 · 实时最新推文）");
+  await app.waitFor("text:已配置 abcd••••9876");
+  await app.waitFor("id:social-x-circuit-banner");
+  await app.press("id:social-x-circuit-reset");
+  await app.wait(250);
+  expect(app.shows("id:social-x-circuit-banner")).toBe(false);
+});
