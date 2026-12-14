@@ -348,16 +348,16 @@ export function MediaCardDeckPanel(props: {
   }
 
   return (
-    <View class="flex-1 flex-col overflow-hidden bg-[#FAF9F7] dark:bg-[#131210]">
+    <View class="flex-1 flex-col overflow-hidden bg-muted">
       {/* Compact Inline Toolbar: Count + Shuffle + Regenerate + 8 Joka Themes + 4 CJK Fonts */}
-      <View class="px-3.5 py-2.5 border-b border-[#EFECE7] dark:border-[#24221E] bg-white dark:bg-[#161513] gap-2">
+      <View class="px-3.5 py-2.5 border-b border-border bg-white dark:bg-[#161513] gap-2">
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-            <Text class="text-[12px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+            <Text class="text-[12px] font-semibold text-foreground">
               {images().length > 0 ? `${currentIdx() + 1} / ${images().length} 张` : "金句图文卡片"}
             </Text>
             <If when={sourceLabel() !== ""}>
-              <Text class="line-clamp-1 text-[10.5px] text-[#8E8A84]">{`· ${sourceLabel()}`}</Text>
+              <Text class="line-clamp-1 text-[10.5px] text-muted-foreground">{`· ${sourceLabel()}`}</Text>
             </If>
           </View>
           <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
@@ -394,8 +394,8 @@ export function MediaCardDeckPanel(props: {
                     style={{ cursor: "pointer" }}
                     class={
                       selected()
-                        ? "flex-row items-center gap-1 rounded-md bg-[#181715] dark:bg-[#F5F4F0] border border-transparent px-2 py-0.5 active:opacity-75"
-                        : "flex-row items-center gap-1 rounded-md border border-[#E6E4DF] dark:border-[#302E2A] bg-[#FAF9F7] dark:bg-[#1C1B18] hover:bg-[#EFECE6] px-2 py-0.5 active:opacity-75"
+                        ? "flex-row items-center gap-1 rounded-md bg-primary border border-transparent px-2 py-0.5 active:opacity-75"
+                        : "flex-row items-center gap-1 rounded-md border border-border bg-card hover:bg-accent px-2 py-0.5 active:opacity-75"
                     }
                   >
                     <View
@@ -409,8 +409,8 @@ export function MediaCardDeckPanel(props: {
                     <Text
                       class={
                         selected()
-                          ? "text-[10.5px] font-medium text-white dark:text-[#181715]"
-                          : "text-[10.5px] text-[#4A4741] dark:text-[#C5C0B6]"
+                          ? "text-[10.5px] font-medium text-primary-foreground"
+                          : "text-[10.5px] text-muted-foreground"
                       }
                     >
                       {t().name}
@@ -425,29 +425,29 @@ export function MediaCardDeckPanel(props: {
               style={{ cursor: "pointer" }}
               class={
                 moreStylesOpen()
-                  ? "flex-row items-center gap-0.5 rounded-md bg-[#EAE7DF] dark:bg-[#2A2825] border border-[#DCD8CE] dark:border-[#3A3834] px-2 py-0.5 active:opacity-75"
-                  : "flex-row items-center gap-0.5 rounded-md border border-dashed border-[#D8D4CC] dark:border-[#35332F] hover:bg-[#EFECE6] dark:hover:bg-[#22211E] px-2 py-0.5 active:opacity-75"
+                  ? "flex-row items-center gap-0.5 rounded-md bg-[#EAE7DF] dark:bg-[#2A2825] border border-border px-2 py-0.5 active:opacity-75"
+                  : "flex-row items-center gap-0.5 rounded-md border border-dashed border-[#D8D4CC] dark:border-[#35332F] hover:bg-accent px-2 py-0.5 active:opacity-75"
               }
             >
-              <Text class="text-[10.5px] text-[#6E6B65] dark:text-[#A5A098]">更多</Text>
-              <Ico icon={ChevronDown} size={10} class="text-[#8E8A84]" />
+              <Text class="text-[10.5px] text-muted-foreground">更多</Text>
+              <Ico icon={ChevronDown} size={10} class="text-muted-foreground" />
             </View>
           </View>
 
           <If when={moreStylesOpen()}>
             <Popup anchor={moreStylesOpenAnchor} close={()=>moreStylesOpen.set(false)}>
               <View style={{width:286}}
-                class="rounded-xl border border-[#E2DFD7] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] p-2.5 shadow-xl gap-2"
+                class="rounded-xl border border-border bg-card p-2.5 shadow-xl gap-2"
               >
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[10.5px] font-medium text-[#8E8A84]">全部 8 套风格</Text>
+                  <Text class="text-[10.5px] font-medium text-muted-foreground">全部 8 套风格</Text>
                   <View
                     onPress={() => moreStylesOpen.set(false)}
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="p-0.5 rounded hover:bg-[#F2F1ED]"
+                    class="p-0.5 rounded hover:bg-accent"
                   >
-                    <Ico icon={X} size={11} class="text-[#8E8A84]" />
+                    <Ico icon={X} size={11} class="text-muted-foreground" />
                   </View>
                 </View>
                 <View class="flex-row flex-wrap gap-1.5">
@@ -461,8 +461,8 @@ export function MediaCardDeckPanel(props: {
                           style={{ cursor: "pointer" }}
                           class={
                             selected()
-                              ? "flex-row items-center gap-1.5 rounded-lg bg-[#181715] dark:bg-[#F5F4F0] border border-transparent px-2.5 py-1 active:opacity-75"
-                              : "flex-row items-center gap-1.5 rounded-lg border border-[#E6E4DF] dark:border-[#302E2A] bg-[#FAF9F7] dark:bg-[#22211E] hover:bg-[#EFECE6] px-2.5 py-1 active:opacity-75"
+                              ? "flex-row items-center gap-1.5 rounded-lg bg-primary border border-transparent px-2.5 py-1 active:opacity-75"
+                              : "flex-row items-center gap-1.5 rounded-lg border border-border bg-muted hover:bg-accent px-2.5 py-1 active:opacity-75"
                           }
                         >
                           <View
@@ -476,7 +476,7 @@ export function MediaCardDeckPanel(props: {
                           <Text
                             class={
                               selected()
-                                ? "text-[11px] font-medium text-white dark:text-[#181715]"
+                                ? "text-[11px] font-medium text-primary-foreground"
                                 : "text-[11px] text-[#3F3D39] dark:text-[#D0CCC3]"
                             }
                           >
@@ -569,7 +569,7 @@ export function MediaCardDeckPanel(props: {
                         style={{ backgroundColor: "rgba(255,255,255,0.68)" }}
                       >
                         <SipSpinner size={22} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
-                        <Text class="text-[11.5px] font-medium text-[#181715]">渲染新风格…</Text>
+                        <Text class="text-[11.5px] font-medium text-foreground">渲染新风格…</Text>
                       </View>
                     </If>
                   </View>
@@ -593,7 +593,7 @@ export function MediaCardDeckPanel(props: {
                               class={
                                 currentIdx() === idx()
                                   ? "text-[10.5px] font-mono font-medium text-white"
-                                  : "text-[10.5px] font-mono text-[#6B6761] dark:text-[#9C978E]"
+                                  : "text-[10.5px] font-mono text-muted-foreground"
                               }
                             >
                               {idx() + 1}
@@ -634,7 +634,7 @@ export function MediaCardDeckPanel(props: {
       </Scroll>
 
       {/* Clean Minimal Export Footer (export path lives quietly in Settings!) */}
-      <View class="px-3.5 py-2.5 border-t border-[#EFECE7] dark:border-[#24221E] bg-white dark:bg-[#161513] flex-row items-center justify-between gap-2">
+      <View class="px-3.5 py-2.5 border-t border-border bg-white dark:bg-[#161513] flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5">
           <If when={Boolean(exportedDir())}>
             <SipButton
@@ -807,7 +807,7 @@ export function MediaCardDeckPanel(props: {
                       <Text
                         class={
                           selected()
-                            ? "text-[11px] font-medium text-[#181715]"
+                            ? "text-[11px] font-medium text-foreground"
                             : "text-[11px] text-white/85"
                         }
                       >

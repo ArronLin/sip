@@ -34,7 +34,7 @@ export function EngineDialog(p:{existing:boolean;close:()=>void;start:(choice:st
   return <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)p.close()}} animation="fade"
     backdropStyle={{backgroundColor:"rgba(18,17,15,0.32)"}} class="flex-1 items-center justify-center relative">
     <View class="absolute inset-0" focusable={false} onPress={p.close} />
-    <View testID="engine-dialog" onPress={()=>{}} class="rounded-2xl bg-white dark:bg-[#1C1B19] shadow-2xl gap-3 p-5"
+    <View testID="engine-dialog" onPress={()=>{}} class="rounded-2xl bg-card shadow-2xl gap-3 p-5"
       style={{width:456,maxWidth:"91%",height:470,maxHeight:"90%"}}>
       <Text class="text-[16px] font-semibold text-[#24211F] dark:text-white">{p.existing?"重新识别字幕":"选择识别引擎"}</Text>
       <If when={p.existing}><Text class={hint}>识别期间可继续阅读。新版需重新翻译和精读。每期只保留上一版，可随时切回。</Text></If>
@@ -45,7 +45,7 @@ export function EngineDialog(p:{existing:boolean;close:()=>void;start:(choice:st
       </View>
       <Scroll class="flex-1" contentClass="gap-1">
         <Each of={options()}>{o=><View testID={"engine-"+o().id} role="button" onPress={()=> (cloud()?service:model).set(o().id)}
-          class={"flex-row px-3 py-2 items-center rounded-lg gap-2 "+(selected()===o().id?"bg-[#FFF1E4] dark:bg-[#372719]":"hover:bg-black/[0.04]")}>
+          class={"flex-row px-3 py-2 items-center rounded-lg gap-2 "+(selected()===o().id?"bg-sip-dot/12":"hover:bg-black/[0.04]")}>
           <Text class={"flex-1 "+label}>{o().name}</Text>
           <Text class={hint}>{o().note}</Text>
           <Text class="text-[13px] font-semibold text-[#B74C09] dark:text-[#FFAC69]">{selected()===o().id?"✓":" "}</Text>
@@ -58,7 +58,7 @@ export function EngineDialog(p:{existing:boolean;close:()=>void;start:(choice:st
           <SipButton size="xs" testID={"asr-lang-"+l()[0]} label={l()[1]} variant={()=>lang()===l()[0]?"primary":"ghost"} onPress={()=>lang.set(l()[0])}/>
         }</Each>
       </View>
-      <View class="flex-row items-center gap-2 pt-3 border-t border-black/[0.08] dark:border-white/[0.1]">
+      <View class="flex-row items-center gap-2 pt-3 border-t border-border">
         <SipButton variant="ghost" label="识别设置" onPress={settings}/>
         <View class="flex-1"/>
         <SipButton variant="secondary" label="取消" onPress={p.close}/>
@@ -102,7 +102,7 @@ export function TranscriptionProgress(p:{task:()=>TaskStatus}){
       </If>
     </View>
     <View class="h-1 rounded-full bg-black/[0.07] dark:bg-white/[0.1] overflow-hidden">
-      <View class="h-full rounded-full bg-[#E96F1A]" style={{width:`${pct()}%`}}/>
+      <View class="h-full rounded-full bg-sip-dot" style={{width:`${pct()}%`}}/>
     </View>
   </View>;
 }

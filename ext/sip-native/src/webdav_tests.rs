@@ -142,17 +142,24 @@ async fn spawn_mock_webdav(
                                     ("201 Created", vec![("ETag".to_string(), etag)], Vec::new())
                                 }
                                 "GET" => {
-                                    if let Some((bytes, etag)) = st.files.get(&norm_path) {
+                                    // Simulate strict Nutstore behavior: reject dot-prefixed segments & return 409 when parent dir doesn't exist
+                                    let parent = norm_path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                                    if norm_path.split('/').any(|s| s.starts_with('.')) {
+                                        ("409 Conflict", vec![], Vec::new())
+                                    } else if let Some((bytes, etag)) = st.files.get(&norm_path) {
                                         (
                                             "200 OK",
                                             vec![("ETag".to_string(), etag.clone())],
                                             bytes.clone(),
                                         )
+                                    } else if !parent.is_empty() && !st.dirs.contains(parent) {
+                                        ("409 Conflict", vec![], Vec::new())
                                     } else {
                                         ("404 Not Found", vec![], Vec::new())
                                     }
                                 }
                                 "HEAD" => {
+                                    let parent = norm_path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
                                     if let Some((bytes, etag)) = st.files.get(&norm_path) {
                                         (
                                             "200 OK",
@@ -165,6 +172,8 @@ async fn spawn_mock_webdav(
                                             ],
                                             Vec::new(),
                                         )
+                                    } else if !parent.is_empty() && !st.dirs.contains(parent) {
+                                        ("409 Conflict", vec![], Vec::new())
                                     } else {
                                         ("404 Not Found", vec![], Vec::new())
                                     }
@@ -283,6 +292,8 @@ fn make_test_state(dir: &Path) -> SipState {
         subcast,
         tasks: Arc::new(Mutex::new(HashMap::new())),
         streams: Arc::new(Mutex::new(HashMap::new())),
+        stream_statuses: Arc::new(Mutex::new(HashMap::new())),
+        translate_handles: Arc::new(Mutex::new(HashMap::new())),
         local_keys: Mutex::new(HashMap::new()),
         http,
         data_dir: dir.to_path_buf(),
@@ -621,4 +632,115 @@ fn webdav_end_to_end_two_devices_merge_on_demand_and_discovery() {
     let disc = webdav_disconnect(&state_b).unwrap();
     assert_eq!(disc["configured"], false);
     assert!(state_b.book_db.lock().get_book(&book_b.id).unwrap().is_some());
+}
+
+#[test]
+fn local_cloud_folder_sync_zero_password_and_webdav_layout_compatible() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cloud_dir = tempfile::tempdir().unwrap();
+    let sync_root = cloud_dir.path().join("SipBooks");
+
+    let state_a = make_test_state(dir_a.path());
+    let state_b = make_test_state(dir_b.path());
+
+    for st in [&state_a, &state_b] {
+        webdav_save_config(
+            st,
+            &json!({
+                "enabled": true,
+                "mode": "folder",
+                "localFolder": sync_root.to_string_lossy().to_string(),
+                "localFolderLabel": "iCloud 云盘",
+                "autoSync": true,
+                "onDemandDownload": true
+            }),
+        )
+        .unwrap();
+    }
+
+    let test_res = state_a
+        .rt
+        .block_on(webdav_test_connection(&state_a, &json!({})))
+        .unwrap();
+    assert_eq!(test_res["ok"], true);
+    assert!(sync_root.is_dir());
+
+    let book_a = add_sample_book(&state_a, "iCloud 测试书.epub", b"PK\x03\x04ICLOUD-EPUB");
+    let rep_a = state_a
+        .rt
+        .block_on(webdav_sync_now(&state_a, true))
+        .unwrap();
+    assert_eq!(rep_a["report"]["uploadedBooks"], 1);
+    // Exact same _sip/index.json + readable book file layout as WebDAV (Nutstore-safe, no leading dot)
+    assert!(sync_root.join("_sip/index.json").is_file());
+    assert!(sync_root.join("iCloud 测试书.epub").is_file());
+
+    // Device B syncs with zero password and gets cloud_only book + cover + progress
+    let rep_b = state_b
+        .rt
+        .block_on(webdav_sync_now(&state_b, true))
+        .unwrap();
+    assert_eq!(rep_b["report"]["cloudAdded"], 1);
+
+    let book_b = state_b
+        .book_db
+        .lock()
+        .find_by_hash(&book_a.file_hash)
+        .unwrap()
+        .expect("Device B should receive iCloud folder book");
+    assert_eq!(book_b.sync_status, "cloud_only");
+    let dl = state_b
+        .rt
+        .block_on(ensure_book_downloaded(&state_b, &book_b.id))
+        .unwrap();
+    assert_eq!(dl.sync_status, "synced");
+    assert!(Path::new(&dl.file_path).is_file());
+
+    // Browse nested subfolder & pick a single book on demand
+    std::fs::create_dir_all(sync_root.join("历史")).unwrap();
+    std::fs::write(sync_root.join("历史/资治通鉴.epub"), b"PK\x03\x04HISTORY-BOOK-1").unwrap();
+    std::fs::write(sync_root.join("历史/宋史.epub"), b"PK\x03\x04HISTORY-BOOK-2").unwrap();
+
+    let root_listing = state_b.rt.block_on(webdav_browse_dir(&state_b, "")).unwrap();
+    let root_items = root_listing["items"].as_array().unwrap();
+    assert!(root_items.iter().any(|i| i["name"] == "历史" && i["isDir"] == true));
+
+    let sub_listing = state_b.rt.block_on(webdav_browse_dir(&state_b, "历史")).unwrap();
+    let sub_items = sub_listing["items"].as_array().unwrap();
+    assert_eq!(sub_items.len(), 2);
+    assert_eq!(sub_items[0]["inLibrary"], false);
+
+    // Pick only 资治通鉴.epub and download immediately
+    let picked = state_b
+        .rt
+        .block_on(webdav_import_remote_items(
+            &state_b,
+            vec![RemotePickItem {
+                rel_path: "历史/资治通鉴.epub".to_string(),
+                name: "资治通鉴.epub".to_string(),
+                size: 18,
+            }],
+            true,
+        ))
+        .unwrap();
+    assert_eq!(picked["importedCount"], 1);
+    assert!(state_b.book_db.lock().find_by_remote_path("历史/资治通鉴.epub").unwrap().is_some());
+    assert!(state_b.book_db.lock().find_by_remote_path("历史/宋史.epub").unwrap().is_none());
+
+    // Re-browse marks picked book as inLibrary = true
+    let sub_after = state_b.rt.block_on(webdav_browse_dir(&state_b, "历史")).unwrap();
+    let zztj = sub_after["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "资治通鉴.epub")
+        .unwrap();
+    assert_eq!(zztj["inLibrary"], true);
+
+    // Enable scanSubfolders -> sync automatically discovers remaining subfolder book 宋史.epub
+    webdav_save_config(&state_b, &json!({ "scanSubfolders": true })).unwrap();
+    let sub_rep = state_b.rt.block_on(webdav_sync_now(&state_b, true)).unwrap();
+    assert_eq!(sub_rep["report"]["discoveredRemote"], 1);
+    assert!(state_b.book_db.lock().find_by_remote_path("历史/宋史.epub").unwrap().is_some());
 }

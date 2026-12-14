@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 为 Sip 的单集数据库注册上一版快照。depends on subcast_core::ctx::{CoreCtx, ProgressEvent}, rss_db::RssDb, tokio::runtime::Runtime
- * [OUTPUT]: exports SipState singleton, TaskStatus progress tracker, and global runtime accessor
+ * [OUTPUT]: exports SipState singleton, TaskStatus progress tracker, live stream text/status hub, and CLI concurrency/abort registries
  * [POS]: Process-wide native runtime container shared by all SipEngine RPC routes in ext/sip-native
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -39,6 +39,8 @@ pub struct SipState {
     pub subcast: Arc<CoreCtx>,
     pub tasks: Arc<Mutex<HashMap<String, TaskStatus>>>,
     pub streams: Arc<Mutex<HashMap<String, String>>>,
+    pub stream_statuses: Arc<Mutex<HashMap<String, String>>>,
+    pub translate_handles: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
     pub local_keys: Mutex<HashMap<String, String>>,
     pub http: reqwest::Client,
     pub data_dir: PathBuf,
@@ -137,6 +139,11 @@ impl SipState {
                 // Reuse SubCast's default data directory so existing subscriptions,
                 // downloaded ASR models, and transcripts work seamlessly without Keychain prompts.
                 let subcast = Arc::new(CoreCtx::open(None)?);
+                if let Ok(eff) = subcast_core::settings::load_effective(&subcast) {
+                    if let Some(n) = eff["cliMaxConcurrency"].as_u64() {
+                        subcast_core::agents::set_max_parallel(n as usize);
+                    }
+                }
                 crate::transcript_history::install(&subcast.db.lock())?;
                 let arc = Arc::new(SipState {
                     rt,
@@ -146,6 +153,8 @@ impl SipState {
                     subcast,
                     tasks: Arc::new(Mutex::new(HashMap::new())),
                     streams: Arc::new(Mutex::new(HashMap::new())),
+                    stream_statuses: Arc::new(Mutex::new(HashMap::new())),
+                    translate_handles: Arc::new(Mutex::new(HashMap::new())),
                     local_keys: Mutex::new(local_keys),
                     http,
                     data_dir,
@@ -161,17 +170,24 @@ impl SipState {
         self.streams.lock().get(key).cloned().unwrap_or_default()
     }
 
+    pub fn read_stream_status(&self, key: &str) -> String {
+        self.stream_statuses.lock().get(key).cloned().unwrap_or_default()
+    }
+
     pub fn clear_stream(&self, key: &str) {
         self.streams.lock().remove(key);
+        self.stream_statuses.lock().remove(key);
     }
 
     pub fn stream_sink(&self, stream_key: Option<&str>) -> LlmStreamSink {
         let key = stream_key.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         if let Some(ref k) = key {
             self.streams.lock().insert(k.clone(), String::new());
+            self.stream_statuses.lock().remove(k);
         }
         LlmStreamSink {
             streams: Arc::clone(&self.streams),
+            statuses: Arc::clone(&self.stream_statuses),
             key,
         }
     }
@@ -287,7 +303,18 @@ impl ProgressSink for TaskSink {
                 stage,
                 message,
                 progress,
-            } => (stage, progress.unwrap_or(0.0), message, false),
+            } => {
+                if stage == "running" && message.is_empty() {
+                    return;
+                }
+                let prev_prog = self
+                    .tasks
+                    .lock()
+                    .get(&self.task_id)
+                    .map(|t| t.progress)
+                    .unwrap_or(0.0);
+                (stage, progress.unwrap_or(prev_prog), message, false)
+            }
             _ => return,
         };
         self.tasks.lock().insert(
@@ -306,9 +333,10 @@ impl ProgressSink for TaskSink {
     }
 }
 
-/// Captures incremental LLM delta tokens (from both cloud APIs and local CLI agents) into SipState.streams.
+/// Captures incremental LLM delta tokens and queue status (from both cloud APIs and local CLI agents) into SipState.
 pub struct LlmStreamSink {
     streams: Arc<Mutex<HashMap<String, String>>>,
+    statuses: Arc<Mutex<HashMap<String, String>>>,
     key: Option<String>,
 }
 
@@ -317,14 +345,23 @@ impl ProgressSink for LlmStreamSink {
         let Some(ref key) = self.key else {
             return;
         };
-        if let ProgressEvent::LlmDelta { delta, .. } = event {
-            if !delta.is_empty() {
+        match event {
+            ProgressEvent::LlmDelta { delta, .. } if !delta.is_empty() => {
+                self.statuses.lock().remove(key);
                 self.streams
                     .lock()
                     .entry(key.clone())
                     .or_default()
                     .push_str(&delta);
             }
+            ProgressEvent::Info { stage, message, .. } => {
+                if stage == "queued" && !message.is_empty() {
+                    self.statuses.lock().insert(key.clone(), message);
+                } else if stage == "running" || message.is_empty() {
+                    self.statuses.lock().remove(key);
+                }
+            }
+            _ => {}
         }
     }
 }

@@ -45,7 +45,7 @@ export function SipDialogCloseButton(props: SipDialogCloseButtonProps) {
       class={`w-7 h-7 rounded-lg items-center justify-center ${
         isDisabled()
           ? "opacity-40"
-          : "hover:bg-black/[0.06] dark:hover:bg-white/[0.10] active:opacity-65"
+          : "hover:bg-accent active:opacity-65"
       }`}
       style={{
         flexShrink: 0,
@@ -56,7 +56,7 @@ export function SipDialogCloseButton(props: SipDialogCloseButtonProps) {
         icon={X}
         size={15}
         strokeWidth={1.85}
-        class="text-[#78726A] dark:text-[#A39E95]"
+        class="text-[#78726A] dark:text-muted-foreground"
       />
     </View>
   );
@@ -71,7 +71,7 @@ export interface SipDialogFooterProps {
 export function SipDialogFooter(props: SipDialogFooterProps) {
   return (
     <View
-      class={`px-5 py-3.5 flex-row flex-wrap items-center gap-2 border-t border-black/[0.07] dark:border-white/[0.09] bg-[#FAF9F7]/80 dark:bg-[#191816]/80 ${props.class ?? ""}`}
+      class={`px-5 py-3.5 flex-row flex-wrap items-center gap-2 border-t border-border bg-sidebar ${props.class ?? ""}`}
     >
       <If when={Boolean(props.left)}>
         <View class="flex-row flex-wrap items-center gap-1.5">{props.left}</View>
@@ -169,13 +169,13 @@ export function SipDialog(props: SipDialogProps) {
           maxHeight: props.maxHeight ?? "90%",
           ...(props.height ? { height: props.height } : {}),
         }}
-        class="bg-white dark:bg-[#1E1D1B] border border-black/[0.08] dark:border-white/[0.12] rounded-2xl shadow-2xl overflow-hidden"
+        class="bg-card border border-border rounded-2xl shadow-2xl overflow-hidden"
       >
         <If when={hasHeader()}>
           <View
             class={`px-5 py-3.5 flex-row items-center gap-2.5 ${
               props.headerDivider !== false
-                ? "border-b border-black/[0.06] dark:border-white/[0.08]"
+                ? "border-b border-border"
                 : ""
             }`}
           >
@@ -194,7 +194,7 @@ export function SipDialog(props: SipDialogProps) {
                 </Text>
               </If>
               <If when={Boolean(resolvedSubtitle())}>
-                <Text class="text-[11.5px] leading-[16px] line-clamp-1 text-[#7D776F] dark:text-[#A39E95] mt-0.5">
+                <Text class="text-[11.5px] leading-[16px] line-clamp-1 text-[#7D776F] dark:text-muted-foreground mt-0.5">
                   {resolvedSubtitle()}
                 </Text>
               </If>

@@ -17,6 +17,7 @@ import {finding,findTick,playbackTime,loopLine,shadowMode,matches,pane,editLine,
 import {Search,ChevronUp,ChevronDown,X} from "./Icons";
 import {
   activeTasks,
+  cancelTranslateEpisode,
   mediaAiJob,
   restoreTranscript,
   companionPrefs,
@@ -198,10 +199,10 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
               <View
                 class={
                   target()===idx() ? "rounded-xl bg-[#FFF1C7] dark:bg-[#494029] px-3 py-2 gap-2" : isPlayingLine()
-                    ? "rounded-xl bg-[#FFF3E6] dark:bg-[#322315] px-3 py-2.5 border border-[#F7D5AF] dark:border-[#653916] gap-2"
+                    ? "rounded-xl bg-sip-dot/10 px-3 py-2.5 border border-sip-dot/30 gap-2"
                     : isFocused()
-                      ? "rounded-xl bg-[#FAF9F7] dark:bg-[#1E1D1B] border border-[#ECEAE5] dark:border-[#2C2A27] px-3 py-2.5 gap-2"
-                      : "rounded-xl border border-transparent px-3 py-2 hover:bg-[#FAF9F7] dark:hover:bg-[#1B1A18] gap-1"
+                      ? "rounded-xl bg-card border border-border px-3 py-2.5 gap-2"
+                      : "rounded-xl border border-transparent px-3 py-2 hover:bg-accent gap-1"
                 }
               >
                 <View class="flex-row gap-2.5 items-start">
@@ -210,7 +211,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       anchor.set(null);excerpt.set(null);selectedLineIdx.set(idx());props.onSeek(timeAt(seg().start));
                     }}>
                   <Text
-                    class="text-[11px] font-mono text-[#AF490C] dark:text-[#FFA45C] pt-1"
+                    class="text-[11px] font-mono text-sip-accent pt-1"
                     style={{ width: seg().start>=3600?56:40 }}
                   >
                     {timeStr()}
@@ -221,14 +222,14 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                   </View>
                   <View class="flex-1 gap-1">
                     <If when={Boolean(seg().speaker)}>
-                      <Text class="text-[11px] font-semibold text-[#8A867E]">
+                      <Text class="text-[11px] font-semibold text-muted-foreground">
                         {seg().speaker}
                       </Text>
                     </If>
 
                     <If when={zhFirst() && subMode() !== "en" && Boolean(zhLine())}><View selectable onSelectionChange={e=>{if(e.dragging)follow.set(false);else if(e.text.trim())select(e.text.trim(),e.pageBounds);}}>
                       <Text
-                        class="text-[#1C1B18] dark:text-[#F5F2EB]"
+                        class="text-foreground"
                         style={{
                           fontSize: subFontSize(),
                           lineHeight: Math.round(
@@ -251,8 +252,8 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       <Text
                         class={
                           zhFirst() && Boolean(zhLine())
-                            ? "text-[#7A766E] dark:text-[#969087]"
-                            : "text-[#1C1B18] dark:text-[#F5F2EB]"
+                            ? "text-muted-foreground"
+                            : "text-foreground"
                         }
                         style={{
                           fontSize:
@@ -277,7 +278,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
 
                     <If when={!zhFirst() && subMode() !== "en" && Boolean(zhLine())}><View selectable onSelectionChange={e=>{if(e.dragging)follow.set(false);else if(e.text.trim())select(e.text.trim(),e.pageBounds);}}>
                       <Text
-                        class="text-[#66625B] dark:text-[#B5B0A6]"
+                        class="text-muted-foreground"
                         style={{
                           fontSize: subFontSize(),
                           lineHeight: Math.round(
@@ -297,7 +298,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                     <Text class="flex-1 min-w-0 text-[11px] line-clamp-1 text-[#706B65] dark:text-[#BEB8AF]">选中「{term()}」</Text>
                     <View role="button" testID={`subtitle-whole-${idx()}`} style={{cursor:"pointer"}}
                       class="px-2 py-1 rounded-md hover:bg-black/[0.04]" onPress={()=>excerpt.set(null)}>
-                      <Text class="text-[11px] text-[#AF490C] dark:text-[#FFA45C]">改用整句</Text>
+                      <Text class="text-[11px] text-sip-accent">改用整句</Text>
                     </View>
                   </View>
                 </If>
@@ -319,7 +320,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                         }
                       }}
                       role="button"
-                      class="flex-row items-center gap-1 rounded-md bg-white dark:bg-[#171614] border border-[#E6E4DF] dark:border-[#2E2C28] px-2 py-0.5 hover:bg-[#FAF9F7] active:opacity-75"
+                      class="flex-row items-center gap-1 rounded-md bg-background border border-border px-2 py-0.5 hover:bg-accent active:opacity-75"
                     >
                       <Ico icon={RefreshCw} size={11} class={SIP_ACCENT.icon} />
                       <Text class="text-[11px] text-[#4B4843] dark:text-[#C5C2BC]">
@@ -356,7 +357,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
             <Text class="text-[14px] font-medium text-[#1F1B17] dark:text-[#F5F2EB]">
               {props.autoFetchingSub() ? "正在自动查找官方与共享字幕…" : "这期节目还没有字幕"}
             </Text>
-            <Text class="text-[12px] text-[#8A867E] text-center max-w-[300px]">
+            <Text class="text-[12px] text-muted-foreground text-center max-w-[300px]">
               {current().engine==="local"&&!current().installed?"下载本机模型，或配置云端识别服务":current().unavailable?"云端未配置，使用"+current().label:"优先使用共享字幕，找不到时使用"+current().label}
             </Text>
             <SipButton
@@ -374,7 +375,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
               role="button"
               class="px-2 py-1"
             >
-              <Text class="text-[12px] text-[#AF490C] dark:text-[#FFA45C]">
+              <Text class="text-[12px] text-sip-accent">
                 切换识别引擎
               </Text>
             </View>
@@ -401,18 +402,32 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
           {/* SubCast Streaming Translation Progress Bar + Engine Upgrade Bar */}
           <If when={translateTask()}>
             {(task) => (
-              <View class="px-4 py-2 border-b border-[#EFECE7] dark:border-[#24221E] bg-[#FFF3E6]/70 dark:bg-[#241614] gap-1.5">
+              <View class="px-4 py-2 border-b border-border bg-[#FFF3E6]/70 dark:bg-[#241614] gap-1.5">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
-                    {`正在流式翻译：${task().message}`}
+                  <Text class="flex-1 min-w-0 line-clamp-1 text-[11.5px] font-medium text-sip-accent">
+                    {task().stage === "queued"
+                      ? task().message
+                      : `正在流式翻译：${task().message}`}
                   </Text>
-                  <Text class="text-[11px] font-mono text-[#AF490C] dark:text-[#FFA45C]">
-                    {`${Math.round(task().progress * 100)}%`}
-                  </Text>
+                  <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
+                    <Text class="text-[11px] font-mono text-sip-accent">
+                      {`${Math.round(task().progress * 100)}%`}
+                    </Text>
+                    <View
+                      onPress={() => void cancelTranslateEpisode(props.detail().episode.id)}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="rounded border border-[#E96F1A]/35 bg-white/80 dark:bg-[#2D251E] hover:bg-white px-1.5 py-0.5 active:opacity-75"
+                    >
+                      <Text class="text-[10.5px] font-medium text-sip-accent">
+                        取消
+                      </Text>
+                    </View>
+                  </View>
                 </View>
                 <View class="h-1 rounded-full bg-[#F7D5AF] dark:bg-[#593417] overflow-hidden">
                   <View
-                    class="h-full rounded-full bg-[#E96F1A] dark:bg-[#FFA45C]"
+                    class="h-full rounded-full bg-sip-dot"
                     style={{ width: `${Math.max(6, Math.round(task().progress * 100))}%` }}
                   />
                 </View>
@@ -421,8 +436,8 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
           </If>
 
           <If when={!translateTask() && !transcribeTask()}>
-            <View class="flex-row flex-wrap items-center justify-between px-2 py-1 border-b border-[#EFECE7] dark:border-[#24221E] bg-[#FAF9F7] dark:bg-[#151412] gap-2">
-              <Text class="text-[11.5px] font-medium text-[#75716B] dark:text-[#96928B] line-clamp-1">
+            <View class="flex-row flex-wrap items-center justify-between px-2 py-1 border-b border-border bg-sidebar gap-2">
+              <Text class="text-[11.5px] font-medium text-muted-foreground line-clamp-1">
                 {zhEngineLabel()}
               </Text>
               <View class="flex-row items-center gap-1.5">
@@ -435,9 +450,9 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                           void translateActiveEpisode(props.detail().episode.id, "google", false)
                         }
                         role="button"
-                        class="flex-row items-center gap-1 rounded-md border border-[#E6E4DF] dark:border-[#32302C] bg-white dark:bg-[#1E1D1B] hover:bg-[#F4F3F0] px-2 py-1 active:opacity-75"
+                        class="flex-row items-center gap-1 rounded-md border border-border bg-card hover:bg-accent px-2 py-1 active:opacity-75"
                       >
-                        <Ico icon={Languages} size={11} class="text-[#55524C] dark:text-[#C5C2BC]" />
+                        <Ico icon={Languages} size={11} class="text-muted-foreground" />
                         <Text class="text-[11px] text-[#3F3D39] dark:text-[#D5D2CC]">
                           免费极速
                         </Text>
@@ -452,10 +467,10 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                           )
                         }
                         role="button"
-                        class="flex-row items-center gap-1 rounded-md bg-[#181715] dark:bg-[#F5F4F0] hover:bg-[#2E2C29] px-2.5 py-1 active:opacity-80"
+                        class="flex-row items-center gap-1 rounded-md bg-primary hover:opacity-90 px-2.5 py-1 active:opacity-80"
                       >
-                        <Ico icon={Feather} size={11} class="text-white dark:text-[#181715]" />
-                        <Text class="text-[11px] font-medium text-white dark:text-[#181715]">
+                        <Ico icon={Feather} size={11} class="text-primary-foreground" />
+                        <Text class="text-[11px] font-medium text-primary-foreground">
                           AI 语境精翻
                         </Text>
                       </View>
@@ -473,10 +488,10 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                         )
                       }
                       role="button"
-                      class="flex-row items-center gap-1 rounded-md bg-[#181715] dark:bg-[#F5F4F0] hover:bg-[#2E2C29] px-2.5 py-1 active:opacity-80"
+                      class="flex-row items-center gap-1 rounded-md bg-primary hover:opacity-90 px-2.5 py-1 active:opacity-80"
                     >
-                      <Ico icon={Feather} size={11} class="text-white dark:text-[#181715]" />
-                      <Text class="text-[11px] font-medium text-white dark:text-[#181715]">
+                      <Ico icon={Feather} size={11} class="text-primary-foreground" />
+                      <Text class="text-[11px] font-medium text-primary-foreground">
                         升级 AI 精翻润色
                       </Text>
                     </View>
@@ -486,10 +501,10 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       void translateActiveEpisode(props.detail().episode.id, "auto", true, "best")
                     }
                     role="button"
-                    class="flex-row items-center gap-1 rounded-md border border-[#E6E4DF] dark:border-[#32302C] bg-white dark:bg-[#1E1D1B] hover:bg-[#F4F3F0] px-2 py-1 active:opacity-75"
+                    class="flex-row items-center gap-1 rounded-md border border-border bg-card hover:bg-accent px-2 py-1 active:opacity-75"
                   >
-                    <Ico icon={RefreshCw} size={10} class="text-[#75716B]" />
-                    <Text class="text-[11px] text-[#55524C] dark:text-[#B8B4AD]">重译</Text>
+                    <Ico icon={RefreshCw} size={10} class="text-muted-foreground" />
+                    <Text class="text-[11px] text-muted-foreground">重译</Text>
                   </View>
                 </If>
               </View>

@@ -1,7 +1,7 @@
 /**
- * [INPUT]: depends on nsh primitives, Dialog/Input/Clipboard from "nsh/base" and "nsh", appStore, sipApi, Icons
- * [OUTPUT]: 提供随机漫步与全部音视频入口。exports CommandModal (Cmd+K global command palette) for keyboard-first navigation and actions
- * [POS]: Readwise/Linear-style command launcher mounted inside SipShell
+ * [INPUT]: depends on nsh primitives, Dialog/Input/Clipboard from "nsh/base" and "nsh", appStore, sipApi, Icons, SIP_THEMES, looksLikeLink
+ * [OUTPUT]: 提供关键词回车直搜本地内容/探索发现、混合全文检索直达以及频道/主题/导航命令面板。exports CommandModal (Cmd+K global Spotlight & command palette)
+ * [POS]: Readwise/Linear-style Spotlight launcher mounted inside SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
@@ -14,14 +14,24 @@ import {
   markCurrentAllRead,
   mediaShows,
   notify,
+  openArticleFromCommand,
   openDiscoverPage,
   openSettingsPage,
+  openSingleUrlInReader,
   personalFeeds,
-  qiaomuSources,
+  searchLibraryFromCommand,
+  subscribedQiaomuSources,
   selectChannel,
+  setAppColorMode,
+  setAppTheme,
   sidebarVisible,
   sipSettings,
+  socialFeeds,
+  toggleAppColorMode,
 } from "../store/appStore";
+import type { BrainSearchHit } from "../types";
+import { looksLikeLink } from "../utils/format";
+import { PLATFORM_ORDER, platformBadgeMeta } from "../utils/socialMeta";
 import {
   books,
   calibreModalOpen,
@@ -31,6 +41,7 @@ import {
   openBookshelf,
   reloadBooks,
   syncWebDavNow,
+  webDavBrowserOpen,
   webDavModalOpen,
   webDavStatus,
 } from "../store/bookStore";
@@ -51,6 +62,8 @@ import {
   Ico,
   Inbox,
   MessageCircle,
+  Monitor,
+  Palette,
   PanelLeftClose,
   PanelRightOpen,
   RefreshCw,
@@ -62,7 +75,7 @@ import {
   Tv,
   X,
 } from "./Icons";
-import { SIP_BACKDROP } from "../utils/tokens";
+import { SIP_BACKDROP, SIP_THEMES } from "../utils/tokens";
 
 interface CommandAction {
   id: string;
@@ -75,11 +88,48 @@ interface CommandAction {
 
 export function CommandModal() {
   const query = signal("");
+  const knowledgeHits = signal<BrainSearchHit[]>([]);
+  const searchBusy = signal(false);
+  const selectedIndex = signal(0);
+  let searchSeq = 0;
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   effect(() => {
     if (!commandOpen()) {
       query.set("");
+      knowledgeHits.set([]);
+      searchBusy.set(false);
+      selectedIndex.set(0);
+      if (searchTimer) clearTimeout(searchTimer);
     }
+  });
+
+  effect(() => {
+    if (!commandOpen()) return;
+    const q = query().trim();
+    selectedIndex.set(0);
+    if (searchTimer) clearTimeout(searchTimer);
+    if (!q || looksLikeLink(q)) {
+      knowledgeHits.set([]);
+      searchBusy.set(false);
+      return;
+    }
+    const seq = ++searchSeq;
+    searchBusy.set(true);
+    searchTimer = setTimeout(() => {
+      void sipApi
+        .hybridSearchKnowledge({ query: q, limit: 8 })
+        .then((res) => {
+          if (seq !== searchSeq) return;
+          knowledgeHits.set(res.hits ?? []);
+        })
+        .catch(() => {
+          if (seq === searchSeq) knowledgeHits.set([]);
+        })
+        .finally(() => {
+          if (seq === searchSeq) searchBusy.set(false);
+        });
+    }, 150);
   });
 
   const allCommands = computed<CommandAction[]>(() => {
@@ -150,7 +200,7 @@ export function CommandModal() {
       },
       {
         id: "act-webdav-sync",
-        label: "云同步书籍（WebDAV · 坚果云 / NAS / Alist）",
+        label: "书籍云同步（iCloud / 坚果云 / WebDAV / Alist）",
         group: "快捷操作",
         icon: Cloud,
         run: () => {
@@ -162,8 +212,21 @@ export function CommandModal() {
         },
       },
       {
+        id: "act-webdav-browse",
+        label: "浏览云端目录挑书（WebDAV / iCloud / Alist）",
+        group: "快捷操作",
+        icon: Cloud,
+        run: () => {
+          if (webDavStatus()?.configured) {
+            webDavBrowserOpen.set(true);
+          } else {
+            openSettingsPage("books");
+          }
+        },
+      },
+      {
         id: "act-webdav-config",
-        label: "设置 WebDAV 书籍云同步",
+        label: "设置书籍云同步（iCloud / 坚果云 / WebDAV）",
         group: "快捷操作",
         icon: Cloud,
         run: () => {
@@ -215,20 +278,39 @@ export function CommandModal() {
         icon: Compass,
         run: () => openDiscoverPage("books"),
       },
-      {
-        id: "nav-highlights",
-        label: "打开金句笔记库与海报工坊",
-        group: "笔记库",
-        icon: Highlighter,
-        run: () => void selectChannel({ mode: "highlights", label: "金句与海报" }),
-      },
-      {
-        id: "nav-vocab",
-        label: "打开生词本与间隔复习闪卡",
-        group: "笔记库",
-        icon: GraduationCap,
-        run: () => void selectChannel({ mode: "vocab", label: "生词与闪卡" }),
-      },
+      ...(sipSettings().showHighlights
+        ? [
+            {
+              id: "nav-highlights",
+              label: "打开金句笔记库与海报工坊",
+              group: "笔记库",
+              icon: Highlighter,
+              run: () => void selectChannel({ mode: "highlights", label: "金句与海报" }),
+            },
+          ]
+        : []),
+      ...(sipSettings().showVocab
+        ? [
+            {
+              id: "nav-vocab",
+              label: "打开生词本与间隔复习闪卡",
+              group: "笔记库",
+              icon: GraduationCap,
+              run: () => void selectChannel({ mode: "vocab", label: "生词与闪卡" }),
+            },
+          ]
+        : []),
+      ...(sipSettings().showXBookmarks !== false
+        ? [
+            {
+              id: "nav-x-bookmarks",
+              label: "打开 X 书签",
+              group: "笔记库",
+              icon: MessageCircle,
+              run: () => void selectChannel({ mode: "x_bookmarks", label: "X 书签" }),
+            },
+          ]
+        : []),
       {
         id: "nav-bookmarks",
         label: "前往收藏夹",
@@ -260,6 +342,27 @@ export function CommandModal() {
         icon: PanelRightOpen,
         run: () => inspectorVisible.update((v) => !v),
       },
+      {
+        id: "act-toggle-color-mode",
+        label: "切换浅色 / 深色模式",
+        group: "外观",
+        icon: Sun,
+        run: () => void toggleAppColorMode(),
+      },
+      {
+        id: "act-follow-system-mode",
+        label: "外观跟随系统（自动浅色/深色）",
+        group: "外观",
+        icon: Monitor,
+        run: () => void setAppColorMode("system"),
+      },
+      ...SIP_THEMES.map((t) => ({
+        id: `act-theme-${t.id}`,
+        label: `切换主题：${t.name}${t.isDefault ? "（默认）" : ""} · ${t.description}`,
+        group: "外观",
+        icon: Palette,
+        run: () => void setAppTheme(t.id),
+      })),
       {
         id: "act-refresh",
         label: "刷新当前频道内容",
@@ -307,15 +410,45 @@ export function CommandModal() {
         run: () => void selectChannel({ mode: "media", showId: s.id, label: s.title }),
       }));
 
-    const feedCmds: CommandAction[] = personalFeeds().map((f) => ({
-      id: `feed-${f.id}`,
-      label: f.title,
-      group: "我的 RSS",
-      icon: Rss,
-      run: () => void selectChannel({ mode: "personal", feedId: f.id, label: f.title }),
-    }));
+    const feedCmds: CommandAction[] = personalFeeds()
+      .filter((f) => f.feedKind !== "social")
+      .map((f) => ({
+        id: `feed-${f.id}`,
+        label: f.title,
+        group: "我的 RSS",
+        icon: Rss,
+        run: () => void selectChannel({ mode: "personal", feedId: f.id, label: f.title }),
+      }));
 
-    const qiaomuCmds: CommandAction[] = qiaomuSources()
+    const socialPlatSet = new Set(
+      socialFeeds().map((f) => (f.platform || "rsshub").toLowerCase())
+    );
+    const socialPlatCmds: CommandAction[] = PLATFORM_ORDER.filter((pid) =>
+      socialPlatSet.has(pid)
+    ).map((pid) => {
+      const meta = platformBadgeMeta(pid);
+      return {
+        id: `social-plat-${pid}`,
+        label: `只看「${meta.label}」动态流`,
+        group: "动态 · 按平台筛选",
+        icon: MessageCircle,
+        run: () =>
+          void selectChannel({ mode: "social", platform: pid, label: meta.label }),
+      };
+    });
+
+    const socialFeedCmds: CommandAction[] = socialFeeds().map((f) => {
+      const meta = platformBadgeMeta(f.platform);
+      return {
+        id: `social-feed-${f.id}`,
+        label: `${f.title}${f.handle ? ` (${f.handle})` : ""}`,
+        group: `动态 · ${meta.label}`,
+        icon: MessageCircle,
+        run: () => void selectChannel({ mode: "social", feedId: f.id, label: f.title }),
+      };
+    });
+
+    const qiaomuCmds: CommandAction[] = subscribedQiaomuSources()
       .slice(0, 25)
       .map((s) => ({
         id: `qm-${s.id}`,
@@ -333,25 +466,103 @@ export function CommandModal() {
       run: () => void openBookReader(b.id),
     }));
 
-    return [...base, ...bookCmds, ...showCmds, ...feedCmds, ...qiaomuCmds];
+    return [...base, ...socialPlatCmds, ...socialFeedCmds, ...bookCmds, ...showCmds, ...feedCmds, ...qiaomuCmds];
   });
 
-  const filtered = computed(() => {
-    const q = query().trim().toLowerCase();
+  const filtered = computed<CommandAction[]>(() => {
+    const rawQ = query().trim();
     const list = allCommands();
-    if (!q) return list.slice(0, 18);
-    return list
-      .filter(
-        (c) =>
-          c.label.toLowerCase().includes(q) || c.group.toLowerCase().includes(q)
-      )
-      .slice(0, 24);
+    if (!rawQ) return list.slice(0, 18);
+    const q = rawQ.toLowerCase();
+
+    const searchActions: CommandAction[] = [];
+    if (looksLikeLink(rawQ)) {
+      searchActions.push({
+        id: "cmd-open-url",
+        label: `直读 / 预览此链接：${rawQ}`,
+        group: "链接直达",
+        shortcut: "↵",
+        icon: Compass,
+        run: () => void openSingleUrlInReader(rawQ),
+      });
+    }
+
+    const localSearchAction: CommandAction = {
+      id: "cmd-search-local",
+      label: `搜索本地文章与笔记：「${rawQ}」`,
+      group: "回车搜索",
+      shortcut: "↵",
+      icon: Search,
+      run: () => void searchLibraryFromCommand(rawQ),
+    };
+    const discoverSearchAction: CommandAction = {
+      id: "cmd-search-discover",
+      label: `在探索发现搜索「${rawQ}」（播客 / X 博主 / RSS / 图书）`,
+      group: "全网发现",
+      icon: Compass,
+      run: () => openDiscoverPage(undefined, undefined, rawQ),
+    };
+
+    const hitActions: CommandAction[] = knowledgeHits().map((h) => ({
+      id: `hit-${h.kind}-${h.id}`,
+      label: h.title || h.snippet,
+      group:
+        h.kind === "highlight"
+          ? "金句命中"
+          : h.kind === "book"
+            ? "电子书命中"
+            : h.kind === "obsidian"
+              ? "本地笔记"
+              : `文章 · ${h.subtitle || ""}`,
+      icon:
+        h.kind === "highlight"
+          ? Highlighter
+          : h.kind === "book"
+            ? BookOpen
+            : h.kind === "obsidian"
+              ? FolderSync
+              : Rss,
+      run: () => {
+        if (h.kind === "book") {
+          void openBookReader(h.id);
+        } else if (h.kind === "highlight") {
+          void selectChannel({ mode: "highlights", label: "金句与海报" });
+        } else {
+          void openArticleFromCommand(h.id);
+        }
+      },
+    }));
+
+    const matchedCmds = list.filter(
+      (c) => c.label.toLowerCase().includes(q) || c.group.toLowerCase().includes(q)
+    );
+    const strongCmd = matchedCmds.filter((c) => {
+      const lbl = c.label.toLowerCase();
+      return lbl === q || lbl.startsWith(q);
+    });
+    const otherCmds = matchedCmds.filter((c) => !strongCmd.includes(c));
+
+    const primarySearches = [localSearchAction, discoverSearchAction];
+
+    if (looksLikeLink(rawQ)) {
+      return [...searchActions, ...primarySearches, ...matchedCmds].slice(0, 20);
+    }
+    if (strongCmd.length > 0) {
+      return [...strongCmd, ...primarySearches, ...hitActions, ...otherCmds].slice(0, 24);
+    }
+    return [...primarySearches, ...hitActions, ...otherCmds].slice(0, 24);
   });
 
   function runCommand(cmd: CommandAction) {
     commandOpen.set(false);
     query.set("");
     cmd.run();
+  }
+
+  function runSelected() {
+    const items = filtered();
+    const target = items[selectedIndex()] ?? items[0];
+    if (target) runCommand(target);
   }
 
   return (
@@ -380,29 +591,30 @@ export function CommandModal() {
       <View
         onPress={() => {}}
         macos={SIP_BACKDROP.popover}
-        class="w-full rounded-2xl bg-[#FFFEFB]/90 dark:bg-[#1A1816]/90 border border-black/[0.09] dark:border-white/[0.11] overflow-hidden flex-col shadow-2xl"
+        class="w-full rounded-2xl bg-popover/95 border border-border overflow-hidden flex-col shadow-2xl"
         style={{ width: 600, maxWidth: "92%", maxHeight: 520 }}
       >
           {/* Search Input Row */}
-          <View class="flex-row items-center gap-2.5 px-4 py-3 border-b border-[#E7E5DF] dark:border-[#2A2825]">
-            <Ico icon={Search} size={16} class="text-[#8A867E]" />
+          <View class="flex-row items-center gap-2.5 px-4 py-3 border-b border-border">
+            <Ico icon={Search} size={16} class="text-muted-foreground" />
             <Input
+              testID="command-input"
               value={query()}
               autoFocus
-              placeholder="输入命令、频道、播客名，或快捷操作…"
+              placeholder="搜索文章、金句、电子书、博主，或输入命令…（回车直接搜索）"
               onChange={(e) => query.set(e.value)}
-              onSubmit={() => {
-                const first = filtered()[0];
-                if (first) runCommand(first);
-              }}
-              class="flex-1 text-[14px] text-[#1C1B18] dark:text-[#F0EDE6]"
+              onSubmit={runSelected}
+              class="flex-1 text-[14px] text-foreground"
             />
+            <If when={searchBusy()}>
+              <Text class="text-[11px] text-muted-foreground">检索中…</Text>
+            </If>
             <View
               onPress={() => commandOpen.set(false)}
               role="button"
               class="p-1 rounded"
             >
-              <Ico icon={X} size={14} class="text-[#8A867E]" />
+              <Ico icon={X} size={14} class="text-muted-foreground" />
             </View>
           </View>
 
@@ -412,28 +624,34 @@ export function CommandModal() {
               when={filtered().length > 0}
               else={
                 <View class="py-10 items-center">
-                  <Text class="text-[13px] text-[#8A867E]">没有匹配的命令或频道</Text>
+                  <Text class="text-[13px] text-muted-foreground">没有匹配的命令或频道</Text>
                 </View>
               }
             >
               <Each of={filtered()}>
-                {(cmd) => (
+                {(cmd, idx) => (
                   <View
+                    testID={cmd().id}
                     onPress={() => runCommand(cmd())}
                     role="button"
-                    class="flex-row items-center justify-between rounded-lg px-3 py-2 active:bg-[#EFECE5] dark:active:bg-[#262420]"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      idx() === selectedIndex() && query().trim() !== ""
+                        ? "flex-row items-center justify-between rounded-lg px-3 py-2 bg-accent"
+                        : "flex-row items-center justify-between rounded-lg px-3 py-2 hover:bg-accent active:bg-muted"
+                    }
                   >
                     <View class="flex-row items-center gap-2.5 flex-1 overflow-hidden">
-                      <Ico icon={cmd().icon} size={14} class="text-[#6E6B65] dark:text-[#9C978E]" />
-                      <Text class="line-clamp-1 text-[13px] text-[#1C1B18] dark:text-[#F0EDE6] flex-1">
+                      <Ico icon={cmd().icon} size={14} class="text-muted-foreground" />
+                      <Text class="line-clamp-1 text-[13px] text-foreground flex-1">
                         {cmd().label}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-[11px] text-[#8A867E]">{cmd().group}</Text>
+                      <Text class="text-[11px] text-muted-foreground">{cmd().group}</Text>
                       <If when={Boolean(cmd().shortcut)}>
                         <View class="rounded border border-[#DFDDD6] dark:border-[#33312C] bg-[#F5F3EE] dark:bg-[#24231F] px-1.5 py-0.5">
-                          <Text class="text-[10px] font-mono text-[#5C5952] dark:text-[#A8A39A]">
+                          <Text class="text-[10px] font-mono text-muted-foreground">
                             {cmd().shortcut}
                           </Text>
                         </View>
@@ -446,14 +664,14 @@ export function CommandModal() {
           </Scroll>
 
           {/* Footer Shortcut Legend */}
-          <View class="flex-row items-center justify-between px-4 py-2 border-t border-[#E7E5DF] dark:border-[#2A2825] bg-[#F7F6F3] dark:bg-[#141311]">
+          <View class="flex-row items-center justify-between px-4 py-2 border-t border-border bg-muted">
             <View class="flex-row items-center gap-1.5">
-              <Ico icon={CommandIcon} size={11} class="text-[#8A867E]" />
-              <Text class="text-[11px] text-[#8A867E]">
+              <Ico icon={CommandIcon} size={11} class="text-muted-foreground" />
+              <Text class="text-[11px] text-muted-foreground">
                 J / K 切换 · E 归档 · S 收藏 · [ ] 专注模式 · / 搜索
               </Text>
             </View>
-            <Text class="text-[11px] text-[#8A867E]">ESC 关闭</Text>
+            <Text class="text-[11px] text-muted-foreground">ESC 关闭</Text>
           </View>
       </View>
     </Dialog>

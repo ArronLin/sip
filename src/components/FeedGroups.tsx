@@ -1,15 +1,26 @@
 /**
- * [INPUT]: appStore 提供分组顺序、订阅索引和修改操作。sipApi 把顺序写入书库。
- * [OUTPUT]: FeedGroups 编辑分组。SubscriptionMark 用首字占位，原生头像加载完成后覆盖。
+ * [INPUT]: appStore 提供分组顺序、跨模态订阅索引和修改操作。sipApi 把顺序写入书库。
+ * [OUTPUT]: FeedGroups 编辑分组。SubscriptionMark 用首字占位，原生头像加载完成后覆盖。SubscriptionActionDialog 提供全类型统一重命名与新建分组并移入弹窗。
  * [POS]: 设置页和侧栏弹窗共用。排序不改变分组成员。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Image, List, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
-import { createFeedFolder, deleteFeedFolder, feedFolders, groupIndex, renameFeedFolder } from "../store/appStore";
+import {
+  createFeedFolder,
+  deleteFeedFolder,
+  feedFolders,
+  groupIndex,
+  moveObsidianSourceToFolder,
+  renameFeedFolder,
+  updateMediaShowMeta,
+  updatePersonalFeedMeta,
+  updateQiaomuSourceMeta,
+} from "../store/appStore";
 import { ChevronDown, ChevronUp, Folder, Ico } from "./Icons";
 import { SipButton } from "./SipButton";
+import { SipDialog } from "./SipDialog";
 
 const swatches = [
   ["#F5DFCA","#82421E"],["#DFE7F5","#394F75"],["#D7E8DC","#345943"],
@@ -34,9 +45,145 @@ export function SubscriptionMark(p:{id:string; title:string; cover?:string|null;
 }
 
 export const groupDialogOpen=signal(false);
+export type SubscriptionActionTarget =
+  | { kind: "qiaomu"; id: string; title: string; originalName?: string; groupName?: string }
+  | { kind: "rss" | "social"; id: string; title: string; groupName?: string }
+  | { kind: "show"; id: string; title: string; groupName?: string }
+  | { kind: "obsidian"; id: string; title: string; groupName?: string };
+
+export const subscriptionActionState = signal<{
+  mode: "rename" | "new-folder";
+  target: SubscriptionActionTarget;
+} | null>(null);
+
+export function SubscriptionActionDialog() {
+  const inputVal = signal("");
+  const busy = signal(false);
+  const activeKey = signal("");
+
+  function close() {
+    if (busy()) return;
+    subscriptionActionState.set(null);
+    activeKey.set("");
+    inputVal.set("");
+  }
+
+  async function applyMove(target: SubscriptionActionTarget, groupName: string) {
+    if (target.kind === "qiaomu") {
+      await updateQiaomuSourceMeta(target.id, { group: groupName });
+    } else if (target.kind === "rss" || target.kind === "social") {
+      await updatePersonalFeedMeta(target.id, target.title, groupName);
+    } else if (target.kind === "show") {
+      await updateMediaShowMeta(target.id, { group: groupName });
+    } else if (target.kind === "obsidian") {
+      await moveObsidianSourceToFolder(target.id, groupName);
+    }
+  }
+
+  async function submit(overrideName?: string) {
+    const state = subscriptionActionState();
+    if (!state || busy()) return;
+    const raw = overrideName !== undefined ? overrideName : inputVal().trim();
+    if (state.mode === "new-folder" && !raw) return;
+    if (state.mode === "rename" && overrideName === undefined && !raw) return;
+    busy.set(true);
+    try {
+      if (state.mode === "rename") {
+        const t = state.target;
+        if (t.kind === "qiaomu") {
+          await updateQiaomuSourceMeta(t.id, { name: raw });
+        } else if (t.kind === "rss" || t.kind === "social") {
+          await updatePersonalFeedMeta(t.id, raw, t.groupName || "");
+        } else if (t.kind === "show") {
+          await updateMediaShowMeta(t.id, { title: raw });
+        }
+      } else {
+        await applyMove(state.target, raw);
+      }
+      subscriptionActionState.set(null);
+      activeKey.set("");
+      inputVal.set("");
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  return (
+    <If when={subscriptionActionState()}>
+      {(state) => {
+        const key = `${state().mode}:${state().target.kind}:${state().target.id}`;
+        if (activeKey() !== key) {
+          activeKey.set(key);
+          inputVal.set(state().mode === "rename" ? state().target.title : "");
+        }
+        const canResetOriginal =
+          state().mode === "rename" &&
+          state().target.kind === "qiaomu" &&
+          Boolean((state().target as Extract<SubscriptionActionTarget, { kind: "qiaomu" }>).originalName) &&
+          (state().target as Extract<SubscriptionActionTarget, { kind: "qiaomu" }>).originalName !==
+            state().target.title;
+        return (
+          <SipDialog
+            size="sm"
+            testID="subscription-action-dialog"
+            title={state().mode === "rename" ? "重命名订阅" : "新建分组并移入"}
+            subtitle={
+              state().mode === "rename"
+                ? "仅保存在本地，远端同步不会覆盖"
+                : `为「${state().target.title}」创建并归入新分组`
+            }
+            onClose={close}
+            footerLeft={
+              canResetOriginal ? (
+                <SipButton
+                  label="恢复原名"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onPress={() => void submit("")}
+                />
+              ) : undefined
+            }
+            footerRight={
+              <>
+                <SipButton
+                  label="取消"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onPress={close}
+                />
+                <SipButton
+                  testID="subscription-action-confirm"
+                  label={state().mode === "rename" ? "保存" : "创建并移入"}
+                  size="sm"
+                  variant="primary"
+                  loading={busy}
+                  disabled={() => !inputVal().trim()}
+                  onPress={() => void submit()}
+                />
+              </>
+            }
+          >
+            <Input
+              testID="subscription-action-input"
+              class={inputClass}
+              value={inputVal()}
+              autoFocus
+              placeholder={state().mode === "rename" ? "输入新名称" : "输入新分组名称，例如 AI 前沿"}
+              onChange={(e) => inputVal.set(e.value)}
+              onSubmit={() => void submit()}
+            />
+          </SipDialog>
+        );
+      }}
+    </If>
+  );
+}
+
 export const groupTitle="text-[14px] font-semibold text-[#211F1C] dark:text-[#F6F5F0]";
 export const groupHint="text-[12px] text-[#77716B] dark:text-[#ABA69F]";
-export const inputClass="flex-1 min-w-0 border border-black/[0.11] dark:border-white/[0.14] rounded-lg px-3 py-2 text-[13px] bg-[#FAF9F7] dark:bg-[#242321] text-[#211F1C] dark:text-white";
+export const inputClass="flex-1 min-w-0 border border-border rounded-lg px-3 py-2 text-[13px] bg-secondary text-foreground";
 
 export function FeedGroups() {
   const value=signal("");
@@ -106,8 +253,13 @@ export function FeedGroups() {
         style={{height:Math.min(5,feedFolders().length)*41}} keyExtractor={name=>name}>
         {(name,index)=>{
           const members=()=>groupIndex().get(name());
-          const count=()=> (members()?.feeds.length || 0)+(members()?.shows.length || 0);
-          return <View class="flex-row items-center gap-2 border-b border-black/[0.05] dark:border-white/[0.08]" style={{height:41}}>
+          const count=()=>
+            (members()?.feeds.length || 0) +
+            (members()?.socials.length || 0) +
+            (members()?.qiaomu.length || 0) +
+            (members()?.shows.length || 0) +
+            (members()?.obsidian.length || 0);
+          return <View class="flex-row items-center gap-2 border-b border-border" style={{height:41}}>
             <Ico icon={Folder} size={14} class="text-[#8B857B]"/>
             <Text class="flex-1 min-w-0 line-clamp-1 text-[13px] font-medium text-[#272520] dark:text-white">{name()}</Text>
             <Text class={groupHint}>{count()} 项</Text>

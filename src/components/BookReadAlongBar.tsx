@@ -237,7 +237,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
     <If when={props.open()}>
       <View
         macos={SIP_BACKDROP.hud}
-        class="px-4 py-2 border-b border-black/[0.06] dark:border-white/[0.08] bg-[#FAF9F6]/92 dark:bg-[#181716]/92 gap-2"
+        class="px-4 py-2 border-b border-border bg-sidebar/95 gap-2"
       >
         {/* Mode A: Native EPUB3 SMIL Media Overlays */}
         <If when={props.smilAvailable()}>
@@ -245,16 +245,16 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
             <View class="flex-row items-center gap-2">
               <View class="rounded-lg bg-[#E96F1A]/12 px-2.5 h-8 flex-row items-center gap-1.5">
                 <Ico icon={Headphones} size={13} class={SIP_ACCENT.icon} />
-                <Text class="text-[12px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">EPUB3 视听同步 · SMIL</Text>
+                <Text class="text-[12px] font-semibold text-sip-accent">EPUB3 视听同步 · SMIL</Text>
               </View>
 
               <View
                 onPress={() => props.onSmilCommand({ type: "mediaOverlayPrev" })}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="h-8 w-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center hover:bg-[#F3F1EC]"
+                class="h-8 w-8 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent"
               >
-                <Ico icon={ChevronLeft} size={14} class="text-[#35332E] dark:text-[#D4D0C8]" />
+                <Ico icon={ChevronLeft} size={14} class="text-foreground" />
               </View>
 
               <View
@@ -266,14 +266,14 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                 }
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="h-8 px-3 rounded-lg bg-[#181715] dark:bg-[#F5F4F0] flex-row items-center gap-1.5 active:opacity-80"
+                class="h-8 px-3 rounded-lg bg-primary flex-row items-center gap-1.5 active:opacity-80"
               >
                 <Ico
                   icon={props.smilPlaying() ? Pause : Play}
                   size={13}
-                  class="text-white dark:text-[#181715]"
+                  class="text-primary-foreground"
                 />
-                <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                <Text class="text-[12px] font-medium text-primary-foreground">
                   {props.smilPlaying() ? "暂停" : "开始跟读"}
                 </Text>
               </View>
@@ -282,18 +282,18 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                 onPress={() => props.onSmilCommand({ type: "mediaOverlayNext" })}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="h-8 w-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center hover:bg-[#F3F1EC]"
+                class="h-8 w-8 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent"
               >
-                <Ico icon={ChevronRight} size={14} class="text-[#35332E] dark:text-[#D4D0C8]" />
+                <Ico icon={ChevronRight} size={14} class="text-foreground" />
               </View>
 
               <View
                 onPress={cycleRate}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="h-8 px-2.5 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center"
+                class="h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center"
               >
-                <Text class="text-[12px] font-medium text-[#35332E] dark:text-[#D4D0C8]">
+                <Text class="text-[12px] font-medium text-foreground">
                   {props.smilRate().toFixed(2).replace(/\.00$/, "")}x
                 </Text>
               </View>
@@ -304,7 +304,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                 <Text class="text-[11.5px] text-[#B91C1C] line-clamp-1">{props.smilError()}</Text>
               </If>
               <If when={!props.smilError()}>
-                <Text class="text-[11.5px] text-[#75716B] line-clamp-1">
+                <Text class="text-[11.5px] text-muted-foreground line-clamp-1">
                   原声逐词高亮跟随 · 自动翻页
                 </Text>
               </If>
@@ -317,7 +317,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                 style={{ cursor: "pointer" }}
                 class="h-8 w-8 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
               >
-                <Ico icon={X} size={14} class="text-[#75716B]" />
+                <Ico icon={X} size={14} class="text-muted-foreground" />
               </View>
             </View>
           </View>
@@ -330,7 +330,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
             else={
               <View class="flex-row items-center gap-2">
                 <Ico icon={Music} size={14} class={SIP_ACCENT.icon} />
-                <Text class="text-[12px] font-medium text-[#35332E] dark:text-[#D4D0C8]">
+                <Text class="text-[12px] font-medium text-foreground">
                   关联本地有声书
                 </Text>
                 <View class="flex-1">
@@ -342,7 +342,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                     }}
                     onSubmit={() => void handleAttachAudio()}
                     placeholder="粘贴本地音频路径（支持 mp3 / m4b / m4a / flac，同目录 .srt/.vtt/.lrc 自动对齐）"
-                    class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-2.5 text-[12px]"
+                    class="h-8 rounded-lg border border-border bg-card px-2.5 text-[12px]"
                   />
                 </View>
                 <SipButton
@@ -359,7 +359,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                   style={{ cursor: "pointer" }}
                   class="h-8 w-8 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
                 >
-                  <Ico icon={X} size={14} class="text-[#75716B]" />
+                  <Ico icon={X} size={14} class="text-muted-foreground" />
                 </View>
               </View>
             }
@@ -370,23 +370,23 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                   onPress={() => seekDelta(-15)}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="h-8 w-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center hover:bg-[#F3F1EC]"
+                  class="h-8 w-8 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent"
                 >
-                  <Ico icon={SkipBack} size={13} class="text-[#35332E] dark:text-[#D4D0C8]" />
+                  <Ico icon={SkipBack} size={13} class="text-foreground" />
                 </View>
 
                 <View
                   onPress={() => void toggleLocalAudio()}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="h-8 px-3 rounded-lg bg-[#181715] dark:bg-[#F5F4F0] flex-row items-center gap-1.5 active:opacity-80"
+                  class="h-8 px-3 rounded-lg bg-primary flex-row items-center gap-1.5 active:opacity-80"
                 >
                   <Ico
                     icon={playing() ? Pause : Play}
                     size={13}
-                    class="text-white dark:text-[#181715]"
+                    class="text-primary-foreground"
                   />
-                  <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                  <Text class="text-[12px] font-medium text-primary-foreground">
                     {playing() ? "暂停" : "有声伴读"}
                   </Text>
                 </View>
@@ -395,29 +395,29 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                   onPress={() => seekDelta(15)}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="h-8 w-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center hover:bg-[#F3F1EC]"
+                  class="h-8 w-8 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent"
                 >
-                  <Ico icon={SkipForward} size={13} class="text-[#35332E] dark:text-[#D4D0C8]" />
+                  <Ico icon={SkipForward} size={13} class="text-foreground" />
                 </View>
 
                 <View
                   onPress={cycleRate}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="h-8 px-2 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center"
+                  class="h-8 px-2 rounded-lg border border-border bg-card items-center justify-center"
                 >
-                  <Text class="text-[11.5px] font-medium text-[#35332E] dark:text-[#D4D0C8]">
+                  <Text class="text-[11.5px] font-medium text-foreground">
                     {rate().toFixed(2).replace(/\.00$/, "")}x
                   </Text>
                 </View>
 
-                <Text class="text-[11.5px] font-medium text-[#6E6A63] dark:text-[#A8A39A] pl-1">
+                <Text class="text-[11.5px] font-medium text-[#6E6A63] dark:text-muted-foreground pl-1">
                   {formatAudioClock(position())} / {formatAudioClock(duration())}
                 </Text>
               </View>
 
               <View class="flex-1 min-w-0 flex-row items-center justify-end gap-2">
-                <Text class="text-[11.5px] text-[#75716B] line-clamp-1 flex-1 min-w-0">
+                <Text class="text-[11.5px] text-muted-foreground line-clamp-1 flex-1 min-w-0">
                   {activeCueText() || props.audioState()?.fileName || ""}
                 </Text>
 
@@ -425,12 +425,12 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                   onPress={() => followPages.update((v) => !v)}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="flex-row items-center gap-1 rounded-md px-2 h-7 border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D]"
+                  class="flex-row items-center gap-1 rounded-md px-2 h-7 border border-border bg-card"
                 >
                   <If when={followPages()}>
                     <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
                   </If>
-                  <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">自动翻页</Text>
+                  <Text class="text-[11px] text-muted-foreground">自动翻页</Text>
                 </View>
 
                 <SipButton
@@ -446,7 +446,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                   style={{ cursor: "pointer" }}
                   class="h-7 w-7 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
                 >
-                  <Ico icon={Trash2} size={13} class="text-[#8E8A84]" />
+                  <Ico icon={Trash2} size={13} class="text-muted-foreground" />
                 </View>
 
                 <View
@@ -459,7 +459,7 @@ export function BookReadAlongBar(props: BookReadAlongBarProps) {
                   style={{ cursor: "pointer" }}
                   class="h-7 w-7 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
                 >
-                  <Ico icon={X} size={14} class="text-[#75716B]" />
+                  <Ico icon={X} size={14} class="text-muted-foreground" />
                 </View>
               </View>
             </View>

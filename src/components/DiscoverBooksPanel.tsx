@@ -193,18 +193,18 @@ export function DiscoverBooksPanel() {
   const inlineDetail = (item: () => HackerBookEntry) => (
       <If when={hbDetailBook()?.id === item().id ? hbDetailBook() : null}>
         {(b) => (
-          <View class="rounded-2xl border border-[#DFD9CE] dark:border-[#32302B] bg-[#FAF9F6] dark:bg-[#171614] p-5 gap-3.5">
+          <View class="rounded-2xl border border-[#DFD9CE] dark:border-[#32302B] bg-sidebar p-5 gap-3.5">
             <View class="flex-row items-start justify-between gap-3">
               <View class="flex-1 gap-1">
-                <Text class="text-[16px] font-bold text-[#181715] dark:text-[#F5F4F0]">
+                <Text class="text-[16px] font-bold text-foreground">
                   {b().tz || b().t}
                 </Text>
-                <Text class="text-[12px] text-[#75716B]">
+                <Text class="text-[12px] text-muted-foreground">
                   {(b().a || []).join(", ")} {b().y ? `· ${b().y}` : ""}
                 </Text>
               </View>
               <View testID="hb-detail-close" onPress={() => hbDetailBook.set(null)} role="button" style={{ cursor: "pointer" }} class="p-1">
-                <Ico icon={X} size={15} class="text-[#75716B]" />
+                <Ico icon={X} size={15} class="text-muted-foreground" />
               </View>
             </View>
 
@@ -253,7 +253,7 @@ export function DiscoverBooksPanel() {
             <If when={hbDetailLoading()}>
               <View class="py-4 flex-row items-center gap-2">
                 <SipSpinner size={14} />
-                <Text class="text-[12px] text-[#8E8A84]">正在加载 HN 读者评论与阅读建议…</Text>
+                <Text class="text-[12px] text-muted-foreground">正在加载 HN 读者评论与阅读建议…</Text>
               </View>
             </If>
 
@@ -261,18 +261,18 @@ export function DiscoverBooksPanel() {
               {(det) => (
                 <View class="gap-3">
                   <If when={Boolean(det().dz || det().desc)}>
-                    <Text class="text-[12.5px] leading-[20px] text-[#35332E] dark:text-[#D4D0C8]">
+                    <Text class="text-[12.5px] leading-[20px] text-foreground">
                       {det().dz || det().desc}
                     </Text>
                   </If>
                   <If when={Boolean(det().why?.why?.length)}>
-                    <View class="rounded-xl bg-white dark:bg-[#1E1D1B] border border-[#ECE8E0] dark:border-[#2C2A27] p-3.5 gap-1.5">
-                      <Text class="text-[12px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                    <View class="rounded-xl bg-card border border-border p-3.5 gap-1.5">
+                      <Text class="text-[12px] font-semibold text-foreground">
                         为什么值得一读
                       </Text>
                       <Each of={det().why?.why || []}>
                         {(pt) => (
-                          <Text class="text-[12px] leading-[18px] text-[#55524C] dark:text-[#B5B1AA]">
+                          <Text class="text-[12px] leading-[18px] text-muted-foreground">
                             • {pt()}
                           </Text>
                         )}
@@ -281,16 +281,16 @@ export function DiscoverBooksPanel() {
                   </If>
                   <If when={Boolean(det().comments?.length)}>
                     <View class="gap-2">
-                      <Text class="text-[12px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                      <Text class="text-[12px] font-semibold text-foreground">
                         Hacker News 精选书评
                       </Text>
                       <Each of={(det().comments || []).slice(0, 3)}>
                         {(c) => (
-                          <View class="rounded-xl bg-white dark:bg-[#1E1D1B] border border-[#ECE8E0] dark:border-[#2C2A27] p-3 gap-1">
-                            <Text class="text-[11px] font-medium text-[#8E8A84]">
+                          <View class="rounded-xl bg-card border border-border p-3 gap-1">
+                            <Text class="text-[11px] font-medium text-muted-foreground">
                               {c().by || "HN 读者"} {c().sv === "c" ? "· 批判视角" : "· 推荐"}
                             </Text>
-                            <Text class="text-[12px] leading-[19px] text-[#35332E] dark:text-[#D4D0C8]">
+                            <Text class="text-[12px] leading-[19px] text-foreground">
                               {c().zh || c().x}
                             </Text>
                           </View>
@@ -330,15 +330,15 @@ export function DiscoverBooksPanel() {
               style={{ cursor: "pointer" }}
               class={
                 sourceTab() === key
-                  ? "rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1.5"
-                  : "rounded-lg bg-[#F5F4F1] dark:bg-[#1B1A18] hover:bg-[#ECEAE4] px-3 py-1.5"
+                  ? "rounded-lg bg-primary px-3 py-1.5"
+                  : "rounded-lg bg-[#F5F4F1] dark:bg-[#1B1A18] hover:bg-muted px-3 py-1.5"
               }
             >
               <Text
                 class={
                   sourceTab() === key
-                    ? "text-[12px] font-medium text-white dark:text-[#181715]"
-                    : "text-[12px] text-[#55524C] dark:text-[#B5B1AA]"
+                    ? "text-[12px] font-medium text-primary-foreground"
+                    : "text-[12px] text-muted-foreground"
                 }
               >
                 {label}
@@ -357,7 +357,7 @@ export function DiscoverBooksPanel() {
                 if (sourceTab() === "qiaomu" && qmActivated()) void runQiaomuSearch();
               }}
               placeholder="输入书名或作者（跨三源保留关键词）…"
-              class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1A1917] px-3 text-[12.5px] text-[#181715] dark:text-[#F5F4F0]"
+              class="h-8 rounded-lg border border-border bg-card px-3 text-[12.5px] text-foreground"
             />
           </View>
           <If when={sourceTab() === "gutenberg"}>
@@ -401,15 +401,15 @@ export function DiscoverBooksPanel() {
                 style={{ cursor: "pointer" }}
                 class={
                   hbView() === k
-                    ? "rounded-md border border-[#E96F1A] bg-[#E96F1A]/8 px-2.5 py-1"
-                    : "rounded-md border border-[#E6E4DF] dark:border-[#2C2A27] hover:bg-[#F5F4F1] px-2.5 py-1"
+                    ? "rounded-md border border-sip-dot bg-[#E96F1A]/8 px-2.5 py-1"
+                    : "rounded-md border border-border hover:bg-[#F5F4F1] px-2.5 py-1"
                 }
               >
                 <Text
                   class={
                     hbView() === k
-                      ? "text-[11.5px] font-semibold text-[#AF490C] dark:text-[#FFA45C]"
-                      : "text-[11.5px] text-[#55524C] dark:text-[#B5B1AA]"
+                      ? "text-[11.5px] font-semibold text-sip-accent"
+                      : "text-[11.5px] text-muted-foreground"
                   }
                 >
                   {lbl}
@@ -424,9 +424,9 @@ export function DiscoverBooksPanel() {
                 onPress={() => hbTopic.set("")}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class={!hbTopic() ? "rounded-full bg-[#181715] px-2.5 py-1" : "rounded-full bg-[#F3F1EC] dark:bg-[#1E1D1B] px-2.5 py-1"}
+                class={!hbTopic() ? "rounded-full bg-[#181715] px-2.5 py-1" : "rounded-full bg-muted px-2.5 py-1"}
               >
-                <Text class={!hbTopic() ? "text-[11px] text-white" : "text-[11px] text-[#66625B]"}>全部主题</Text>
+                <Text class={!hbTopic() ? "text-[11px] text-white" : "text-[11px] text-muted-foreground"}>全部主题</Text>
               </View>
               <Each of={hbTopics()}>
                 {(tp) => (
@@ -437,10 +437,10 @@ export function DiscoverBooksPanel() {
                     class={
                       hbTopic() === tp().slug
                         ? "rounded-full bg-[#181715] px-2.5 py-1"
-                        : "rounded-full bg-[#F3F1EC] dark:bg-[#1E1D1B] px-2.5 py-1"
+                        : "rounded-full bg-muted px-2.5 py-1"
                     }
                   >
-                    <Text class={hbTopic() === tp().slug ? "text-[11px] text-white" : "text-[11px] text-[#66625B]"}>
+                    <Text class={hbTopic() === tp().slug ? "text-[11px] text-white" : "text-[11px] text-muted-foreground"}>
                       {tp().name}
                     </Text>
                   </View>
@@ -452,13 +452,13 @@ export function DiscoverBooksPanel() {
           <If when={hbLoading()}>
             <View class="py-10 flex-row items-center justify-center gap-2">
               <SipSpinner size={18} />
-              <Text class="text-[12.5px] text-[#8E8A84]">正在加载 Hacker Books 精选榜单…</Text>
+              <Text class="text-[12.5px] text-muted-foreground">正在加载 Hacker Books 精选榜单…</Text>
             </View>
           </If>
 
           {/* Clean Notion-DNA Bibliography List */}
           <If when={!hbLoading()}>
-            <View class="rounded-2xl border border-[#EFECE7] dark:border-[#242220] overflow-hidden bg-white dark:bg-[#151413]">
+            <View class="rounded-2xl border border-border overflow-hidden bg-white dark:bg-[#151413]">
               <Each of={visibleHbBooks()}>
                 {(item) => {
                   const isWant = () => hbLists().want.includes(item().id);
@@ -472,31 +472,31 @@ export function DiscoverBooksPanel() {
                         onPress={() => void openHbDetail(item())}
                         role="button"
                         style={{ cursor: "pointer" }}
-                        class="flex-row items-center gap-3.5 px-4 py-3 border-b border-[#F2EFEA] dark:border-[#21201D] hover:bg-[#FAF9F6] dark:hover:bg-[#1B1A18]"
+                        class="flex-row items-center gap-3.5 px-4 py-3 border-b border-[#F2EFEA] dark:border-[#21201D] hover:bg-accent"
                       >
                         <View
-                          class="rounded-md overflow-hidden bg-[#F2EFE8] dark:bg-[#23221F] items-center justify-center"
+                          class="rounded-md overflow-hidden bg-muted items-center justify-center"
                           style={{ width: 42, height: 60, flexShrink: 0 }}
                         >
                           <If
                             when={Boolean(coverUrl())}
-                            else={<Ico icon={BookOpen} size={16} class="text-[#94908A]" />}
+                            else={<Ico icon={BookOpen} size={16} class="text-muted-foreground" />}
                           >
                             <Image src={coverUrl()} style={{ width: 42, height: 60 }} class="object-cover" />
                           </If>
                         </View>
                         <View class="flex-1 min-w-0 gap-0.5">
-                          <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                          <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
                             {item().tz || item().t}
                             {item().tz && item().tz !== item().t ? ` · ${item().t}` : ""}
                           </Text>
-                          <Text class="line-clamp-1 text-[11.5px] text-[#75716B] dark:text-[#96928B]">
+                          <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
                             {(item().a || []).join(", ")}
                             {item().y ? ` · ${item().y}` : ""}
                             {item().u ? ` · HN ${item().u} 次提及` : ""}
                           </Text>
                           <If when={Boolean(item().w)}>
-                            <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84]">{item().w}</Text>
+                            <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">{item().w}</Text>
                           </If>
                         </View>
                         <View class="flex-row items-center gap-1.5">
@@ -509,10 +509,10 @@ export function DiscoverBooksPanel() {
                             class={
                               isWant()
                                 ? "rounded-md bg-[#E96F1A]/12 px-2 py-1"
-                                : "rounded-md border border-[#E4E0D8] dark:border-[#2E2C28] px-2 py-1 hover:bg-[#EFECE7]"
+                                : "rounded-md border border-border px-2 py-1 hover:bg-accent"
                             }
                           >
-                            <Text class={isWant() ? "text-[11px] font-semibold text-[#AF490C] dark:text-[#FFA45C]" : "text-[11px] text-[#66625B]"}>
+                            <Text class={isWant() ? "text-[11px] font-semibold text-sip-accent" : "text-[11px] text-muted-foreground"}>
                               {isWant() ? "✓ 想读" : "想读"}
                             </Text>
                           </View>
@@ -525,10 +525,10 @@ export function DiscoverBooksPanel() {
                             class={
                               isRead()
                                 ? "rounded-md bg-[#181715] px-2 py-1"
-                                : "rounded-md border border-[#E4E0D8] dark:border-[#2E2C28] px-2 py-1 hover:bg-[#EFECE7]"
+                                : "rounded-md border border-border px-2 py-1 hover:bg-accent"
                             }
                           >
-                            <Text class={isRead() ? "text-[11px] font-medium text-white" : "text-[11px] text-[#66625B]"}>
+                            <Text class={isRead() ? "text-[11px] font-medium text-white" : "text-[11px] text-muted-foreground"}>
                               {isRead() ? "✓ 读过" : "读过"}
                             </Text>
                           </View>
@@ -548,11 +548,11 @@ export function DiscoverBooksPanel() {
       <If when={sourceTab() === "gutenberg"}>
         <View class="gap-4">
           <If when={gutResults().length === 0 && !gutBusy()}>
-            <View class="rounded-2xl border border-[#EFECE7] dark:border-[#242220] bg-[#FAF9F6] dark:bg-[#161513] p-6 gap-3">
-              <Text class="text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+            <View class="rounded-2xl border border-border bg-muted p-6 gap-3">
+              <Text class="text-[13.5px] font-semibold text-foreground">
                 免激活搜索 Project Gutenberg 70,000+ 公版电子书
               </Text>
-              <Text class="text-[12px] text-[#75716B]">
+              <Text class="text-[12px] text-muted-foreground">
                 输入英文或中文书名（如 Meditations、Pride and Prejudice、Sherlock Holmes），一键下载 EPUB 直接入架阅读。
               </Text>
               <View class="flex-row flex-wrap gap-2 mt-1">
@@ -566,10 +566,10 @@ export function DiscoverBooksPanel() {
                     onPress={() => void openUrl(url)}
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="flex-row items-center gap-1 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-3 py-1.5 hover:bg-[#F3F1EC]"
+                    class="flex-row items-center gap-1 rounded-lg border border-border bg-card px-3 py-1.5 hover:bg-accent"
                   >
-                    <Text class="text-[12px] text-[#35332E] dark:text-[#D4D0C8]">{name}</Text>
-                    <Ico icon={ExternalLink} size={11} class="text-[#8E8A84]" />
+                    <Text class="text-[12px] text-foreground">{name}</Text>
+                    <Ico icon={ExternalLink} size={11} class="text-muted-foreground" />
                   </View>
                 ))}
               </View>
@@ -577,7 +577,7 @@ export function DiscoverBooksPanel() {
           </If>
 
           <If when={gutResults().length > 0}>
-            <View class="rounded-2xl border border-[#EFECE7] dark:border-[#242220] overflow-hidden bg-white dark:bg-[#151413]">
+            <View class="rounded-2xl border border-border overflow-hidden bg-white dark:bg-[#151413]">
               <Each of={gutResults()}>
                 {(item) => {
                   const importedBookId = () => gutImportedMap()[item().id];
@@ -585,16 +585,16 @@ export function DiscoverBooksPanel() {
                   return (
                     <View class="flex-row items-center gap-3.5 px-4 py-3 border-b border-[#F2EFEA] dark:border-[#21201D]">
                       <View
-                        class="rounded overflow-hidden bg-[#F2EFE8] items-center justify-center"
+                        class="rounded overflow-hidden bg-muted items-center justify-center"
                         style={{ width: 42, height: 60, flexShrink: 0 }}
                       >
                         <Image src={item().coverUrl} style={{ width: 42, height: 60 }} class="object-cover" />
                       </View>
                       <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                        <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
                           {item().title}
                         </Text>
-                        <Text class="line-clamp-1 text-[12px] text-[#75716B]">
+                        <Text class="line-clamp-1 text-[12px] text-muted-foreground">
                           {item().author || "Project Gutenberg"} · EPUB 公版书
                         </Text>
                       </View>
@@ -631,11 +631,11 @@ export function DiscoverBooksPanel() {
       <If when={sourceTab() === "qiaomu"}>
         <View class="gap-4">
           <If when={!qmActivated()}>
-            <View class="rounded-2xl border border-[#EFECE7] dark:border-[#242220] bg-[#FAF9F6] dark:bg-[#161513] p-6 gap-3 max-w-[560px]">
-              <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+            <View class="rounded-2xl border border-border bg-muted p-6 gap-3 max-w-[560px]">
+              <Text class="text-[14px] font-semibold text-foreground">
                 激活乔木书库（可选）
               </Text>
-              <Text class="text-[12px] leading-[19px] text-[#75716B]">
+              <Text class="text-[12px] leading-[19px] text-muted-foreground">
                 输入 QM- 开头的激活码，即可搜索并导入书籍。激活码保存在本机。
               </Text>
               <View class="flex-row items-center gap-2 mt-1">
@@ -644,7 +644,7 @@ export function DiscoverBooksPanel() {
                     value={qmCodeInput()}
                     onChange={(e) => { const v = e.value; qmCodeInput.set(v) }}
                     placeholder="QM-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
-                    class="h-9 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-3 text-[12.5px]"
+                    class="h-9 rounded-lg border border-border bg-card px-3 text-[12.5px]"
                   />
                 </View>
                 <SipButton
@@ -673,8 +673,8 @@ export function DiscoverBooksPanel() {
 
           <If when={qmActivated()}>
             <View class="gap-3">
-              <View class="flex-row items-center justify-between rounded-xl border border-[#EFECE7] dark:border-[#242220] bg-[#FAF9F6] dark:bg-[#161513] px-4 py-2.5">
-                <Text class="text-[12px] text-[#55524C] dark:text-[#B5B1AA]">
+              <View class="flex-row items-center justify-between rounded-xl border border-border bg-muted px-4 py-2.5">
+                <Text class="text-[12px] text-muted-foreground">
                   乔木书库已连接
                   {qmProfile()?.remainingToday !== undefined
                     ? ` · 今日剩余额度：${String(qmProfile()?.remainingToday)}`
@@ -689,10 +689,10 @@ export function DiscoverBooksPanel() {
                       class={
                         qmFormatFilter() === fmt
                           ? "rounded bg-[#181715] px-2 py-0.5"
-                          : "rounded border border-[#E4E0D8] px-2 py-0.5"
+                          : "rounded border border-border px-2 py-0.5"
                       }
                     >
-                      <Text class={qmFormatFilter() === fmt ? "text-[10.5px] text-white uppercase" : "text-[10.5px] text-[#66625B] uppercase"}>
+                      <Text class={qmFormatFilter() === fmt ? "text-[10.5px] text-white uppercase" : "text-[10.5px] text-muted-foreground uppercase"}>
                         {fmt === "all" ? "全部" : fmt}
                       </Text>
                     </View>
@@ -711,7 +711,7 @@ export function DiscoverBooksPanel() {
               </View>
 
               <If when={filteredQmResults().length > 0}>
-                <View class="rounded-2xl border border-[#EFECE7] dark:border-[#242220] overflow-hidden bg-white dark:bg-[#151413]">
+                <View class="rounded-2xl border border-border overflow-hidden bg-white dark:bg-[#151413]">
                   <Each of={filteredQmResults()}>
                     {(item) => {
                       const importedId = () => qmImportedMap()[item().id];
@@ -719,21 +719,21 @@ export function DiscoverBooksPanel() {
                       return (
                         <View class="flex-row items-center gap-3.5 px-4 py-3 border-b border-[#F2EFEA] dark:border-[#21201D]">
                           <View
-                            class="rounded overflow-hidden bg-[#F2EFE8] items-center justify-center"
+                            class="rounded overflow-hidden bg-muted items-center justify-center"
                             style={{ width: 42, height: 60, flexShrink: 0 }}
                           >
                             <If
                               when={Boolean(item().coverUrl)}
-                              else={<Ico icon={BookOpen} size={15} class="text-[#94908A]" />}
+                              else={<Ico icon={BookOpen} size={15} class="text-muted-foreground" />}
                             >
                               <Image src={item().coverUrl!} style={{ width: 42, height: 60 }} class="object-cover" />
                             </If>
                           </View>
                           <View class="flex-1 min-w-0 gap-0.5">
-                            <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                            <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
                               {item().title}
                             </Text>
-                            <Text class="line-clamp-1 text-[11.5px] text-[#75716B]">
+                            <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
                               {item().author || "未知作者"} · {item().format.toUpperCase()}
                               {item().size ? ` · ${item().size}` : ""}
                               {item().year ? ` · ${item().year}` : ""}

@@ -1,7 +1,7 @@
 /**
- * [INPUT]: macOS WebKit (WKWebsiteDataStore / WKHTTPCookieStore) and Foundation (NSHTTPCookie / NSJSONSerialization)
+ * [INPUT]: macOS WebKit (WKWebsiteDataStore / WKHTTPCookieStore / WKWebsiteDataRecord) and Foundation (NSHTTPCookie / NSJSONSerialization)
  * [OUTPUT]: C ABI helpers sip_read_wk_cookies_json, sip_clear_wk_cookies, and sip_free_cstr for ext/sip-native
- * [POS]: Native macOS Objective-C bridge reading HttpOnly cookies from Sip's embedded WKWebView login dialogs
+ * [POS]: Native macOS Objective-C bridge reading HttpOnly cookies and clearing cookies/localStorage/sessionStorage from Sip's embedded WKWebView login dialogs
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 #import <Foundation/Foundation.h>
@@ -74,13 +74,18 @@ int sip_clear_wk_cookies(const char *domains_csv) {
 
     NSString *csv = [NSString stringWithUTF8String:domains_csv];
     NSArray<NSString *> *targets = [csv componentsSeparatedByString:@","];
-    __block int deleted = 0;
+    __block int cookieDeleted = 0;
+    __block int storageDeleted = 0;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
             WKWebsiteDataStore *store = [WKWebsiteDataStore defaultDataStore];
             WKHTTPCookieStore *cookieStore = store.httpCookieStore;
+            dispatch_group_t grp = dispatch_group_create();
+
+            // 1. Clear matching HTTP cookies
+            dispatch_group_enter(grp);
             [cookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
                 @autoreleasepool {
                     NSMutableArray<NSHTTPCookie *> *toDelete = [NSMutableArray array];
@@ -89,29 +94,52 @@ int sip_clear_wk_cookies(const char *domains_csv) {
                             [toDelete addObject:c];
                         }
                     }
-                    if (toDelete.count == 0) {
-                        dispatch_semaphore_signal(sem);
-                        return;
-                    }
-                    dispatch_group_t grp = dispatch_group_create();
                     for (NSHTTPCookie *c in toDelete) {
                         dispatch_group_enter(grp);
                         [cookieStore deleteCookie:c completionHandler:^{
-                            deleted += 1;
+                            cookieDeleted += 1;
                             dispatch_group_leave(grp);
                         }];
                     }
-                    dispatch_group_notify(grp, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-                        dispatch_semaphore_signal(sem);
-                    });
+                    dispatch_group_leave(grp);
                 }
             }];
+
+            // 2. Clear matching localStorage & sessionStorage (e.g. Jike JK_ACCESS_TOKEN)
+            NSSet<NSString *> *storageTypes = [NSSet setWithObjects:
+                WKWebsiteDataTypeLocalStorage,
+                WKWebsiteDataTypeSessionStorage,
+                nil];
+            dispatch_group_enter(grp);
+            [store fetchDataRecordsOfTypes:storageTypes completionHandler:^(NSArray<WKWebsiteDataRecord *> *records) {
+                @autoreleasepool {
+                    NSMutableArray<WKWebsiteDataRecord *> *matchingRecords = [NSMutableArray array];
+                    for (WKWebsiteDataRecord *record in records) {
+                        if (sip_domain_matches_list(record.displayName, targets)) {
+                            [matchingRecords addObject:record];
+                        }
+                    }
+                    if (matchingRecords.count == 0) {
+                        dispatch_group_leave(grp);
+                        return;
+                    }
+                    int count = (int)matchingRecords.count;
+                    [store removeDataOfTypes:storageTypes forDataRecords:matchingRecords completionHandler:^{
+                        storageDeleted += count;
+                        dispatch_group_leave(grp);
+                    }];
+                }
+            }];
+
+            dispatch_group_notify(grp, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                dispatch_semaphore_signal(sem);
+            });
         }
     });
 
     dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC));
     dispatch_semaphore_wait(sem, timeout);
-    return deleted;
+    return cookieDeleted + storageDeleted;
 }
 
 void sip_free_cstr(char *ptr) {

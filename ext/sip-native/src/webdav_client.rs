@@ -1,14 +1,16 @@
 /**
- * [INPUT]: depends on reqwest, roxmltree, base64, urlencoding, tokio, anyhow
- * [OUTPUT]: exports WebDavClient, WebDavEntry, WebDavHead, WebDavTestResult implementing RFC 4918 WebDAV over HTTP/1.1
- * [POS]: Pure protocol transport layer for ext/sip-native book WebDAV synchronization, with Nutstore/Alist/Nextcloud/Synology compatibility and rate-limit backoff
+ * [INPUT]: depends on reqwest, roxmltree, base64, urlencoding, tokio, anyhow, dirs, serde
+ * [OUTPUT]: exports WebDavClient, LocalSyncClient, SyncTransport, DetectedCloudFolder, detect_cloud_folders, WebDavEntry, WebDavHead, WebDavTestResult
+ * [POS]: Unified transport layer for ext/sip-native book cloud synchronization supporting both RFC 4918 WebDAV and zero-config local cloud drive folders (iCloud / Nutstore Desktop / OneDrive / Dropbox)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use reqwest::{Client, Method, StatusCode};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::sync::{Mutex, Semaphore};
 
 #[derive(Clone, Debug)]
@@ -34,6 +36,340 @@ pub struct WebDavTestResult {
     pub latency_ms: u64,
     pub root_created: bool,
     pub entries: Vec<WebDavEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedCloudFolder {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub exists: bool,
+    pub book_count: usize,
+}
+
+#[derive(Clone)]
+pub struct LocalSyncClient {
+    root: PathBuf,
+}
+
+impl LocalSyncClient {
+    pub fn new(raw_path: &str) -> Result<Self> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("请先选择一个同步文件夹"));
+        }
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            dirs::home_dir()
+                .ok_or_else(|| anyhow!("无法确定主目录"))?
+                .join(rest)
+        } else {
+            PathBuf::from(trimmed)
+        };
+        Ok(Self { root: expanded })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn resolve_rel(&self, rel_path: &str) -> PathBuf {
+        let mut out = self.root.clone();
+        for seg in rel_path
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        {
+            out.push(seg);
+        }
+        out
+    }
+
+    fn meta_etag(meta: &std::fs::Metadata) -> String {
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        format!("\"fs-{}-{mtime}\"", meta.len())
+    }
+
+    pub fn ensure_root_dir(&self) -> Result<bool> {
+        if self.root.is_dir() {
+            return Ok(false);
+        }
+        std::fs::create_dir_all(&self.root)
+            .map_err(|e| anyhow!("无法创建同步文件夹 {}：{e}", self.root.display()))?;
+        Ok(true)
+    }
+
+    pub fn ensure_dir(&self, rel_dir: &str) -> Result<()> {
+        let target = self.resolve_rel(rel_dir);
+        std::fs::create_dir_all(&target)
+            .map_err(|e| anyhow!("无法创建子目录 {}：{e}", target.display()))?;
+        Ok(())
+    }
+
+    pub fn test_connection(&self) -> Result<WebDavTestResult> {
+        let started = Instant::now();
+        let root_created = self.ensure_root_dir()?;
+        let entries = self.propfind("", "1")?;
+        Ok(WebDavTestResult {
+            latency_ms: started.elapsed().as_millis() as u64,
+            root_created,
+            entries,
+        })
+    }
+
+    pub fn propfind(&self, rel_path: &str, _depth: &str) -> Result<Vec<WebDavEntry>> {
+        let dir = self.resolve_rel(rel_path);
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let Ok(entry) = entry else { continue };
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.is_empty() || name.starts_with("_sip_tmp_") || name.starts_with(".sip-tmp-") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let rel = if rel_path.trim().is_empty() {
+                name.clone()
+            } else {
+                format!("{}/{}", rel_path.trim().trim_matches('/'), name)
+            };
+            out.push(WebDavEntry {
+                name,
+                rel_path: rel,
+                is_dir: meta.is_dir(),
+                size: if meta.is_file() { meta.len() as i64 } else { 0 },
+                etag: Some(Self::meta_etag(&meta)),
+                last_modified: None,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn head(&self, rel_path: &str) -> Result<Option<WebDavHead>> {
+        let p = self.resolve_rel(rel_path);
+        let Ok(meta) = std::fs::metadata(&p) else {
+            return Ok(None);
+        };
+        if !meta.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(WebDavHead {
+            etag: Some(Self::meta_etag(&meta)),
+            content_length: Some(meta.len() as i64),
+        }))
+    }
+
+    pub fn get_bytes(&self, rel_path: &str) -> Result<Option<(Vec<u8>, Option<String>)>> {
+        let p = self.resolve_rel(rel_path);
+        if !p.is_file() {
+            return Ok(None);
+        }
+        let meta = std::fs::metadata(&p)?;
+        let bytes = std::fs::read(&p)?;
+        Ok(Some((bytes, Some(Self::meta_etag(&meta)))))
+    }
+
+    pub fn put_bytes(&self, rel_path: &str, bytes: Vec<u8>) -> Result<Option<String>> {
+        let target = self.resolve_rel(rel_path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_name = format!(
+            "_sip_tmp_{}_{nanos}",
+            target
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+        );
+        let tmp_path = target.with_file_name(tmp_name);
+        std::fs::write(&tmp_path, &bytes)?;
+        std::fs::rename(&tmp_path, &target)?;
+        let meta = std::fs::metadata(&target)?;
+        Ok(Some(Self::meta_etag(&meta)))
+    }
+
+    pub fn delete(&self, rel_path: &str) -> Result<()> {
+        let p = self.resolve_rel(rel_path);
+        if p.is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub enum SyncTransport {
+    WebDav(WebDavClient),
+    LocalFolder(LocalSyncClient),
+}
+
+impl SyncTransport {
+    pub async fn ensure_root_dir(&self) -> Result<bool> {
+        match self {
+            Self::WebDav(c) => c.ensure_root_dir().await,
+            Self::LocalFolder(c) => c.ensure_root_dir(),
+        }
+    }
+
+    pub async fn ensure_dir(&self, rel_dir: &str) -> Result<()> {
+        match self {
+            Self::WebDav(c) => c.ensure_dir(rel_dir).await,
+            Self::LocalFolder(c) => c.ensure_dir(rel_dir),
+        }
+    }
+
+    pub async fn test_connection(&self) -> Result<WebDavTestResult> {
+        match self {
+            Self::WebDav(c) => c.test_connection().await,
+            Self::LocalFolder(c) => c.test_connection(),
+        }
+    }
+
+    pub async fn propfind(&self, rel_path: &str, depth: &str) -> Result<Vec<WebDavEntry>> {
+        match self {
+            Self::WebDav(c) => c.propfind(rel_path, depth).await,
+            Self::LocalFolder(c) => c.propfind(rel_path, depth),
+        }
+    }
+
+    pub async fn head(&self, rel_path: &str) -> Result<Option<WebDavHead>> {
+        match self {
+            Self::WebDav(c) => c.head(rel_path).await,
+            Self::LocalFolder(c) => c.head(rel_path),
+        }
+    }
+
+    pub async fn get_bytes(&self, rel_path: &str) -> Result<Option<(Vec<u8>, Option<String>)>> {
+        match self {
+            Self::WebDav(c) => c.get_bytes(rel_path).await,
+            Self::LocalFolder(c) => c.get_bytes(rel_path),
+        }
+    }
+
+    pub async fn put_bytes(
+        &self,
+        rel_path: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<Option<String>> {
+        match self {
+            Self::WebDav(c) => c.put_bytes(rel_path, bytes, content_type).await,
+            Self::LocalFolder(c) => c.put_bytes(rel_path, bytes),
+        }
+    }
+
+    pub async fn delete(&self, rel_path: &str) -> Result<()> {
+        match self {
+            Self::WebDav(c) => c.delete(rel_path).await,
+            Self::LocalFolder(c) => c.delete(rel_path),
+        }
+    }
+}
+
+fn count_books_in_dir(dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            !name.starts_with('.')
+                && e.path().is_file()
+                && e.path()
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .and_then(crate::book_db::supported_book_format)
+                    .is_some()
+        })
+        .count()
+}
+
+pub fn detect_cloud_folders() -> Vec<DetectedCloudFolder> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut seen_paths = std::collections::HashSet::<String>::new();
+
+    let mut push_candidate = |id: &str, label: &str, base: PathBuf| {
+        if !base.is_dir() {
+            return;
+        }
+        let target = base.join("SipBooks");
+        let path_str = target.to_string_lossy().to_string();
+        if !seen_paths.insert(path_str.clone()) {
+            return;
+        }
+        let exists = target.is_dir();
+        let book_count = if exists { count_books_in_dir(&target) } else { 0 };
+        found.push(DetectedCloudFolder {
+            id: id.to_string(),
+            label: label.to_string(),
+            path: path_str,
+            exists,
+            book_count,
+        });
+    };
+
+    // 1. macOS iCloud Drive
+    push_candidate(
+        "icloud",
+        "iCloud 云盘",
+        home.join("Library/Mobile Documents/com~apple~CloudDocs"),
+    );
+
+    // 2. Nutstore Desktop local sync folder (common macOS locations)
+    for rel in [
+        "Nutstore Files",
+        "坚果云",
+        "Documents/Nutstore Files",
+        "Nutstore Files/我的坚果云",
+    ] {
+        let cand = home.join(rel);
+        if cand.is_dir() {
+            push_candidate("nutstore_local", "坚果云本地盘", cand);
+            break;
+        }
+    }
+
+    // 3. macOS CloudStorage providers (OneDrive / Dropbox / Google Drive / Nutstore FileProvider)
+    let cloud_storage = home.join("Library/CloudStorage");
+    if let Ok(rd) = std::fs::read_dir(&cloud_storage) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("nutstore") || name.contains("坚果云") {
+                push_candidate("nutstore_local", "坚果云本地盘", p);
+            } else if lower.contains("onedrive") {
+                push_candidate("onedrive", "OneDrive", p);
+            } else if lower.contains("dropbox") {
+                push_candidate("dropbox", "Dropbox", p);
+            } else if lower.contains("googledrive") || lower.contains("google drive") {
+                push_candidate("googledrive", "Google Drive", p);
+            }
+        }
+    }
+
+    // 4. Classic home-dir Dropbox / OneDrive
+    push_candidate("dropbox", "Dropbox", home.join("Dropbox"));
+    push_candidate("onedrive", "OneDrive", home.join("OneDrive"));
+
+    found
 }
 
 #[derive(Clone)]
@@ -362,9 +698,9 @@ impl WebDavClient {
         let entries = match self.propfind("", "1").await {
             Ok(list) => list,
             Err(first_err) => {
-                // If root_dir doesn't exist yet, try creating it once then retry PROPFIND.
+                // If root_dir doesn't exist yet (404, or 409 on Nutstore), create it once then retry PROPFIND.
                 let err_text = format!("{first_err:#}");
-                if err_text.contains("404") || err_text.contains("不存在") {
+                if err_text.contains("404") || err_text.contains("409") || err_text.contains("不存在") {
                     root_created = self.ensure_root_dir().await?;
                     self.propfind("", "1").await?
                 } else {
@@ -405,8 +741,11 @@ impl WebDavClient {
             .await?;
 
         let status = resp.status();
-        if status == StatusCode::NOT_FOUND {
-            return Err(anyhow!("找不到这个同步文件夹（404），请检查网盘地址和文件夹名"));
+        if status == StatusCode::NOT_FOUND || status == StatusCode::CONFLICT {
+            return Err(anyhow!(
+                "找不到这个同步文件夹（{}），请检查网盘地址和文件夹名",
+                status.as_u16()
+            ));
         }
         if status == StatusCode::FORBIDDEN {
             return Err(anyhow!("没有权限访问该文件夹（403），请检查账号权限或应用密码"));
@@ -425,7 +764,8 @@ impl WebDavClient {
         let url = self.build_url(rel_path, false);
         let resp = self.send_with_retry(Method::HEAD, &url, &[], None).await?;
         let status = resp.status();
-        if status == StatusCode::NOT_FOUND {
+        // Nutstore WebDAV returns 409 Conflict (instead of 404) when a parent folder or target file doesn't exist yet.
+        if status == StatusCode::NOT_FOUND || status == StatusCode::CONFLICT {
             return Ok(None);
         }
         if !status.is_success() {
@@ -455,7 +795,8 @@ impl WebDavClient {
         let url = self.build_url(rel_path, false);
         let resp = self.send_with_retry(Method::GET, &url, &[], None).await?;
         let status = resp.status();
-        if status == StatusCode::NOT_FOUND {
+        // Nutstore WebDAV returns 409 Conflict (instead of 404) when a parent folder or target file doesn't exist yet.
+        if status == StatusCode::NOT_FOUND || status == StatusCode::CONFLICT {
             return Ok(None);
         }
         if !status.is_success() {
@@ -478,14 +819,31 @@ impl WebDavClient {
         content_type: &str,
     ) -> Result<Option<String>> {
         let url = self.build_url(rel_path, false);
-        let resp = self
+        let mut resp = self
             .send_with_retry(
                 Method::PUT,
                 &url,
                 &[("Content-Type", content_type)],
-                Some(bytes),
+                Some(bytes.clone()),
             )
             .await?;
+        // Auto-create missing parent directories if server replies 409 Conflict on PUT (e.g. Nutstore).
+        if resp.status() == StatusCode::CONFLICT {
+            let _ = self.ensure_root_dir().await;
+            if let Some((parent, _)) = rel_path.rsplit_once('/') {
+                if !parent.trim().is_empty() {
+                    let _ = self.ensure_dir(parent).await;
+                }
+            }
+            resp = self
+                .send_with_retry(
+                    Method::PUT,
+                    &url,
+                    &[("Content-Type", content_type)],
+                    Some(bytes),
+                )
+                .await?;
+        }
         let status = resp.status();
         if !status.is_success() {
             return Err(anyhow!("上传 {rel_path} 失败（HTTP {}）", status.as_u16()));
@@ -503,7 +861,7 @@ impl WebDavClient {
         let url = self.build_url(rel_path, false);
         let resp = self.send_with_retry(Method::DELETE, &url, &[], None).await?;
         let status = resp.status();
-        if status == StatusCode::NOT_FOUND || status.is_success() {
+        if status == StatusCode::NOT_FOUND || status == StatusCode::CONFLICT || status.is_success() {
             return Ok(());
         }
         Err(anyhow!("删除 {rel_path} 失败（HTTP {}）", status.as_u16()))

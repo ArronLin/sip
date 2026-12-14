@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (Animated, AnimatedValue, Canvas, cleanup, signal, Text, View)
- * [OUTPUT]: exports SipAiCraftStage — 60fps bespoke Canvas artwork, 4-step live pipeline checklist, smooth progress bar, and clickable rotating reading aphorisms for Cards, Deep Read, and Guide
+ * [OUTPUT]: exports SipAiCraftStage — 60fps bespoke Canvas artwork, 4-step live pipeline checklist, queue-state indicator, cancel action, smooth progress bar, and clickable rotating reading aphorisms
  * [POS]: Shared engaging AI processing stage mounted inside MediaCardDeckPanel and MediaCompanionPanel
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -178,6 +178,8 @@ export function SipAiCraftStage(props: {
   modelLabel?: string;
   subtitle?: string;
   compact?: boolean;
+  queueStatus?: () => string;
+  onCancel?: () => void;
 }) {
   const elapsed = signal(0);
   const quoteIdx = signal(Math.floor(Math.random() * CRAFT_QUOTES.length));
@@ -193,9 +195,13 @@ export function SipAiCraftStage(props: {
 
   const stages = CRAFT_STAGES[props.kind];
   const tau = props.kind === "deep" ? 26 : props.kind === "cards" ? 18 : 15;
-  const pct = () => Math.min(95, Math.round(12 + 83 * (1 - Math.exp(-elapsed() / tau))));
+  const queueMsg = () => props.queueStatus?.().trim() ?? "";
+  const isQueued = () => queueMsg().length > 0;
+  const pct = () =>
+    isQueued() ? 12 : Math.min(95, Math.round(12 + 83 * (1 - Math.exp(-elapsed() / tau))));
 
   const activeStepIdx = () => {
+    if (isQueued()) return 0;
     const s = elapsed();
     let idx = 0;
     for (let i = 0; i < stages.length; i++) {
@@ -214,39 +220,54 @@ export function SipAiCraftStage(props: {
 
   return (
     <View
-      class="w-full rounded-2xl border border-[#ECEAE5] dark:border-[#2A2825] bg-white dark:bg-[#191816] px-4 py-4 gap-3.5 shadow-sm"
+      class="w-full rounded-2xl border border-border bg-card px-4 py-4 gap-3.5 shadow-sm"
       style={{ maxWidth: 344 }}
     >
       <If when={!props.compact}>
         <View class="items-center gap-1.5">
           <SipCraftArtwork kind={props.kind} />
-          <Text class="text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0] text-center">
+          <Text class="text-[13.5px] font-semibold text-foreground text-center">
             {heading}
           </Text>
           <If when={Boolean(props.subtitle)}>
-            <Text class="text-[11px] text-[#8E8A84] text-center">{props.subtitle}</Text>
+            <Text class="text-[11px] text-muted-foreground text-center">{props.subtitle}</Text>
           </If>
+        </View>
+      </If>
+
+      <If when={isQueued()}>
+        <View class="rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 px-2.5 py-1.5 flex-row items-center gap-1.5">
+          <View class="rounded bg-amber-500/20 px-1.5 py-0.5">
+            <Text class="text-[10px] font-semibold text-amber-800 dark:text-amber-300">排队中</Text>
+          </View>
+          <Text class="flex-1 min-w-0 line-clamp-1 text-[11px] text-amber-800 dark:text-amber-300">
+            {queueMsg()}
+          </Text>
         </View>
       </If>
 
       <View class="gap-1.5">
         <View class="flex-row items-center justify-between gap-2">
           <Text class="flex-1 min-w-0 line-clamp-1 text-[11.5px] font-medium text-[#3F3D39] dark:text-[#DDD9D0]">
-            {stages[activeStepIdx()].label}
+            {isQueued() ? "排队等待空闲并发通道…" : stages[activeStepIdx()].label}
           </Text>
-          <Text class="text-[11px] font-mono font-medium text-[#AF490C] dark:text-[#FFA45C]">
+          <Text class="text-[11px] font-mono font-medium text-sip-accent">
             {`${pct()}%`}
           </Text>
         </View>
         <View class="h-1.5 rounded-full bg-[#EFECE6] dark:bg-[#2B2926] overflow-hidden">
           <View
-            class="h-full rounded-full bg-[#E96F1A] dark:bg-[#FFA45C]"
+            class={
+              isQueued()
+                ? "h-full rounded-full bg-amber-500"
+                : "h-full rounded-full bg-sip-dot"
+            }
             style={{ width: `${pct()}%` }}
           />
         </View>
         <View class="flex-row items-center justify-between">
-          <Text class="text-[10.5px] text-[#8E8A84]">{props.modelLabel || "AI 引擎"}</Text>
-          <Text class="text-[10.5px] font-mono text-[#8E8A84]">{`已用时 ${elapsed()}s`}</Text>
+          <Text class="text-[10.5px] text-muted-foreground">{props.modelLabel || "AI 引擎"}</Text>
+          <Text class="text-[10.5px] font-mono text-muted-foreground">{`已用时 ${elapsed()}s`}</Text>
         </View>
       </View>
 
@@ -273,9 +294,9 @@ export function SipAiCraftStage(props: {
                   <Text
                     class={
                       current()
-                        ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
+                        ? "text-[11.5px] font-medium text-foreground"
                         : done()
-                          ? "text-[11px] text-[#6B6761] dark:text-[#96928B]"
+                          ? "text-[11px] text-muted-foreground"
                           : "text-[11px] text-[#A8A49D] dark:text-[#66635E]"
                     }
                   >
@@ -292,9 +313,9 @@ export function SipAiCraftStage(props: {
         onPress={() => quoteIdx.update((i) => (i + 1) % CRAFT_QUOTES.length)}
         role="button"
         style={{ cursor: "pointer" }}
-        class="rounded-xl bg-[#FAF9F7] dark:bg-[#22211E] hover:bg-[#F3F1EC] dark:hover:bg-[#292824] active:opacity-80 px-3 py-2.5 gap-1"
+        class="rounded-xl bg-muted hover:bg-accent active:opacity-80 px-3 py-2.5 gap-1"
       >
-        <Text class="text-[11.5px] leading-[18px] text-[#4A4741] dark:text-[#CCC7BD]">
+        <Text class="text-[11.5px] leading-[18px] text-muted-foreground">
           {`「${currentQuote().text}」`}
         </Text>
         <View class="flex-row items-center justify-between">
@@ -302,6 +323,21 @@ export function SipAiCraftStage(props: {
           <Text class="text-[10px] text-[#B5B0A8]">点击换一条</Text>
         </View>
       </View>
+
+      <If when={Boolean(props.onCancel)}>
+        <View class="items-center">
+          <View
+            onPress={() => props.onCancel?.()}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="rounded-lg border border-border bg-muted hover:bg-accent px-3 py-1 active:opacity-75"
+          >
+            <Text class="text-[11px] font-medium text-muted-foreground">
+              取消任务
+            </Text>
+          </View>
+        </View>
+      </If>
     </View>
   );
 }

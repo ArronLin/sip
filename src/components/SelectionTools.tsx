@@ -20,7 +20,7 @@ import {BookOpen,Bookmark,Copy,Ellipsis,Feather,Highlighter,Ico,ImageIcon,Langua
 const ink="text-[#322F2B] dark:text-[#F1EDE7]";
 const accent="text-[#AC4708] dark:text-[#FFAA68]";
 const muted="text-[12px] leading-[19px] text-[#756F68] dark:text-[#B6B0A7]";
-const surface="bg-white dark:bg-[#232220] border border-black/[0.09] dark:border-white/[0.13]";
+const surface="bg-card border border-border";
 const hover="rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.09] active:opacity-65";
 const icons={color:Highlighter,translate:Languages,quote:Bookmark,lookup:BookOpen,note:PenLine,ask:Feather,poster:ImageIcon,read:Volume2,copy:Copy};
 const places:Place[]=["bar","more","off"];
@@ -151,7 +151,7 @@ export function SelectionBar(p:Actions&{prefix:string;canLookup:boolean;inline?:
     const tint=()=>id==="quote"||active()?accent:ink;
     return <View role="button" accessibilityLabel={names[id]} testID={p.prefix+"-"+id}
       style={{cursor:"pointer",minHeight:32,...(more?{width:134}:{})}}
-      class={"flex-row items-center gap-1.5 px-2 "+hover+(active()?" bg-[#FFF2E5] dark:bg-[#49301F]":"")}
+      class={"flex-row items-center gap-1.5 px-2 "+hover+(active()?" bg-sip-dot/12":"")}
       onPress={()=>run(id)}>
       <Ico icon={icons[id]} size={15} class={tint()}/>
       <Text class={"font-medium text-[12.5px] "+tint()}>{names[id]}</Text>
@@ -160,7 +160,7 @@ export function SelectionBar(p:Actions&{prefix:string;canLookup:boolean;inline?:
   return <View testID={p.prefix+"-bar"} class={surface+" rounded-xl p-1 "+(p.inline?"":"shadow-lg")} style={{maxWidth:p.inline?"100%":620}}>
     <View class="flex-row flex-wrap items-center">
       <Each of={primary()}>{t=><If when={t()}>{id=>item(id())}</If>}</Each>
-      <If when={primary().length>0}><View class="w-px h-4 mx-1 bg-black/[0.10] dark:bg-white/[0.16]"/></If>
+      <If when={primary().length>0}><View class="w-px h-4 mx-1 bg-border"/></If>
       <View testID={p.prefix+"-more"} role="button" accessibilityLabel="更多选文工具" style={{cursor:"pointer"}}
         class={"h-8 flex-row items-center gap-1 justify-center px-2 "+hover} onPress={()=>show(panel()==="more"?null:"more")}>
         <Ico icon={Ellipsis} size={17} class={ink}/>
@@ -168,7 +168,7 @@ export function SelectionBar(p:Actions&{prefix:string;canLookup:boolean;inline?:
       </View>
     </View>
     <If when={panel()!==null}>
-      <View class="border-t border-black/[0.07] dark:border-white/10 mt-1 pt-1">
+      <View class="border-t border-border mt-1 pt-1">
         <If when={panel()==="more"}>
           <View class="flex-row flex-wrap" style={{width:276,maxWidth:"100%"}}>
             <Each of={extra()}>{t=><If when={t()}>{id=>item(id(),true)}</If>}</Each>
@@ -183,7 +183,7 @@ export function SelectionBar(p:Actions&{prefix:string;canLookup:boolean;inline?:
             <Each of={HIGHLIGHT_PALETTE}>{c=>
               <View class={"items-center gap-1 px-2 py-1.5 "+hover} role="button" accessibilityLabel={c().label}
                 style={{cursor:"pointer"}} testID={p.prefix+"-"+c().id} onPress={()=>void save("color",c().id)}>
-                <View class="w-4 h-4 rounded-full border border-black/[0.07]" style={{backgroundColor:c().bg}}/>
+                <View class="w-4 h-4 rounded-full border border-border" style={{backgroundColor:c().bg}}/>
                 <Text class={muted}>{c().label}</Text>
               </View>}
             </Each>
@@ -370,7 +370,7 @@ export function SelectionTranslation(){
       >
         <Scroll style={{height:Math.min(264,74+Math.ceil((raw().length+translation().length)/28)*24)}}>
           <View selectable class="gap-3">
-            <View class="rounded-xl bg-[#F7F6F3] dark:bg-[#272522] px-3.5 py-2.5">
+            <View class="rounded-xl bg-muted px-3.5 py-2.5">
               <Text class="text-[13.5px] leading-[21px] text-[#6B665F] dark:text-[#AAA49B]">{raw()}</Text>
             </View>
             <If when={pending()} else={
@@ -380,7 +380,7 @@ export function SelectionTranslation(){
             }>
               <View class="flex-row items-center gap-2 px-0.5 py-1">
                 <SipSpinner size={14} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.22)"/>
-                <Text class="text-[14px] text-[#7D776F] dark:text-[#A39E95]">正在翻译…</Text>
+                <Text class="text-[14px] text-[#7D776F] dark:text-muted-foreground">正在翻译…</Text>
               </View>
             </If>
           </View>

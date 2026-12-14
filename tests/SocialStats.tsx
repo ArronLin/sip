@@ -35,6 +35,8 @@ let sipCfg: SipSettings = {
   mediaPanelWidth: 420,
   inspectorWidth: 330,
   onboardingCompleted: true,
+  socialSidebarView: "people",
+  showXBookmarks: true,
 };
 
 const socialFeed: PersonalFeed = {
@@ -473,6 +475,13 @@ sipApi.previewSocial = async (input, title) => ({
 sipApi.getStatsOverview = async (r = "month") => ({ ...statsData, range: r });
 sipApi.recordLearningHeartbeat = async () => ({ ok: true });
 sipApi.translateTitles = async () => ({ titles: {} });
+sipApi.getReadwiseLeaderboard = async () => ({
+  items: [],
+  total: 0,
+  catalogTotal: 0,
+  mode: "threads",
+  sourceUrl: "https://readwise.io/twitter_leaderboard?threads",
+});
 
 mount(() => (
   <Window id="main" title="Sip" defaultSize={{ width: 1380, height: 860 }} titleBar={{ style: "hidden", height: 36 }}>

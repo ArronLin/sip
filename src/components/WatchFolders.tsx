@@ -59,9 +59,9 @@ export function WatchFolders(){
       if(paths().includes(path))await scan(true);
     }catch(e){notify(String(e),"error");}
   }
-  return <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-3">
+  return <View class="rounded-2xl border border-border bg-card p-5 gap-3">
     <View class="flex-row items-center gap-2">
-      <Text class="flex-1 text-[14px] font-semibold text-[#211F1C] dark:text-white">自动导入书籍</Text>
+      <Text class="flex-1 text-[14px] font-semibold text-foreground">自动导入书籍</Text>
       <If when={paths().length>0}><SipButton label="立即检查" loading={busy} loadingLabel="检查中…" onPress={()=>scan(true)}/></If>
       <SipButton testID="watch-add" variant="primary" label="添加文件夹" disabled={locked} onPress={add}/>
     </View>

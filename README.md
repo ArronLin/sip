@@ -3,8 +3,8 @@
 </p>
 <h1 align="center">Sip · 细品</h1>
 <p align="center">
-  <strong>在 Mac 上读文章、听播客、翻电子书。再遇见你划过的那句话。</strong><br>
-  Read feeds and books, follow podcasts line by line, and rediscover what you saved.
+  <strong>在 Mac 上读文章、刷动态、听播客、翻电子书。再遇见你划过的那句话。</strong><br>
+  Read feeds, social streams and books, follow podcasts line by line, and rediscover what you saved.
 </p>
 <p align="center">
   <a href="https://github.com/joeseesun/sip/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/joeseesun/sip?color=e66832&amp;label=Sip"></a>
@@ -48,11 +48,13 @@ shasum -a 256 Sip-macos-arm64.dmg
 
 | 你想做的事 | 在 Sip 里试试 |
 | --- | --- |
-| 读自己挑的作者 | 在「探索发现」订阅 RSS，导入 OPML，或浏览 1,342 个中文独立博客。也能订阅本地 Markdown 文件夹。 |
+| 读自己挑的作者 | 在「探索发现」浏览乔木精选、导入 OPML，或浏览 1,342 个中文独立博客。全类型订阅（精选 / RSS / 动态 / 播客 / 本地 Markdown 文件夹）均支持改名、跨模态分组、退订与批量恢复。 |
+| 刷博主与热藏榜 | 在三栏 / 卡片工作台订阅 X、即刻、微博、知乎、Bluesky、Reddit、GitHub 等创作者；支持自适应自然比例画廊、X Cookie 原生中文搜人、单篇直读与逐行双语对照。发现页内置 **Readwise X 高被引创作者榜**，原地预览后一键订阅。 |
 | 听懂一句外语 | 在「全部音视频」打开节目，搜索双语字幕，点一句回听。重新识别后能切回上一版，连同译文和导读一起恢复。 |
-| 对照两份笔记 | 将本地书与微信读书中的同一本书关联，按章节查看自己的笔记和热门划线。 |
-| 记住一个词 | 在正文或字幕里查词，保存例句和出处。复习时可用生词本，也可通过 AnkiConnect 发送到 Anki。 |
-| 翻翻旧收藏 | 「随机漫步」一次带回一条书摘、一篇文章、一期节目或一个生词。错过了可以往回翻。 |
+| 对照两份笔记 | 将本地书与微信读书中的同一本书关联，按章节查看热门划线；也支持 **WebDAV / 坚果云 / iCloud / Alist** 双向同步书架进度与云端选书。 |
+| 记住一个词 | 在正文或字幕里查词，保存例句和出处。复习时可用生词本，也可通过 AnkiConnect 发送到 Anki。不需要生词本、金句、X 书签、动态或学习统计时，可在设置里逐项隐藏。 |
+| 翻翻旧收藏 | 「随机漫步」一次带回一条书摘、一篇文章、一期节目或一个生词；按 `⌘K` 输入关键词回车，直接全文搜索本地文章、笔记与书库，也可一键转到探索发现。 |
+| 换一套阅读纸 | 内置 **霜银琥珀**（默认）、**素纸纯墨**、**云石深靛**、**骨瓷朱印**、**雨霁天青** 五套四字配色主题，支持浅色 / 深色 / 跟随系统切换。 |
 
 ### 一句话，四种排法
 
@@ -127,7 +129,7 @@ Sip 自有代码使用 [AGPL-3.0-only](LICENSE)。第三方组件、字体、书
 
 ## English
 
-**Sip is a native reader for Apple Silicon Macs running macOS 14 or later.** Follow RSS feeds, open a Markdown folder, read EPUBs and PDFs, and search bilingual transcripts. Click a line to replay the original audio. Random Walk brings back a passage, article, episode or word you saved.
+**Sip is a native reader for Apple Silicon Macs running macOS 14 or later.** Follow RSS feeds, social creators (X, Jike, Weibo, Zhihu, Bluesky, Reddit, GitHub) with adaptive natural-ratio galleries and bilingual line-by-line reading, explore the Readwise X Leaderboard inside Discover, open Markdown folders, read EPUBs and PDFs synced over WebDAV/iCloud, and search bilingual transcripts. Click a line to replay the original audio, press `⌘K` to search local content or Discover immediately, switch across five curated light/dark themes, or hide sidebar modules you don't need. Random Walk brings back a passage, article, episode or word you saved.
 
 [Download for Mac](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg) · [Release notes](https://github.com/joeseesun/sip/releases) · [Website](https://sip.qiaomu.ai/) · [Report a bug](https://github.com/joeseesun/sip/issues)
 

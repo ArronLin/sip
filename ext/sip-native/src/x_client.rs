@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on state::SipState, rss_db::RssArticle, social::{clean_social_text, domain_from_url, normalize_social_media_url, plain_social_text_to_html, KEY_X_COOKIE, SocialLinkCard, SocialPostMeta, SocialQuotedPost, SocialVideoMeta}, x_bookmarks::{XBookmarkInput, XExternalUrl, XMediaItem, XMetrics, XQuotedTweet}, reqwest, regex, serde_json, chrono, tokio
- * [OUTPUT]: exports X Cookie direct GraphQL client (UserByScreenName, UserTweets, Bookmarks, DeleteBookmark), self-healing queryId discovery, and 4-layer account safety guardrails (per-handle cooldown, serial jitter pacing, 429/401/403 circuit breaker)
+ * [OUTPUT]: exports X Cookie direct GraphQL client (UserByScreenName, UserTweets, Bookmarks, DeleteBookmark, native typeahead user search), self-healing queryId discovery, and 4-layer account safety guardrails (per-handle cooldown, serial jitter pacing, 429/401/403 circuit breaker)
  * [POS]: Dedicated X authenticated timeline & bookmarks engine in ext/sip-native isolating GraphQL protocol and anti-rate-limit protections
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1564,6 +1564,120 @@ pub async fn delete_bookmark_via_cookie(state: &SipState, tweet_id: &str) -> Res
     Err(anyhow!("通过 X 原生通道取消书签失败"))
 }
 
+#[derive(Clone, Debug)]
+pub struct XSearchUser {
+    pub screen_name: String,
+    pub name: String,
+    pub bio: String,
+    pub avatar: Option<String>,
+    pub followers: Option<i64>,
+    pub verified: bool,
+}
+
+pub fn has_x_cookie_configured(state: &SipState) -> bool {
+    let raw = state
+        .local_keys
+        .lock()
+        .get(KEY_X_COOKIE)
+        .cloned()
+        .unwrap_or_default();
+    parse_x_cookie(&raw).is_some() && !circuit_status().0
+}
+
+pub fn parse_x_typeahead_users(v: &Value) -> Vec<XSearchUser> {
+    let Some(arr) = v.get("users").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .take(12)
+        .filter_map(|u| {
+            let screen_name = u
+                .get("screen_name")
+                .or_else(|| u.get("userName"))
+                .and_then(Value::as_str)?
+                .trim();
+            if screen_name.is_empty() {
+                return None;
+            }
+            let name = u
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(screen_name);
+            let avatar = u
+                .get("profile_image_url_https")
+                .or_else(|| u.get("profile_image_url"))
+                .or_else(|| u.get("profilePicture"))
+                .and_then(Value::as_str)
+                .map(|s| s.replace("_normal.", "_400x400."))
+                .filter(|s| !s.is_empty());
+            let verified = u
+                .get("ext_is_blue_verified")
+                .and_then(Value::as_bool)
+                .or_else(|| u.get("verified").and_then(Value::as_bool))
+                .unwrap_or(false);
+            let bio = u
+                .get("description")
+                .and_then(Value::as_str)
+                .or_else(|| u.pointer("/result_context/display_string").and_then(Value::as_str))
+                .or_else(|| u.pointer("/social_context/text").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| {
+                    if verified {
+                        "X 蓝V认证账号".to_string()
+                    } else {
+                        format!("X 用户 @{screen_name}")
+                    }
+                });
+            let followers = u
+                .get("followers_count")
+                .or_else(|| u.get("followers"))
+                .and_then(Value::as_i64);
+            Some(XSearchUser {
+                screen_name: screen_name.to_string(),
+                name: name.to_string(),
+                bio,
+                avatar,
+                followers,
+                verified,
+            })
+        })
+        .collect()
+}
+
+/// Searches X users (supports Chinese display names & handles) via logged-in X Cookie typeahead API.
+pub async fn search_x_users_via_cookie(state: &SipState, query: &str) -> Result<Vec<XSearchUser>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let raw_secret = state
+        .local_keys
+        .lock()
+        .get(KEY_X_COOKIE)
+        .cloned()
+        .unwrap_or_default();
+    let parsed = parse_x_cookie(&raw_secret).ok_or_else(|| anyhow!("未登录 X 账号"))?;
+    let (open, _, reason) = circuit_status();
+    if open {
+        return Err(anyhow!("X 直连冷却中：{reason}"));
+    }
+
+    let (ct0, cookie_hdr) = ensure_ct0(state, &parsed).await?;
+    let url = format!(
+        "https://x.com/i/api/1.1/search/typeahead.json?include_ext_is_blue_verified=1&include_ext_verified_type=1&include_ext_profile_image_shape=1&q={}&src=search_box&result_type=users",
+        urlencoding::encode(q)
+    );
+    let (status, v) = x_gql_get(state, &url, &cookie_hdr, &ct0).await?;
+    if status != 200 {
+        return Err(anyhow!("X 搜索返回 HTTP {status}"));
+    }
+    Ok(parse_x_typeahead_users(&v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1815,5 +1929,39 @@ mod tests {
         assert_eq!(items[0].external_urls.len(), 1);
         assert_eq!(items[0].metrics.as_ref().unwrap().views, 4200);
         assert_eq!(cursor.as_deref(), Some("NEXT_PAGE_CURSOR_1"));
+    }
+
+    #[test]
+    fn parses_x_typeahead_users_with_chinese_names_and_hd_avatar() {
+        let payload = json!({
+            "users": [
+                {
+                    "screen_name": "lifesinger",
+                    "name": "玉伯",
+                    "profile_image_url_https": "https://pbs.twimg.com/profile_images/12345/abc_normal.jpg",
+                    "ext_is_blue_verified": true,
+                    "social_context": { "text": "语雀 / YouMind" },
+                    "followers_count": 52000
+                },
+                {
+                    "screen_name": "vista8",
+                    "name": "向阳乔木",
+                    "profile_image_url_https": "https://pbs.twimg.com/profile_images/999/xyz_normal.png",
+                    "verified": false
+                }
+            ]
+        });
+        let users = parse_x_typeahead_users(&payload);
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].screen_name, "lifesinger");
+        assert_eq!(users[0].name, "玉伯");
+        assert_eq!(
+            users[0].avatar.as_deref(),
+            Some("https://pbs.twimg.com/profile_images/12345/abc_400x400.jpg")
+        );
+        assert!(users[0].verified);
+        assert_eq!(users[0].bio, "语雀 / YouMind");
+        assert_eq!(users[0].followers, Some(52000));
+        assert_eq!(users[1].bio, "X 用户 @vista8");
     }
 }

@@ -171,7 +171,7 @@ export function SipArticleSkeleton(props: { includeHeader?: boolean }) {
 
   const bar = (widthPct: `${number}%`, height = 14) => (
     <View
-      class="rounded-md bg-[#EFECE7] dark:bg-[#232220]"
+      class="rounded-md bg-muted"
       style={{ width: widthPct, height, opacity }}
     />
   );
@@ -179,7 +179,7 @@ export function SipArticleSkeleton(props: { includeHeader?: boolean }) {
   return (
     <View testID="article-skeleton" class="w-full flex-col gap-6 pt-1">
       <If when={Boolean(props.includeHeader)}>
-        <View class="gap-3.5 pb-6 border-b border-[#EFECE7] dark:border-[#232220]">
+        <View class="gap-3.5 pb-6 border-b border-border">
           {bar("24%", 12)}
           {bar("88%", 28)}
           {bar("62%", 28)}
@@ -196,7 +196,7 @@ export function SipArticleSkeleton(props: { includeHeader?: boolean }) {
 
       {/* Subtle Editorial Figure Placeholder */}
       <View
-        class="w-full rounded-xl bg-[#F5F4F2] dark:bg-[#1C1B19]"
+        class="w-full rounded-xl bg-muted"
         style={{ height: 176, opacity }}
       />
 
@@ -246,15 +246,15 @@ export function SipListSkeleton(props: { rows?: number }) {
       <Each of={items}>
         {() => (
           <View
-            class="rounded-xl border border-[#EFECE7] dark:border-[#242320] bg-white dark:bg-[#191816] p-3.5 gap-2.5"
+            class="rounded-xl border border-border bg-card p-3.5 gap-2.5"
             style={{ opacity }}
           >
             <View class="flex-row items-center justify-between">
-              <View class="rounded bg-[#EFECE7] dark:bg-[#262522]" style={{ width: "32%", height: 10 }} />
-              <View class="rounded bg-[#EFECE7] dark:bg-[#262522]" style={{ width: "16%", height: 10 }} />
+              <View class="rounded bg-muted" style={{ width: "32%", height: 10 }} />
+              <View class="rounded bg-muted" style={{ width: "16%", height: 10 }} />
             </View>
             <View class="rounded bg-[#E8E5DF] dark:bg-[#2A2926]" style={{ width: "90%", height: 14 }} />
-            <View class="rounded bg-[#EFECE7] dark:bg-[#242320]" style={{ width: "68%", height: 12 }} />
+            <View class="rounded bg-muted" style={{ width: "68%", height: 12 }} />
           </View>
         )}
       </Each>

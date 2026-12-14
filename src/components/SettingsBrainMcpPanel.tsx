@@ -33,8 +33,8 @@ function copyFor(name:string){
   const supported=availableLocales().some(l=>l.split(/[-_]/)[0]===lang);
   return (supported&&examples[lang]?.[name])||examples.zh[name];
 }
-const card="rounded-2xl border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1B1917] p-5 gap-3";
-const heading="text-[15px] font-semibold text-[#211F1C] dark:text-white";
+const card="rounded-2xl border border-border bg-card p-5 gap-3";
+const heading="text-[15px] font-semibold text-foreground";
 const hint="text-[12px] leading-[19px] text-[#716C65] dark:text-[#BFB9B0]";
 export function SettingsBrainMcpSection(){
   const info=signal<McpStatusPayload|null>(null);
@@ -94,7 +94,7 @@ export function SettingsBrainMcpSection(){
     <View class={card}>
       <Text class={heading}>试试这样问</Text>
       <Each of={(info()?.tools||[]).filter(t=>!!copyFor(t.name))}>{tool=>
-        <View class="flex-row items-center gap-3 border-t border-black/[0.06] dark:border-white/[0.08] pt-3">
+        <View class="flex-row items-center gap-3 border-t border-border pt-3">
           <View class="flex-1 gap-1">
             <Text class="text-[13px] font-medium text-[#33302B] dark:text-[#F0EDE7]">{copyFor(tool().name)[0]}</Text>
             <Text class={hint}>{copyFor(tool().name)[1]}</Text>

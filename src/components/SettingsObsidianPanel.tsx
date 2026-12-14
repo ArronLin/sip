@@ -101,9 +101,9 @@ async function save() {
   }
 }
 
-const title = "text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]";
-const hint = "text-[12px] leading-[19px] text-[#706B65] dark:text-[#ADA9A2]";
-const row = "flex-row items-center gap-3 py-2.5 border-t border-black/[0.06] dark:border-white/[0.08]";
+const title = "text-[14px] font-semibold text-foreground";
+const hint = "text-[12px] leading-[19px] text-muted-foreground";
+const row = "flex-row items-center gap-3 py-2.5 border-t border-border";
 
 export function LocalFolderDialog() {
   return (
@@ -163,7 +163,7 @@ export function LocalFolderDialog() {
           <View class="gap-1.5">
             <Text class={hint}>在 Sip 中显示为</Text>
             <Input testID="folder-name" value={name()} placeholder="文件夹名称" onChange={e=>name.set(e.value)}
-              class="rounded-lg px-3 py-2 border border-black/[0.15] dark:border-white/[0.16] text-[13px] text-[#181715] dark:text-white"/>
+              class="rounded-lg px-3 py-2 border border-border text-[13px] text-foreground"/>
             <Text class={hint}>{path()}</Text>
           </View>
           <If when={!editing()}>
@@ -198,7 +198,7 @@ export function SettingsObsidianSection(props:{compact?:boolean}={}) {
     finally { exporting.set(false); }
   }
   return (
-    <View class={props.compact?"gap-2":"p-5 gap-3 rounded-2xl bg-white dark:bg-[#1D1B19] border border-black/[0.08] dark:border-white/[0.09]"}>
+    <View class={props.compact?"gap-2":"p-5 gap-3 rounded-2xl bg-card border border-border"}>
       <View class="flex-row items-center gap-2">
         <View class="flex-1 gap-1">
           <Text class={title}>本地文件夹</Text>

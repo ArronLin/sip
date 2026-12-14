@@ -94,6 +94,15 @@ export function looksLikeLink(input: string): boolean {
     low.startsWith("bluesky:") ||
     low.startsWith("jike:") ||
     low.startsWith("jike://") ||
+    low.startsWith("zhihu:") ||
+    low.startsWith("reddit:") ||
+    low.startsWith("r/") ||
+    low.startsWith("github:") ||
+    low.startsWith("hn:") ||
+    low.startsWith("v2ex:") ||
+    low.startsWith("xhs:") ||
+    low.startsWith("threads:") ||
+    low.startsWith("bili:") ||
     s.startsWith("@")
   ) {
     return true;
@@ -114,12 +123,34 @@ export function isLikelySocialUrl(input: string): boolean {
     s.startsWith("bluesky:") ||
     s.startsWith("jike:") ||
     s.startsWith("jike://") ||
+    s.startsWith("zhihu:") ||
+    s.startsWith("reddit:") ||
+    s.startsWith("r/") ||
+    s.startsWith("github:") ||
+    s.startsWith("hn:") ||
+    s.startsWith("v2ex:") ||
+    s.startsWith("xhs:") ||
+    s.startsWith("threads:") ||
+    s.startsWith("bili:") ||
+    /^@[^/\s@]+@[^/\s@]+\.[^/\s@]+/.test(s) ||
     s.includes("x.com/") ||
     s.includes("twitter.com/") ||
     s.includes("weibo.com/") ||
     s.includes("m.weibo.cn/") ||
     s.includes("bsky.app/profile/") ||
     s.includes("okjike.com/") ||
+    s.includes("zhihu.com/") ||
+    s.includes("zhuanlan.zhihu.com/") ||
+    s.includes("reddit.com/") ||
+    s.includes("github.com/") ||
+    s.includes("news.ycombinator.com") ||
+    s.includes("v2ex.com") ||
+    s.includes(".substack.com") ||
+    s.includes("xiaohongshu.com/") ||
+    s.includes("xhslink.com/") ||
+    s.includes("threads.net/") ||
+    s.includes("threads.com/") ||
+    s.includes("space.bilibili.com/") ||
     s.includes("rsshub.app/") ||
     s.includes("rsshub.")
   );
@@ -150,4 +181,68 @@ export function isLikelyMediaUrl(input: string): boolean {
     s.includes("omnycontent.com") ||
     s.includes("audioboom.com")
   );
+}
+
+export interface ClassifiedClipboardUrl {
+  url: string;
+  kind: "single_post" | "social_profile" | "media" | "article";
+  platform?: string;
+  label: string;
+}
+
+/**
+ * Classifies a pasted or copied URL so global Cmd+V and Magic Clipboard can route
+ * single posts straight into ArticleReader and profiles/repos into Discover/Subscribe.
+ */
+export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null {
+  const s = raw.trim();
+  if (!/^https?:\/\/\S+$/i.test(s)) return null;
+  const low = s.toLowerCase();
+
+  if (/(?:x\.com|twitter\.com)\/[^/]+\/status\/\d+/i.test(s)) {
+    return { url: s, kind: "single_post", platform: "x", label: "X 推文" };
+  }
+  if (/zhihu\.com\/question\/\d+\/answer\/\d+/i.test(s)) {
+    return { url: s, kind: "single_post", platform: "zhihu", label: "知乎回答" };
+  }
+  if (/zhuanlan\.zhihu\.com\/p\/\d+/i.test(s)) {
+    return { url: s, kind: "single_post", platform: "zhihu", label: "知乎专栏文章" };
+  }
+  if (/xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-z0-9]+/i.test(s) || /xhslink\.com\//i.test(s)) {
+    return { url: s, kind: "single_post", platform: "xiaohongshu", label: "小红书笔记" };
+  }
+  if (/reddit\.com\/r\/[^/]+\/comments\//i.test(s)) {
+    return { url: s, kind: "single_post", platform: "reddit", label: "Reddit 讨论" };
+  }
+  if (/news\.ycombinator\.com\/item\?id=\d+/i.test(s)) {
+    return { url: s, kind: "single_post", platform: "hn", label: "Hacker News 讨论" };
+  }
+  if (/v2ex\.com\/t\/\d+/i.test(s)) {
+    return { url: s, kind: "single_post", platform: "v2ex", label: "V2EX 帖子" };
+  }
+  if (/bsky\.app\/profile\/[^/]+\/post\//i.test(s)) {
+    return { url: s, kind: "single_post", platform: "bluesky", label: "Bluesky 动态" };
+  }
+  if (/okjike\.com\/originalPosts?\//i.test(s)) {
+    return { url: s, kind: "single_post", platform: "jike", label: "即刻动态" };
+  }
+  if (/m\.weibo\.cn\/(?:detail|status)\//i.test(s) || /weibo\.com\/\d+\/[A-Za-z0-9]+/i.test(s)) {
+    return { url: s, kind: "single_post", platform: "weibo", label: "微博动态" };
+  }
+  if (low.includes("mp.weixin.qq.com/s")) {
+    return { url: s, kind: "article", label: "公众号文章" };
+  }
+  if (isLikelyMediaUrl(s)) {
+    return { url: s, kind: "media", label: "播客 / 视频频道" };
+  }
+  if (isLikelySocialUrl(s)) {
+    if (low.includes("github.com/")) return { url: s, kind: "social_profile", platform: "github", label: "GitHub 仓库 / 开发者" };
+    if (low.includes("reddit.com/")) return { url: s, kind: "social_profile", platform: "reddit", label: "Reddit 社区" };
+    if (low.includes("zhihu.com")) return { url: s, kind: "social_profile", platform: "zhihu", label: "知乎主页 / 专栏" };
+    if (low.includes("okjike.com")) return { url: s, kind: "social_profile", platform: "jike", label: "即刻主页" };
+    if (low.includes("weibo.")) return { url: s, kind: "social_profile", platform: "weibo", label: "微博主页" };
+    if (low.includes("x.com") || low.includes("twitter.com")) return { url: s, kind: "social_profile", platform: "x", label: "X 博主" };
+    return { url: s, kind: "social_profile", label: "社交主页" };
+  }
+  return null;
 }

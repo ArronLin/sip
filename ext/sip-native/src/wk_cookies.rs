@@ -69,6 +69,7 @@ pub fn clear_platform_wk_cookies(platform: &str) -> i32 {
         "x" => ffi::clear_domains("x.com,twitter.com"),
         "weibo" => ffi::clear_domains("weibo.cn,weibo.com,sina.com.cn"),
         "jike" => ffi::clear_domains("okjike.com,ruguoapp.com"),
+        "zhihu" => ffi::clear_domains("zhihu.com,zhuanlan.zhihu.com"),
         _ => 0,
     }
 }
@@ -140,6 +141,19 @@ pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Opti
             }
             Some(parts.join("; "))
         }
+        "zhihu" => {
+            let zc0 = pick_cookie(cookies, "z_c0", &["zhihu.com", "www.zhihu.com", "zhuanlan.zhihu.com"])?;
+            if zc0.len() < 12 {
+                return None;
+            }
+            let mut parts = vec![format!("z_c0={zc0}")];
+            for extra in ["d_c0", "_xsrf", "KLBRSID", "SESSIONID", "q_c1"] {
+                if let Some(val) = pick_cookie(cookies, extra, &["zhihu.com", "www.zhihu.com"]) {
+                    parts.push(format!("{extra}={val}"));
+                }
+            }
+            Some(parts.join("; "))
+        }
         _ => None,
     }
 }
@@ -189,5 +203,16 @@ mod tests {
         ];
         let got = extract_platform_cookie("weibo", &cookies).unwrap();
         assert_eq!(got, "SUB=_2A25_weibo_com_fresh; SUBP=0033WrSXqPxfM725; XSRF-TOKEN=tok123");
+    }
+
+    #[test]
+    fn extracts_zhihu_zc0_cookie() {
+        let cookies = vec![
+            mk("z_c0", "2|1:0|10:1797200000|4:z_c0|demo_token_val", ".zhihu.com", true),
+            mk("d_c0", "ABC_dc0_val", ".zhihu.com", false),
+        ];
+        let header = extract_platform_cookie("zhihu", &cookies).unwrap();
+        assert!(header.contains("z_c0=2|1:0|"));
+        assert!(header.contains("d_c0=ABC_dc0_val"));
     }
 }

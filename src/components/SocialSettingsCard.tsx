@@ -18,11 +18,12 @@ import type { SocialConfigStatus } from "../types";
 import { Check, ChevronDown, ChevronRight, ExternalLink, Ico } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SocialLoginDialog } from "./SocialLoginDialog";
+import { PlatformIcon } from "./PlatformIcon";
 
 const TWITTERAPI_URL = "https://twitterapi.io/?ref=c4uusqqn";
 
 const field =
-  "flex-1 h-8 px-2.5 rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-[#FAF9F7] dark:bg-[#141311] text-[12px] text-[#181715] dark:text-[#F5F2EB]";
+  "flex-1 h-8 px-2.5 rounded-lg border border-border bg-sidebar text-[12px] text-foreground";
 
 export function SocialSettingsCard() {
   const cfg = signal<SocialConfigStatus | null>(null);
@@ -30,15 +31,16 @@ export function SocialSettingsCard() {
   const rsshubKey = signal("");
   const weiboCookie = signal("");
   const jikeCookie = signal("");
+  const zhihuCookie = signal("");
   const twitterApiKey = signal("");
   const xAuthToken = signal("");
   const xCt0 = signal("");
   const advancedOpen = signal(false);
-  const loginPlatform = signal<"x" | "weibo" | "jike" | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | null>(null);
   const saving = signal(false);
-  const loggingOut = signal<"" | "x" | "weibo" | "jike">("");
+  const loggingOut = signal<"" | "x" | "weibo" | "jike" | "zhihu">("");
   const resettingCircuit = signal(false);
-  const testingPlatform = signal<"" | "weibo" | "x" | "jike" | "bluesky" | "rsshub">("");
+  const testingPlatform = signal<"" | "weibo" | "x" | "jike" | "zhihu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub">("");
   const testResults = signal<Record<string, { ok: boolean; text: string }>>({});
 
   async function loadConfig() {
@@ -74,6 +76,7 @@ export function SocialSettingsCard() {
       }
       if (patch.weiboCookie !== undefined) weiboCookie.set("");
       if (patch.jikeCookie !== undefined) jikeCookie.set("");
+      if (patch.zhihuCookie !== undefined) zhihuCookie.set("");
       if (patch.twitterApiKey !== undefined) twitterApiKey.set("");
       if (patch.xCookie !== undefined) {
         xAuthToken.set("");
@@ -101,7 +104,7 @@ export function SocialSettingsCard() {
     return ct0 ? `auth_token=${raw}; ct0=${ct0}` : raw;
   }
 
-  async function handleLogout(platform: "x" | "weibo" | "jike") {
+  async function handleLogout(platform: "x" | "weibo" | "jike" | "zhihu") {
     if (loggingOut()) return;
     loggingOut.set(platform);
     try {
@@ -112,7 +115,9 @@ export function SocialSettingsCard() {
           ? "已退出 X 小号并清除登录态"
           : platform === "jike"
             ? "已退出即刻登录态"
-            : "已退出微博登录态"
+            : platform === "zhihu"
+              ? "已退出知乎登录态"
+              : "已退出微博登录态"
       );
     } catch (e) {
       notify(`退出失败：${String(e)}`, "error");
@@ -135,7 +140,7 @@ export function SocialSettingsCard() {
     }
   }
 
-  async function runTest(platform: "weibo" | "x" | "jike" | "bluesky" | "rsshub") {
+  async function runTest(platform: "weibo" | "x" | "jike" | "zhihu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub") {
     if (testingPlatform()) return;
     testingPlatform.set(platform);
     try {
@@ -160,15 +165,15 @@ export function SocialSettingsCard() {
   return (
     <View
       testID="social-settings-card"
-      class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-4"
+      class="rounded-2xl border border-border bg-card p-5 gap-4"
     >
       {/* Master Feature Toggle */}
       <View class="flex-row items-center justify-between gap-3">
         <View class="flex-1 gap-0.5">
-          <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
-            动态与社交源（X / 微博 / Bluesky / 即刻）
+          <Text class="text-[14px] font-semibold text-foreground">
+            动态连接护照与社交源（X / 知乎 / 即刻 / 微博等全平台）
           </Text>
-          <Text class="text-[12px] text-[#7A7670] dark:text-[#9E9A93]">
+          <Text class="text-[12px] text-muted-foreground">
             开启后可在侧栏与探索发现订阅博主动态，关闭后随时可重新打开。
           </Text>
         </View>
@@ -179,8 +184,8 @@ export function SocialSettingsCard() {
           style={{ cursor: "pointer" }}
           class={
             enabled()
-              ? "flex-row items-center gap-1.5 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1.5 active:opacity-75"
-              : "flex-row items-center gap-1.5 rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] bg-[#FAF9F7] dark:bg-[#141311] px-3 py-1.5 active:opacity-75"
+              ? "flex-row items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 active:opacity-75"
+              : "flex-row items-center gap-1.5 rounded-lg border border-border bg-sidebar px-3 py-1.5 active:opacity-75"
           }
         >
           <If when={enabled()}>
@@ -189,8 +194,8 @@ export function SocialSettingsCard() {
           <Text
             class={
               enabled()
-                ? "text-[12px] font-medium text-white dark:text-[#181715]"
-                : "text-[12px] text-[#5C5952] dark:text-[#C5C0B6]"
+                ? "text-[12px] font-medium text-primary-foreground"
+                : "text-[12px] text-muted-foreground"
             }
           >
             {enabled() ? "已启用" : "已关闭"}
@@ -199,11 +204,11 @@ export function SocialSettingsCard() {
       </View>
 
       <If when={enabled()}>
-        <View class="gap-4 pt-3 border-t border-black/[0.06] dark:border-white/[0.07]">
+        <View class="gap-4 pt-3 border-t border-border">
           {/* 1. X (Twitter) Real-Time Section: One-Click Sub-Account Login FIRST */}
           <View class="gap-3">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[13px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+              <Text class="text-[13px] font-semibold text-foreground">
                 X (Twitter) 实时时间线
               </Text>
               <SipButton
@@ -220,7 +225,7 @@ export function SocialSettingsCard() {
             {/* Primary Option: One-Click Sub-Account Login */}
             <View
               testID="social-x-cookie-box"
-              class="rounded-xl border border-[#ECE8E0] dark:border-[#2B2925] bg-[#FAF9F6] dark:bg-[#141311] p-3.5 gap-2.5"
+              class="rounded-xl border border-border bg-sidebar p-3.5 gap-2.5"
             >
               <View class="flex-row items-center justify-between gap-3">
                 <View class="flex-1 gap-0.5">
@@ -236,7 +241,7 @@ export function SocialSettingsCard() {
                       </View>
                     </If>
                   </View>
-                  <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                  <Text class="text-[11.5px] text-muted-foreground">
                     一键登录拉取最新实时推文。建议使用只读小号，已内置限速与熔断保护，仅存本机。
                   </Text>
                 </View>
@@ -285,7 +290,7 @@ export function SocialSettingsCard() {
             </View>
 
             {/* Secondary Option: TwitterAPI.io BYOK (zero account risk + referral link) */}
-            <View class="rounded-xl border border-[#ECE8E0] dark:border-[#2B2925] bg-[#FAF9F6] dark:bg-[#141311] p-3.5 gap-2">
+            <View class="rounded-xl border border-border bg-sidebar p-3.5 gap-2">
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
                   <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
@@ -308,7 +313,7 @@ export function SocialSettingsCard() {
                       style={{ cursor: "pointer" }}
                       class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
                     >
-                      <Text class="text-[11px] text-[#8A867E]">清除</Text>
+                      <Text class="text-[11px] text-muted-foreground">清除</Text>
                     </View>
                   </If>
                   <View
@@ -316,16 +321,16 @@ export function SocialSettingsCard() {
                     onPress={() => void openUrl(TWITTERAPI_URL)}
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="flex-row items-center gap-1 rounded-md px-2 py-0.5 bg-[#FFF3E6] dark:bg-[#322315] hover:opacity-85 active:opacity-70"
+                    class="flex-row items-center gap-1 rounded-md px-2 py-0.5 bg-sip-dot/10 hover:opacity-85 active:opacity-70"
                   >
-                    <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                    <Text class="text-[11px] font-medium text-sip-accent">
                       获取 API Key
                     </Text>
-                    <Ico icon={ExternalLink} size={10} class="text-[#AF490C] dark:text-[#FFA45C]" />
+                    <Ico icon={ExternalLink} size={10} class="text-sip-accent" />
                   </View>
                 </View>
               </View>
-              <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+              <Text class="text-[11.5px] text-muted-foreground">
                 无需登录账号，稳定拉取最新推文与实时搜人；配置后自动优先使用。
               </Text>
               <View class="flex-row items-center gap-2">
@@ -361,7 +366,7 @@ export function SocialSettingsCard() {
           </View>
 
           {/* 2. Platform Connectors: Weibo / Jike / Bluesky */}
-          <View class="pt-3 border-t border-black/[0.05] dark:border-white/[0.06] gap-3">
+          <View class="pt-3 border-t border-border gap-3">
             {/* Weibo */}
             <View class="gap-1.5">
               <View class="flex-row items-center justify-between gap-3">
@@ -374,7 +379,7 @@ export function SocialSettingsCard() {
                       {cfg()?.weiboCookieConfigured ? `已登录 ${cfg()?.weiboCookieMask}` : "默认免登录可用"}
                     </Text>
                   </View>
-                  <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                  <Text class="text-[11.5px] text-muted-foreground">
                     默认本机直连，遇限流时点右侧扫码登录即可。
                   </Text>
                 </View>
@@ -420,7 +425,7 @@ export function SocialSettingsCard() {
             </View>
 
             {/* Jike */}
-            <View class="gap-1.5 pt-2.5 border-t border-black/[0.04] dark:border-white/[0.05]">
+            <View class="gap-1.5 pt-2.5 border-t border-border">
               <View class="flex-row items-center justify-between gap-3">
                 <View class="flex-1 gap-0.5">
                   <View class="flex-row items-center gap-2">
@@ -431,7 +436,7 @@ export function SocialSettingsCard() {
                       {cfg()?.jikeCookieConfigured ? `已登录 ${cfg()?.jikeCookieMask}` : "支持公开主页与扫码登录"}
                     </Text>
                   </View>
-                  <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                  <Text class="text-[11.5px] text-muted-foreground">
                     可直接粘贴即刻用户主页链接订阅，登录后稳定性更高。
                   </Text>
                 </View>
@@ -476,28 +481,86 @@ export function SocialSettingsCard() {
               </If>
             </View>
 
-            {/* Bluesky */}
-            <View class="gap-1.5 pt-2.5 border-t border-black/[0.04] dark:border-white/[0.05]">
+            {/* Zhihu */}
+            <View class="gap-1.5 pt-2.5 border-t border-border">
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="flex-1 gap-0.5">
+                  <View class="flex-row items-center gap-2">
+                    <PlatformIcon platform="zhihu" size={14} variant="badge" />
+                    <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                      知乎答主与专栏
+                    </Text>
+                    <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {cfg()?.zhihuCookieConfigured ? `已登录 ${cfg()?.zhihuCookieMask}` : "扫码直连（推荐）"}
+                    </Text>
+                  </View>
+                  <Text class="text-[11.5px] text-muted-foreground">
+                    订阅知乎答主与专栏长文，支持应用内扫码获取本地只读凭证。
+                  </Text>
+                </View>
+                <View class="flex-row items-center gap-1.5">
+                  <SipButton
+                    testID="social-zhihu-login-btn"
+                    size="xs"
+                    variant="secondary"
+                    label={cfg()?.zhihuCookieConfigured ? "重新登录" : "登录知乎"}
+                    onPress={() => loginPlatform.set("zhihu")}
+                  />
+                  <If when={Boolean(cfg()?.zhihuCookieConfigured)}>
+                    <SipButton
+                      size="xs"
+                      variant="ghost"
+                      label="退出"
+                      loadingLabel="退出中…"
+                      loading={() => loggingOut() === "zhihu"}
+                      onPress={() => void handleLogout("zhihu")}
+                    />
+                  </If>
+                  <SipButton
+                    size="xs"
+                    variant="secondary"
+                    label="测试"
+                    loadingLabel="测试中…"
+                    loading={() => testingPlatform() === "zhihu"}
+                    onPress={() => void runTest("zhihu")}
+                  />
+                </View>
+              </View>
+              <If when={Boolean(testResults().zhihu)}>
+                <Text
+                  class={
+                    testResults().zhihu?.ok
+                      ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
+                      : "text-[11.5px] text-rose-600 dark:text-rose-400"
+                  }
+                >
+                  {testResults().zhihu?.text}
+                </Text>
+              </If>
+            </View>
+
+            {/* Open Protocols Summary (Zero Config) */}
+            <View class="gap-1.5 pt-2.5 border-t border-border">
               <View class="flex-row items-center justify-between gap-3">
                 <View class="flex-1 gap-0.5">
                   <View class="flex-row items-center gap-2">
                     <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
-                      Bluesky 开放协议
+                      开放直连平台（免登录 · 零配置）
                     </Text>
                     <View class="rounded-md bg-sky-50 dark:bg-sky-950/40 px-1.5 py-0.5">
                       <Text class="text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
-                        免登录公开直连
+                        即粘贴即用
                       </Text>
                     </View>
                   </View>
-                  <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
-                    原生支持图片、外链卡片、视频封面与引用原帖展示，无需账号。
+                  <Text class="text-[11.5px] text-muted-foreground">
+                    Bluesky、Reddit、GitHub、Hacker News、Mastodon、Substack、V2EX 均免登录直连；小红书 / Threads / B 站走安全 RSSHub 或单篇剪藏。
                   </Text>
                 </View>
                 <SipButton
                   size="xs"
                   variant="secondary"
-                  label="测试"
+                  label="测 Bluesky"
                   loadingLabel="测试中…"
                   loading={() => testingPlatform() === "bluesky"}
                   onPress={() => void runTest("bluesky")}
@@ -518,7 +581,7 @@ export function SocialSettingsCard() {
           </View>
 
           {/* 3. Collapsible Advanced Drawer (Manual Cookie + RSSHub) */}
-          <View class="pt-2 border-t border-black/[0.05] dark:border-white/[0.06] gap-3">
+          <View class="pt-2 border-t border-border gap-3">
             <View
               testID="social-advanced-toggle"
               onPress={() => advancedOpen.update((v) => !v)}
@@ -530,22 +593,22 @@ export function SocialSettingsCard() {
                 <Ico
                   icon={advancedOpen() ? ChevronDown : ChevronRight}
                   size={13}
-                  class="text-[#7A7670]"
+                  class="text-muted-foreground"
                 />
-                <Text class="text-[12px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                <Text class="text-[12px] font-medium text-muted-foreground">
                   高级选项（手动粘贴 Cookie · RSSHub 实例）
                 </Text>
               </View>
-              <Text class="text-[11px] text-[#9A968F]">
+              <Text class="text-[11px] text-muted-foreground">
                 {advancedOpen() ? "收起" : "展开"}
               </Text>
             </View>
 
             <If when={advancedOpen()}>
-              <View class="gap-3.5 rounded-xl border border-[#ECE8E0] dark:border-[#2B2925] bg-[#FAF9F6] dark:bg-[#141311] p-3.5">
+              <View class="gap-3.5 rounded-xl border border-border bg-sidebar p-3.5">
                 {/* Manual X Cookie */}
                 <View class="gap-1.5">
-                  <Text class="text-[11.5px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">
                     手动粘贴 X 小号 Cookie（auth_token）
                   </Text>
                   <View class="flex-row items-center gap-2">
@@ -563,7 +626,7 @@ export function SocialSettingsCard() {
                     />
                     <Input
                       testID="social-x-ct0-input"
-                      class="w-32 h-8 px-2.5 rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1A1917] text-[12px] text-[#181715] dark:text-[#F5F2EB]"
+                      class="w-32 h-8 px-2.5 rounded-lg border border-border bg-card text-[12px] text-foreground"
                       masked
                       value={xCt0()}
                       placeholder="ct0（可选）"
@@ -584,8 +647,8 @@ export function SocialSettingsCard() {
                 </View>
 
                 {/* Manual Weibo Cookie */}
-                <View class="gap-1.5 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-                  <Text class="text-[11.5px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                <View class="gap-1.5 pt-2 border-t border-border">
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">
                     手动粘贴微博 Cookie（m.weibo.cn）
                   </Text>
                   <View class="flex-row items-center gap-2">
@@ -608,8 +671,8 @@ export function SocialSettingsCard() {
                 </View>
 
                 {/* Manual Jike Cookie */}
-                <View class="gap-1.5 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
-                  <Text class="text-[11.5px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                <View class="gap-1.5 pt-2 border-t border-border">
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">
                     手动粘贴即刻 Cookie（x-jike-access-token）
                   </Text>
                   <View class="flex-row items-center gap-2">
@@ -631,10 +694,34 @@ export function SocialSettingsCard() {
                   </View>
                 </View>
 
+                {/* Manual Zhihu Cookie */}
+                <View class="gap-1.5 pt-2 border-t border-border">
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">
+                    手动粘贴知乎 Cookie（z_c0）
+                  </Text>
+                  <View class="flex-row items-center gap-2">
+                    <Input
+                      class={field}
+                      masked
+                      value={zhihuCookie()}
+                      placeholder="粘贴含 z_c0=... 的 Cookie"
+                      onChange={(e) => zhihuCookie.set(e.value)}
+                      onSubmit={() => void savePatch({ zhihuCookie: zhihuCookie() }, "知乎 Cookie")}
+                    />
+                    <SipButton
+                      size="xs"
+                      label="保存"
+                      loading={saving}
+                      disabled={() => !zhihuCookie().trim()}
+                      onPress={() => void savePatch({ zhihuCookie: zhihuCookie() }, "知乎 Cookie")}
+                    />
+                  </View>
+                </View>
+
                 {/* RSSHub Base URL & Presets */}
-                <View class="gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                <View class="gap-2 pt-2 border-t border-border">
                   <View class="flex-row items-center justify-between gap-2">
-                    <Text class="text-[11.5px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                    <Text class="text-[11.5px] font-medium text-muted-foreground">
                       RSSHub 实例地址（用于 rsshub:// 路由）
                     </Text>
                     <If when={Boolean(cfg()?.rsshubKeyConfigured)}>
@@ -664,15 +751,15 @@ export function SocialSettingsCard() {
                           style={{ cursor: "pointer" }}
                           class={
                             rsshubUrl().replace(/\/$/, "") === p().url
-                              ? "rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2 py-1"
-                              : "rounded-md border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#1A1917] hover:bg-[#EFECE6] px-2 py-1"
+                              ? "rounded-md bg-sip-dot/10 px-2 py-1"
+                              : "rounded-md border border-border bg-card hover:bg-accent px-2 py-1"
                           }
                         >
                           <Text
                             class={
                               rsshubUrl().replace(/\/$/, "") === p().url
-                                ? "text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
-                                : "text-[11px] text-[#5C5952] dark:text-[#B5B0A6]"
+                                ? "text-[11px] font-medium text-sip-accent"
+                                : "text-[11px] text-muted-foreground"
                             }
                           >
                             {p().label}
@@ -690,7 +777,7 @@ export function SocialSettingsCard() {
                       onSubmit={() => void savePatch({ rsshubBaseUrl: rsshubUrl() }, "RSSHub 地址")}
                     />
                     <Input
-                      class="w-32 h-8 px-2.5 rounded-lg border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1A1917] text-[12px] text-[#181715] dark:text-[#F5F2EB]"
+                      class="w-32 h-8 px-2.5 rounded-lg border border-border bg-card text-[12px] text-foreground"
                       masked
                       value={rsshubKey()}
                       placeholder="Access Key"
@@ -744,7 +831,7 @@ export function SocialSettingsCard() {
         onSuccess={(nextCfg) => {
           const p = loginPlatform();
           cfg.set(nextCfg);
-          if (p === "x" || p === "weibo" || p === "jike") {
+          if (p === "x" || p === "weibo" || p === "jike" || p === "zhihu") {
             void runTest(p);
           }
         }}

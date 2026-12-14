@@ -166,7 +166,15 @@ test("WebDAV 未配置时不打扰顶栏，配置同步后显示状态图标与�
   await app.press("id:shelf-webdav-menu");
   await app.waitFor("id:webdav-settings");
 
+  // 默认优先展示免密码的本机云盘（如 iCloud 云盘），一键开启同步
+  await app.waitFor("id:webdav-detected-icloud");
+  await app.press("id:webdav-mode-webdav");
   await app.press("id:webdav-preset-nutstore");
+  // 坚果云默认隐藏固定网盘地址，并提供一键直达安全页与剪贴板填密按钮
+  await app.waitFor("id:webdav-nutstore-open");
+  await app.waitFor("id:webdav-paste-pass");
+  expect(app.shows("id:webdav-url-input")).toBe(false);
+
   await app.type("id:webdav-user-input", "reader@example.com");
   await app.type("id:webdav-pass-input", "app-token-123");
   await app.press("id:webdav-test-btn");
@@ -176,7 +184,21 @@ test("WebDAV 未配置时不打扰顶栏，配置同步后显示状态图标与�
   await app.waitFor("text:✓ 同步完成：已是最新");
   // 保存后自动收起表单，仅保留简洁状态卡片与「修改配置」
   await app.waitFor("id:webdav-edit-toggle");
-  expect(app.shows("id:webdav-url-input")).toBe(false);
+  expect(app.shows("id:webdav-user-input")).toBe(false);
   await app.press("id:webdav-modal-close");
   await app.waitFor("id:bookshelf-webdav-sync-btn");
+
+  // 浏览云端目录挑书：进入子文件夹并批量加入书架
+  await app.press("id:bookshelf-import-more-btn");
+  await app.waitFor("id:shelf-webdav-browse");
+  await app.press("id:shelf-webdav-browse");
+  await app.waitFor("id:webdav-browser-modal");
+  await app.waitFor("id:webdav-browse-item-历史");
+  await app.press("text:历史");
+  await app.waitFor("id:webdav-browse-item-资治通鉴.epub");
+  await app.press("id:webdav-browser-select-all");
+  await app.waitFor("id:webdav-browser-batch-add");
+  await app.press("id:webdav-browser-batch-add");
+  await app.waitFor("text:打开阅读");
+  await app.press("id:webdav-browser-close");
 });

@@ -64,23 +64,23 @@ export function XBookmarkDeleteDialog() {
         size="sm"
       >
         <View class="px-5 py-4 gap-3">
-          <View class="rounded-xl border border-[#ECEAE5] dark:border-[#2C2A27] bg-[#FAF9F7] dark:bg-[#191816] p-3.5 gap-1">
+          <View class="rounded-xl border border-border bg-card p-3.5 gap-1">
             <View class="flex-row items-center gap-1.5">
-              <Ico icon={Bookmark} size={12} class="text-[#8E8A84]" />
-              <Text class="text-[11px] font-medium text-[#75716B] dark:text-[#9C978E]">
+              <Ico icon={Bookmark} size={12} class="text-muted-foreground" />
+              <Text class="text-[11px] font-medium text-muted-foreground">
                 {xDeleteDialogTarget()?.sourceName || "X 书签"}
               </Text>
             </View>
-            <Text class="text-[13px] font-medium text-[#181715] dark:text-[#F5F4F0] line-clamp-2">
+            <Text class="text-[13px] font-medium text-foreground line-clamp-2">
               {xDeleteDialogTarget()?.title}
             </Text>
           </View>
 
           <View class="gap-1.5 px-0.5">
-            <Text class="text-[11.5px] leading-[18px] text-[#6E6B65] dark:text-[#9E9A93]">
+            <Text class="text-[11.5px] leading-[18px] text-muted-foreground">
               • 仅从 Sip 移除：写入本机忽略列表，保留 X 原书签，后续增量同步不会再次导入（可在「设置 → X 书签」中恢复）。
             </Text>
-            <Text class="text-[11.5px] leading-[18px] text-[#6E6B65] dark:text-[#9E9A93]">
+            <Text class="text-[11.5px] leading-[18px] text-muted-foreground">
               • 同时取消 X 书签：若已登录 X 账号或配置 X API v2 将立即同步取消；否则自动入队，下次在 Chrome 打开 X 时由乔木剪藏代为取消。
             </Text>
           </View>

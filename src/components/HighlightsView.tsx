@@ -136,30 +136,30 @@ export function HighlightsView() {
   }
 
   return (
-    <View class="flex-1 bg-[#FFFFFF] dark:bg-[#171614] flex-col">
+    <View class="flex-1 bg-background flex-col">
       {/* Header */}
       <View
         desktop={{ windowDrag: true }}
-        class="flex-row items-center justify-between px-5 border-b border-[#E7E5DF] dark:border-[#262420]"
+        class="flex-row items-center justify-between px-5 border-b border-border"
         style={{ height: 46 }}
       >
         <View class="flex-row items-center gap-2.5">
           <View
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
-            class="p-1.5 rounded-md active:bg-[#EFECE5] dark:active:bg-[#24231F]"
+            class="p-1.5 rounded-md active:bg-muted"
           >
             <Ico
               icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
               size={15}
-              class="text-[#6E6B65] dark:text-[#9C978E]"
+              class="text-muted-foreground"
             />
           </View>
           <Ico icon={Highlighter} size={16} class={SIP_ACCENT.icon} />
-          <Text class="text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="text-[15px] font-semibold text-foreground">
             金句与海报 · 笔记库
           </Text>
-          <Text class="text-[12px] text-[#8A867E]">({visibleHighlights().length})</Text>
+          <Text class="text-[12px] text-muted-foreground">({visibleHighlights().length})</Text>
         </View>
 
         <View class="flex-row items-center gap-2">
@@ -167,36 +167,36 @@ export function HighlightsView() {
             onPress={() => openSettingsPage("weread")}
             role="button"
             style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
+            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
           >
-            <Ico icon={BookMarked} size={13} class="text-[#5C5952] dark:text-[#A8A39A]" />
-            <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">微信读书</Text>
+            <Ico icon={BookMarked} size={13} class="text-muted-foreground" />
+            <Text class="text-[12px] text-foreground">微信读书</Text>
           </View>
           <View
             onPress={() => openSettingsPage("feeds")}
             role="button"
             style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
+            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
           >
             <Ico icon={FolderSync} size={13} class={SIP_ACCENT.icon} />
-            <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">导出到文件夹</Text>
+            <Text class="text-[12px] text-foreground">导出到文件夹</Text>
           </View>
           <View
             onPress={() => void handleExportMarkdown()}
             role="button"
             style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
+            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
           >
-            <Ico icon={Copy} size={13} class="text-[#5C5952] dark:text-[#A8A39A]" />
-            <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">导出 Markdown</Text>
+            <Ico icon={Copy} size={13} class="text-muted-foreground" />
+            <Text class="text-[12px] text-foreground">导出 Markdown</Text>
           </View>
           <View
             onPress={() => composeOpen.update((v) => !v)}
             role="button"
-            class="flex-row items-center gap-1.5 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1.5"
+            class="flex-row items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5"
           >
-            <Ico icon={Plus} size={13} class="text-[#FFFFFF] dark:text-[#1C1B18]" />
-            <Text class="text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]">
+            <Ico icon={Plus} size={13} class="text-primary-foreground" />
+            <Text class="text-[12px] font-medium text-primary-foreground">
               新增摘录
             </Text>
           </View>
@@ -204,7 +204,7 @@ export function HighlightsView() {
       </View>
 
       {/* Filter & Search Bar */}
-      <View class="flex-row items-center justify-between px-6 py-3 border-b border-[#E7E5DF]/70 dark:border-[#262420] bg-[#F7F6F3] dark:bg-[#141311] gap-3">
+      <View class="flex-row items-center justify-between px-6 py-3 border-b border-[#E7E5DF]/70 dark:border-[#262420] bg-muted gap-3">
         <View class="flex-row items-center gap-1.5">
           <Each
             of={[
@@ -222,15 +222,15 @@ export function HighlightsView() {
                 role="button"
                 class={
                   filterKind() === f().id
-                    ? "rounded-md bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1"
+                    ? "rounded-md bg-primary px-3 py-1"
                     : "rounded-md px-3 py-1 active:bg-[#EAE7DF] dark:active:bg-[#24231F]"
                 }
               >
                 <Text
                   class={
                     filterKind() === f().id
-                      ? "text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]"
-                      : "text-[12px] text-[#6E6B65] dark:text-[#9C978E]"
+                      ? "text-[12px] font-medium text-primary-foreground"
+                      : "text-[12px] text-muted-foreground"
                   }
                 >
                   {f().label}
@@ -241,59 +241,59 @@ export function HighlightsView() {
         </View>
 
         <View
-          class="flex-row items-center gap-1.5 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] px-2.5 py-1"
+          class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1"
           style={{ width: 260 }}
         >
-          <Ico icon={Search} size={13} class="text-[#8A867E]" />
+          <Ico icon={Search} size={13} class="text-muted-foreground" />
           <Input
             value={query()}
             placeholder="搜索金句、译文、笔记或出处…"
             onChange={(e) => query.set(e.value)}
-            class="flex-1 text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]"
+            class="flex-1 text-[12px] text-foreground"
           />
         </View>
       </View>
 
       {/* Manual Quote Composer */}
       <If when={composeOpen()}>
-        <View class="px-6 py-4 border-b border-[#E7E5DF] dark:border-[#262420] bg-[#F5F4F2]/50 dark:bg-[#1E1A16] gap-2.5">
+        <View class="px-6 py-4 border-b border-border bg-[#F5F4F2]/50 dark:bg-[#1E1A16] gap-2.5">
           <View class="flex-row gap-2.5">
-            <View class="flex-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#171614] px-3 py-2">
+            <View class="flex-1 rounded-lg border border-border bg-background px-3 py-2">
               <Input
                 value={newQuote()}
                 multiline
                 placeholder="输入原文金句（中文或英文）…"
                 onChange={(e) => newQuote.set(e.value)}
                 style={{ height: 56 }}
-                class="text-[13px] text-[#1C1B18] dark:text-[#F0EDE6]"
+                class="text-[13px] text-foreground"
               />
             </View>
-            <View class="flex-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#171614] px-3 py-2">
+            <View class="flex-1 rounded-lg border border-border bg-background px-3 py-2">
               <Input
                 value={newZh()}
                 multiline
                 placeholder="中文对照译文（可选，用于双语海报）…"
                 onChange={(e) => newZh.set(e.value)}
                 style={{ height: 56 }}
-                class="text-[13px] text-[#1C1B18] dark:text-[#F0EDE6]"
+                class="text-[13px] text-foreground"
               />
             </View>
           </View>
           <View class="flex-row items-center gap-2.5">
-            <View class="flex-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#171614] px-3 py-1.5">
+            <View class="flex-1 rounded-lg border border-border bg-background px-3 py-1.5">
               <Input
                 value={newSource()}
                 placeholder="出处标题（例如书名、文章或播客名）"
                 onChange={(e) => newSource.set(e.value)}
-                class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]"
+                class="text-[12px] text-foreground"
               />
             </View>
-            <View class="flex-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#171614] px-3 py-1.5">
+            <View class="flex-1 rounded-lg border border-border bg-background px-3 py-1.5">
               <Input
                 value={newNote()}
                 placeholder="你的思考批注…"
                 onChange={(e) => newNote.set(e.value)}
-                class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]"
+                class="text-[12px] text-foreground"
               />
             </View>
             <View
@@ -322,9 +322,9 @@ export function HighlightsView() {
                   onPress={() => void loadHighlights()}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="rounded-lg border border-[#DCD8CE] dark:border-[#33312C] hover:bg-[#F4F3EF] dark:hover:bg-[#232220] active:opacity-75 px-3.5 py-1.5"
+                  class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3.5 py-1.5"
                 >
-                  <Text class="text-[12px] text-[#5C5952] dark:text-[#A8A39A]">刷新</Text>
+                  <Text class="text-[12px] text-muted-foreground">刷新</Text>
                 </View>
               </SipEmptyState>
             }
@@ -350,30 +350,30 @@ export function HighlightsView() {
                   }
                 };
                 return (
-                <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#2A2825] bg-white dark:bg-[#1B1A17] p-5 gap-3">
+                <View class="rounded-2xl border border-border bg-card p-5 gap-3">
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2 flex-1 overflow-hidden">
                       <View
                         class="w-2 h-2 rounded-full"
                         style={{ backgroundColor: pal().dot }}
                       />
-                      <View class="rounded-full bg-[#F2EFE8] dark:bg-[#262420] px-2 py-0.5">
-                        <Text class="text-[10px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                      <View class="rounded-full bg-muted px-2 py-0.5">
+                        <Text class="text-[10px] font-medium text-sip-accent">
                           {kindLabel()}
                         </Text>
                       </View>
-                      <Text class="line-clamp-1 text-[12px] font-medium text-[#5C5952] dark:text-[#A8A39A] flex-1">
+                      <Text class="line-clamp-1 text-[12px] font-medium text-muted-foreground flex-1">
                         {h().sourceAuthor ? `${h().sourceAuthor} · ` : ""}
                         {h().sourceTitle}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-2">
                       <If when={h().timeLabel !== ""}>
-                        <Text class="text-[11px] font-mono text-[#AF490C] dark:text-[#FFA45C]">
+                        <Text class="text-[11px] font-mono text-sip-accent">
                           {h().timeLabel}
                         </Text>
                       </If>
-                      <Text class="text-[11px] text-[#8A867E]">
+                      <Text class="text-[11px] text-muted-foreground">
                         {formatRelativeTime(h().createdAt)}
                       </Text>
                     </View>
@@ -382,7 +382,7 @@ export function HighlightsView() {
                   <View class={`rounded-xl px-4 py-3 gap-1.5 ${pal().cardClass}`}>
                     <If when={h().quoteOrig !== ""}>
                       <Text
-                        class="text-[16px] leading-[27px] text-[#181715] dark:text-[#F5F4F0]"
+                        class="text-[16px] leading-[27px] text-foreground"
                         style={{ fontFamily: activeFontFamily() }}
                       >
                         {h().quoteOrig}
@@ -390,7 +390,7 @@ export function HighlightsView() {
                     </If>
                     <If when={h().quoteZh !== ""}>
                       <Text
-                        class="text-[14px] leading-[24px] text-[#55524C] dark:text-[#B5B1AA]"
+                        class="text-[14px] leading-[24px] text-muted-foreground"
                         style={{ fontFamily: activeFontFamily() }}
                       >
                         {h().quoteZh}
@@ -399,8 +399,8 @@ export function HighlightsView() {
                   </View>
 
                   <If when={cleanNote() !== ""}>
-                    <View class="rounded-lg bg-[#F7F6F3] dark:bg-[#141311] px-3 py-2">
-                      <Text class="text-[12px] leading-[19px] text-[#5C5952] dark:text-[#A8A39A]">
+                    <View class="rounded-lg bg-muted px-3 py-2">
+                      <Text class="text-[12px] leading-[19px] text-muted-foreground">
                         思考：{cleanNote()}
                       </Text>
                     </View>
@@ -420,10 +420,10 @@ export function HighlightsView() {
                           })
                         }
                         role="button"
-                        class="flex-row items-center gap-1.5 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1"
+                        class="flex-row items-center gap-1.5 rounded-lg bg-primary px-3 py-1"
                       >
-                        <Ico icon={ImageIcon} size={12} class="text-[#FFFFFF] dark:text-[#1C1B18]" />
-                        <Text class="text-[11px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]">
+                        <Ico icon={ImageIcon} size={12} class="text-primary-foreground" />
+                        <Text class="text-[11px] font-medium text-primary-foreground">
                           生成金句海报
                         </Text>
                       </View>
@@ -437,20 +437,20 @@ export function HighlightsView() {
                           notify("已复制金句文本");
                         }}
                         role="button"
-                        class="flex-row items-center gap-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] px-2.5 py-1"
+                        class="flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1"
                       >
-                        <Ico icon={Copy} size={11} class="text-[#5C5952] dark:text-[#A8A39A]" />
-                        <Text class="text-[11px] text-[#5C5952] dark:text-[#A8A39A]">复制</Text>
+                        <Ico icon={Copy} size={11} class="text-muted-foreground" />
+                        <Text class="text-[11px] text-muted-foreground">复制</Text>
                       </View>
                       <If when={!!h().sourceUrl || (!!h().sourceId && ["media","obsidian"].includes(h().sourceKind))}>
                         <View testID={"quote-source-"+h().id}
                           onPress={()=>void openSource(h())}
                           role="button"
                           style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] px-2.5 py-1 hover:bg-[#F3F1EC]"
+                          class="flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1 hover:bg-accent"
                         >
-                          <Ico icon={ExternalLink} size={11} class="text-[#5C5952] dark:text-[#A8A39A]" />
-                          <Text class="text-[11px] text-[#5C5952] dark:text-[#A8A39A]">
+                          <Ico icon={ExternalLink} size={11} class="text-muted-foreground" />
+                          <Text class="text-[11px] text-muted-foreground">
                             {h().sourceKind==="media"&&h().sourceId?"回到节目":h().sourceUrl.startsWith("sip://book/")?"返回原书":"查看出处"}
                           </Text>
                         </View>
@@ -461,7 +461,7 @@ export function HighlightsView() {
                       role="button"
                       class="p-1.5 rounded-md opacity-60 active:opacity-100"
                     >
-                      <Ico icon={Trash2} size={13} class="text-[#8A867E]" />
+                      <Ico icon={Trash2} size={13} class="text-muted-foreground" />
                     </View>
                   </View>
                 </View>

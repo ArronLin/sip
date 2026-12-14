@@ -5,7 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { colorScheme } from "nsh";
-import { SIP_ACCENT } from "../utils/tokens";
+import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import { Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Input, TextView } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -223,9 +223,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       heading3: { fontSize: Math.round(fs * 1.07), lineHeight: Math.round(fs * 1.45) },
       blockquote: {
         borderLeftWidth: 0,
-        backgroundColor: "#FAF9F6",
+        backgroundColor: activeThemePalette(colorScheme()).list,
         borderWidth: 1,
-        borderColor: "#EFECE7",
+        borderColor: activeThemePalette(colorScheme()).border,
         borderRadius: 10,
         paddingLeft: 12,
         paddingRight: 12,
@@ -236,22 +236,22 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       },
       link: { color: SIP_ACCENT.link(colorScheme()) },
       code: {
-        backgroundColor: "#F4F3F0",
+        backgroundColor: activeThemePalette(colorScheme()).card,
         paddingHorizontal: 4,
         paddingVertical: 1,
         borderRadius: 4,
       },
       codeBlock: {
-        backgroundColor: "#FAF9F7",
+        backgroundColor: activeThemePalette(colorScheme()).list,
         borderWidth: 1,
-        borderColor: "#ECEAE5",
+        borderColor: activeThemePalette(colorScheme()).border,
         borderRadius: 8,
         padding: 10,
         marginTop: 6,
         marginBottom: 8,
       },
       rule: {
-        borderTopColor: "#ECEAE5",
+        borderTopColor: activeThemePalette(colorScheme()).border,
         marginTop: 12,
         marginBottom: 12,
       },
@@ -420,9 +420,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
               onPress={() => props.onJumpTo({ href: item().href, saveReturnPoint: true })}
               role="button"
               style={{ paddingLeft: 10 + depth * 14, cursor: "pointer" }}
-              class="py-2 pr-2.5 rounded-lg hover:bg-[#F3F1EC] dark:hover:bg-[#1E1D1B] active:opacity-75"
+              class="py-2 pr-2.5 rounded-lg hover:bg-accent active:opacity-75"
             >
-              <Text class="line-clamp-1 text-[12.5px] text-[#35332E] dark:text-[#D4D0C8]">
+              <Text class="line-clamp-1 text-[12.5px] text-foreground">
                 {item().label}
               </Text>
             </View>
@@ -435,11 +435,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
 
   return (
     <View
-      class="border-l border-[#EFECE7] dark:border-[#232220] bg-[#FAF9F7] dark:bg-[#141413] flex-col overflow-hidden"
+      class="border-l border-border bg-sidebar flex-col overflow-hidden"
       style={{ width: props.width(), flexShrink: 0 }}
     >
       {/* 4 Clean Underline Tabs */}
-      <View class="flex-row items-center border-b border-[#EFECE7] dark:border-[#232220] px-2 bg-white dark:bg-[#161514]" style={{ height: 44 }}>
+      <View class="flex-row items-center border-b border-border px-2 bg-white dark:bg-[#161514]" style={{ height: 44 }}>
         {(
           [
             ["ai", "AI 伴读", Feather],
@@ -454,20 +454,20 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             style={{ cursor: "pointer", height: 44 }}
             class={
               props.tab() === key
-                ? "flex-1 flex-row items-center justify-center gap-1 border-b-2 border-[#E96F1A] dark:border-[#FFA45C]"
+                ? "flex-1 flex-row items-center justify-center gap-1 border-b-2 border-sip-dot dark:border-[#FFA45C]"
                 : "flex-1 flex-row items-center justify-center gap-1 border-b-2 border-transparent hover:bg-[#F6F5F2] dark:hover:bg-[#1E1D1B]"
             }
           >
             <Ico
               icon={icon}
               size={12.5}
-              class={props.tab() === key ? SIP_ACCENT.text : "text-[#8E8A84]"}
+              class={props.tab() === key ? SIP_ACCENT.text : "text-muted-foreground"}
             />
             <Text
               class={
                 props.tab() === key
-                  ? "text-[12px] font-semibold text-[#181715] dark:text-[#F5F4F0]"
-                  : "text-[12px] text-[#75716B] dark:text-[#96928B]"
+                  ? "text-[12px] font-semibold text-foreground"
+                  : "text-[12px] text-muted-foreground"
               }
             >
               {label}
@@ -481,7 +481,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       <If when={props.tab() === "ai"}>
         <View class="flex-1 flex-col overflow-hidden">
           {/* Session Bar */}
-          <View class="px-3 py-2 border-b border-[#EFECE7] dark:border-[#232220] flex-row items-center justify-between gap-2 bg-white/70 dark:bg-[#161514]">
+          <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2 bg-white/70 dark:bg-[#161514]">
             <Scroll horizontal class="flex-1" contentStyle={{ gap: 6, flexDirection: "row", alignItems: "center" }}>
               <View
                 onPress={() => activeSessionId.set("")}
@@ -489,15 +489,15 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 style={{ cursor: "pointer" }}
                 class={
                   !activeSessionId()
-                    ? "rounded-md bg-[#181715] dark:bg-[#F5F4F0] px-2 py-1"
-                    : "rounded-md border border-[#E4E0D8] dark:border-[#2E2C28] px-2 py-1 hover:bg-[#EFECE7]"
+                    ? "rounded-md bg-primary px-2 py-1"
+                    : "rounded-md border border-border px-2 py-1 hover:bg-accent"
                 }
               >
                 <Text
                   class={
                     !activeSessionId()
-                      ? "text-[11px] font-medium text-white dark:text-[#181715]"
-                      : "text-[11px] text-[#66625B] dark:text-[#A5A097]"
+                      ? "text-[11px] font-medium text-primary-foreground"
+                      : "text-[11px] text-muted-foreground"
                   }
                 >
                   + 新对话
@@ -511,11 +511,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     style={{ cursor: "pointer" }}
                     class={
                       activeSession()?.id === s().id
-                        ? "rounded-md bg-white dark:bg-[#232220] border border-[#D8D3C8] dark:border-[#3A3834] px-2 py-1 flex-row items-center gap-1"
-                        : "rounded-md border border-transparent hover:bg-[#EFECE7] dark:hover:bg-[#1E1D1B] px-2 py-1 flex-row items-center gap-1"
+                        ? "rounded-md bg-card border border-[#D8D3C8] dark:border-[#3A3834] px-2 py-1 flex-row items-center gap-1"
+                        : "rounded-md border border-transparent hover:bg-accent px-2 py-1 flex-row items-center gap-1"
                     }
                   >
-                    <Text class="line-clamp-1 text-[11px] text-[#35332E] dark:text-[#D4D0C8]" style={{ maxWidth: 100 }}>
+                    <Text class="line-clamp-1 text-[11px] text-foreground" style={{ maxWidth: 100 }}>
                       {s().title}
                     </Text>
                     <View
@@ -525,7 +525,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                       role="button"
                       class="opacity-50 hover:opacity-100"
                     >
-                      <Ico icon={X} size={10} class="text-[#8E8A84]" />
+                      <Ico icon={X} size={10} class="text-muted-foreground" />
                     </View>
                   </View>
                 )}
@@ -536,11 +536,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
           {/* Chat Feed */}
           <Scroll class="flex-1" contentStyle={{ padding: 12, gap: 12 }}>
             <If when={!activeSession() || activeSession()!.turns.length === 0}>
-              <View class="rounded-xl border border-[#ECE8E0] dark:border-[#262420] bg-white dark:bg-[#181716] p-4 gap-2">
-                <Text class="text-[13px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+              <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-4 gap-2">
+                <Text class="text-[13px] font-semibold text-foreground">
                   《{props.book().title}》AI 伴读
                 </Text>
-                <Text class="text-[12px] leading-[19px] text-[#75716B] dark:text-[#96928B]">
+                <Text class="text-[12px] leading-[19px] text-muted-foreground">
                   自动附带当前页或文本 PDF 全文；在书中划选文字会自动替换待提问上下文，选中本身不会自动发送。
                 </Text>
               </View>
@@ -558,13 +558,13 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                   <View
                     class={
                       isUser()
-                        ? "rounded-xl bg-[#F2EFE8] dark:bg-[#22201D] border border-[#E6E1D7] dark:border-[#32302B] p-3 gap-1.5"
-                        : "rounded-xl bg-white dark:bg-[#181716] border border-[#ECE8E0] dark:border-[#272522] p-3.5 gap-2"
+                        ? "rounded-xl bg-muted border border-[#E6E1D7] dark:border-[#32302B] p-3 gap-1.5"
+                        : "rounded-xl bg-white dark:bg-[#181716] border border-border p-3.5 gap-2"
                     }
                   >
                     <If when={Boolean(turn().sourceQuote)}>
                       <View class="rounded-lg bg-white/80 dark:bg-[#181716] border border-[#E5E0D6] dark:border-[#302E2A] px-2.5 py-2 gap-1">
-                        <Text class="line-clamp-2 text-[11.5px] leading-[17px] text-[#55524C] dark:text-[#B5B1AA]">
+                        <Text class="line-clamp-2 text-[11.5px] leading-[17px] text-muted-foreground">
                           “{turn().sourceQuote}”
                         </Text>
                         <If when={Boolean(turn().sourceCfi || turn().sourcePage)}>
@@ -580,7 +580,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                             style={{ cursor: "pointer" }}
                             class="self-start"
                           >
-                            <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                            <Text class="text-[11px] font-medium text-sip-accent">
                               ↩ 查看原文
                             </Text>
                           </View>
@@ -595,18 +595,18 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                           markdown={turn().content}
                           selectable
                           styles={chatMarkdownStyles()}
-                          class="text-[#1C1B18] dark:text-[#EAE7DF]"
+                          class="text-foreground"
                         />
                       }
                     >
-                      <Text class="text-[13px] leading-[21px] text-[#1C1B18] dark:text-[#EAE7DF]">
+                      <Text class="text-[13px] leading-[21px] text-foreground">
                         {turn().content}
                       </Text>
                     </If>
 
                     <If when={!isUser()}>
                       <View class="flex-row items-center justify-between pt-1.5 border-t border-[#F2EFEA] dark:border-[#23221F]">
-                        <Text class="text-[10.5px] text-[#94908A]">
+                        <Text class="text-[10.5px] text-muted-foreground">
                           {turn().interrupted ? "已中断 · " : ""}
                           {turn().model || "AI"}
                         </Text>
@@ -618,10 +618,10 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                             }}
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded px-2 py-1 hover:bg-[#F3F1EC] dark:hover:bg-[#232220]"
+                            class="flex-row items-center gap-1 rounded px-2 py-1 hover:bg-accent"
                           >
-                            <Ico icon={Copy} size={11} class="text-[#75716B]" />
-                            <Text class="text-[11px] text-[#66625B] dark:text-[#A8A39A]">复制</Text>
+                            <Ico icon={Copy} size={11} class="text-muted-foreground" />
+                            <Text class="text-[11px] text-muted-foreground">复制</Text>
                           </View>
                           <View
                             onPress={() =>
@@ -635,10 +635,10 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                             }
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded px-2 py-1 hover:bg-[#F3F1EC] dark:hover:bg-[#232220]"
+                            class="flex-row items-center gap-1 rounded px-2 py-1 hover:bg-accent"
                           >
                             <Ico icon={savedKeys()[saveKey()] ? Check : Bookmark} size={11} class={SIP_ACCENT.icon} />
-                            <Text class="text-[11px] text-[#66625B] dark:text-[#A8A39A]">
+                            <Text class="text-[11px] text-muted-foreground">
                               {savedKeys()[saveKey()] ? "已存笔记" : "存为笔记"}
                             </Text>
                           </View>
@@ -651,12 +651,12 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             </Each>
 
             <If when={sending()}>
-              <View class="rounded-xl bg-white dark:bg-[#181716] border border-[#ECE8E0] dark:border-[#272522] p-3.5 gap-1.5">
+              <View class="rounded-xl bg-white dark:bg-[#181716] border border-border p-3.5 gap-1.5">
                 <TextView
                   markdown={streamText() || "正在思考书中语境…"}
                   streamingCaret={<AiStreamCaret />}
                   styles={chatMarkdownStyles()}
-                  class="text-[#1C1B18] dark:text-[#EAE7DF]"
+                  class="text-foreground"
                 />
               </View>
             </If>
@@ -665,9 +665,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
           {/* Attached Source Context Card */}
           <If when={props.aiContext()}>
             {(ctx) => (
-              <View class="mx-3 mb-2 rounded-xl border border-[#E4E0D8] dark:border-[#2E2C28] bg-white dark:bg-[#1A1917] p-2.5 gap-1">
+              <View class="mx-3 mb-2 rounded-xl border border-border bg-card p-2.5 gap-1">
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[11px] font-semibold text-[#55524C] dark:text-[#B5B1AA]">
+                  <Text class="text-[11px] font-semibold text-muted-foreground">
                     {ctx().label} · {ctx().sourceChars} 字
                   </Text>
                   <View class="flex-row items-center gap-2">
@@ -677,13 +677,13 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         role="button"
                         style={{ cursor: "pointer" }}
                       >
-                        <Text class="text-[10.5px] text-[#8E8A84]">
+                        <Text class="text-[10.5px] text-muted-foreground">
                           {contextExpanded() ? "收起" : "展开"}
                         </Text>
                       </View>
                     </If>
                     <View onPress={props.onDetachAiContext} role="button" style={{ cursor: "pointer" }}>
-                      <Ico icon={X} size={12} class="text-[#8E8A84]" />
+                      <Ico icon={X} size={12} class="text-muted-foreground" />
                     </View>
                   </View>
                 </View>
@@ -691,8 +691,8 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                   <Text
                     class={
                       contextExpanded()
-                        ? "text-[11.5px] leading-[17px] text-[#66625B] dark:text-[#A5A097]"
-                        : "line-clamp-3 text-[11.5px] leading-[17px] text-[#66625B] dark:text-[#A5A097]"
+                        ? "text-[11.5px] leading-[17px] text-muted-foreground"
+                        : "line-clamp-3 text-[11.5px] leading-[17px] text-muted-foreground"
                     }
                   >
                     {ctx().text.slice(0, contextExpanded() ? 1200 : 260)}
@@ -710,9 +710,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                   onPress={() => void sendQuestion(qp().prompt)}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="rounded-lg border border-[#E4E0D8] dark:border-[#2E2C28] bg-white dark:bg-[#1B1A18] hover:bg-[#F3F1EC] dark:hover:bg-[#252421] px-2.5 py-1 active:opacity-75"
+                  class="rounded-lg border border-border bg-white dark:bg-[#1B1A18] hover:bg-accent px-2.5 py-1 active:opacity-75"
                 >
-                  <Text class="text-[11.5px] text-[#35332E] dark:text-[#D4D0C8]">{qp().name}</Text>
+                  <Text class="text-[11.5px] text-foreground">{qp().name}</Text>
                 </View>
               )}
             </Each>
@@ -721,9 +721,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 onPress={() => morePromptsOpen.update((v) => !v)}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg border border-[#E4E0D8] dark:border-[#2E2C28] bg-white dark:bg-[#1B1A18] hover:bg-[#F3F1EC] px-2 py-1"
+                class="rounded-lg border border-border bg-white dark:bg-[#1B1A18] hover:bg-accent px-2 py-1"
               >
-                <Text class="text-[11.5px] text-[#75716B]">更多 ({bookQuickPrompts().length - 3})</Text>
+                <Text class="text-[11.5px] text-muted-foreground">更多 ({bookQuickPrompts().length - 3})</Text>
               </View>
             </If>
             <View
@@ -733,15 +733,15 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
               }}
               role="button"
               style={{ cursor: "pointer" }}
-              class="rounded-lg px-2 py-1 hover:bg-[#EFECE7] dark:hover:bg-[#232220]"
+              class="rounded-lg px-2 py-1 hover:bg-accent"
             >
-              <Text class="text-[11.5px] text-[#8E8A84]">管理</Text>
+              <Text class="text-[11.5px] text-muted-foreground">管理</Text>
             </View>
           </View>
 
           {/* More Prompts Popover or Slash-Command Menu */}
           <If when={morePromptsOpen() || (slashFilter() !== null && slashFilter()!.length > 0)}>
-            <View class="mx-3 mb-2 rounded-xl border border-[#E4E0D8] dark:border-[#2E2C28] bg-white dark:bg-[#1A1917] p-1.5 gap-0.5 shadow-lg">
+            <View class="mx-3 mb-2 rounded-xl border border-border bg-card p-1.5 gap-0.5 shadow-lg">
               <Each of={slashFilter() ?? bookQuickPrompts().slice(3)}>
                 {(qp) => (
                   <View
@@ -751,10 +751,10 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     }}
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="rounded-lg px-2.5 py-1.5 hover:bg-[#F3F1EC] dark:hover:bg-[#252421]"
+                    class="rounded-lg px-2.5 py-1.5 hover:bg-accent"
                   >
-                    <Text class="text-[12px] font-medium text-[#181715] dark:text-[#F5F4F0]">{qp().name}</Text>
-                    <Text class="line-clamp-1 text-[11px] text-[#8E8A84]">{qp().prompt}</Text>
+                    <Text class="text-[12px] font-medium text-foreground">{qp().name}</Text>
+                    <Text class="line-clamp-1 text-[11px] text-muted-foreground">{qp().prompt}</Text>
                   </View>
                 )}
               </Each>
@@ -762,7 +762,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
           </If>
 
           {/* Composer Footer */}
-          <View class="p-3 pt-1.5 border-t border-[#EFECE7] dark:border-[#232220] bg-white dark:bg-[#161514] gap-2">
+          <View class="p-3 pt-1.5 border-t border-border bg-white dark:bg-[#161514] gap-2">
             <View class="flex-row items-center justify-between">
               <ChatModelPicker />
             </View>
@@ -773,7 +773,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                   onChange={(e) => onDraftChange(e.value)}
                   onSubmit={() => void sendQuestion()}
                   placeholder="围绕本书提问，或输入 / 呼出快捷提示词…"
-                  class="min-h-[36px] rounded-xl border border-[#E4E0D8] dark:border-[#302E2A] bg-[#FAF9F7] dark:bg-[#131211] px-3 py-2 text-[12.5px] text-[#181715] dark:text-[#F5F4F0]"
+                  class="min-h-[36px] rounded-xl border border-border bg-muted px-3 py-2 text-[12.5px] text-foreground"
                 />
               </View>
               <SipButton
@@ -792,7 +792,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       {/* ── TAB 2: 目录 / 书签 / 书内搜索 ────────────────────────────────────── */}
       <If when={props.tab() === "toc"}>
         <View class="flex-1 flex-col overflow-hidden">
-          <View class="p-2.5 border-b border-[#EFECE7] dark:border-[#232220] flex-row gap-1 bg-white/70 dark:bg-[#161514]">
+          <View class="p-2.5 border-b border-border flex-row gap-1 bg-white/70 dark:bg-[#161514]">
             {(
               [
                 ["toc", "目录"],
@@ -806,15 +806,15 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 style={{ cursor: "pointer" }}
                 class={
                   navSubTab() === k
-                    ? "flex-1 items-center rounded-lg bg-[#181715] dark:bg-[#F5F4F0] py-1.5"
-                    : "flex-1 items-center rounded-lg hover:bg-[#EFECE7] dark:hover:bg-[#232220] py-1.5"
+                    ? "flex-1 items-center rounded-lg bg-primary py-1.5"
+                    : "flex-1 items-center rounded-lg hover:bg-accent py-1.5"
                 }
               >
                 <Text
                   class={
                     navSubTab() === k
-                      ? "text-[11.5px] font-medium text-white dark:text-[#181715]"
-                      : "text-[11.5px] text-[#66625B] dark:text-[#A5A097]"
+                      ? "text-[11.5px] font-medium text-primary-foreground"
+                      : "text-[11.5px] text-muted-foreground"
                   }
                 >
                   {lbl}
@@ -826,28 +826,28 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
           <If when={navSubTab() === "toc"}>
             <Scroll class="flex-1" contentStyle={{ padding: 8, gap: 2 }}>
               <If when={props.toc().length === 0}>
-                <Text class="p-4 text-[12px] text-[#8E8A84]">本书暂无目录结构</Text>
+                <Text class="p-4 text-[12px] text-muted-foreground">本书暂无目录结构</Text>
               </If>
               {renderTocList(props.toc())}
             </Scroll>
           </If>
 
           <If when={navSubTab() === "bookmarks"}>
-            <View class="p-3 border-b border-[#EFECE7] dark:border-[#232220] flex-row gap-2">
+            <View class="p-3 border-b border-border flex-row gap-2">
               <View class="flex-1">
                 <Input
                   value={bookmarkInput()}
                   onChange={(e) => { const v = e.value; bookmarkInput.set(v) }}
                   onSubmit={() => void handleAddBookmark()}
                   placeholder="命名当前位置书签…"
-                  class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1A1917] px-2.5 text-[12px] text-[#181715] dark:text-[#F5F4F0]"
+                  class="h-8 rounded-lg border border-border bg-card px-2.5 text-[12px] text-foreground"
                 />
               </View>
               <SipButton label="添加" icon={Plus} variant="primary" onPress={() => void handleAddBookmark()} />
             </View>
             <Scroll class="flex-1" contentStyle={{ padding: 10, gap: 8 }}>
               <If when={props.bookmarks().length === 0}>
-                <Text class="p-3 text-[12px] text-[#8E8A84]">暂无位置书签，可随时记录重要章节位置。</Text>
+                <Text class="p-3 text-[12px] text-muted-foreground">暂无位置书签，可随时记录重要章节位置。</Text>
               </If>
               <Each of={props.bookmarks()}>
                 {(bm) => (
@@ -857,13 +857,13 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     }
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="rounded-xl border border-[#ECE8E0] dark:border-[#272522] bg-white dark:bg-[#191817] p-3 flex-row items-center justify-between gap-2 hover:border-[#D6CFC3]"
+                    class="rounded-xl border border-border bg-card p-3 flex-row items-center justify-between gap-2 hover:border-[#D6CFC3]"
                   >
                     <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="line-clamp-1 text-[12.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                      <Text class="line-clamp-1 text-[12.5px] font-medium text-foreground">
                         {bm().label}
                       </Text>
-                      <Text class="text-[11px] text-[#8E8A84]">
+                      <Text class="text-[11px] text-muted-foreground">
                         {bm().chapter || `第 ${bm().page} 页`} · {Math.round(bm().fraction * 100)}%
                       </Text>
                     </View>
@@ -872,9 +872,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         void handleDeleteBookmark(bm().id);
                       }}
                       role="button"
-                      class="p-1.5 rounded hover:bg-[#F3F1EC]"
+                      class="p-1.5 rounded hover:bg-accent"
                     >
-                      <Ico icon={Trash2} size={12} class="text-[#8E8A84]" />
+                      <Ico icon={Trash2} size={12} class="text-muted-foreground" />
                     </View>
                   </View>
                 )}
@@ -883,14 +883,14 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
           </If>
 
           <If when={navSubTab() === "search"}>
-            <View class="p-3 border-b border-[#EFECE7] dark:border-[#232220] flex-row gap-2">
+            <View class="p-3 border-b border-border flex-row gap-2">
               <View class="flex-1">
                 <Input
                   value={searchQuery()}
                   onChange={(e) => { const v = e.value; searchQuery.set(v) }}
                   onSubmit={() => props.onRunSearch(searchQuery())}
                   placeholder="搜索全书内容（支持中文单字）…"
-                  class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1A1917] px-2.5 text-[12px] text-[#181715] dark:text-[#F5F4F0]"
+                  class="h-8 rounded-lg border border-border bg-card px-2.5 text-[12px] text-foreground"
                 />
               </View>
               <SipButton
@@ -903,7 +903,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             </View>
             <Scroll class="flex-1" contentStyle={{ padding: 10, gap: 8 }}>
               <If when={props.searchHits().length === 0 && !props.searchBusy()}>
-                <Text class="p-3 text-[12px] text-[#8E8A84]">输入关键词回车检索全书，跳转后底部将保留「返回原阅读点」。</Text>
+                <Text class="p-3 text-[12px] text-muted-foreground">输入关键词回车检索全书，跳转后底部将保留「返回原阅读点」。</Text>
               </If>
               <Each of={props.searchHits()}>
                 {(hit) => (
@@ -917,12 +917,12 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     }
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="rounded-xl border border-[#ECE8E0] dark:border-[#272522] bg-white dark:bg-[#191817] p-3 gap-1 hover:border-[#D6CFC3]"
+                    class="rounded-xl border border-border bg-card p-3 gap-1 hover:border-[#D6CFC3]"
                   >
-                    <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                    <Text class="text-[11px] font-medium text-sip-accent">
                       {hit().chapter || (hit().page ? `第 ${hit().page} 页` : "匹配位置")}
                     </Text>
-                    <Text class="line-clamp-3 text-[12px] leading-[18px] text-[#35332E] dark:text-[#D4D0C8]">
+                    <Text class="line-clamp-3 text-[12px] leading-[18px] text-foreground">
                       {hit().excerpt}
                     </Text>
                   </View>
@@ -936,7 +936,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       {/* ── TAB 3: 本书笔记（划线、批注、AI 笔记、Obsidian Markdown 导出） ─── */}
       <If when={props.tab() === "notes"}>
         <View class="flex-1 flex-col overflow-hidden">
-          <View class="px-3 py-2 border-b border-[#EFECE7] dark:border-[#232220] flex-row items-center justify-between bg-white/70 dark:bg-[#161514]">
+          <View class="px-3 py-2 border-b border-border flex-row items-center justify-between bg-white/70 dark:bg-[#161514]">
             <View class="flex-row items-center gap-1.5">
               <View
                 onPress={() => colorFilter.set("all")}
@@ -944,11 +944,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 style={{ cursor: "pointer" }}
                 class={
                   colorFilter() === "all"
-                    ? "rounded-md bg-[#181715] dark:bg-[#F5F4F0] px-2 py-0.5"
-                    : "rounded-md px-2 py-0.5 hover:bg-[#EFECE7]"
+                    ? "rounded-md bg-primary px-2 py-0.5"
+                    : "rounded-md px-2 py-0.5 hover:bg-accent"
                 }
               >
-                <Text class={colorFilter() === "all" ? "text-[11px] text-white dark:text-[#181715]" : "text-[11px] text-[#75716B]"}>
+                <Text class={colorFilter() === "all" ? "text-[11px] text-primary-foreground" : "text-[11px] text-muted-foreground"}>
                   全部
                 </Text>
               </View>
@@ -973,11 +973,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
 
           <Scroll class="flex-1" contentStyle={{ padding: 12, gap: 10 }}>
             <If when={bookHighlights().length === 0}>
-              <View class="rounded-xl border border-[#ECE8E0] dark:border-[#272522] bg-white dark:bg-[#181716] p-4 gap-1.5">
-                <Text class="text-[12.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+              <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-4 gap-1.5">
+                <Text class="text-[12.5px] font-semibold text-foreground">
                   还没有本书划线或笔记
                 </Text>
-                <Text class="text-[12px] text-[#8E8A84]">
+                <Text class="text-[12px] text-muted-foreground">
                   在左侧书页划选任意文字，即可五色高亮、写批注、翻译收录或保存 AI 回答。
                 </Text>
               </View>
@@ -987,11 +987,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 const cleanNote = () => stripHighlightColorTag(hl().note);
                 const pal = () => parseHighlightColor(hl().color, hl().note);
                 return (
-                  <View class="rounded-xl border border-[#ECE8E0] dark:border-[#272522] bg-white dark:bg-[#181716] p-3.5 gap-2">
+                  <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-3.5 gap-2">
                     <View class="flex-row items-center justify-between">
                       <View class="flex-row items-center gap-1.5">
                         <View class="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: pal().dot }} />
-                        <Text class="text-[11px] text-[#8E8A84]">{hl().timeLabel || "书内摘录"}</Text>
+                        <Text class="text-[11px] text-muted-foreground">{hl().timeLabel || "书内摘录"}</Text>
                       </View>
                       <View class="flex-row items-center gap-1.5">
                         <If when={hl().sourceKind==="book"}>
@@ -1010,9 +1010,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                           }}
                           role="button"
                           style={{ cursor: "pointer" }}
-                          class="rounded px-1.5 py-0.5 hover:bg-[#F3F1EC] dark:hover:bg-[#232220]"
+                          class="rounded px-1.5 py-0.5 hover:bg-accent"
                         >
-                          <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">↩ 原文</Text>
+                          <Text class="text-[11px] font-medium text-sip-accent">↩ 原文</Text>
                         </View>
                         </If>
                         <View
@@ -1028,17 +1028,17 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                           }
                           role="button"
                           style={{ cursor: "pointer" }}
-                          class="p-1 rounded hover:bg-[#F3F1EC]"
+                          class="p-1 rounded hover:bg-accent"
                         >
-                          <Ico icon={ImageIcon} size={11.5} class="text-[#75716B]" />
+                          <Ico icon={ImageIcon} size={11.5} class="text-muted-foreground" />
                         </View>
                         <If when={hl().sourceKind==="book"}><View
                           onPress={() => void deleteHighlightById(hl().id)}
                           role="button"
                           style={{ cursor: "pointer" }}
-                          class="p-1 rounded hover:bg-[#F3F1EC]"
+                          class="p-1 rounded hover:bg-accent"
                         >
-                          <Ico icon={Trash2} size={11.5} class="text-[#8E8A84]" />
+                          <Ico icon={Trash2} size={11.5} class="text-muted-foreground" />
                         </View></If>
                       </View>
                     </View>
@@ -1055,7 +1055,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         <Input
                           value={editingNoteVal()}
                           onChange={(e) => { const v = e.value; editingNoteVal.set(v) }}
-                          class="h-8 rounded-lg border border-[#E4E0D8] px-2.5 text-[12px]"
+                          class="h-8 rounded-lg border border-border px-2.5 text-[12px]"
                         />
                         <View class="flex-row justify-end gap-1.5">
                           <SipButton label="取消" variant="secondary" onPress={() => editingNoteId.set(null)} />
@@ -1090,7 +1090,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         <If
                           when={Boolean(cleanNote())}
                           else={
-                            <Text class="text-[12px] leading-[18px] text-[#8E8A84]">
+                            <Text class="text-[12px] leading-[18px] text-muted-foreground">
                               点击添加批注…
                             </Text>
                           }
@@ -1105,7 +1105,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                                 lineHeight: 20,
                               },
                             }}
-                            class="text-[#4A4741] dark:text-[#C5C0B6]"
+                            class="text-muted-foreground"
                           />
                         </If>
                       </View>
@@ -1122,7 +1122,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       <If when={props.tab() === "cards"}>
         <View class="flex-1 flex-col overflow-hidden p-3.5 gap-3">
           <View class="flex-row items-center justify-between">
-            <Text class="text-[12.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+            <Text class="text-[12.5px] font-semibold text-foreground">
               读书知识卡片 {cardsSlides().length > 0 ? `(${cardIndex() + 1}/${cardsSlides().length})` : ""}
             </Text>
             <SipButton
@@ -1135,11 +1135,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             />
           </View>
           <If when={cardsSlides().length === 0 && !cardsLoading()}>
-            <View class="rounded-xl border border-[#ECE8E0] dark:border-[#272522] bg-white dark:bg-[#181716] p-4 gap-2">
-              <Text class="text-[12.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+            <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-4 gap-2">
+              <Text class="text-[12.5px] font-medium text-foreground">
                 把本书划线与当前章节一键提炼为读书卡片
               </Text>
-              <Text class="text-[12px] leading-[18px] text-[#8E8A84]">
+              <Text class="text-[12px] leading-[18px] text-muted-foreground">
                 自动汇聚你在本书留下的金句批注与当前阅读章节，生成结构化精读卡片，并支持一键转成 1080p 海报分享。
               </Text>
             </View>
@@ -1150,25 +1150,25 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
               return (
                 <View class="flex-1 flex-col gap-3">
                   <Scroll class="flex-1 rounded-2xl border border-[#E6E1D7] dark:border-[#2E2C28] bg-[#FAF8F2] dark:bg-[#1A1917]" contentStyle={{ padding: 18, gap: 10 }}>
-                    <Text class="text-[10.5px] font-semibold text-[#AF490C] dark:text-[#FFA45C] uppercase">
+                    <Text class="text-[10.5px] font-semibold text-sip-accent uppercase">
                       {slide().kicker || `《${props.book().title}》`}
                     </Text>
-                    <Text class="text-[17px] font-bold leading-[24px] text-[#181715] dark:text-[#F5F4F0]">
+                    <Text class="text-[17px] font-bold leading-[24px] text-foreground">
                       {slide().title}
                     </Text>
                     <If when={Boolean(slide().subtitle)}>
-                      <Text class="text-[12.5px] text-[#75716B]">{slide().subtitle}</Text>
+                      <Text class="text-[12.5px] text-muted-foreground">{slide().subtitle}</Text>
                     </If>
                     <If when={Boolean(slide().body)}>
-                      <Text class="text-[13px] leading-[21px] text-[#35332E] dark:text-[#D4D0C8]">
+                      <Text class="text-[13px] leading-[21px] text-foreground">
                         {slide().body}
                       </Text>
                     </If>
                     <Each of={slide().bullets || []}>
                       {(b) => (
                         <View class="flex-row gap-2">
-                          <Text class="text-[12px] text-[#AF490C] dark:text-[#FFA45C]">•</Text>
-                          <Text class="flex-1 text-[12.5px] leading-[19px] text-[#35332E] dark:text-[#D4D0C8]">
+                          <Text class="text-[12px] text-sip-accent">•</Text>
+                          <Text class="flex-1 text-[12.5px] leading-[19px] text-foreground">
                             {b()}
                           </Text>
                         </View>
@@ -1221,15 +1221,15 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       {/* Custom Modal: Save AI Reply As Note */}
       <If when={Boolean(savingNoteKey())}>
         <View class="absolute inset-0 bg-black/35 items-center justify-center p-4">
-          <View class="w-full rounded-2xl border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#191817] p-4 gap-3 shadow-xl">
-            <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <View class="w-full rounded-2xl border border-border bg-card p-4 gap-3 shadow-xl">
+            <Text class="text-[14px] font-semibold text-foreground">
               保存 AI 回答到本书笔记
             </Text>
             <Input
               value={savingNoteTitle()}
               onChange={(e) => { const v = e.value; savingNoteTitle.set(v) }}
               placeholder="笔记标题（已本地自动提取，可修改）"
-              class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-[#FAF9F7] dark:bg-[#131211] px-2.5 text-[12.5px] text-[#181715] dark:text-[#F5F4F0]"
+              class="h-8 rounded-lg border border-border bg-muted px-2.5 text-[12.5px] text-foreground"
             />
             <View class="flex-row justify-end gap-2">
               <SipButton label="取消" variant="secondary" onPress={() => savingNoteKey.set(null)} />
@@ -1242,11 +1242,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       {/* Custom Modal: Confirm Delete Chat */}
       <If when={Boolean(confirmDeleteChatId())}>
         <View class="absolute inset-0 bg-black/35 items-center justify-center p-4">
-          <View class="w-full rounded-2xl border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#191817] p-4 gap-3 shadow-xl">
-            <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <View class="w-full rounded-2xl border border-border bg-card p-4 gap-3 shadow-xl">
+            <Text class="text-[14px] font-semibold text-foreground">
               删除这条阅读对话？
             </Text>
-            <Text class="text-[12px] text-[#8E8A84]">删除后无法恢复。</Text>
+            <Text class="text-[12px] text-muted-foreground">删除后无法恢复。</Text>
             <View class="flex-row justify-end gap-2">
               <SipButton label="取消" variant="secondary" onPress={() => confirmDeleteChatId.set(null)} />
               <SipButton
@@ -1270,19 +1270,19 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       {/* Custom Modal: Manage Up to 20 Custom Quick Prompts */}
       <If when={promptManagerOpen()}>
         <View class="absolute inset-0 bg-black/40 items-center justify-center p-3">
-          <View class="w-full max-h-[85%] rounded-2xl border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#191817] p-4 gap-3 shadow-2xl flex-col">
+          <View class="w-full max-h-[85%] rounded-2xl border border-border bg-card p-4 gap-3 shadow-2xl flex-col">
             <View class="flex-row items-center justify-between">
-              <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+              <Text class="text-[14px] font-semibold text-foreground">
                 自定义伴读提示词 ({editPrompts().length}/20)
               </Text>
               <View onPress={() => promptManagerOpen.set(false)} role="button" style={{ cursor: "pointer" }}>
-                <Ico icon={X} size={14} class="text-[#8E8A84]" />
+                <Ico icon={X} size={14} class="text-muted-foreground" />
               </View>
             </View>
             <Scroll class="flex-1" contentStyle={{ gap: 8 }}>
               <Each of={editPrompts()}>
                 {(item, idx) => (
-                  <View class="rounded-xl border border-[#ECE8E0] dark:border-[#2A2825] p-2.5 gap-1.5">
+                  <View class="rounded-xl border border-border p-2.5 gap-1.5">
                     <View class="flex-row items-center gap-2">
                       <View class="flex-1">
                         <Input
@@ -1294,7 +1294,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                             );
                           }}
                           placeholder="按钮名称"
-                          class="h-7 rounded border border-[#E4E0D8] px-2 text-[12px]"
+                          class="h-7 rounded border border-border px-2 text-[12px]"
                         />
                       </View>
                       <View
@@ -1317,13 +1317,13 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         );
                       }}
                       placeholder="实际发送给 AI 的完整 Prompt"
-                      class="min-h-[44px] rounded border border-[#E4E0D8] px-2 py-1 text-[11.5px]"
+                      class="min-h-[44px] rounded border border-border px-2 py-1 text-[11.5px]"
                     />
                   </View>
                 )}
               </Each>
             </Scroll>
-            <View class="flex-row items-center justify-between pt-2 border-t border-[#EFECE7] dark:border-[#232220]">
+            <View class="flex-row items-center justify-between pt-2 border-t border-border">
               <View class="flex-row gap-1.5">
                 <SipButton
                   label="新增"

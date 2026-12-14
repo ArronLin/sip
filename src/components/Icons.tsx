@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on Image/View from "nsh", Icon from "nsh-icon", bundled assets/sip-logo.png, and selected Lucide icon constants from "nsh-icon-lucide"
- * [OUTPUT]: 提供静音和分组上下移图标。exports SipLogo (橙色圆角底上的白橙折带 S) and curated Lucide icons (zero sparkles icons)
+ * [OUTPUT]: 提供静音、分组上下移和外观/主题（Monitor/Moon/Palette）图标。exports SipLogo (橙色圆角底上的白橙折带 S) and curated Lucide icons (zero sparkles icons)
  * [POS]: Centralized icon layer ensuring crisp, consistent vector iconography across Sip
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -65,7 +65,10 @@ import {
   MessageSquare,
   Mic,
   Minimize2,
+  Monitor,
+  Moon,
   Music,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -159,7 +162,10 @@ export {
   MessageSquare,
   Mic,
   Minimize2,
+  Monitor,
+  Moon,
   Music,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -216,7 +222,7 @@ export function Ico(props: {
       icon={props.icon}
       size={props.size ?? 15}
       strokeWidth={props.strokeWidth ?? 1.75}
-      class={props.class ?? "text-[#1C1B18] dark:text-[#F0EDE6]"}
+      class={props.class ?? "text-foreground"}
     />
   );
 }

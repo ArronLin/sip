@@ -107,7 +107,7 @@ export function ShelfQuote(p: {
   }
   return (
     <View
-      class={p.standalone ? "gap-4" : "border-b border-black/[0.08] dark:border-white/[0.10] gap-2"}
+      class={p.standalone ? "gap-4" : "border-b border-border gap-2"}
       style={{ paddingVertical: Math.round(15 * p.prefs.articleParaSpacing) }}
     >
       <If
@@ -128,7 +128,7 @@ export function ShelfQuote(p: {
           </View>
         }
       >
-        <Text class="text-[14px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+        <Text class="text-[14px] font-medium text-sip-accent">
           {data().count === null
             ? "我的书摘"
             : `热门划线　·　${String(data().count).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} 人划线`}

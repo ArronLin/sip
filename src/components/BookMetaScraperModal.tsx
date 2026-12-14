@@ -115,13 +115,13 @@ export function BookMetaScraperModal() {
         <View class="absolute inset-0" focusable={false} onPress={() => metaScraperBookId.set(null)} />
         <View
           onPress={() => {}}
-          class="w-full max-w-[740px] max-h-[84%] rounded-2xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] shadow-2xl flex-col overflow-hidden"
+          class="w-full max-w-[740px] max-h-[84%] rounded-2xl border border-border bg-card shadow-2xl flex-col overflow-hidden"
         >
           {/* Header */}
-          <View class="px-5 py-3.5 border-b border-[#EFECE7] dark:border-[#242220] flex-row items-center justify-between">
+          <View class="px-5 py-3.5 border-b border-border flex-row items-center justify-between">
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <Ico icon={Globe} size={16} class={SIP_ACCENT.icon} />
-              <Text class="text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0] line-clamp-1">
+              <Text class="text-[15px] font-semibold text-foreground line-clamp-1">
                 查找封面和作者 · {targetBook()?.title ?? ""}
               </Text>
             </View>
@@ -129,14 +129,14 @@ export function BookMetaScraperModal() {
               onPress={() => metaScraperBookId.set(null)}
               role="button"
               style={{ cursor: "pointer" }}
-              class="p-1 rounded-md hover:bg-[#F3F0EA] dark:hover:bg-[#262420]"
+              class="p-1 rounded-md hover:bg-accent"
             >
-              <Ico icon={X} size={15} class="text-[#8E8A84]" />
+              <Ico icon={X} size={15} class="text-muted-foreground" />
             </View>
           </View>
 
           {/* Search & Source Bar */}
-          <View class="p-4 border-b border-[#EFECE7] dark:border-[#242220] bg-[#FAF9F6] dark:bg-[#151413] gap-2.5">
+          <View class="p-4 border-b border-border bg-muted gap-2.5">
             <View class="flex-row items-center gap-2">
               <View class="flex-1">
                 <Input
@@ -147,7 +147,7 @@ export function BookMetaScraperModal() {
                   }}
                   onSubmit={() => void runSearch()}
                   placeholder="输入书名、作者或 ISBN（中文书优先豆瓣，外文书优先 Google / Open Library）"
-                  class="h-9 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-3 text-[12.5px]"
+                  class="h-9 rounded-lg border border-border bg-card px-3 text-[12.5px]"
                 />
               </View>
               <SipButton
@@ -182,14 +182,14 @@ export function BookMetaScraperModal() {
           {/* Candidate Results */}
           <Scroll class="flex-1" contentStyle={{ padding: 14, gap: 10 }}>
             <If when={candidates().length === 0 && !searching()}>
-              <Text class="py-10 text-center text-[12.5px] text-[#8E8A84]">
+              <Text class="py-10 text-center text-[12.5px] text-muted-foreground">
                 从豆瓣读书、Google Books 与 Open Library 自动获取高清封面、作者、出版社、简介与标签。
               </Text>
             </If>
 
             <Each of={candidates()}>
               {(cand, idx) => (
-                <View class="rounded-xl border border-[#ECE8E0] dark:border-[#282623] bg-white dark:bg-[#1C1B19] p-3.5 flex-row gap-3.5">
+                <View class="rounded-xl border border-border bg-card p-3.5 flex-row gap-3.5">
                   {/* Cover Preview */}
                   <View
                     class="rounded-lg overflow-hidden border border-[#E7E3DB] dark:border-[#2E2C28] bg-[#F5F2EB] dark:bg-[#22201D] items-center justify-center shrink-0"
@@ -210,18 +210,18 @@ export function BookMetaScraperModal() {
                   {/* Metadata Info */}
                   <View class="flex-1 min-w-0 gap-1">
                     <View class="flex-row items-center justify-between gap-2">
-                      <Text class="text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0] line-clamp-1 flex-1">
+                      <Text class="text-[13.5px] font-semibold text-foreground line-clamp-1 flex-1">
                         {cand().title}
                       </Text>
                       <View class="rounded-full bg-[#F5F2EB] dark:bg-[#282622] px-2 py-0.5">
-                        <Text class="text-[10.5px] font-medium text-[#75716B] dark:text-[#A8A39A]">
+                        <Text class="text-[10.5px] font-medium text-muted-foreground">
                           {cand().sourceLabel}
                           {cand().rating > 0 ? ` · ${cand().rating.toFixed(1)}` : ""}
                         </Text>
                       </View>
                     </View>
 
-                    <Text class="text-[12px] text-[#6E6A63] dark:text-[#A39E95] line-clamp-1">
+                    <Text class="text-[12px] text-[#6E6A63] dark:text-muted-foreground line-clamp-1">
                       {[cand().author || "未知作者", cand().publisher, cand().year, cand().isbn]
                         .filter(Boolean)
                         .join(" · ")}
@@ -237,9 +237,9 @@ export function BookMetaScraperModal() {
                       <View class="flex-row flex-wrap items-center gap-1 flex-1 min-w-0">
                         <Each of={cand().tags.slice(0, 4)}>
                           {(tag) => (
-                            <View class="rounded-md bg-[#FAF8F3] dark:bg-[#24221F] border border-[#ECE8E0] dark:border-[#302E2A] px-1.5 py-0.5 flex-row items-center gap-1">
-                              <Ico icon={Tag} size={10} class="text-[#8E8A84]" />
-                              <Text class="text-[10.5px] text-[#6E6A63] dark:text-[#A8A39A]">
+                            <View class="rounded-md bg-[#FAF8F3] dark:bg-[#24221F] border border-border px-1.5 py-0.5 flex-row items-center gap-1">
+                              <Ico icon={Tag} size={10} class="text-muted-foreground" />
+                              <Text class="text-[10.5px] text-[#6E6A63] dark:text-muted-foreground">
                                 {tag()}
                               </Text>
                             </View>

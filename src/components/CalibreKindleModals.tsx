@@ -102,28 +102,28 @@ export function CalibreImportModal() {
         <View class="absolute inset-0" focusable={false} onPress={() => calibreModalOpen.set(false)} />
         <View
           onPress={() => {}}
-          class="w-full max-w-[680px] max-h-[82%] rounded-2xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] shadow-2xl flex-col overflow-hidden"
+          class="w-full max-w-[680px] max-h-[82%] rounded-2xl border border-border bg-card shadow-2xl flex-col overflow-hidden"
         >
-          <View class="px-5 py-3.5 border-b border-[#EFECE7] dark:border-[#242220] flex-row items-center justify-between">
+          <View class="px-5 py-3.5 border-b border-border flex-row items-center justify-between">
             <View class="flex-row items-center gap-2">
               <Ico icon={BookMarked} size={16} class={SIP_ACCENT.icon} />
-              <Text class="text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+              <Text class="text-[15px] font-semibold text-foreground">
                 从本机 Calibre 书库按需导入
               </Text>
             </View>
             <View onPress={() => calibreModalOpen.set(false)} role="button" style={{ cursor: "pointer" }} class="p-1">
-              <Ico icon={X} size={15} class="text-[#8E8A84]" />
+              <Ico icon={X} size={15} class="text-muted-foreground" />
             </View>
           </View>
 
-          <View class="p-4 border-b border-[#EFECE7] dark:border-[#242220] gap-2.5 bg-[#FAF9F6] dark:bg-[#151413]">
+          <View class="p-4 border-b border-border gap-2.5 bg-muted">
             <View class="flex-row items-center gap-2">
               <View class="flex-1">
                 <Input
                   value={libPath()}
                   onChange={(e) => { const v = e.value; libPath.set(v) }}
                   placeholder="本机 Calibre 书库路径（如 ~/Calibre Library）"
-                  class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-3 text-[12px]"
+                  class="h-8 rounded-lg border border-border bg-card px-3 text-[12px]"
                 />
               </View>
               <SipButton
@@ -140,7 +140,7 @@ export function CalibreImportModal() {
                   onChange={(e) => { const v = e.value; query.set(v) }}
                   onSubmit={() => void runSearch()}
                   placeholder="搜书名、作者或语法 title: / author: / tag: / format: …"
-                  class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-3 text-[12.5px]"
+                  class="h-8 rounded-lg border border-border bg-card px-3 text-[12.5px]"
                 />
               </View>
               <SipButton
@@ -158,7 +158,7 @@ export function CalibreImportModal() {
 
           <Scroll class="flex-1" contentStyle={{ padding: 14, gap: 8 }}>
             <If when={results().length === 0 && !searching()}>
-              <Text class="p-6 text-center text-[12.5px] text-[#8E8A84]">
+              <Text class="p-6 text-center text-[12.5px] text-muted-foreground">
                 未找到匹配的 Calibre 书目。请确认路径包含 metadata.db，仅选中的图书会被拷贝入 Sip 书架。
               </Text>
             </If>
@@ -167,12 +167,12 @@ export function CalibreImportModal() {
                 const importedId = () => importedMap()[item().id];
                 const fmt = () => item().preferredFormat || item().formats[0] || "epub";
                 return (
-                  <View class="rounded-xl border border-[#ECE8E0] dark:border-[#282623] bg-white dark:bg-[#1C1B19] p-3 flex-row items-center justify-between gap-3">
+                  <View class="rounded-xl border border-border bg-card p-3 flex-row items-center justify-between gap-3">
                     <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="line-clamp-1 text-[13px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                      <Text class="line-clamp-1 text-[13px] font-semibold text-foreground">
                         {item().title}
                       </Text>
-                      <Text class="line-clamp-1 text-[11.5px] text-[#75716B]">
+                      <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
                         {item().authors || "未知作者"} · 可用格式：{item().formats.map((f) => f.toUpperCase()).join(" / ")}
                       </Text>
                     </View>
@@ -302,28 +302,28 @@ export function KindleSendModal() {
         <View class="absolute inset-0" focusable={false} onPress={() => kindleModalBookId.set(null)} />
         <View
           onPress={() => {}}
-          class="w-full max-w-[580px] max-h-[88%] rounded-2xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] p-5 gap-3.5 shadow-2xl overflow-hidden flex-col"
+          class="w-full max-w-[580px] max-h-[88%] rounded-2xl border border-border bg-card p-5 gap-3.5 shadow-2xl overflow-hidden flex-col"
         >
           <View class="flex-row items-center justify-between">
             <View class="flex-row items-center gap-2">
               <Ico icon={ArrowLeftRight} size={16} class={SIP_ACCENT.icon} />
-              <Text class="text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+              <Text class="text-[15px] font-semibold text-foreground">
                 Kindle / KOReader 无线传书与双向同步
               </Text>
             </View>
             <View onPress={() => kindleModalBookId.set(null)} role="button" style={{ cursor: "pointer" }}>
-              <Ico icon={X} size={15} class="text-[#8E8A84]" />
+              <Ico icon={X} size={15} class="text-muted-foreground" />
             </View>
           </View>
 
           <Scroll class="flex-1" contentStyle={{ gap: 14 }}>
 
           <If when={Boolean(targetBook())}>
-            <View class="rounded-xl bg-[#FAF9F6] dark:bg-[#151413] border border-[#EFECE7] dark:border-[#242220] px-3.5 py-2.5">
-              <Text class="text-[13px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+            <View class="rounded-xl bg-muted border border-border px-3.5 py-2.5">
+              <Text class="text-[13px] font-semibold text-foreground">
                 《{targetBook()?.title}》
               </Text>
-              <Text class="text-[11.5px] text-[#8E8A84]">
+              <Text class="text-[11.5px] text-muted-foreground">
                 格式：{targetBook()?.format.toUpperCase()}（Kindle 原生模式自动免 Calibre 转为 AZW3）
               </Text>
             </View>
@@ -345,27 +345,27 @@ export function KindleSendModal() {
                 style={{ cursor: "pointer" }}
                 class={
                   cfg().mode === m
-                    ? "flex-1 rounded-xl border-2 border-[#E96F1A] bg-[#E96F1A]/6 p-2.5"
-                    : "flex-1 rounded-xl border border-[#E4E0D8] dark:border-[#302E2A] p-2.5 hover:bg-[#FAF9F6]"
+                    ? "flex-1 rounded-xl border-2 border-sip-dot bg-[#E96F1A]/6 p-2.5"
+                    : "flex-1 rounded-xl border border-border p-2.5 hover:bg-accent"
                 }
               >
-                <Text class="text-[12px] font-medium text-[#181715] dark:text-[#F5F4F0]">{lbl}</Text>
+                <Text class="text-[12px] font-medium text-foreground">{lbl}</Text>
               </View>
             ))}
           </View>
 
           {/* Step 1: USB Pairing */}
-          <View class="rounded-xl border border-[#EFECE7] dark:border-[#282623] p-3.5 gap-2">
+          <View class="rounded-xl border border-border p-3.5 gap-2">
             <View class="flex-row items-center justify-between">
-              <Text class="text-[12px] font-semibold text-[#35332E] dark:text-[#D4D0C8]">
+              <Text class="text-[12px] font-semibold text-foreground">
                 1. USB 首次配对（写入 ECDSA 公钥）
               </Text>
               <SipButton label="扫描 USB Kindle" loading={() => scanningUsb()} variant="secondary" onPress={() => void scanUsb()} />
             </View>
             <Each of={usbDevices()}>
               {(dev) => (
-                <View class="flex-row items-center justify-between rounded-lg bg-[#FAF9F6] dark:bg-[#151413] px-3 py-2">
-                  <Text class="text-[12px] text-[#35332E] dark:text-[#D4D0C8]">
+                <View class="flex-row items-center justify-between rounded-lg bg-muted px-3 py-2">
+                  <Text class="text-[12px] text-foreground">
                     {dev().name} · {dev().version}
                   </Text>
                   <SipButton
@@ -394,7 +394,7 @@ export function KindleSendModal() {
 
           {/* Step 2: Wi-Fi IP & Test */}
           <View class="gap-2">
-            <Text class="text-[12px] font-semibold text-[#35332E] dark:text-[#D4D0C8]">
+            <Text class="text-[12px] font-semibold text-foreground">
               2. 局域网 IP 与端口
             </Text>
             <View class="flex-row items-center gap-2">
@@ -403,14 +403,14 @@ export function KindleSendModal() {
                   value={cfg().host}
                   onChange={(e) => { const v = e.value; cfg.update((c) => ({ ...c, host: v })) }}
                   placeholder="Kindle 局域网 IP（如 192.168.1.88）"
-                  class="h-9 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-[#FAF9F7] dark:bg-[#141312] px-3 text-[12.5px]"
+                  class="h-9 rounded-lg border border-border bg-sidebar px-3 text-[12.5px]"
                 />
               </View>
               <View style={{ width: 84 }}>
                 <Input
                   value={String(cfg().port)}
                   onChange={(e) => { const v = e.value; cfg.update((c) => ({ ...c, port: Number(v) || 2222 })) }}
-                  class="h-9 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-[#FAF9F7] dark:bg-[#141312] px-2.5 text-[12.5px]"
+                  class="h-9 rounded-lg border border-border bg-sidebar px-2.5 text-[12.5px]"
                 />
               </View>
               <SipButton
@@ -437,9 +437,9 @@ export function KindleSendModal() {
           </View>
 
           {/* Step 3: Bidirectional Progress & Highlights Sync */}
-          <View class="rounded-xl border border-[#EFECE7] dark:border-[#282623] bg-[#FAF9F6] dark:bg-[#151413] p-3.5 gap-2.5">
+          <View class="rounded-xl border border-border bg-muted p-3.5 gap-2.5">
             <View class="flex-row items-center justify-between">
-              <Text class="text-[12px] font-semibold text-[#35332E] dark:text-[#D4D0C8]">
+              <Text class="text-[12px] font-semibold text-foreground">
                 3. 双向进度与批注回流（无需安装插件）
               </Text>
               <View
@@ -451,7 +451,7 @@ export function KindleSendModal() {
                 <View
                   class={
                     pushLocalHigher()
-                      ? "w-3.5 h-3.5 rounded bg-[#E96F1A] items-center justify-center"
+                      ? "w-3.5 h-3.5 rounded bg-sip-dot items-center justify-center"
                       : "w-3.5 h-3.5 rounded border border-[#B8B3AA]"
                   }
                 >
@@ -459,7 +459,7 @@ export function KindleSendModal() {
                     <Ico icon={Check} size={10} class="text-white" />
                   </If>
                 </View>
-                <Text class="text-[11px] text-[#6E6A63] dark:text-[#A8A39A]">
+                <Text class="text-[11px] text-[#6E6A63] dark:text-muted-foreground">
                   本地更靠前时自动回写 KOReader
                 </Text>
               </View>
@@ -526,7 +526,7 @@ export function KindleSendModal() {
                     clippingsPath.set(v);
                   }}
                   placeholder="或粘贴本机 My Clippings.txt 路径直接导入划线…"
-                  class="h-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-2.5 text-[11.5px]"
+                  class="h-8 rounded-lg border border-border bg-card px-2.5 text-[11.5px]"
                 />
               </View>
               <SipButton
@@ -546,13 +546,13 @@ export function KindleSendModal() {
           </If>
 
           <If when={Boolean(lastSync()) && (lastSync()!.matchedBooks.length > 0)}>
-            <Text class="text-[11.5px] text-[#75716B]">
+            <Text class="text-[11.5px] text-muted-foreground">
               已匹配书架书籍：{lastSync()!.matchedBooks.slice(0, 6).join("、")}
             </Text>
           </If>
           </Scroll>
 
-          <View class="flex-row justify-end gap-2 pt-1 border-t border-[#EFECE7] dark:border-[#242220]">
+          <View class="flex-row justify-end gap-2 pt-1 border-t border-border">
             <SipButton label="关闭" variant="secondary" onPress={() => kindleModalBookId.set(null)} />
             <If when={Boolean(targetBook())}>
               <SipButton

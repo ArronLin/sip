@@ -48,10 +48,10 @@ export function SettingsBooksSection() {
       <WebDavSettings />
       <WatchFolders/>
       {/* Storage & Import Strategy */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-4">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-4">
         <View class="flex-row items-center gap-2">
           <Ico icon={BookOpen} size={14} class={SIP_ACCENT.icon} />
-          <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="text-[14px] font-semibold text-foreground">
             书籍存储
           </Text>
         </View>
@@ -69,18 +69,18 @@ export function SettingsBooksSection() {
               style={{ cursor: "pointer" }}
               class={
                 bookAppearance().importMode === mode
-                  ? "flex-1 rounded-xl border-2 border-[#E96F1A] bg-[#FAF9F7] dark:bg-[#221D19] p-3.5 gap-1 active:opacity-80"
-                  : "flex-1 rounded-xl border border-[#E7E5DF] dark:border-[#2C2A27] bg-[#FAF9F7]/60 dark:bg-[#141311] p-3.5 gap-1 hover:bg-[#FAF9F7] active:opacity-80"
+                  ? "flex-1 rounded-xl border-2 border-sip-dot bg-muted p-3.5 gap-1 active:opacity-80"
+                  : "flex-1 rounded-xl border border-border bg-[#FAF9F7]/60 dark:bg-[#141311] p-3.5 gap-1 hover:bg-accent active:opacity-80"
               }
             >
-              <Text class="text-[13px] font-semibold text-[#181715] dark:text-[#F5F4F0]">{title}</Text>
-              <Text class="text-[11.5px] leading-[17px] text-[#75716B]">{desc}</Text>
+              <Text class="text-[13px] font-semibold text-foreground">{title}</Text>
+              <Text class="text-[11.5px] leading-[17px] text-muted-foreground">{desc}</Text>
             </View>
           ))}
         </View>
 
         <View class="gap-1.5">
-          <Text class="text-[11.5px] font-medium text-[#6E6B65] dark:text-[#9C978E]">
+          <Text class="text-[11.5px] font-medium text-muted-foreground">
             书库位置（留空使用默认目录）
           </Text>
           <View class="flex-row items-center gap-2">
@@ -89,7 +89,7 @@ export function SettingsBooksSection() {
                 value={customDir()}
                 onChange={(e) => { const v = e.value; customDir.set(v) }}
                 placeholder="~/Library/Application Support/ai.qiaomu.sip/books"
-                class="h-9 rounded-lg border border-[#DDD9D0] dark:border-[#33312C] bg-[#FAF9F7] dark:bg-[#141311] px-3 text-[12.5px]"
+                class="h-9 rounded-lg border border-border bg-sidebar px-3 text-[12.5px]"
               />
             </View>
             <SipButton
@@ -136,15 +136,15 @@ export function SettingsBooksSection() {
       </View>
 
       {/* Selection Translation & Lookup Defaults */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-3.5">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
         <View class="flex-row items-center gap-2">
           <Ico icon={Languages} size={14} class={SIP_ACCENT.icon} />
-          <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="text-[14px] font-semibold text-foreground">
             划词翻译
           </Text>
         </View>
         <View class="flex-row items-center justify-between">
-          <Text class="text-[12.5px] text-[#55524C] dark:text-[#B5B1AA]">翻译引擎</Text>
+          <Text class="text-[12.5px] text-muted-foreground">翻译引擎</Text>
           <View class="flex-row gap-1.5">
             <SipButton
               label="Google 翻译"
@@ -161,7 +161,7 @@ export function SettingsBooksSection() {
           </View>
         </View>
         <View class="flex-row items-center justify-between">
-          <Text class="text-[12.5px] text-[#55524C] dark:text-[#B5B1AA]">目标语言</Text>
+          <Text class="text-[12.5px] text-muted-foreground">目标语言</Text>
           <View class="flex-row gap-1.5">
             {(
               [
@@ -183,8 +183,8 @@ export function SettingsBooksSection() {
       </View>
 
       {/* Desktop Power Tools: Calibre & Kindle */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-3">
-        <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3">
+        <Text class="text-[14px] font-semibold text-foreground">
           Calibre 与阅读器
         </Text>
         <View class="flex-row flex-wrap gap-2">
@@ -208,13 +208,13 @@ export function SettingsBooksSection() {
         </View>
       </View>
       {/* AnkiConnect Real-Time Sync */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-3.5">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
         <View class="flex-row items-center gap-2">
           <Ico icon={Check} size={14} class={SIP_ACCENT.icon} />
-          <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="text-[14px] font-semibold text-foreground">
             同步生词到 Anki
           </Text>
-          <Text class="text-[11.5px] text-[#8E8A84]">· 插件码 2055492159</Text>
+          <Text class="text-[11.5px] text-muted-foreground">· 插件码 2055492159</Text>
         </View>
         <View class="flex-row gap-2">
           <View class="flex-1">
@@ -222,7 +222,7 @@ export function SettingsBooksSection() {
               value={ankiUrl()}
               onChange={(e) => { const v = e.value; ankiUrl.set(v) }}
               placeholder="http://127.0.0.1:8765"
-              class="h-9 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-3 text-[12.5px]"
+              class="h-9 rounded-lg border border-border bg-card px-3 text-[12.5px]"
             />
           </View>
           <View class="flex-1">
@@ -230,7 +230,7 @@ export function SettingsBooksSection() {
               value={ankiDeck()}
               onChange={(e) => { const v = e.value; ankiDeck.set(v) }}
               placeholder="牌组名（如 Sip · 细品生词本）"
-              class="h-9 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#1D1C1A] px-3 text-[12.5px]"
+              class="h-9 rounded-lg border border-border bg-card px-3 text-[12.5px]"
             />
           </View>
         </View>
@@ -279,7 +279,7 @@ export function SettingsBooksSection() {
           />
         </View>
         <If when={Boolean(ankiStatus())}>
-          <Text class="text-[12px] text-[#55524C] dark:text-[#B5B1AA]">{ankiStatus()}</Text>
+          <Text class="text-[12px] text-muted-foreground">{ankiStatus()}</Text>
         </If>
       </View>
 

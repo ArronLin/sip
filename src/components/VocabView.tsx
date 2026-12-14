@@ -157,27 +157,27 @@ export function VocabView() {
   }
 
   return (
-    <View class="flex-1 bg-[#FFFFFF] dark:bg-[#171614] flex-col">
+    <View class="flex-1 bg-background flex-col">
       {/* Header */}
       <View
         desktop={{ windowDrag: true }}
-        class="flex-row items-center justify-between px-5 border-b border-[#E7E5DF] dark:border-[#262420]"
+        class="flex-row items-center justify-between px-5 border-b border-border"
         style={{ height: 46 }}
       >
         <View class="flex-row items-center gap-2.5">
           <View
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
-            class="p-1.5 rounded-md active:bg-[#EFECE5] dark:active:bg-[#24231F]"
+            class="p-1.5 rounded-md active:bg-muted"
           >
             <Ico
               icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
               size={15}
-              class="text-[#6E6B65] dark:text-[#9C978E]"
+              class="text-muted-foreground"
             />
           </View>
           <Ico icon={GraduationCap} size={16} class={SIP_ACCENT.icon} />
-          <Text class="text-[15px] font-semibold text-[#1C1B18] dark:text-[#F5F2EB]">
+          <Text class="text-[15px] font-semibold text-foreground">
             生词与闪卡 · 间隔复习
           </Text>
         </View>
@@ -187,27 +187,27 @@ export function VocabView() {
             onPress={() => void handleSyncAnkiConnect()}
             role="button"
             style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] px-2.5 py-1.5 hover:bg-[#F3F1EC]"
+            class="flex-row items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5 hover:bg-accent"
           >
-            <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">
+            <Text class="text-[12px] text-foreground">
               {ankiSyncBusy() ? "同步中…" : "同步 AnkiConnect"}
             </Text>
           </View>
           <View
             onPress={() => void handleCopyCsv()}
             role="button"
-            class="flex-row items-center gap-1 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] px-2.5 py-1.5"
+            class="flex-row items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1.5"
           >
-            <Ico icon={Copy} size={12} class="text-[#5C5952] dark:text-[#A8A39A]" />
-            <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">复制 CSV</Text>
+            <Ico icon={Copy} size={12} class="text-muted-foreground" />
+            <Text class="text-[12px] text-foreground">复制 CSV</Text>
           </View>
           <View
             onPress={() => void handleExportAnki()}
             role="button"
-            class="flex-row items-center gap-1 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1.5"
+            class="flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1.5"
           >
-            <Ico icon={Download} size={12} class="text-[#FFFFFF] dark:text-[#1C1B18]" />
-            <Text class="text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]">
+            <Ico icon={Download} size={12} class="text-primary-foreground" />
+            <Text class="text-[12px] font-medium text-primary-foreground">
               导出 Anki (.apkg)
             </Text>
           </View>
@@ -215,7 +215,7 @@ export function VocabView() {
       </View>
 
       {/* Stats + Mode Switch + Quick Lookup Bar */}
-      <View class="px-6 py-3.5 border-b border-[#E7E5DF] dark:border-[#262420] bg-[#F7F6F3] dark:bg-[#141311] gap-3">
+      <View class="px-6 py-3.5 border-b border-border bg-muted gap-3">
         <View class="flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-1.5">
             <View
@@ -223,15 +223,15 @@ export function VocabView() {
               role="button"
               class={
                 mode() === "review"
-                  ? "rounded-md bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1"
+                  ? "rounded-md bg-primary px-3 py-1"
                   : "rounded-md px-3 py-1"
               }
             >
               <Text
                 class={
                   mode() === "review"
-                    ? "text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]"
-                    : "text-[12px] text-[#6E6B65] dark:text-[#9C978E]"
+                    ? "text-[12px] font-medium text-primary-foreground"
+                    : "text-[12px] text-muted-foreground"
                 }
               >
                 闪卡复习 ({stats().dueCount})
@@ -242,15 +242,15 @@ export function VocabView() {
               role="button"
               class={
                 mode() === "all"
-                  ? "rounded-md bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1"
+                  ? "rounded-md bg-primary px-3 py-1"
                   : "rounded-md px-3 py-1"
               }
             >
               <Text
                 class={
                   mode() === "all"
-                    ? "text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]"
-                    : "text-[12px] text-[#6E6B65] dark:text-[#9C978E]"
+                    ? "text-[12px] font-medium text-primary-foreground"
+                    : "text-[12px] text-muted-foreground"
                 }
               >
                 全部生词 ({stats().total})
@@ -259,21 +259,21 @@ export function VocabView() {
           </View>
 
           <View class="flex-row items-center gap-4">
-            <Text class="text-[12px] text-[#6E6B65]">今日已复习：{stats().todayReviewed}</Text>
-            <Text class="text-[12px] text-[#6E6B65]">已掌握：{stats().masteredCount}</Text>
+            <Text class="text-[12px] text-muted-foreground">今日已复习：{stats().todayReviewed}</Text>
+            <Text class="text-[12px] text-muted-foreground">已掌握：{stats().masteredCount}</Text>
           </View>
         </View>
 
         {/* Quick Lookup & Add Word */}
         <View class="flex-row items-center gap-2">
-          <View class="flex-1 flex-row items-center gap-2 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] px-3 py-1.5">
-            <Ico icon={Search} size={13} class="text-[#8A867E]" />
+          <View class="flex-1 flex-row items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5">
+            <Ico icon={Search} size={13} class="text-muted-foreground" />
             <Input
               value={lookupQuery()}
               placeholder="输入英文单词或短语…"
               onChange={(e) => lookupQuery.set(e.value)}
               onSubmit={() => void handleLookup()}
-              class="flex-1 text-[13px] text-[#1C1B18] dark:text-[#F0EDE6]"
+              class="flex-1 text-[13px] text-foreground"
             />
           </View>
           <View
@@ -289,19 +289,19 @@ export function VocabView() {
 
         <If when={lookupResult()}>
           {(res) => (
-            <View class="rounded-xl border border-[#E2DFD7] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] p-3.5 gap-2.5">
+            <View class="rounded-xl border border-border bg-card p-3.5 gap-2.5">
               <View class="flex-row items-center justify-between">
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-[16px] font-bold text-[#1C1B18] dark:text-[#F5F2EB]">
+                  <Text class="text-[16px] font-bold text-foreground">
                     {res().word}
                   </Text>
                   <If when={res().ipa !== ""}>
-                    <Text class="text-[12px] font-mono text-[#8A867E]">/{res().ipa}/</Text>
+                    <Text class="text-[12px] font-mono text-muted-foreground">/{res().ipa}/</Text>
                   </If>
                   <PronounceButton word={res().word}/>
                   <If when={res().tag !== ""}>
-                    <View class="rounded bg-[#F2EFE8] dark:bg-[#2A2825] px-1.5 py-0.5">
-                      <Text class="text-[10px] text-[#AF490C] dark:text-[#FFA45C]">
+                    <View class="rounded bg-muted px-1.5 py-0.5">
+                      <Text class="text-[10px] text-sip-accent">
                         {res().tag}
                       </Text>
                     </View>
@@ -310,28 +310,28 @@ export function VocabView() {
                 <View
                   onPress={() => void handleAddWord()}
                   role="button"
-                  class="flex-row items-center gap-1 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1"
+                  class="flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1"
                 >
-                  <Ico icon={Plus} size={12} class="text-[#FFFFFF] dark:text-[#1C1B18]" />
-                  <Text class="text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]">
+                  <Ico icon={Plus} size={12} class="text-primary-foreground" />
+                  <Text class="text-[12px] font-medium text-primary-foreground">
                     收入生词本
                   </Text>
                 </View>
               </View>
-              <View class="rounded-lg border border-[#E7E5DF] dark:border-[#2E2C28] bg-[#FFFFFF] dark:bg-[#151412] px-2.5 py-1.5">
+              <View class="rounded-lg border border-border bg-background px-2.5 py-1.5">
                 <Input
                   value={manualMeaning()}
                   placeholder="中文释义…"
                   onChange={(e) => manualMeaning.set(e.value)}
-                  class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]"
+                  class="text-[12px] text-foreground"
                 />
               </View>
-              <View class="rounded-lg border border-[#E7E5DF] dark:border-[#2E2C28] bg-[#FFFFFF] dark:bg-[#151412] px-2.5 py-1.5">
+              <View class="rounded-lg border border-border bg-background px-2.5 py-1.5">
                 <Input
                   value={manualSentence()}
                   placeholder="附带原句语境（可选）…"
                   onChange={(e) => manualSentence.set(e.value)}
-                  class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]"
+                  class="text-[12px] text-foreground"
                 />
               </View>
             </View>
@@ -357,34 +357,34 @@ export function VocabView() {
               >
                 <Each of={allWords()}>
                   {(w) => (
-                    <View class="flex-row items-start justify-between rounded-xl border border-[#E7E5DF] dark:border-[#2A2825] bg-white dark:bg-[#1B1A17] px-4 py-3 gap-3">
+                    <View class="flex-row items-start justify-between rounded-xl border border-border bg-card px-4 py-3 gap-3">
                       <View class="flex-1 gap-1">
                         <View class="flex-row items-center gap-2">
-                          <Text class="text-[15px] font-semibold text-[#1C1B18] dark:text-[#F5F2EB]">
+                          <Text class="text-[15px] font-semibold text-foreground">
                             {w().word}
                           </Text>
                           <If when={w().ipa !== ""}>
-                            <Text class="text-[12px] font-mono text-[#8A867E]">/{w().ipa}/</Text>
+                            <Text class="text-[12px] font-mono text-muted-foreground">/{w().ipa}/</Text>
                           </If>
                           <PronounceButton word={w().word}/>
                           <PronounceButton word={w().word} clip={w()}/>
                           <If when={w().tag !== ""}>
-                            <Text class="text-[10px] text-[#AF490C] dark:text-[#FFA45C]">
+                            <Text class="text-[10px] text-sip-accent">
                               {w().tag}
                             </Text>
                           </If>
                         </View>
-                        <Text class="text-[13px] text-[#4A4741] dark:text-[#B5B0A6]">
+                        <Text class="text-[13px] text-muted-foreground">
                           {w().meaning}
                         </Text>
                         <If when={w().sentence !== ""}>
-                          <Text class="text-[12px] text-[#8A867E] italic">{w().sentence}</Text>
+                          <Text class="text-[12px] text-muted-foreground italic">{w().sentence}</Text>
                         </If>
                         <If when={!!w().sentenceZh}>
-                          <Text class="text-[12px] text-[#8A867E]">{w().sentenceZh}</Text>
+                          <Text class="text-[12px] text-muted-foreground">{w().sentenceZh}</Text>
                         </If>
                         <If when={!!w().episodeTitle}>
-                          <Text class="text-[11px] text-[#AF490C] dark:text-[#FFA45C] line-clamp-1">{vocabSource(w())}</Text>
+                          <Text class="text-[11px] text-sip-accent line-clamp-1">{vocabSource(w())}</Text>
                         </If>
                       </View>
                       <View
@@ -392,7 +392,7 @@ export function VocabView() {
                         role="button"
                         class="p-1.5 rounded-md opacity-55 active:opacity-100"
                       >
-                        <Ico icon={Trash2} size={13} class="text-[#8A867E]" />
+                        <Ico icon={Trash2} size={13} class="text-muted-foreground" />
                       </View>
                     </View>
                   )}
@@ -421,29 +421,29 @@ export function VocabView() {
                     onPress={() => void loadVocabBook()}
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="rounded-lg border border-[#DCD8CE] dark:border-[#33312C] hover:bg-[#F4F3EF] dark:hover:bg-[#232220] active:opacity-75 px-3.5 py-1.5"
+                    class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3.5 py-1.5"
                   >
-                    <Text class="text-[12px] text-[#5C5952] dark:text-[#A8A39A]">刷新队列</Text>
+                    <Text class="text-[12px] text-muted-foreground">刷新队列</Text>
                   </View>
                 </SipEmptyState>
               }
             >
               {(card) => (
-                <View class="w-full rounded-2xl border border-[#E2DFD7] dark:border-[#2E2C28] bg-white dark:bg-[#1B1A17] p-7 gap-5 items-center">
+                <View class="w-full rounded-2xl border border-border bg-card p-7 gap-5 items-center">
                   <View class="items-center gap-1.5">
-                    <Text class="text-[30px] font-bold text-[#1C1B18] dark:text-[#F5F2EB]">
+                    <Text class="text-[30px] font-bold text-foreground">
                       {card().word}
                     </Text>
                     <PronounceButton word={card().word}/>
                           <PronounceButton word={card().word} clip={card()}/>
                     <If when={card().ipa !== ""}>
-                      <Text class="text-[14px] font-mono text-[#8A867E]">/{card().ipa}/</Text>
+                      <Text class="text-[14px] font-mono text-muted-foreground">/{card().ipa}/</Text>
                     </If>
                   </View>
 
                   <If when={card().sentence !== ""}>
-                    <View class="w-full rounded-xl bg-[#F7F6F3] dark:bg-[#141311] px-4 py-3">
-                      <Text class="text-[13px] leading-[21px] text-[#4A4741] dark:text-[#B5B0A6] text-center">
+                    <View class="w-full rounded-xl bg-muted px-4 py-3">
+                      <Text class="text-[13px] leading-[21px] text-muted-foreground text-center">
                         {card().sentence}
                       </Text>
                     </View>
@@ -455,26 +455,26 @@ export function VocabView() {
                       <View
                         onPress={() => revealed.set(true)}
                         role="button"
-                        class="w-full rounded-xl bg-[#181715] dark:bg-[#F5F4F2] py-3 items-center"
+                        class="w-full rounded-xl bg-primary py-3 items-center"
                       >
-                        <Text class="text-[14px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]">
+                        <Text class="text-[14px] font-medium text-primary-foreground">
                           显示释义与语境译文
                         </Text>
                       </View>
                     }
                   >
                     <View class="w-full gap-4 items-center">
-                      <View class="w-full border-t border-[#E7E5DF] dark:border-[#2A2825] pt-4 items-center gap-2">
-                        <Text class="text-[16px] font-medium text-[#1C1B18] dark:text-[#F5F2EB] text-center">
+                      <View class="w-full border-t border-border pt-4 items-center gap-2">
+                        <Text class="text-[16px] font-medium text-foreground text-center">
                           {card().meaning}
                         </Text>
                         <If when={Boolean(card().sentenceZh)}>
-                          <Text class="text-[13px] text-[#6E6B65] dark:text-[#9C978E] text-center">
+                          <Text class="text-[13px] text-muted-foreground text-center">
                             {card().sentenceZh}
                           </Text>
                         </If>
                         <If when={card().episodeTitle !== ""}>
-                          <Text class="text-[11px] text-[#8A867E]">
+                          <Text class="text-[11px] text-muted-foreground">
                             {vocabSource(card())}
                           </Text>
                         </If>

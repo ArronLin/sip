@@ -163,6 +163,28 @@ export const sipApi = {
       group,
     }),
 
+  updateQiaomuSource: (payload: {
+    id: string;
+    name?: string;
+    group?: string;
+    subscribed?: boolean;
+  }) =>
+    rpc<{ qiaomuSources: QiaomuSource[]; folders: string[] }>("/rss/qiaomu/update", payload),
+
+  batchUpdateQiaomuSources: (payload: {
+    ids: string[];
+    group?: string;
+    subscribed?: boolean;
+  }) =>
+    rpc<{ qiaomuSources: QiaomuSource[]; folders: string[] }>("/rss/qiaomu/batch", payload),
+
+  batchUpdatePersonalFeeds: (payload: {
+    ids: string[];
+    group?: string;
+    delete?: boolean;
+  }) =>
+    rpc<{ personalFeeds: PersonalFeed[]; folders: string[] }>("/rss/personal/batch", payload),
+
   deletePersonalFeed: (id: string) =>
     rpc<{ personalFeeds: PersonalFeed[] }>("/rss/personal/delete", { id }),
 
@@ -178,6 +200,8 @@ export const sipApi = {
       folders: string[];
       personalFeeds: PersonalFeed[];
       showGroups: Record<string, string>;
+      qiaomuSources?: QiaomuSource[];
+      obsidianSources?: ObsidianSource[];
     }>("/rss/folders/rename", { oldName, newName }),
 
   deleteFolder: (name: string, deleteFeeds = false) =>
@@ -185,6 +209,8 @@ export const sipApi = {
       folders: string[];
       personalFeeds: PersonalFeed[];
       showGroups: Record<string, string>;
+      qiaomuSources?: QiaomuSource[];
+      obsidianSources?: ObsidianSource[];
     }>("/rss/folders/delete", { name, deleteFeeds }),
 
   setMediaShowGroup: (id: string, group: string) =>
@@ -192,6 +218,12 @@ export const sipApi = {
       id,
       group,
     }),
+
+  updateMediaShowMeta: (payload: { id: string; title?: string; group?: string }) =>
+    rpc<{ shows: MediaShow[]; showGroups: Record<string, string>; folders: string[] }>(
+      "/media/show/update",
+      payload
+    ),
 
   importOpml: (xml: string) =>
     rpc<{ added: number; personalFeeds: PersonalFeed[] }>("/rss/opml/import", { xml }),
@@ -936,6 +968,12 @@ export const sipApi = {
   updateLocalFolder: (payload: Pick<ObsidianSource, "id" | "name" | "writebackMode">) =>
     rpc<{ sources: ObsidianSource[] }>("/obsidian/source/update", payload),
 
+  setObsidianSourceGroup: (id: string, group: string) =>
+    rpc<{ sources: ObsidianSource[]; folders: string[] }>("/obsidian/source/group", {
+      id,
+      group,
+    }),
+
   deleteObsidianSource: (id: string) =>
     rpc<{ sources: ObsidianSource[] }>("/obsidian/source/delete", { id }),
 
@@ -1112,34 +1150,59 @@ export const sipApi = {
     twitterApiKey?: string;
     xCookie?: string;
     jikeCookie?: string;
+    zhihuCookie?: string;
     rsshubKey?: string;
   }) => rpc<SocialConfigStatus>("/social/config/save", patch),
 
   resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
 
-  captureSocialCookie: (platform: "x" | "weibo" | "jike") =>
+  captureSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu") =>
     rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", { platform }),
 
-  logoutSocialCookie: (platform: "x" | "weibo" | "jike") =>
+  logoutSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu") =>
     rpc<{ ok: boolean; clearedCookies: number; config: SocialConfigStatus }>(
       "/social/logout-cookie",
       { platform }
     ),
 
-  testSocialConnection: (platform: "weibo" | "x" | "jike" | "bluesky" | "rsshub") =>
+  testSocialConnection: (
+    platform: "weibo" | "x" | "jike" | "zhihu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub"
+  ) =>
     rpc<{ ok: boolean; ms: number; message: string; fetchMode?: string; notice?: string | null }>(
       "/social/test",
       { platform }
     ),
 
   searchSocialPeople: (query: string, platform = "all") =>
-    rpc<{ results: SocialSearchPerson[]; curatedOnly: boolean }>("/social/search", {
-      query,
-      platform,
-    }),
+    rpc<{ results: SocialSearchPerson[]; curatedOnly: boolean; xLiveAvailable?: boolean }>(
+      "/social/search",
+      {
+        query,
+        platform,
+      }
+    ),
+
+  getReadwiseLeaderboard: (
+    opts: { mode?: "threads" | "tweets"; query?: string; limit?: number; refresh?: boolean } = {}
+  ) =>
+    rpc<{
+      items: SocialSearchPerson[];
+      total: number;
+      catalogTotal: number;
+      mode: string;
+      sourceUrl: string;
+    }>("/social/readwise-leaderboard", opts),
 
   previewSocial: (input: string, title?: string) =>
     rpc<SocialPreviewResult>("/social/preview", { input, title }),
+
+  clipSocialUrl: (url: string) =>
+    rpc<{
+      article: import("../types").RssArticle;
+      authorFeedUrl?: string | null;
+      authorName?: string | null;
+      platform?: string | null;
+    }>("/social/clip-url", { url }),
 
   subscribeSocial: (input: string, title?: string, group?: string) =>
     rpc<{ feed: PersonalFeed; count: number; personalFeeds: PersonalFeed[] }>("/social/subscribe", {

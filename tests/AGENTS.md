@@ -20,5 +20,8 @@ Player.tsx: 模拟万句字幕轨和单句校订。 模拟上一版标识。提�
 Player.test.tsx: 验证双语搜索、手动翻阅、时间映射、漏译、校订与导出。 验证恢复上一版和切回。验证万行字幕定位和单次重新识别。验证全屏往返、语速分离、逐句控制和引擎选择。
 SocialStats.tsx: 提供动态订阅、单篇预览和跨模态学习统计的离线隔离窗口。
 SocialStats.test.tsx: 验证动态卡片流、人物搜索、动态开关显隐、公众号/RSS 预览单篇直读与返回，以及跨模态学习统计工作台。
+Theme.test.tsx: 验证五套四字界面主题、设置页与侧栏一键明暗切换及默认霜银琥珀配置。
+SubscriptionManagement.tsx: 为全类型订阅管理、探索发现预览/Readwise榜单、Cmd+K 搜索及侧栏模块显隐开关提供离线隔离窗口。
+SubscriptionManagement.test.tsx: 验证目录与已订阅源分离、探索发现书店式浏览/预览/Readwise榜单/返回、Cmd+K 回车直接搜索、X 书签显隐开关及设置页全类型订阅管理。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

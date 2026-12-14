@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on rusqlite::{Connection, params}, serde, serde_json, chrono
- * [OUTPUT]: 支持社交动态与学习统计开关、动态元字段与 study_pulse 表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报默认值)
+ * [OUTPUT]: 支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新。支持社交动态与学习统计开关、动态元字段与 study_pulse 表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报默认值)
  * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,14 +10,42 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+pub const FEATURED_WECHAT_IDS: &[&str] = &[
+    "wechat-qiaomu",
+    "wechat-agentju",
+    "wechat-cyberzen",
+    "wechat-kazike",
+    "wechat-latepost",
+    "wechat-xinzhiyuan",
+    "wechat-elsewhere",
+    "wechat-zangai",
+    "wechat-bestblogs-1c3e3571b1627d23ee9c64521a0b0a41d3fe2987",
+    "wechat-bestblogs-9645a69180041ff935c458753174fa8bc2061295",
+];
+
+pub fn default_qiaomu_subscribed(id: &str, divider: &str) -> bool {
+    if divider != "微信公众号" {
+        return true;
+    }
+    FEATURED_WECHAT_IDS.contains(&id)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QiaomuSource {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub original_name: String,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default)]
+    pub group_name: String,
     pub category: String,
     pub site_url: Option<String>,
     pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub subscribed: bool,
     pub divider: String,
 }
 
@@ -145,6 +173,9 @@ fn default_stream_width() -> i32 { 320 }
 fn default_media_panel_width() -> i32 { 420 }
 fn default_inspector_width() -> i32 { 330 }
 fn default_social_view_mode() -> String { "split".to_string() }
+fn default_theme_id() -> String { "frost-amber".to_string() }
+fn default_color_mode() -> String { "system".to_string() }
+fn default_social_sidebar_view() -> String { "people".to_string() }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -237,6 +268,18 @@ pub struct SipSettings {
     pub show_rates: std::collections::BTreeMap<String, f64>,
     #[serde(default)]
     pub read_rate: Option<f64>,
+    #[serde(default = "default_theme_id")]
+    pub theme_id: String,
+    #[serde(default = "default_color_mode")]
+    pub color_mode: String,
+    #[serde(default = "default_social_sidebar_view")]
+    pub social_sidebar_view: String,
+    #[serde(default)]
+    pub social_original_only: bool,
+    #[serde(default)]
+    pub muted_social_feed_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub show_x_bookmarks: bool,
 }
 
 impl Default for SipSettings {
@@ -283,6 +326,12 @@ impl Default for SipSettings {
             poster_ratio: "3:4".into(),
             show_rates: Default::default(),
             read_rate: None,
+            theme_id: default_theme_id(),
+            color_mode: default_color_mode(),
+            social_sidebar_view: default_social_sidebar_view(),
+            social_original_only: false,
+            muted_social_feed_ids: Vec::new(),
+            show_x_bookmarks: true,
         }
     }
 }
@@ -430,6 +479,10 @@ impl RssDb {
             "ALTER TABLE highlights ADD COLUMN position_order REAL NOT NULL DEFAULT 0",
             "ALTER TABLE highlights ADD COLUMN external_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE highlights ADD COLUMN deleted_at INTEGER",
+            "ALTER TABLE qiaomu_sources ADD COLUMN custom_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE qiaomu_sources ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE qiaomu_sources ADD COLUMN subscribed INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE obsidian_sources ADD COLUMN group_name TEXT NOT NULL DEFAULT ''",
         ] {
             let _ = conn.execute(ddl, []);
         }
@@ -443,7 +496,32 @@ impl RssDb {
         );
         let db = Self { conn };
         let _ = db.migrate_clean_highlight_colors();
+        let _ = db.migrate_qiaomu_wechat_opt_in();
         Ok(db)
+    }
+
+    /// One-time & idempotent opt-in migration: separates curated WeChat directory (`131` opt-in sources)
+    /// from the user's sidebar subscriptions by defaulting only `FEATURED_WECHAT_IDS` to `subscribed = 1`,
+    /// while leaving all non-WeChat AI curated sources (`博客与资讯`, `Newsletter`, `播客`) subscribed.
+    fn migrate_qiaomu_wechat_opt_in(&self) -> Result<()> {
+        if self.get_kv("qiaomu_wechat_optin_migrated_v1").as_deref() == Some("1") {
+            return Ok(());
+        }
+        let placeholders = (1..=FEATURED_WECHAT_IDS.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "UPDATE qiaomu_sources SET subscribed = 0
+             WHERE divider = '微信公众号' AND id NOT IN ({placeholders})"
+        );
+        let param_refs: Vec<&dyn rusqlite::ToSql> = FEATURED_WECHAT_IDS
+            .iter()
+            .map(|id| id as &dyn rusqlite::ToSql)
+            .collect();
+        self.conn.execute(&sql, param_refs.as_slice())?;
+        self.set_kv("qiaomu_wechat_optin_migrated_v1", "1")?;
+        Ok(())
     }
 
     /// One-time & idempotent sanitizer: strips legacy `[color:xxx]` / `[暖黄]` tags out of `highlights.note`,
@@ -551,9 +629,15 @@ impl RssDb {
         let now = chrono::Utc::now().timestamp_millis();
         let tx = self.conn.transaction()?;
         for s in sources {
+            let upstream_name = if s.original_name.trim().is_empty() {
+                s.name.as_str()
+            } else {
+                s.original_name.as_str()
+            };
+            let init_subscribed = default_qiaomu_subscribed(&s.id, &s.divider) as i32;
             tx.execute(
-                "INSERT INTO qiaomu_sources(id, name, category, site_url, enabled, divider, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO qiaomu_sources(id, name, category, site_url, enabled, divider, updated_at, subscribed)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
                    name = excluded.name,
                    category = excluded.category,
@@ -561,7 +645,7 @@ impl RssDb {
                    enabled = excluded.enabled,
                    divider = excluded.divider,
                    updated_at = excluded.updated_at",
-                params![s.id, s.name, s.category, s.site_url, s.enabled as i32, s.divider, now],
+                params![s.id, upstream_name, s.category, s.site_url, s.enabled as i32, s.divider, now, init_subscribed],
             )?;
         }
         tx.commit()?;
@@ -570,20 +654,148 @@ impl RssDb {
 
     pub fn list_qiaomu_sources(&self) -> Result<Vec<QiaomuSource>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, category, site_url, enabled, divider
-             FROM qiaomu_sources WHERE enabled = 1 ORDER BY divider, name",
+            "SELECT id,
+                    COALESCE(NULLIF(custom_name,''), name) AS display_name,
+                    name AS original_name,
+                    COALESCE(custom_name, '') AS custom_name,
+                    COALESCE(group_name, '') AS group_name,
+                    category,
+                    site_url,
+                    enabled,
+                    COALESCE(subscribed, 1) AS subscribed,
+                    divider
+             FROM qiaomu_sources WHERE enabled = 1 ORDER BY divider, display_name",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(QiaomuSource {
                 id: r.get(0)?,
                 name: r.get(1)?,
-                category: r.get(2)?,
-                site_url: r.get(3)?,
-                enabled: r.get::<_, i32>(4)? != 0,
-                divider: r.get(5)?,
+                original_name: r.get(2)?,
+                custom_name: r.get(3)?,
+                group_name: r.get(4)?,
+                category: r.get(5)?,
+                site_url: r.get(6)?,
+                enabled: r.get::<_, i32>(7)? != 0,
+                subscribed: r.get::<_, i32>(8)? != 0,
+                divider: r.get(9)?,
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn update_qiaomu_source_meta(
+        &self,
+        id: &str,
+        custom_name: Option<&str>,
+        group_name: Option<&str>,
+        subscribed: Option<bool>,
+    ) -> Result<()> {
+        if let Some(raw_name) = custom_name {
+            let trimmed = raw_name.trim();
+            let upstream: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT name FROM qiaomu_sources WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let stored = if trimmed.is_empty() || upstream.as_deref().is_some_and(|u| u == trimmed) {
+                ""
+            } else {
+                trimmed
+            };
+            self.conn.execute(
+                "UPDATE qiaomu_sources SET custom_name = ?2 WHERE id = ?1",
+                params![id, stored],
+            )?;
+        }
+        if let Some(raw_group) = group_name {
+            let trimmed = raw_group.trim();
+            self.conn.execute(
+                "UPDATE qiaomu_sources SET group_name = ?2 WHERE id = ?1",
+                params![id, trimmed],
+            )?;
+            if !trimmed.is_empty() {
+                let _ = self.create_feed_folder(trimmed);
+            }
+        }
+        if let Some(sub) = subscribed {
+            self.conn.execute(
+                "UPDATE qiaomu_sources SET subscribed = ?2 WHERE id = ?1",
+                params![id, sub as i32],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn batch_update_qiaomu_sources(
+        &self,
+        ids: &[String],
+        group_name: Option<&str>,
+        subscribed: Option<bool>,
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        if let Some(raw_group) = group_name {
+            let trimmed = raw_group.trim();
+            for id in ids {
+                tx.execute(
+                    "UPDATE qiaomu_sources SET group_name = ?2 WHERE id = ?1",
+                    params![id, trimmed],
+                )?;
+            }
+        }
+        if let Some(sub) = subscribed {
+            for id in ids {
+                tx.execute(
+                    "UPDATE qiaomu_sources SET subscribed = ?2 WHERE id = ?1",
+                    params![id, sub as i32],
+                )?;
+            }
+        }
+        tx.commit()?;
+        if let Some(raw_group) = group_name {
+            let trimmed = raw_group.trim();
+            if !trimmed.is_empty() {
+                let _ = self.create_feed_folder(trimmed);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn batch_update_personal_feeds(
+        &self,
+        ids: &[String],
+        group_name: Option<&str>,
+        delete: bool,
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if delete {
+            for id in ids {
+                let _ = self.delete_personal_feed(id);
+            }
+            return Ok(());
+        }
+        if let Some(raw_group) = group_name {
+            let trimmed = raw_group.trim();
+            let tx = self.conn.unchecked_transaction()?;
+            for id in ids {
+                tx.execute(
+                    "UPDATE personal_feeds SET group_name = ?2 WHERE id = ?1",
+                    params![id, trimmed],
+                )?;
+            }
+            tx.commit()?;
+            if !trimmed.is_empty() {
+                let _ = self.create_feed_folder(trimmed);
+            }
+        }
+        Ok(())
     }
 
     pub fn upsert_personal_feed(&self, feed: &PersonalFeed) -> Result<()> {
@@ -649,15 +861,18 @@ impl RssDb {
             .collect();
         let mut seen: HashSet<String> = folders.iter().cloned().collect();
 
-        if let Ok(mut stmt) = self
-            .conn
-            .prepare("SELECT DISTINCT group_name FROM personal_feeds WHERE TRIM(group_name) <> '' ORDER BY group_name")
-        {
-            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                for g in rows.flatten() {
-                    let t = g.trim().to_string();
-                    if !t.is_empty() && seen.insert(t.clone()) {
-                        folders.push(t);
+        for stmt_sql in [
+            "SELECT DISTINCT group_name FROM personal_feeds WHERE TRIM(group_name) <> '' ORDER BY group_name",
+            "SELECT DISTINCT group_name FROM qiaomu_sources WHERE subscribed = 1 AND TRIM(group_name) <> '' ORDER BY group_name",
+            "SELECT DISTINCT group_name FROM obsidian_sources WHERE TRIM(group_name) <> '' ORDER BY group_name",
+        ] {
+            if let Ok(mut stmt) = self.conn.prepare(stmt_sql) {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for g in rows.flatten() {
+                        let t = g.trim().to_string();
+                        if !t.is_empty() && seen.insert(t.clone()) {
+                            folders.push(t);
+                        }
                     }
                 }
             }
@@ -722,6 +937,14 @@ impl RssDb {
             "UPDATE personal_feeds SET group_name = ?2 WHERE group_name = ?1",
             params![old, next],
         )?;
+        self.conn.execute(
+            "UPDATE qiaomu_sources SET group_name = ?2 WHERE group_name = ?1",
+            params![old, next],
+        )?;
+        self.conn.execute(
+            "UPDATE obsidian_sources SET group_name = ?2 WHERE group_name = ?1",
+            params![old, next],
+        )?;
         let mut show_groups = self.get_media_show_groups();
         let mut sg_changed = false;
         for v in show_groups.values_mut() {
@@ -759,6 +982,14 @@ impl RssDb {
                 params![target],
             )?;
         }
+        self.conn.execute(
+            "UPDATE qiaomu_sources SET group_name = '' WHERE group_name = ?1",
+            params![target],
+        )?;
+        self.conn.execute(
+            "UPDATE obsidian_sources SET group_name = '' WHERE group_name = ?1",
+            params![target],
+        )?;
         let mut show_groups = self.get_media_show_groups();
         let before_len = show_groups.len();
         show_groups.retain(|_, v| v != target);
@@ -794,6 +1025,28 @@ impl RssDb {
             let _ = self.create_feed_folder(g);
         }
         self.set_kv("media_show_groups", &serde_json::to_string(&map)?)?;
+        Ok(map)
+    }
+
+    pub fn get_media_show_names(&self) -> BTreeMap<String, String> {
+        self.get_kv("media_show_names")
+            .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_media_show_name(
+        &self,
+        show_id: &str,
+        title: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut map = self.get_media_show_names();
+        let clean = title.trim();
+        if clean.is_empty() {
+            map.remove(show_id);
+        } else {
+            map.insert(show_id.to_string(), clean.to_string());
+        }
+        self.set_kv("media_show_names", &serde_json::to_string(&map)?)?;
         Ok(map)
     }
 
@@ -953,7 +1206,7 @@ impl RssDb {
         };
         let mut sql = String::from(
             "SELECT a.id, a.source_id,
-                    COALESCE(NULLIF(a.source_name,''), qs.name, pf.title, os.name, a.source_id) AS sname,
+                    COALESCE(NULLIF(qs.custom_name,''), NULLIF(pf.title,''), NULLIF(os.name,''), NULLIF(a.source_name,''), qs.name, a.source_id) AS sname,
                     a.origin, a.title, a.title_zh, a.summary, a.link, a.image,
                     a.audio_url, a.video_url, a.published, a.published_ts,
                     a.rewrite_title,
@@ -979,9 +1232,13 @@ impl RssDb {
              WHERE 1=1",
         );
         let mut bind: Vec<String> = Vec::new();
+        let has_explicit_source = source_id.is_some_and(|s| !s.is_empty());
         if let Some(o) = origin.filter(|s| !s.is_empty()) {
             sql.push_str(" AND a.origin = ?");
             bind.push(o.to_string());
+            if o == "qiaomu" && !has_explicit_source {
+                sql.push_str(" AND (qs.id IS NULL OR qs.subscribed = 1)");
+            }
         }
         if let Some(sid) = source_id.filter(|s| !s.is_empty()) {
             sql.push_str(" AND a.source_id = ?");
@@ -992,7 +1249,9 @@ impl RssDb {
             bind.push(div.to_string());
         }
         if let Some(grp) = group_name.filter(|s| !s.is_empty()) {
-            sql.push_str(" AND pf.group_name = ?");
+            sql.push_str(" AND (pf.group_name = ? OR (qs.group_name = ? AND qs.subscribed = 1) OR os.group_name = ?)");
+            bind.push(grp.to_string());
+            bind.push(grp.to_string());
             bind.push(grp.to_string());
         }
         if only_bookmarked {
@@ -1003,7 +1262,7 @@ impl RssDb {
         }
         if !use_dsl {
             if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-                sql.push_str(" AND (a.title LIKE ? OR COALESCE(a.title_zh,'') LIKE ? OR a.summary LIKE ? OR COALESCE(qs.name, pf.title, os.name, a.source_name) LIKE ? OR COALESCE(am.labels_json,'') LIKE ? OR COALESCE(am.doc_note,'') LIKE ?)");
+                sql.push_str(" AND (a.title LIKE ? OR COALESCE(a.title_zh,'') LIKE ? OR a.summary LIKE ? OR COALESCE(NULLIF(qs.custom_name,''), pf.title, os.name, NULLIF(a.source_name,''), qs.name) LIKE ? OR COALESCE(am.labels_json,'') LIKE ? OR COALESCE(am.doc_note,'') LIKE ?)");
                 let pat = format!("%{q}%");
                 for _ in 0..6 {
                     bind.push(pat.clone());
@@ -1072,7 +1331,7 @@ impl RssDb {
         self.conn
             .query_row(
                 "SELECT a.id, a.source_id,
-                        COALESCE(NULLIF(a.source_name,''), qs.name, pf.title, os.name, a.source_id) AS sname,
+                        COALESCE(NULLIF(qs.custom_name,''), NULLIF(pf.title,''), NULLIF(os.name,''), NULLIF(a.source_name,''), qs.name, a.source_id) AS sname,
                         a.origin, a.title, a.title_zh, a.summary, a.link, a.image,
                         a.audio_url, a.video_url, a.published, a.published_ts,
                         a.content_html, a.rewrite_title, a.rewrite_body, a.translation_md,
@@ -1485,5 +1744,162 @@ fn opening_library_leaves_retired_tables_untouched() -> Result<()> {
         let id: i64 = db.conn.query_row(&format!("SELECT id FROM {name}"), [], |row| row.get(0))?;
         assert_eq!(id, 42);
     }
+    Ok(())
+}
+
+#[test]
+fn qiaomu_optin_sync_safety_and_cross_modal_groups() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sub_optin.db");
+    {
+        let mut db = RssDb::open(&path)?;
+        let sources = vec![
+            QiaomuSource {
+                id: "wechat-qiaomu".into(),
+                name: "乔木".into(),
+                original_name: "乔木".into(),
+                custom_name: String::new(),
+                group_name: String::new(),
+                category: "wechat".into(),
+                site_url: Some("https://mp.weixin.qq.com/1".into()),
+                enabled: true,
+                subscribed: true,
+                divider: "微信公众号".into(),
+            },
+            QiaomuSource {
+                id: "wechat-36kr".into(),
+                name: "36氪".into(),
+                original_name: "36氪".into(),
+                custom_name: String::new(),
+                group_name: String::new(),
+                category: "wechat".into(),
+                site_url: Some("https://mp.weixin.qq.com/2".into()),
+                enabled: true,
+                subscribed: true,
+                divider: "微信公众号".into(),
+            },
+            QiaomuSource {
+                id: "importai".into(),
+                name: "Import AI".into(),
+                original_name: "Import AI".into(),
+                custom_name: String::new(),
+                group_name: String::new(),
+                category: "newsletter".into(),
+                site_url: Some("https://importai.substack.com".into()),
+                enabled: true,
+                subscribed: true,
+                divider: "Newsletter".into(),
+            },
+        ];
+        db.upsert_qiaomu_sources(&sources)?;
+        let listed = db.list_qiaomu_sources()?;
+        assert!(listed.iter().find(|s| s.id == "wechat-qiaomu").unwrap().subscribed);
+        assert!(!listed.iter().find(|s| s.id == "wechat-36kr").unwrap().subscribed);
+        assert!(listed.iter().find(|s| s.id == "importai").unwrap().subscribed);
+
+        // User customizes name, group, and toggles subscription -> remote re-sync MUST preserve overrides
+        db.update_qiaomu_source_meta("wechat-36kr", Some("36Kr AI"), Some("AI 前沿"), Some(true))?;
+        db.upsert_qiaomu_sources(&sources)?;
+        let after_resync = db.list_qiaomu_sources()?;
+        let kr = after_resync.iter().find(|s| s.id == "wechat-36kr").unwrap();
+        assert_eq!(kr.name, "36Kr AI");
+        assert_eq!(kr.original_name, "36氪");
+        assert_eq!(kr.group_name, "AI 前沿");
+        assert!(kr.subscribed);
+
+        // Articles respect subscribed filter in aggregate view & groupName cross-modal query & renamed source name
+        db.update_qiaomu_source_meta("wechat-36kr", None, None, Some(false))?;
+        db.upsert_articles(&[
+            RssArticle {
+                id: "art-kr".into(),
+                source_id: "wechat-36kr".into(),
+                source_name: "36氪".into(),
+                origin: "qiaomu".into(),
+                title: "KR Post".into(),
+                title_zh: None,
+                summary: "".into(),
+                link: "".into(),
+                image: None,
+                audio_url: None,
+                video_url: None,
+                published: None,
+                published_ts: 100,
+                content_html: None,
+                rewrite_title: None,
+                rewrite_body: None,
+                translation_md: None,
+                is_read: false,
+                is_bookmarked: false,
+                has_rewrite: false,
+                has_translation: false,
+                local_path: None,
+                labels: vec![],
+                doc_note: None,
+                triage_status: String::new(),
+                reading_minutes: 0,
+                highlight_count: 0,
+                social_meta_json: None,
+            },
+            RssArticle {
+                id: "art-qm".into(),
+                source_id: "wechat-qiaomu".into(),
+                source_name: "乔木".into(),
+                origin: "qiaomu".into(),
+                title: "QM Post".into(),
+                title_zh: None,
+                summary: "".into(),
+                link: "".into(),
+                image: None,
+                audio_url: None,
+                video_url: None,
+                published: None,
+                published_ts: 90,
+                content_html: None,
+                rewrite_title: None,
+                rewrite_body: None,
+                translation_md: None,
+                is_read: false,
+                is_bookmarked: false,
+                has_rewrite: false,
+                has_translation: false,
+                local_path: None,
+                labels: vec![],
+                doc_note: None,
+                triage_status: String::new(),
+                reading_minutes: 0,
+                highlight_count: 0,
+                social_meta_json: None,
+            },
+        ])?;
+
+        let agg = db.list_articles(Some("qiaomu"), None, None, None, false, false, None, 20)?;
+        assert_eq!(agg.len(), 1);
+        assert_eq!(agg[0].id, "art-qm");
+
+        // Re-subscribe wechat-36kr -> now appears in aggregate AND cross-modal group_name query with custom name
+        db.update_qiaomu_source_meta("wechat-36kr", None, None, Some(true))?;
+        let by_grp = db.list_articles(None, None, None, Some("AI 前沿"), false, false, None, 20)?;
+        assert_eq!(by_grp.len(), 1);
+        assert_eq!(by_grp[0].source_name, "36Kr AI");
+
+        // Rename & delete folder propagate to qiaomu_sources and custom show names persist
+        db.rename_feed_folder("AI 前沿", "精选洞察")?;
+        assert!(db.list_feed_folders().contains(&"精选洞察".to_string()));
+        db.set_media_show_name("show-1", "我的播客别名")?;
+        assert_eq!(db.get_media_show_names()["show-1"], "我的播客别名");
+        db.delete_feed_folder("精选洞察", false)?;
+        let post_del = db.list_qiaomu_sources()?;
+        assert_eq!(post_del.iter().find(|s| s.id == "wechat-36kr").unwrap().group_name, "");
+
+        // Simulate legacy DB re-opening without opt-in flag: non-featured WeChat converges to unsubscribed
+        db.conn.execute("UPDATE qiaomu_sources SET subscribed = 1 WHERE divider = '微信公众号'", [])?;
+        db.conn.execute("DELETE FROM kv_settings WHERE key = 'qiaomu_wechat_optin_migrated_v1'", [])?;
+    }
+
+    let db2 = RssDb::open(&path)?;
+    let migrated = db2.list_qiaomu_sources()?;
+    assert!(migrated.iter().find(|s| s.id == "wechat-qiaomu").unwrap().subscribed);
+    assert!(!migrated.iter().find(|s| s.id == "wechat-36kr").unwrap().subscribed);
+    assert!(migrated.iter().find(|s| s.id == "importai").unwrap().subscribed);
     Ok(())
 }

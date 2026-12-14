@@ -93,7 +93,7 @@ export function WeReadShelfPanel(props: { query: () => string; settings: () => v
       <View class="flex-1 min-w-0">
         {/* Toolbar & Sub-Filters */}
         <View class="flex-row items-center justify-between gap-2 flex-wrap px-6 py-4">
-          <View class="flex-row items-center gap-1 rounded-lg bg-[#F3F1EC] dark:bg-[#1E1D1A] p-0.5">
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
             <Each
               of={[
                 { id: "annotated" as const, label: `有笔记 (${annotatedCount()})` },
@@ -116,8 +116,8 @@ export function WeReadShelfPanel(props: { query: () => string; settings: () => v
                   <Text
                     class={
                       effectiveSubFilter() === tab().id
-                        ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
-                        : "text-[11.5px] text-[#75716B] dark:text-[#96928B]"
+                        ? "text-[11.5px] font-medium text-foreground"
+                        : "text-[11.5px] text-muted-foreground"
                     }
                   >
                     {tab().label}
@@ -141,9 +141,9 @@ export function WeReadShelfPanel(props: { query: () => string; settings: () => v
               testID="wr-settings" onPress={props.settings}
               role="button"
               style={{ cursor: "pointer" }}
-              class="p-1.5 rounded-md hover:bg-[#F2EFE8] dark:hover:bg-[#24231F]"
+              class="p-1.5 rounded-md hover:bg-accent"
             >
-              <Ico icon={Settings} size={13.5} class="text-[#78746C]" />
+              <Ico icon={Settings} size={13.5} class="text-muted-foreground" />
             </View>
           </View>
         </View>

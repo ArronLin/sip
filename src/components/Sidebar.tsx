@@ -1,20 +1,27 @@
 /**
- * [INPUT]: appStore 提供栏目开关和分组索引。FeedGroups 提供头像和弹窗入口。
- * [OUTPUT]: 探索发现和电子书架分列两组。电子书架隐藏角标。 Sidebar 提供书房、订阅与本地文件夹导航。语言决定字标。
- * [POS]: SipShell 左栏。订阅右键移组。书架接收文件拖入。
+ * [INPUT]: appStore 提供栏目开关、跨模态分组索引与明暗/主题切换函数。FeedGroups 提供头像、分组管理与统一重命名/移组弹窗入口。SIP_THEMES 提供五套主题快捷菜单。
+ * [OUTPUT]: 探索发现和电子书架分列两组。电子书架隐藏角标。Sidebar 提供书房、跨模态分组与五类订阅统一右键管理（刷新/标已读/重命名/移组/打开/复制/退订）与左下角明暗切换。语言决定字标。
+ * [POS]: SipShell 左栏。五类订阅共用统一右键契约。书架接收文件拖入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { SIP_ACCENT } from "../utils/tokens";
-import { computed, effect, locale, openUrl, Scroll, signal, Text, View } from "nsh";
+import { SIP_ACCENT, SIP_BACKDROP, SIP_LAYOUT, SIP_THEMES } from "../utils/tokens";
+import { Clipboard, colorScheme, computed, effect, locale, openUrl, Scroll, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
 import { resolveSocialMediaUrl } from "../utils/socialMeta";
-import { groupDialogOpen, SubscriptionMark } from "./FeedGroups";
+import {
+  groupDialogOpen,
+  subscriptionActionState,
+  SubscriptionMark,
+  type SubscriptionActionTarget,
+} from "./FeedGroups";
 import { showFolderDialog } from "./SettingsObsidianPanel";
 import { Input } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
 import {
   activeChannel,
+  activeColorMode,
   activeTasks,
+  activeThemeId,
   availableUpdate,
   commandOpen,
   groupIndex,
@@ -25,25 +32,33 @@ import {
   feedFolders,
   highlights,
   loadCurrentStream,
-  mediaShowGroups,
+  markSourceAllRead,
+  moveObsidianSourceToFolder,
   notify,
   subscribedShows,
-  moveMediaShowToFolder,
   obsidianSources,
   openDiscoverPage,
   openSettingsPage,
   personalFeeds,
+  subscribedQiaomuSources,
   qiaomuSources,
+  refreshSingleSource,
   renameFeedFolder,
-  rescanObsidianSource,
   rssPersonalFeeds,
   selectChannel,
+  setAppColorMode,
+  setAppTheme,
   sidebarCollapsed,
   sidebarWidth,
   sipSettings,
   settingsSection,
   socialFeeds,
+  toggleAppColorMode,
+  toggleMuteSocialFeed,
+  updateMediaShowMeta,
   updatePersonalFeedMeta,
+  updateQiaomuSourceMeta,
+  updateSipTypography,
   vocabBook,
 } from "../store/appStore";
 import {
@@ -75,6 +90,7 @@ import {
   Inbox,
   Mail,
   MessageCircle,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -85,8 +101,9 @@ import {
   Sun,
   Tv,
 } from "./Icons";
-import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import { resolveFontFamily } from "../utils/fonts";
+import { PLATFORM_ORDER, platformBadgeMeta } from "../utils/socialMeta";
+import { PlatformIcon } from "./PlatformIcon";
 import { SipBrewLogo } from "./SipArt";
 
 const QIAOMU_DIVIDERS = ["微信公众号", "播客", "Newsletter", "博客与资讯"] as const;
@@ -135,6 +152,63 @@ export function Sidebar() {
   );
   const dueVocabCount = computed(() => vocabBook()?.stats.dueCount ?? 0);
   const ungroupedRssFeeds = computed(() => groupIndex().get("")?.feeds ?? []);
+  const expandedSocialBuckets = signal<Record<string, boolean>>({});
+  const mutedSocialSet = computed(() => new Set(sipSettings().mutedSocialFeedIds ?? []));
+  const socialSidebarView = computed<"people" | "platform" | "group">(
+    () => sipSettings().socialSidebarView ?? "people"
+  );
+  const socialPlatformBuckets = computed(() => {
+    const map = new Map<string, typeof socialFeeds extends () => (infer T)[] ? T[] : never[]>();
+    for (const f of socialFeeds()) {
+      const pid = (f.platform || "rsshub").toLowerCase();
+      const arr = map.get(pid) ?? [];
+      arr.push(f);
+      map.set(pid, arr);
+    }
+    const order = [...PLATFORM_ORDER] as string[];
+    const extra = [...map.keys()].filter((k) => !order.includes(k)).sort();
+    return [...order, ...extra]
+      .filter((pid) => (map.get(pid)?.length ?? 0) > 0)
+      .map((pid) => {
+        const feeds = map.get(pid)!;
+        const unread = feeds.reduce(
+          (acc, f) => acc + (mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0)),
+          0
+        );
+        return { pid, badge: platformBadgeMeta(pid), feeds, unread };
+      });
+  });
+  const socialTopicBuckets = computed(() => {
+    const map = new Map<string, ReturnType<typeof socialFeeds>>();
+    for (const f of socialFeeds()) {
+      const g = (f.groupName || "").trim() || "未分组";
+      const arr = map.get(g) ?? [];
+      arr.push(f);
+      map.set(g, arr);
+    }
+    return [...map.entries()].map(([name, feeds]) => ({
+      name,
+      feeds,
+      unread: feeds.reduce(
+        (acc, f) => acc + (mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0)),
+        0
+      ),
+    }));
+  });
+
+  function isSocialBucketExpanded(key: string): boolean {
+    return expandedSocialBuckets()[key] === true;
+  }
+
+  function toggleSocialBucket(key: string) {
+    expandedSocialBuckets.update((m) => ({ ...m, [key]: !(m[key] === true) }));
+  }
+
+  function cycleSocialSidebarView() {
+    const cur = socialSidebarView();
+    const next = cur === "people" ? "platform" : cur === "platform" ? "group" : "people";
+    void updateSipTypography({ socialSidebarView: next });
+  }
 
   function isFolderExpanded(name: string): boolean {
     return expandedFolders()[name] !== false;
@@ -175,65 +249,162 @@ export function Sidebar() {
     void Menu.popup(items, pos);
   }
 
-  function openRssFeedContextMenu(
-    feed: { id: string; title: string; groupName?: string },
+  function openSubscriptionContextMenu(
+    input:
+      | { kind: "qiaomu"; source: ReturnType<typeof subscribedQiaomuSources>[number] }
+      | { kind: "rss"; feed: ReturnType<typeof personalFeeds>[number] }
+      | { kind: "social"; feed: ReturnType<typeof personalFeeds>[number] }
+      | { kind: "show"; show: ReturnType<typeof subscribedShows>[number] }
+      | { kind: "obsidian"; source: ReturnType<typeof obsidianSources>[number] },
     pos: { x: number; y: number }
   ) {
     const folders = feedFolders();
-    const curGroup = (feed.groupName || "").trim();
-    const moveItems: MenuItem[] = folders.map((folder) => ({
-      label: `移至「${folder}」`,
-      checked: curGroup === folder,
-      onSelect: () => void updatePersonalFeedMeta(feed.id, feed.title, folder),
-    }));
-    if (curGroup) {
-      moveItems.push({
-        label: "移出分组（未分组）",
-        onSelect: () => void updatePersonalFeedMeta(feed.id, feed.title, ""),
-      });
-    }
-    const items: (MenuItem | false)[] = [
-      ...moveItems,
-      moveItems.length > 0 && { type: "separator" },
-      {
-        label: "管理分组…",
-        onSelect: () => groupDialogOpen.set(true),
-      },
-      {
-        label: "取消订阅",
-        onSelect: () => void deletePersonalFeedById(feed.id),
-      },
-    ];
-    void Menu.popup(items, pos);
-  }
+    let target: SubscriptionActionTarget;
+    let curGroup = "";
+    let openLinkUrl = "";
 
-  function openShowContextMenu(
-    show: { id: string; title: string },
-    pos: { x: number; y: number }
-  ) {
-    const folders = feedFolders();
-    const curGroup = (mediaShowGroups()[show.id] || "").trim();
+    if (input.kind === "qiaomu") {
+      const s = input.source;
+      target = {
+        kind: "qiaomu",
+        id: s.id,
+        title: s.name,
+        originalName: s.originalName || s.name,
+        groupName: s.groupName || "",
+      };
+      curGroup = (s.groupName || "").trim();
+      openLinkUrl = (s.siteUrl || "").trim();
+    } else if (input.kind === "rss" || input.kind === "social") {
+      const f = input.feed;
+      target = {
+        kind: input.kind,
+        id: f.id,
+        title: f.title,
+        groupName: f.groupName || "",
+      };
+      curGroup = (f.groupName || "").trim();
+      openLinkUrl = (f.siteUrl || f.url || "").trim();
+    } else if (input.kind === "show") {
+      const sh = input.show;
+      target = { kind: "show", id: sh.id, title: sh.title };
+      curGroup = "";
+      // Resolve current group from subscribed show membership
+      for (const f of folders) {
+        if (groupIndex().get(f)?.shows.some((s) => s.id === sh.id)) {
+          curGroup = f;
+          break;
+        }
+      }
+      target.groupName = curGroup;
+      openLinkUrl = (sh.link || sh.feedUrl || "").trim();
+    } else {
+      const obs = input.source;
+      target = {
+        kind: "obsidian",
+        id: obs.id,
+        title: obs.name,
+        groupName: obs.groupName || "",
+      };
+      curGroup = (obs.groupName || "").trim();
+    }
+
+    async function moveTo(folder: string) {
+      if (target.kind === "qiaomu") {
+        await updateQiaomuSourceMeta(target.id, { group: folder });
+      } else if (target.kind === "rss" || target.kind === "social") {
+        await updatePersonalFeedMeta(target.id, target.title, folder);
+      } else if (target.kind === "show") {
+        await updateMediaShowMeta(target.id, { group: folder });
+      } else if (target.kind === "obsidian") {
+        await moveObsidianSourceToFolder(target.id, folder);
+      }
+    }
+
     const moveItems: MenuItem[] = folders.map((folder) => ({
       label: `移至「${folder}」`,
       checked: curGroup === folder,
-      onSelect: () => void moveMediaShowToFolder(show.id, folder),
+      onSelect: () => void moveTo(folder),
     }));
     if (curGroup) {
       moveItems.push({
         label: "移出分组",
-        onSelect: () => void moveMediaShowToFolder(show.id, ""),
+        onSelect: () => void moveTo(""),
       });
     }
+
     const items: (MenuItem | false)[] = [
+      {
+        label: "立即刷新",
+        onSelect: () => void refreshSingleSource(target.kind, target.id, target.title),
+      },
+      target.kind !== "show" && {
+        label: "全部标为已读",
+        onSelect: () =>
+          void markSourceAllRead(
+            target.kind === "rss" ? "personal" : (target.kind as "qiaomu" | "social" | "obsidian"),
+            target.id,
+            target.title
+          ),
+      },
+      {
+        label: "重命名…",
+        onSelect: () => {
+          if (input.kind === "obsidian") {
+            showFolderDialog(input.source);
+          } else {
+            subscriptionActionState.set({ mode: "rename", target });
+          }
+        },
+      },
+      { type: "separator" },
       ...moveItems,
-      moveItems.length > 0 && { type: "separator" },
+      {
+        label: "新建分组并移入…",
+        onSelect: () => subscriptionActionState.set({ mode: "new-folder", target }),
+      },
       {
         label: "管理分组…",
         onSelect: () => groupDialogOpen.set(true),
       },
+      ...(input.kind === "social"
+        ? [
+            { type: "separator" as const },
+            {
+              label: mutedSocialSet().has(input.feed.id)
+                ? "恢复未读红点"
+                : "静默（不计未读）",
+              onSelect: () => void toggleMuteSocialFeed(input.feed.id),
+            },
+          ]
+        : []),
+      ...(openLinkUrl
+        ? [
+            { type: "separator" as const },
+            {
+              label: "在浏览器打开主页",
+              onSelect: () => void openUrl(openLinkUrl),
+            },
+            {
+              label: "复制源链接",
+              onSelect: () =>
+                void Clipboard.write({ text: openLinkUrl }).then(() => notify("已复制链接")),
+            },
+          ]
+        : []),
+      { type: "separator" },
       {
-        label: "取消订阅节目",
-        onSelect: () => void deleteMediaShowById(show.id),
+        label: "取消订阅",
+        onSelect: () => {
+          if (input.kind === "qiaomu") {
+            void updateQiaomuSourceMeta(input.source.id, { subscribed: false });
+          } else if (input.kind === "rss" || input.kind === "social") {
+            void deletePersonalFeedById(input.feed.id);
+          } else if (input.kind === "show") {
+            void deleteMediaShowById(input.show.id);
+          } else {
+            showFolderDialog(input.source, true);
+          }
+        },
       },
     ];
     void Menu.popup(items, pos);
@@ -264,7 +435,7 @@ export function Sidebar() {
         }}
         class={
           props.active()
-            ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-black/[0.07] dark:bg-white/[0.11] border border-transparent pr-2.5 py-1"
+            ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2.5 py-1"
             : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2.5 py-1 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
         }
       >
@@ -277,7 +448,7 @@ export function Sidebar() {
               class={
                 props.active()
                   ? SIP_ACCENT.text
-                  : "text-[#75716B] dark:text-[#8E8A84]"
+                  : "text-muted-foreground"
               }
             />
           </View>
@@ -291,8 +462,8 @@ export function Sidebar() {
           <Text
             class={
               props.active()
-                ? "line-clamp-1 text-[13px] leading-[20px] font-medium text-[#181715] dark:text-[#F5F4F0] flex-1 min-w-0"
-                : "line-clamp-1 text-[13px] leading-[20px] font-medium text-[#55524C] dark:text-[#B5B1AA] flex-1 min-w-0"
+                ? "line-clamp-1 text-[13px] leading-[20px] font-medium text-foreground flex-1 min-w-0"
+                : "line-clamp-1 text-[13px] leading-[20px] font-medium text-muted-foreground flex-1 min-w-0"
             }
           >
             {typeof props.label === "function" ? props.label() : props.label}
@@ -303,15 +474,15 @@ export function Sidebar() {
             style={{ flexShrink: 0 }}
             class={
               props.accentBadge
-                ? "rounded-full bg-[#E96F1A]/10 dark:bg-[#FFA45C]/20 px-1.5 py-0.5"
+                ? "rounded-full bg-sip-dot/12 px-1.5 py-0.5"
                 : "px-0.5"
             }
           >
             <Text
               class={
                 props.accentBadge
-                  ? "text-[10px] font-semibold text-[#AF490C] dark:text-[#FFA45C]"
-                  : "text-[11px] text-[#94908A] dark:text-[#78746E]"
+                  ? "text-[10px] font-semibold text-sip-accent"
+                  : "text-[11px] text-muted-foreground"
               }
             >
               {props.badge?.()}
@@ -336,8 +507,8 @@ export function Sidebar() {
         style={{ width: 36, height: 36, cursor: "pointer" }}
         class={
           props.active()
-            ? "rounded-xl bg-white dark:bg-[#232220] border border-[#E6E4DF] dark:border-[#302E2B] items-center justify-center shadow-sm"
-            : "rounded-xl border border-transparent hover:bg-[#EAE7E1] dark:hover:bg-[#1E1D1B] active:opacity-75 items-center justify-center"
+            ? "rounded-xl bg-card border border-border items-center justify-center shadow-sm"
+            : "rounded-xl border border-transparent hover:bg-accent active:opacity-75 items-center justify-center"
         }
       >
         <Ico
@@ -346,7 +517,7 @@ export function Sidebar() {
           class={
             props.active()
               ? SIP_ACCENT.text
-              : "text-[#6B6761] dark:text-[#96928B]"
+              : "text-muted-foreground"
           }
         />
       </View>
@@ -357,15 +528,15 @@ export function Sidebar() {
     <If
       when={!sidebarCollapsed()}
       else={
-        /* 56px Compact Icon-Only Navigation Rail with Pure macOS Native Sidebar Vibrancy */
+        /* 80px Compact Icon-Only Navigation Rail framing macOS traffic lights cleanly with Native Sidebar Vibrancy */
         <View
           macos={SIP_BACKDROP.sidebar}
-          class="bg-white/[0.14] dark:bg-black/[0.22] flex-col items-center justify-between"
-          style={{ width: 56, flexShrink: 0 }}
+          class="bg-white/[0.14] dark:bg-black/[0.22] border-r border-border flex-col items-center justify-between"
+          style={{ width: SIP_LAYOUT.COLLAPSED_RAIL_W, flexShrink: 0 }}
         >
           <View class="w-full items-center">
-            <View desktop={{ windowDrag: true }} style={{ height: SIP_LAYOUT.TITLEBAR_SAFE_H }} />
-            <View class="items-center gap-2 pb-3 border-b border-black/[0.06] dark:border-white/[0.08] w-full">
+            <View desktop={{ windowDrag: true }} class="w-full" style={{ height: SIP_LAYOUT.TITLEBAR_SAFE_H }} />
+            <View class="items-center gap-2 pb-3 border-b border-border w-full">
               <View
                 onPress={() => sidebarCollapsed.set(false)}
                 role="button"
@@ -386,95 +557,103 @@ export function Sidebar() {
                 onPress={() => commandOpen.set(true)}
               />
             </View>
+          </View>
 
-            <View class="items-center gap-1 py-3 w-full">
-              <RailIconBtn
-                icon={Inbox}
-                active={() => {
-                  const ch = activeChannel();
-                  return ch.mode === "qiaomu" && !ch.divider && !ch.sourceId;
-                }}
-                onPress={() => void selectChannel({ mode: "qiaomu", label: "今日精选" })}
-              />
-              <RailIconBtn
-                icon={Sun}
-                active={() => activeChannel().mode === "recommend"}
-                onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
-              />
-              <RailIconBtn
-                icon={Shuffle}
-                active={() => activeChannel().mode === "walk"}
-                onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
-              />
-              <RailIconBtn
-                icon={Compass}
-                active={() => activeChannel().mode === "discover"}
-                onPress={() => openDiscoverPage()}
-              />
-              <RailIconBtn
-                icon={BookOpen}
-                active={() =>
-                  activeChannel().mode === "books" || activeChannel().mode === "book-reader"
-                }
-                onPress={() => openBookshelf("all")}
-              />
-              <RailIconBtn
-                icon={Bookmark}
-                active={() => activeChannel().mode === "bookmarks"}
-                onPress={() => void selectChannel({ mode: "bookmarks", label: "收藏夹" })}
-              />
+          <Scroll class="flex-1 w-full" contentClass="items-center gap-1 py-3">
+            <RailIconBtn
+              icon={Inbox}
+              active={() => {
+                const ch = activeChannel();
+                return ch.mode === "qiaomu" && !ch.divider && !ch.sourceId;
+              }}
+              onPress={() => void selectChannel({ mode: "qiaomu", label: "今日精选" })}
+            />
+            <RailIconBtn
+              icon={Sun}
+              active={() => activeChannel().mode === "recommend"}
+              onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
+            />
+            <RailIconBtn
+              icon={Shuffle}
+              active={() => activeChannel().mode === "walk"}
+              onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
+            />
+            <RailIconBtn
+              icon={Compass}
+              active={() => activeChannel().mode === "discover"}
+              onPress={() => openDiscoverPage()}
+            />
+            <RailIconBtn
+              icon={BookOpen}
+              active={() =>
+                activeChannel().mode === "books" || activeChannel().mode === "book-reader"
+              }
+              onPress={() => openBookshelf("all")}
+            />
+            <RailIconBtn
+              icon={Bookmark}
+              active={() => activeChannel().mode === "bookmarks"}
+              onPress={() => void selectChannel({ mode: "bookmarks", label: "收藏夹" })}
+            />
+            <If when={sipSettings().showXBookmarks !== false}>
               <RailIconBtn
                 icon={MessageCircle}
                 active={() => activeChannel().mode === "x_bookmarks"}
                 onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
               />
+            </If>
 
-              <If when={sipSettings().showVocab}>
-                <RailIconBtn
-                  icon={GraduationCap}
-                  active={() => activeChannel().mode === "vocab"}
-                  onPress={() => void selectChannel({ mode: "vocab", label: "生词与闪卡" })}
-                />
-              </If>
-              <If when={sipSettings().showHighlights}>
-                <RailIconBtn
-                  icon={Highlighter}
-                  active={() => activeChannel().mode === "highlights"}
-                  onPress={() => void selectChannel({ mode: "highlights", label: "金句与海报" })}
-                />
-              </If>
-              <If when={sipSettings().showStats !== false}>
-                <RailIconBtn
-                  icon={BarChart3}
-                  active={() => activeChannel().mode === "stats"}
-                  onPress={() => void selectChannel({ mode: "stats", label: "学习统计" })}
-                />
-              </If>
-              <View class="w-6 my-1 border-t border-[#E6E4DF] dark:border-[#242320]" />
+            <If when={sipSettings().showVocab}>
               <RailIconBtn
-                icon={Folder}
-                active={() => activeChannel().mode === "personal"}
-                onPress={() => {
-                  sidebarCollapsed.set(false);
-                  personalTreeOpen.set(true);
-                }}
+                icon={GraduationCap}
+                active={() => activeChannel().mode === "vocab"}
+                onPress={() => void selectChannel({ mode: "vocab", label: "生词与闪卡" })}
               />
-              <If when={sipSettings().showSocial !== false}>
-                <RailIconBtn
-                  icon={MessageCircle}
-                  active={() => activeChannel().mode === "social"}
-                  onPress={() => void selectChannel({ mode: "social", label: "全部动态" })}
-                />
-              </If>
+            </If>
+            <If when={sipSettings().showHighlights}>
               <RailIconBtn
-                icon={Tv}
-                active={() => activeChannel().mode === "media"}
-                onPress={() => void selectChannel({ mode: "media", label: "全部音视频" })}
+                icon={Highlighter}
+                active={() => activeChannel().mode === "highlights"}
+                onPress={() => void selectChannel({ mode: "highlights", label: "金句与海报" })}
               />
-            </View>
-          </View>
+            </If>
+            <If when={sipSettings().showStats !== false}>
+              <RailIconBtn
+                icon={BarChart3}
+                active={() => activeChannel().mode === "stats"}
+                onPress={() => void selectChannel({ mode: "stats", label: "学习统计" })}
+              />
+            </If>
+            <View class="w-6 my-1 border-t border-border" />
+            <RailIconBtn
+              icon={Folder}
+              active={() => activeChannel().mode === "personal"}
+              onPress={() => {
+                sidebarCollapsed.set(false);
+                personalTreeOpen.set(true);
+              }}
+            />
+            <If when={sipSettings().showSocial !== false}>
+              <RailIconBtn
+                icon={MessageCircle}
+                active={() => activeChannel().mode === "social"}
+                onPress={() => void selectChannel({ mode: "social", label: "全部动态" })}
+              />
+            </If>
+            <RailIconBtn
+              icon={Tv}
+              active={() => activeChannel().mode === "media"}
+              onPress={() => void selectChannel({ mode: "media", label: "全部音视频" })}
+            />
+          </Scroll>
 
-          <View class="w-full items-center py-2.5 border-t border-[#EAE8E3] dark:border-[#232220]">
+          <View class="w-full items-center gap-1 py-2.5 border-t border-border">
+            <RailIconBtn
+              testID="sidebar-collapsed-color-mode-btn"
+              icon={colorScheme() === "dark" ? Sun : Moon}
+              active={() => false}
+              onPress={() => void toggleAppColorMode()}
+            />
             <RailIconBtn
               icon={Settings}
               active={() => activeChannel().mode === "settings"}
@@ -499,10 +678,10 @@ export function Sidebar() {
               <SipBrewLogo size={22} />
               <If when={/^en(?:[-_]|$)/i.test(locale())} else={
                 <Text testID="brand-zh" style={{fontFamily:resolveFontFamily("Zhuque Fangsong"),fontSize:18.5,fontWeight:"600",position:"relative",top:-1.5}}
-                  class="text-[#211E19] dark:text-[#F5F3ED]">细品</Text>
+                  class="text-foreground">细品</Text>
               }>
                 <Text testID="brand-en" style={{fontFamily:"Arial Rounded MT Bold",fontSize:19,fontWeight:"700"}}
-                  class="text-[#211E19] dark:text-[#F5F3ED]">Sip</Text>
+                  class="text-foreground">Sip</Text>
               </If>
             </View>
             <View class="flex-row items-center gap-0.5">
@@ -513,7 +692,7 @@ export function Sidebar() {
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-black/[0.055] dark:hover:bg-white/[0.08] active:opacity-75"
               >
-                <Ico icon={Search} size={13.5} class="text-[#78746E] dark:text-[#96928B]" />
+                <Ico icon={Search} size={13.5} class="text-muted-foreground" />
               </View>
               <View
                 testID="sidebar-collapse-btn"
@@ -524,7 +703,7 @@ export function Sidebar() {
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-black/[0.055] dark:hover:bg-white/[0.08] active:opacity-75"
               >
-                <Ico icon={PanelLeftClose} size={13.5} class="text-[#78746E] dark:text-[#96928B]" />
+                <Ico icon={PanelLeftClose} size={13.5} class="text-muted-foreground" />
               </View>
             </View>
           </View>
@@ -561,7 +740,7 @@ export function Sidebar() {
 
           {/* 书房 */}
           <View class="gap-0.5">
-            <Text class="px-2.5 pb-1 text-[10.5px] font-medium tracking-wider text-[#8E8A84]">
+            <Text class="px-2.5 pb-1 text-[10.5px] font-medium tracking-wider text-muted-foreground">
               书房
             </Text>
             <View
@@ -580,7 +759,7 @@ export function Sidebar() {
               }}
               class={
                 bookFileDragOver()
-                  ? "rounded-lg border border-[#E96F1A] bg-[#FFF3E6] dark:bg-[#322315]"
+                  ? "rounded-lg border border-sip-dot bg-sip-dot/10"
                   : "rounded-lg border border-transparent"
               }
             >
@@ -637,22 +816,25 @@ export function Sidebar() {
               active={() => activeChannel().mode === "bookmarks"}
               onPress={() => void selectChannel({ mode: "bookmarks", label: "收藏夹" })}
             />
-            <NavRow
-              label="X 书签"
-              icon={MessageCircle}
-              badge={() => (xBookmarkCount() > 0 ? String(xBookmarkCount()) : "")}
-              active={() => activeChannel().mode === "x_bookmarks"}
-              onContextMenu={(e) => {
-                const items: MenuItem[] = [
-                  {
-                    label: "X 书签同步设置…",
-                    onSelect: () => openSettingsPage("x_bookmarks"),
-                  },
-                ];
-                void Menu.popup(items, e.pagePosition);
-              }}
-              onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
-            />
+            <If when={sipSettings().showXBookmarks !== false}>
+              <NavRow
+                testID="sidebar-x-bookmarks-btn"
+                label="X 书签"
+                icon={MessageCircle}
+                badge={() => (xBookmarkCount() > 0 ? String(xBookmarkCount()) : "")}
+                active={() => activeChannel().mode === "x_bookmarks"}
+                onContextMenu={(e) => {
+                  const items: MenuItem[] = [
+                    {
+                      label: "X 书签同步设置…",
+                      onSelect: () => openSettingsPage("x_bookmarks"),
+                    },
+                  ];
+                  void Menu.popup(items, e.pagePosition);
+                }}
+                onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
+              />
+            </If>
               <If when={sipSettings().showVocab}>
                 <NavRow
                   label="生词本"
@@ -686,7 +868,7 @@ export function Sidebar() {
           {/* 订阅 */}
           <View class="gap-0.5">
             <View class="flex-row items-center justify-between px-2.5 pb-1">
-              <Text class="text-[10px] font-semibold tracking-wider text-[#8A867E]">订阅</Text>
+              <Text class="text-[10px] font-semibold tracking-wider text-muted-foreground">订阅</Text>
               <View class="flex-row items-center gap-0.5">
                 <View
                   testID="sidebar-new-folder-btn"
@@ -694,40 +876,292 @@ export function Sidebar() {
                   onPress={() => groupDialogOpen.set(true)}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="w-5 h-5 items-center justify-center rounded hover:bg-[#EAE7DF] dark:hover:bg-[#25231F]"
+                  class="w-5 h-5 items-center justify-center rounded hover:bg-accent"
                 >
-                  <Ico icon={FolderPlus} size={12} class="text-[#78746C] dark:text-[#9C978E]" />
+                  <Ico icon={FolderPlus} size={12} class="text-muted-foreground dark:text-muted-foreground" />
                 </View>
                 <View
                   testID="sidebar-add-btn"
                   onPress={() => openDiscoverPage()}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="w-5 h-5 items-center justify-center rounded hover:bg-[#EAE7DF] dark:hover:bg-[#25231F]"
+                  class="w-5 h-5 items-center justify-center rounded hover:bg-accent"
                 >
-                  <Ico icon={Plus} size={12} class="text-[#78746C] dark:text-[#9C978E]" />
+                  <Ico icon={Plus} size={12} class="text-muted-foreground dark:text-muted-foreground" />
                 </View>
               </View>
             </View>
+
+            {/* Cross-Modal Custom Folders (contains Qiaomu, RSS, Social, Shows, Obsidian) */}
+            <Each of={feedFolders()}>
+              {(folder) => {
+                const members = () => groupIndex().get(folder());
+                const folderFeeds = () => members()?.feeds ?? [];
+                const folderSocials = () => members()?.socials ?? [];
+                const folderQiaomu = () => members()?.qiaomu ?? [];
+                const folderShows = () => members()?.shows ?? [];
+                const folderObsidian = () => members()?.obsidian ?? [];
+                const folderUnread = computed(
+                  () =>
+                    folderFeeds().reduce((sum, f) => sum + (f.unreadCount || 0), 0) +
+                    folderSocials().reduce(
+                      (sum, f) =>
+                        sum + (mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0)),
+                      0
+                    ) +
+                    folderShows().reduce((sum, s) => sum + (s.unplayed || 0), 0) +
+                    folderObsidian().reduce((sum, o) => sum + (o.unreadCount || 0), 0)
+                );
+                const isFolderActive = () => {
+                  const ch = activeChannel();
+                  return ch.mode === "personal" && ch.groupName === folder();
+                };
+                const totalMembers = () =>
+                  folderFeeds().length +
+                  folderSocials().length +
+                  folderQiaomu().length +
+                  folderShows().length +
+                  folderObsidian().length;
+
+                return (
+                  <View class="gap-0.5">
+                    <If
+                      when={renamingFolder() === folder()}
+                      else={
+                        <View
+                          onContextMenu={(e) => openFolderContextMenu(folder(), e.pagePosition)}
+                          style={{ minHeight: 31, paddingLeft: 10, cursor: "pointer" }}
+                          class={
+                            isFolderActive()
+                              ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2.5 py-1"
+                              : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2.5 py-1 hover:bg-accent"
+                          }
+                        >
+                          <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                            <View
+                              onPress={() => toggleFolderExpanded(folder())}
+                              role="button"
+                              style={{ cursor: "pointer", flexShrink: 0 }}
+                              class="p-0.5"
+                            >
+                              <Ico
+                                icon={isFolderExpanded(folder()) ? ChevronDown : ChevronRight}
+                                size={11}
+                                class="text-muted-foreground"
+                              />
+                            </View>
+                            <View
+                              onPress={() =>
+                                void selectChannel({
+                                  mode: "personal",
+                                  groupName: folder(),
+                                  label: folder(),
+                                })
+                              }
+                              role="button"
+                              class="flex-row items-center gap-2 flex-1 min-w-0"
+                            >
+                              <Ico
+                                icon={Folder}
+                                size={13.5}
+                                class={
+                                  isFolderActive()
+                                    ? SIP_ACCENT.text
+                                    : "text-muted-foreground"
+                                }
+                              />
+                              <Text
+                                class={
+                                  isFolderActive()
+                                    ? "line-clamp-1 text-[13px] leading-[20px] font-medium text-foreground flex-1 min-w-0"
+                                    : "line-clamp-1 text-[13px] leading-[20px] font-medium text-muted-foreground flex-1 min-w-0"
+                                }
+                              >
+                                {folder()}
+                              </Text>
+                            </View>
+                          </View>
+                          <If when={folderUnread() > 0 || totalMembers() > 0}>
+                            <Text class="text-[11px] text-muted-foreground" style={{ flexShrink: 0 }}>
+                              {folderUnread() > 0 ? folderUnread() : totalMembers()}
+                            </Text>
+                          </If>
+                        </View>
+                      }
+                    >
+                      <View class="ml-2.5 mr-1.5 my-0.5 flex-row items-center gap-1 rounded-lg border border-sip-dot bg-card px-2 py-1">
+                        <Input
+                          value={renameFolderInput()}
+                          autoFocus
+                          onChange={(e) => renameFolderInput.set(e.value)}
+                          onSubmit={() => void commitRenameFolder()}
+                          onBlur={() => void commitRenameFolder()}
+                          class="flex-1 text-[12px] text-foreground"
+                        />
+                      </View>
+                    </If>
+
+                    <If when={isFolderExpanded(folder())}>
+                      <View class="gap-0.5">
+                        <Each of={folderQiaomu()}>
+                          {(src) => (
+                            <NavRow
+                              label={src().name}
+                              icon={dividerIcon(src().divider)}
+                              indent={1}
+                              onContextMenu={(e) =>
+                                openSubscriptionContextMenu({ kind: "qiaomu", source: src() }, e.pagePosition)
+                              }
+                              active={() => {
+                                const ch = activeChannel();
+                                return ch.mode === "qiaomu" && ch.sourceId === src().id;
+                              }}
+                              onPress={() =>
+                                void selectChannel({
+                                  mode: "qiaomu",
+                                  sourceId: src().id,
+                                  label: src().name,
+                                })
+                              }
+                            />
+                          )}
+                        </Each>
+                        <Each of={folderFeeds()}>
+                          {(feed) => (
+                            <NavRow
+                              label={feed().title}
+                              icon={Rss}
+                              indent={1}
+                              subscription={feed()}
+                              onContextMenu={(e) =>
+                                openSubscriptionContextMenu({ kind: "rss", feed: feed() }, e.pagePosition)
+                              }
+                              badge={() => (feed().unreadCount > 0 ? String(feed().unreadCount) : "")}
+                              active={() => {
+                                const ch = activeChannel();
+                                return ch.mode === "personal" && ch.feedId === feed().id;
+                              }}
+                              onPress={() =>
+                                void selectChannel({
+                                  mode: "personal",
+                                  feedId: feed().id,
+                                  label: feed().title,
+                                })
+                              }
+                            />
+                          )}
+                        </Each>
+                        <Each of={folderSocials()}>
+                          {(feed) => (
+                            <NavRow
+                              label={feed().title}
+                              icon={MessageCircle}
+                              indent={1}
+                              subscription={feed()}
+                              onContextMenu={(e) =>
+                                openSubscriptionContextMenu({ kind: "social", feed: feed() }, e.pagePosition)
+                              }
+                              badge={() =>
+                                !mutedSocialSet().has(feed().id) && feed().unreadCount > 0
+                                  ? String(feed().unreadCount)
+                                  : ""
+                              }
+                              active={() => {
+                                const ch = activeChannel();
+                                return ch.mode === "social" && ch.feedId === feed().id;
+                              }}
+                              onPress={() =>
+                                void selectChannel({
+                                  mode: "social",
+                                  feedId: feed().id,
+                                  label: feed().title,
+                                })
+                              }
+                            />
+                          )}
+                        </Each>
+                        <Each of={folderShows()}>
+                          {(show) => (
+                            <NavRow
+                              label={show().title}
+                              icon={show().kind === "youtube" ? Tv : Headphones}
+                              indent={1}
+                              subscription={show()}
+                              onContextMenu={(e) =>
+                                openSubscriptionContextMenu({ kind: "show", show: show() }, e.pagePosition)
+                              }
+                              badge={() => (show().unplayed > 0 ? String(show().unplayed) : "")}
+                              active={() => {
+                                const ch = activeChannel();
+                                return ch.mode === "media" && ch.showId === show().id;
+                              }}
+                              onPress={() =>
+                                void selectChannel({
+                                  mode: "media",
+                                  showId: show().id,
+                                  label: show().title,
+                                })
+                              }
+                            />
+                          )}
+                        </Each>
+                        <Each of={folderObsidian()}>
+                          {(source) => (
+                            <NavRow
+                              label={() => source().name}
+                              icon={FolderSync}
+                              indent={1}
+                              badge={() => (source().unreadCount > 0 ? String(source().unreadCount) : "")}
+                              onContextMenu={(e) =>
+                                openSubscriptionContextMenu(
+                                  { kind: "obsidian", source: source() },
+                                  e.pagePosition
+                                )
+                              }
+                              active={() => {
+                                const ch = activeChannel();
+                                return ch.mode === "obsidian" && ch.sourceId === source().id;
+                              }}
+                              onPress={() =>
+                                void selectChannel({
+                                  mode: "obsidian",
+                                  sourceId: source().id,
+                                  label: source().name,
+                                })
+                              }
+                            />
+                          )}
+                        </Each>
+                        <If when={totalMembers() === 0}>
+                          <Text class="pl-7 py-1 text-[11px] text-muted-foreground">
+                            右键任意订阅可移入此组
+                          </Text>
+                        </If>
+                      </View>
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
 
             {/* Branch 1: 乔木精选 */}
             <View
               onPress={() => qiaomuTreeOpen.update((v) => !v)}
               role="button"
               style={{ cursor: "pointer" }}
-              class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]"
+              class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-accent"
             >
               <View class="flex-row items-center gap-2">
                 <Ico
                   icon={qiaomuTreeOpen() ? ChevronDown : ChevronRight}
                   size={12}
-                  class="text-[#8A867E]"
+                  class="text-muted-foreground"
                 />
-                <Text class="text-[13px] leading-[20px] text-[#4A4741] dark:text-[#B5B0A6]">
+                <Text class="text-[13px] leading-[20px] text-muted-foreground">
                   乔木精选
                 </Text>
               </View>
-              <Text class="text-[11px] text-[#8A867E]">{qiaomuSources().length || ""}</Text>
+              <Text class="text-[11px] text-muted-foreground">{subscribedQiaomuSources().length || ""}</Text>
             </View>
             <If when={qiaomuTreeOpen()}>
               <View class="gap-0.5">
@@ -735,7 +1169,10 @@ export function Sidebar() {
                   {(div) => {
                     const isExpanded = () => expandedDivider() === div();
                     const subSources = computed(() =>
-                      qiaomuSources().filter((s) => s.divider === div())
+                      subscribedQiaomuSources().filter((s) => s.divider === div())
+                    );
+                    const totalCatalogCount = computed(
+                      () => qiaomuSources().filter((s) => s.divider === div()).length
                     );
                     return (
                       <View class="gap-0.5">
@@ -745,6 +1182,33 @@ export function Sidebar() {
                               label={div()}
                               icon={dividerIcon(div())}
                               indent={1}
+                              onContextMenu={(e) => {
+                                const divName = div();
+                                void Menu.popup(
+                                  [
+                                    {
+                                      label: `立即刷新「${divName}」`,
+                                      onSelect: () => {
+                                        void sipApi
+                                          .syncQiaomu({ divider: divName, limit: 80 })
+                                          .then((res) => {
+                                            if (res.sources.length > 0) qiaomuSources.set(res.sources);
+                                            if (activeChannel().mode === "qiaomu") {
+                                              void loadCurrentStream(false);
+                                            }
+                                            notify(`已同步「${divName}」${res.sync.count} 篇内容`);
+                                          })
+                                          .catch((err) => notify(`同步失败：${String(err)}`, "error"));
+                                      },
+                                    },
+                                    {
+                                      label: `管理「${divName}」精选源…`,
+                                      onSelect: () => openDiscoverPage("qiaomu", divName),
+                                    },
+                                  ],
+                                  e.pagePosition
+                                );
+                              }}
                               active={() => {
                                 const ch = activeChannel();
                                 return ch.mode === "qiaomu" && ch.divider === div() && !ch.sourceId;
@@ -773,7 +1237,7 @@ export function Sidebar() {
                               <Ico
                                 icon={isExpanded() ? ChevronDown : ChevronRight}
                                 size={11}
-                                class="text-[#8A867E]"
+                                class="text-muted-foreground"
                               />
                             </View>
                           </If>
@@ -784,8 +1248,14 @@ export function Sidebar() {
                               {(src) => (
                                 <NavRow
                                   label={src().name}
-                                  icon={Rss}
+                                  icon={dividerIcon(src().divider)}
                                   indent={2}
+                                  onContextMenu={(e) =>
+                                    openSubscriptionContextMenu(
+                                      { kind: "qiaomu", source: src() },
+                                      e.pagePosition
+                                    )
+                                  }
                                   active={() => {
                                     const ch = activeChannel();
                                     return ch.mode === "qiaomu" && ch.sourceId === src().id;
@@ -800,6 +1270,18 @@ export function Sidebar() {
                                 />
                               )}
                             </Each>
+                            <If when={totalCatalogCount() > subSources().length}>
+                              <View
+                                onPress={() => openDiscoverPage("qiaomu", div())}
+                                role="button"
+                                style={{ cursor: "pointer", paddingLeft: 34 }}
+                                class="pr-2.5 py-1 rounded-lg hover:bg-accent"
+                              >
+                                <Text class="text-[11px] text-muted-foreground">
+                                  + 更多（目录共 {totalCatalogCount()} 个）
+                                </Text>
+                              </View>
+                            </If>
                           </View>
                         </If>
                       </View>
@@ -809,24 +1291,24 @@ export function Sidebar() {
               </View>
             </If>
 
-            {/* Branch 2: 我的 RSS（含自定义文件夹分组） */}
+            {/* Branch 2: 我的 RSS */}
             <View
               onPress={() => personalTreeOpen.update((v) => !v)}
               role="button"
               style={{ cursor: "pointer" }}
-              class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]"
+              class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-accent"
             >
               <View class="flex-row items-center gap-2">
                 <Ico
                   icon={personalTreeOpen() ? ChevronDown : ChevronRight}
                   size={12}
-                  class="text-[#8A867E]"
+                  class="text-muted-foreground"
                 />
-                <Text class="text-[13px] leading-[20px] text-[#4A4741] dark:text-[#B5B0A6]">
+                <Text class="text-[13px] leading-[20px] text-muted-foreground">
                   我的 RSS
                 </Text>
               </View>
-              <Text class="text-[11px] text-[#8A867E]">{rssPersonalFeeds().length || ""}</Text>
+              <Text class="text-[11px] text-muted-foreground">{rssPersonalFeeds().length || ""}</Text>
             </View>
             <If when={personalTreeOpen()}>
               <View class="gap-0.5">
@@ -843,173 +1325,17 @@ export function Sidebar() {
                   }
                 />
 
-                {/* User-Created Folders (Two-Tier: Folder -> RSS Feeds & Shows) */}
-                <Each of={feedFolders()}>
-                  {(folder) => {
-                    const members = () => groupIndex().get(folder());
-                    const folderFeeds = () => members()?.feeds ?? [];
-                    const folderShows = () => members()?.shows ?? [];
-                    const folderUnread = computed(
-                      () =>
-                        folderFeeds().reduce((sum, f) => sum + (f.unreadCount || 0), 0) +
-                        folderShows().reduce((sum, s) => sum + (s.unplayed || 0), 0)
-                    );
-                    const isFolderActive = () => {
-                      const ch = activeChannel();
-                      return ch.mode === "personal" && ch.groupName === folder();
-                    };
-
-                    return (
-                      <View class="gap-0.5">
-                        <If
-                          when={renamingFolder() === folder()}
-                          else={
-                            <View
-                              onContextMenu={(e) => openFolderContextMenu(folder(), e.pagePosition)}
-                              style={{ minHeight: 34, paddingLeft: 18, cursor: "pointer" }}
-                              class={
-                                isFolderActive()
-                                    ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-white dark:bg-[#232220] border border-[#E6E4DF] dark:border-[#302E2B] pr-2.5 py-1.5"
-                                    : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]"
-                              }
-                            >
-                              <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                                <View
-                                  onPress={() => toggleFolderExpanded(folder())}
-                                  role="button"
-                                  style={{ cursor: "pointer", flexShrink: 0 }}
-                                  class="p-0.5"
-                                >
-                                  <Ico
-                                    icon={isFolderExpanded(folder()) ? ChevronDown : ChevronRight}
-                                    size={11}
-                                    class="text-[#8A867E]"
-                                  />
-                                </View>
-                                <View
-                                  onPress={() =>
-                                    void selectChannel({
-                                      mode: "personal",
-                                      groupName: folder(),
-                                      label: folder(),
-                                    })
-                                  }
-                                  role="button"
-                                  class="flex-row items-center gap-1.5 flex-1 min-w-0"
-                                >
-                                  <Ico
-                                    icon={Folder}
-                                    size={13}
-                                    class={
-                                      isFolderActive()
-                                        ? SIP_ACCENT.text
-                                        : "text-[#8A867E]"
-                                    }
-                                  />
-                                  <Text class="line-clamp-1 text-[13px] leading-[20px] font-medium text-[#3F3D39] dark:text-[#D5D1C8] flex-1 min-w-0">
-                                    {folder()}
-                                  </Text>
-                                </View>
-                              </View>
-                              <If when={folderUnread() > 0}>
-                                <Text class="text-[11px] text-[#94908A]" style={{ flexShrink: 0 }}>
-                                  {folderUnread()}
-                                </Text>
-                              </If>
-                            </View>
-                          }
-                        >
-                          <View class="ml-4 mr-1.5 my-0.5 flex-row items-center gap-1 rounded-lg border border-[#E96F1A] bg-white dark:bg-[#1B1A18] px-2 py-1">
-                            <Input
-                              value={renameFolderInput()}
-                              autoFocus
-                              onChange={(e) => renameFolderInput.set(e.value)}
-                              onSubmit={() => void commitRenameFolder()}
-                              onBlur={() => void commitRenameFolder()}
-                              class="flex-1 text-[12px] text-[#181715] dark:text-[#F5F4F0]"
-                            />
-                          </View>
-                        </If>
-
-                        <If when={isFolderExpanded(folder())}>
-                          <View class="gap-0.5">
-                            <Each of={folderFeeds()}>
-                              {(feed) => (
-                                <NavRow
-                                  label={feed().title}
-                                  icon={Rss}
-                                  indent={2}
-                                  subscription={feed()}
-                                  onContextMenu={(e) =>
-                                    openRssFeedContextMenu(feed(), e.pagePosition)
-                                  }
-                                  badge={() =>
-                                    feed().unreadCount > 0 ? String(feed().unreadCount) : ""
-                                  }
-                                  active={() => {
-                                    const ch = activeChannel();
-                                    return ch.mode === "personal" && ch.feedId === feed().id;
-                                  }}
-                                  onPress={() =>
-                                    void selectChannel({
-                                      mode: "personal",
-                                      feedId: feed().id,
-                                      label: feed().title,
-                                    })
-                                  }
-                                />
-                              )}
-                            </Each>
-                            <Each of={folderShows()}>
-                              {(show) => (
-                                <NavRow
-                                  label={show().title}
-                                  icon={show().kind === "youtube" ? Tv : Headphones}
-                                  indent={2}
-                                  subscription={show()}
-                                  onContextMenu={(e) =>
-                                    openShowContextMenu(show(), e.pagePosition)
-                                  }
-                                  badge={() =>
-                                    show().unplayed > 0 ? String(show().unplayed) : ""
-                                  }
-                                  active={() => {
-                                    const ch = activeChannel();
-                                    return ch.mode === "media" && ch.showId === show().id;
-                                  }}
-                                  onPress={() =>
-                                    void selectChannel({
-                                      mode: "media",
-                                      showId: show().id,
-                                      label: show().title,
-                                    })
-                                  }
-                                />
-                              )}
-                            </Each>
-                            <If when={folderFeeds().length === 0 && folderShows().length === 0}>
-                              <Text class="pl-9 py-1 text-[11px] text-[#A29E97]">
-                                右键订阅可移入此组
-                              </Text>
-                            </If>
-                          </View>
-                        </If>
-                      </View>
-                    );
-                  }}
-                </Each>
-
                 {/* Ungrouped RSS Feeds */}
                 <If
-                  when={personalFeeds().length > 0}
+                  when={rssPersonalFeeds().length > 0}
                   else={
                     <View
                       onPress={() => openDiscoverPage()}
                       role="button"
                       style={{ cursor: "pointer" }}
-                      class="ml-5 mr-2 my-1 rounded-md border border-dashed border-[#DAD6CC] dark:border-[#2E2C28] px-2.5 py-1.5 hover:bg-[#ECE8E0]/60 dark:hover:bg-[#1E1D1A]"
+                      class="ml-5 mr-2 my-1 rounded-md border border-dashed border-border px-2.5 py-1.5 hover:bg-accent"
                     >
-                      <Text class="text-[11px] text-[#8A867E]">+ 添加 RSS 或导入 OPML</Text>
+                      <Text class="text-[11px] text-muted-foreground">+ 添加 RSS 或导入 OPML</Text>
                     </View>
                   }
                 >
@@ -1020,7 +1346,9 @@ export function Sidebar() {
                         icon={Rss}
                         indent={1}
                         subscription={feed()}
-                        onContextMenu={(e) => openRssFeedContextMenu(feed(), e.pagePosition)}
+                        onContextMenu={(e) =>
+                          openSubscriptionContextMenu({ kind: "rss", feed: feed() }, e.pagePosition)
+                        }
                         badge={() => (feed().unreadCount > 0 ? String(feed().unreadCount) : "")}
                         active={() => {
                           const ch = activeChannel();
@@ -1040,26 +1368,43 @@ export function Sidebar() {
               </View>
             </If>
 
-            {/* Branch: 动态（X / 微博 / Bluesky / RSSHub · 可在设置开关） */}
+            {/* Branch: 动态（支持按人物 / 按平台 / 按主题分组自由切换） */}
             <If when={sipSettings().showSocial !== false}>
-              <View
-                testID="sidebar-social-branch"
-                onPress={() => socialTreeOpen.update((v) => !v)}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]"
-              >
-                <View class="flex-row items-center gap-2">
+              <View class="flex-row items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]">
+                <View
+                  testID="sidebar-social-branch"
+                  onPress={() => socialTreeOpen.update((v) => !v)}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="flex-1 flex-row items-center gap-2 min-w-0"
+                >
                   <Ico
                     icon={socialTreeOpen() ? ChevronDown : ChevronRight}
                     size={12}
-                    class="text-[#8A867E]"
+                    class="text-muted-foreground"
                   />
-                  <Text class="text-[13px] leading-[20px] text-[#4A4741] dark:text-[#B5B0A6]">
+                  <Text class="text-[13px] leading-[20px] text-muted-foreground">
                     动态
                   </Text>
                 </View>
-                <Text class="text-[11px] text-[#8A867E]">{socialFeeds().length || ""}</Text>
+                <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                  <View
+                    testID="sidebar-social-groupby-btn"
+                    onPress={cycleSocialSidebarView}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="rounded px-1.5 py-0.5 bg-muted/70 hover:bg-accent active:opacity-75"
+                  >
+                    <Text class="text-[10px] font-medium text-muted-foreground">
+                      {socialSidebarView() === "platform"
+                        ? "按平台"
+                        : socialSidebarView() === "group"
+                          ? "按主题"
+                          : "按人物"}
+                    </Text>
+                  </View>
+                  <Text class="text-[11px] text-muted-foreground">{socialFeeds().length || ""}</Text>
+                </View>
               </View>
               <If when={socialTreeOpen()}>
                 <View class="gap-0.5">
@@ -1070,65 +1415,213 @@ export function Sidebar() {
                     indent={1}
                     active={() => {
                       const ch = activeChannel();
-                      return ch.mode === "social" && !ch.feedId;
+                      return ch.mode === "social" && !ch.feedId && !ch.platform;
                     }}
                     onPress={() => void selectChannel({ mode: "social", label: "全部动态" })}
                   />
-                  <Each of={socialFeeds()}>
-                    {(feed) => (
-                      <NavRow
-                        label={feed().title}
-                        icon={MessageCircle}
-                        indent={1}
-                        subscription={feed()}
-                        onContextMenu={(e) =>
-                          void Menu.popup(
-                            [
-                              {
-                                label: "立即刷新",
-                                onSelect: () => {
-                                  void sipApi
-                                    .refreshSocial(feed().id)
-                                    .then(() => {
-                                      if (activeChannel().mode === "social") {
-                                        void loadCurrentStream(false);
-                                      }
-                                      notify("动态已刷新");
-                                    })
-                                    .catch((err) => notify(`刷新失败：${String(err)}`, "error"));
-                                },
-                              },
-                              ...(feed().siteUrl || feed().url
-                                ? [
-                                    {
-                                      label: "在浏览器打开主页",
-                                      onSelect: () => void openUrl(feed().siteUrl || feed().url),
-                                    },
-                                  ]
-                                : []),
-                              { type: "separator" as const },
-                              {
-                                label: "取消订阅",
-                                onSelect: () => void deletePersonalFeedById(feed().id),
-                              },
-                            ],
-                            e.pagePosition
-                          )
-                        }
-                        active={() => {
+
+                  <If when={socialSidebarView() === "platform"}>
+                    <Each of={socialPlatformBuckets()}>
+                      {(bucket) => {
+                        const key = () => `plat:${bucket().pid}`;
+                        const activePlat = () => {
                           const ch = activeChannel();
-                          return ch.mode === "social" && ch.feedId === feed().id;
-                        }}
-                        onPress={() =>
-                          void selectChannel({
-                            mode: "social",
-                            feedId: feed().id,
-                            label: feed().title,
-                          })
-                        }
-                      />
-                    )}
-                  </Each>
+                          return ch.mode === "social" && ch.platform === bucket().pid && !ch.feedId;
+                        };
+                        return (
+                          <View class="gap-0.5">
+                            <View class="flex-row items-center gap-1 pl-4 pr-2.5 py-1 rounded-lg hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]">
+                              <View
+                                onPress={() => toggleSocialBucket(key())}
+                                role="button"
+                                style={{ cursor: "pointer" }}
+                                class="p-0.5 rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                              >
+                                <Ico
+                                  icon={isSocialBucketExpanded(key()) ? ChevronDown : ChevronRight}
+                                  size={11}
+                                  class="text-muted-foreground"
+                                />
+                              </View>
+                              <View
+                                testID={`sidebar-social-platform-${bucket().pid}`}
+                                onPress={() =>
+                                  void selectChannel({
+                                    mode: "social",
+                                    platform: bucket().pid,
+                                    label: bucket().badge.label,
+                                  })
+                                }
+                                role="button"
+                                style={{ cursor: "pointer" }}
+                                class={
+                                  activePlat()
+                                    ? "flex-1 flex-row items-center justify-between gap-2 rounded-md bg-accent px-1.5 py-1"
+                                    : "flex-1 flex-row items-center justify-between gap-2 rounded-md px-1.5 py-1"
+                                }
+                              >
+                                <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                                  <PlatformIcon platform={bucket().pid} size={14} variant="badge" />
+                                  <Text
+                                    class={
+                                      activePlat()
+                                        ? "text-[12.5px] font-medium text-foreground line-clamp-1"
+                                        : "text-[12.5px] text-muted-foreground line-clamp-1"
+                                    }
+                                  >
+                                    {bucket().badge.label}
+                                  </Text>
+                                </View>
+                                <Text class="text-[11px] text-muted-foreground">
+                                  {bucket().unread > 0
+                                    ? String(bucket().unread)
+                                    : String(bucket().feeds.length)}
+                                </Text>
+                              </View>
+                            </View>
+                            <If when={isSocialBucketExpanded(key())}>
+                              <Each of={bucket().feeds}>
+                                {(feed) => (
+                                  <NavRow
+                                    label={feed().title}
+                                    icon={MessageCircle}
+                                    indent={2}
+                                    badge={() =>
+                                      !mutedSocialSet().has(feed().id) && feed().unreadCount > 0
+                                        ? String(feed().unreadCount)
+                                        : ""
+                                    }
+                                    subscription={feed()}
+                                    onContextMenu={(e) =>
+                                      openSubscriptionContextMenu(
+                                        { kind: "social", feed: feed() },
+                                        e.pagePosition
+                                      )
+                                    }
+                                    active={() => {
+                                      const ch = activeChannel();
+                                      return ch.mode === "social" && ch.feedId === feed().id;
+                                    }}
+                                    onPress={() =>
+                                      void selectChannel({
+                                        mode: "social",
+                                        feedId: feed().id,
+                                        label: feed().title,
+                                      })
+                                    }
+                                  />
+                                )}
+                              </Each>
+                            </If>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </If>
+
+                  <If when={socialSidebarView() === "group"}>
+                    <Each of={socialTopicBuckets()}>
+                      {(bucket) => {
+                        const key = () => `grp:${bucket().name}`;
+                        return (
+                          <View class="gap-0.5">
+                            <View
+                              onPress={() => toggleSocialBucket(key())}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class="flex-row items-center justify-between gap-2 pl-5 pr-2.5 py-1.5 rounded-lg hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]"
+                            >
+                              <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                                <Ico
+                                  icon={isSocialBucketExpanded(key()) ? ChevronDown : ChevronRight}
+                                  size={11}
+                                  class="text-muted-foreground"
+                                />
+                                <Ico icon={Folder} size={13} class="text-muted-foreground" />
+                                <Text class="text-[12.5px] text-muted-foreground line-clamp-1">
+                                  {bucket().name}
+                                </Text>
+                              </View>
+                              <Text class="text-[11px] text-muted-foreground">
+                                {bucket().unread > 0
+                                  ? String(bucket().unread)
+                                  : String(bucket().feeds.length)}
+                              </Text>
+                            </View>
+                            <If when={isSocialBucketExpanded(key())}>
+                              <Each of={bucket().feeds}>
+                                {(feed) => (
+                                  <NavRow
+                                    label={feed().title}
+                                    icon={MessageCircle}
+                                    indent={2}
+                                    badge={() =>
+                                      !mutedSocialSet().has(feed().id) && feed().unreadCount > 0
+                                        ? String(feed().unreadCount)
+                                        : ""
+                                    }
+                                    subscription={feed()}
+                                    onContextMenu={(e) =>
+                                      openSubscriptionContextMenu(
+                                        { kind: "social", feed: feed() },
+                                        e.pagePosition
+                                      )
+                                    }
+                                    active={() => {
+                                      const ch = activeChannel();
+                                      return ch.mode === "social" && ch.feedId === feed().id;
+                                    }}
+                                    onPress={() =>
+                                      void selectChannel({
+                                        mode: "social",
+                                        feedId: feed().id,
+                                        label: feed().title,
+                                      })
+                                    }
+                                  />
+                                )}
+                              </Each>
+                            </If>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </If>
+
+                  <If when={socialSidebarView() === "people"}>
+                    <Each of={socialFeeds()}>
+                      {(feed) => (
+                        <NavRow
+                          label={feed().title}
+                          icon={MessageCircle}
+                          indent={1}
+                          badge={() =>
+                            !mutedSocialSet().has(feed().id) && feed().unreadCount > 0
+                              ? String(feed().unreadCount)
+                              : ""
+                          }
+                          subscription={feed()}
+                          onContextMenu={(e) =>
+                            openSubscriptionContextMenu(
+                              { kind: "social", feed: feed() },
+                              e.pagePosition
+                            )
+                          }
+                          active={() => {
+                            const ch = activeChannel();
+                            return ch.mode === "social" && ch.feedId === feed().id;
+                          }}
+                          onPress={() =>
+                            void selectChannel({
+                              mode: "social",
+                              feedId: feed().id,
+                              label: feed().title,
+                            })
+                          }
+                        />
+                      )}
+                    </Each>
+                  </If>
                 </View>
               </If>
             </If>
@@ -1144,13 +1637,13 @@ export function Sidebar() {
                 <Ico
                   icon={mediaTreeOpen() ? ChevronDown : ChevronRight}
                   size={12}
-                  class="text-[#8A867E]"
+                  class="text-muted-foreground"
                 />
-                <Text class="text-[13px] leading-[20px] text-[#4A4741] dark:text-[#B5B0A6]">
+                <Text class="text-[13px] leading-[20px] text-muted-foreground">
                   频道与播客
                 </Text>
               </View>
-              <Text class="text-[11px] text-[#8A867E]">{subscribedShows().length || ""}</Text>
+              <Text class="text-[11px] text-muted-foreground">{subscribedShows().length || ""}</Text>
             </View>
             <If when={mediaTreeOpen()}>
               <View class="gap-0.5">
@@ -1170,7 +1663,9 @@ export function Sidebar() {
                       icon={show().kind === "youtube" ? Tv : Headphones}
                       indent={1}
                       subscription={show()}
-                      onContextMenu={(e) => openShowContextMenu(show(), e.pagePosition)}
+                      onContextMenu={(e) =>
+                        openSubscriptionContextMenu({ kind: "show", show: show() }, e.pagePosition)
+                      }
                       badge={() => (show().unplayed > 0 ? String(show().unplayed) : "")}
                       active={() => {
                         const ch = activeChannel();
@@ -1198,12 +1693,9 @@ export function Sidebar() {
                     return ch.mode === "obsidian" && ch.sourceId === source().id;
                   }}
                   onPress={()=>void selectChannel({mode:"obsidian",sourceId:source().id,label:source().name})}
-                  onContextMenu={e=>void Menu.popup([
-                    {label:"重命名…",onSelect:()=>showFolderDialog(source())},
-                    {label:"刷新",onSelect:()=>void rescanObsidianSource(source().id)},
-                    {type:"separator"},
-                    {label:"取消订阅…",onSelect:()=>showFolderDialog(source(),true)},
-                  ],e.pagePosition)}
+                  onContextMenu={(e) =>
+                    openSubscriptionContextMenu({ kind: "obsidian", source: source() }, e.pagePosition)
+                  }
                 />
               )}
             </Each>
@@ -1213,18 +1705,18 @@ export function Sidebar() {
         {/* Global Model Download Indicator */}
         <If when={runningGlobalTask()}>
           {(task) => (
-            <View class="mx-2.5 mb-1.5 px-2.5 py-1.5 rounded-lg bg-[#EAE7DF]/70 dark:bg-[#201E1B] gap-1">
+            <View class="mx-2.5 mb-1.5 px-2.5 py-1.5 rounded-lg bg-muted gap-1">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="line-clamp-1 text-[11px] text-[#4A4741] dark:text-[#B5B0A6] flex-1">
+                <Text class="line-clamp-1 text-[11px] text-muted-foreground flex-1">
                   {task().message}
                 </Text>
-                <Text class="text-[10px] font-mono text-[#AF490C] dark:text-[#FFA45C]">
+                <Text class="text-[10px] font-mono text-sip-accent">
                   {Math.round(task().progress * 100)}%
                 </Text>
               </View>
-              <View class="h-1 rounded-full bg-[#E5E3DE] dark:bg-[#2C2B28] overflow-hidden">
+              <View class="h-1 rounded-full bg-muted overflow-hidden">
                 <View
-                  class="h-full rounded-full bg-[#E96F1A] dark:bg-[#FFA45C]"
+                  class="h-full rounded-full bg-sip-dot"
                   style={{ width: `${Math.max(4, Math.round(task().progress * 100))}%` }}
                 />
               </View>
@@ -1232,11 +1724,52 @@ export function Sidebar() {
           )}
         </If>
 
-        <View class="border-t border-black/[0.06] dark:border-white/[0.08] px-2.5 py-2">
-          <NavRow label="设置" icon={Settings}
-            active={()=>activeChannel().mode === "settings"}
-            badge={()=>availableUpdate()?"有更新":""} accentBadge
-            onPress={()=>openSettingsPage(availableUpdate() ? "about" : settingsSection())}/>
+        <View class="border-t border-border px-2.5 py-2 flex-row items-center gap-1">
+          <View class="flex-1 min-w-0">
+            <NavRow label="设置" icon={Settings}
+              active={()=>activeChannel().mode === "settings"}
+              badge={()=>availableUpdate()?"有更新":""} accentBadge
+              onPress={()=>openSettingsPage(availableUpdate() ? "about" : settingsSection())}/>
+          </View>
+          <View
+            testID="sidebar-color-mode-btn"
+            onPress={() => void toggleAppColorMode()}
+            onContextMenu={(e) => {
+              const items: MenuItem[] = [
+                {
+                  label: "浅色外观",
+                  checked: activeColorMode() === "light",
+                  onSelect: () => void setAppColorMode("light"),
+                },
+                {
+                  label: "深色外观",
+                  checked: activeColorMode() === "dark",
+                  onSelect: () => void setAppColorMode("dark"),
+                },
+                {
+                  label: "跟随系统",
+                  checked: activeColorMode() === "system",
+                  onSelect: () => void setAppColorMode("system"),
+                },
+                { type: "separator" },
+                ...SIP_THEMES.map((t) => ({
+                  label: `${t.name}${t.isDefault ? "（默认）" : ""}`,
+                  checked: activeThemeId() === t.id,
+                  onSelect: () => void setAppTheme(t.id),
+                })),
+              ];
+              void Menu.popup(items, e.pagePosition);
+            }}
+            role="button"
+            style={{ width: 28, height: 28, cursor: "pointer", flexShrink: 0 }}
+            class="rounded-lg border border-transparent hover:bg-accent active:opacity-75 items-center justify-center"
+          >
+            <Ico
+              icon={colorScheme() === "dark" ? Sun : Moon}
+              size={14}
+              class="text-muted-foreground"
+            />
+          </View>
         </View>
       </View>
     </If>

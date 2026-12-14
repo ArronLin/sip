@@ -1,16 +1,302 @@
 /**
- * [INPUT]: none (pure design tokens for macOS native geometry, surface hierarchy, and NSVisualEffectView presets)
- * [OUTPUT]: SIP_ACCENT 统一橙色强调与深浅色链接。exports SIP_LAYOUT geometry tokens (TITLEBAR_SAFE_H, TOP_BAR_H, TRAFFIC_LIGHT_SAFE_LEFT, TOOLBAR_BTN_H) and SIP_BACKDROP macOS NSVisualEffectView presets
- * [POS]: Single source of truth for cross-column baseline alignment, native vibrancy, and hairline divider styling across SipShell, Sidebar, StreamList, ArticleReader, BookshelfView, BookReaderWorkspace, and CommandModal
+ * [INPUT]: depends on colorScheme, setColorScheme, setTheme, signal, type Theme from "nsh"
+ * [OUTPUT]: exports 5 built-in 4-char UI themes (SIP_THEMES, default 霜银琥珀 frost-amber), SipThemeId, SipColorMode, applySipAppearance, reactive currentThemeId/currentColorMode/activeThemePalette, reactive SIP_ACCENT, SIP_LAYOUT geometry tokens (including COLLAPSED_RAIL_W: 80), and SIP_BACKDROP vibrancy presets
+ * [POS]: Single source of truth for Sip's multi-theme color system, Light/Dark appearance switching, cross-column baseline geometry, and macOS vibrancy
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import { colorScheme, setColorScheme, setTheme, signal, type Theme } from "nsh";
 
-// 小号链接加深，亮橙仅用于圆点、进度和描边。
+export type SipThemeId =
+  | "frost-amber"
+  | "pure-ink"
+  | "cloud-indigo"
+  | "bone-seal"
+  | "celadon-rain";
+
+export type SipColorMode = "system" | "light" | "dark";
+
+export const DEFAULT_SIP_THEME_ID: SipThemeId = "frost-amber";
+export const DEFAULT_SIP_COLOR_MODE: SipColorMode = "system";
+
+export interface SipThemePalette {
+  paper: string;
+  list: string;
+  card: string;
+  border: string;
+  ink: string;
+  muted: string;
+  accentText: string;
+  accentDot: string;
+  btnBg: string;
+  btnFg: string;
+}
+
+export interface SipThemePreset {
+  id: SipThemeId;
+  name: string;
+  subtitle: string;
+  description: string;
+  isDefault?: boolean;
+  light: SipThemePalette;
+  dark: SipThemePalette;
+  nshTheme: Theme;
+}
+
+function mapPaletteToCssVars(p: SipThemePalette, isDark: boolean): Record<string, string> {
+  return {
+    background: p.paper,
+    foreground: p.ink,
+    card: isDark ? p.list : p.paper,
+    "card-foreground": p.ink,
+    popover: isDark ? p.card : p.paper,
+    "popover-foreground": p.ink,
+    primary: p.btnBg,
+    "primary-foreground": p.btnFg,
+    secondary: p.list,
+    "secondary-foreground": p.ink,
+    muted: p.card,
+    "muted-foreground": p.muted,
+    accent: p.card,
+    "accent-foreground": p.ink,
+    border: p.border,
+    input: p.border,
+    ring: p.accentDot,
+    sidebar: p.list,
+    "sidebar-foreground": p.ink,
+    "sidebar-primary": p.accentText,
+    "sidebar-primary-foreground": p.btnFg,
+    "sidebar-accent": p.card,
+    "sidebar-accent-foreground": p.ink,
+    "sidebar-border": p.border,
+    "sidebar-ring": p.accentDot,
+    "sip-accent": p.accentText,
+    "sip-dot": p.accentDot,
+  };
+}
+
+export function buildNshTheme(light: SipThemePalette, dark: SipThemePalette): Theme {
+  return {
+    cssVars: {
+      light: mapPaletteToCssVars(light, false),
+      dark: mapPaletteToCssVars(dark, true),
+    },
+  };
+}
+
+function definePreset(
+  spec: Omit<SipThemePreset, "nshTheme">
+): SipThemePreset {
+  return {
+    ...spec,
+    nshTheme: buildNshTheme(spec.light, spec.dark),
+  };
+}
+
+export const SIP_THEMES: readonly SipThemePreset[] = [
+  definePreset({
+    id: "frost-amber",
+    name: "霜银琥珀",
+    subtitle: "Cool Zinc · Amber",
+    description: "冷锌银灰 × 细品琥珀橙，清透克制带一点温润",
+    isDefault: true,
+    light: {
+      paper: "#FFFFFF",
+      list: "#F6F7F9",
+      card: "#EFF1F5",
+      border: "#D8DEE8",
+      ink: "#14161A",
+      muted: "#545B68",
+      accentText: "#B44508",
+      accentDot: "#D96814",
+      btnBg: "#14161A",
+      btnFg: "#FFFFFF",
+    },
+    dark: {
+      paper: "#0F1115",
+      list: "#15181E",
+      card: "#1C2028",
+      border: "#2B3240",
+      ink: "#F1F3F7",
+      muted: "#949DAA",
+      accentText: "#F59E56",
+      accentDot: "#F59E56",
+      btnBg: "#F1F3F7",
+      btnFg: "#0F1115",
+    },
+  }),
+  definePreset({
+    id: "pure-ink",
+    name: "素纸纯墨",
+    subtitle: "Swiss Monochrome",
+    description: "瑞士纯黑白灰，零彩色干扰，把色彩留给封面",
+    light: {
+      paper: "#FFFFFF",
+      list: "#F5F5F5",
+      card: "#ECECEC",
+      border: "#D6D6D6",
+      ink: "#111111",
+      muted: "#525252",
+      accentText: "#111111",
+      accentDot: "#111111",
+      btnBg: "#111111",
+      btnFg: "#FFFFFF",
+    },
+    dark: {
+      paper: "#0E0E0E",
+      list: "#141414",
+      card: "#1C1C1C",
+      border: "#2E2E2E",
+      ink: "#F2F2F2",
+      muted: "#9A9A9A",
+      accentText: "#F2F2F2",
+      accentDot: "#F2F2F2",
+      btnBg: "#F2F2F2",
+      btnFg: "#0E0E0E",
+    },
+  }),
+  definePreset({
+    id: "cloud-indigo",
+    name: "云石深靛",
+    subtitle: "Graphite · Indigo",
+    description: "原生冷银石墨 × 深海出版靛蓝，精密锐利",
+    light: {
+      paper: "#FFFFFF",
+      list: "#F4F6F9",
+      card: "#EBEEF3",
+      border: "#D2D9E6",
+      ink: "#111622",
+      muted: "#525C6E",
+      accentText: "#1A50B8",
+      accentDot: "#1D58C9",
+      btnBg: "#111622",
+      btnFg: "#FFFFFF",
+    },
+    dark: {
+      paper: "#0D1017",
+      list: "#131822",
+      card: "#1B2230",
+      border: "#2A3548",
+      ink: "#EEF2F8",
+      muted: "#93A0B5",
+      accentText: "#6AAEFF",
+      accentDot: "#6AAEFF",
+      btnBg: "#EEF2F8",
+      btnFg: "#0D1017",
+    },
+  }),
+  definePreset({
+    id: "bone-seal",
+    name: "骨瓷朱印",
+    subtitle: "Porcelain · Crimson Seal",
+    description: "温润骨瓷暖白 × 官窑朱砂正红，书卷气而不发黄",
+    light: {
+      paper: "#FAF9F5",
+      list: "#F3F1EB",
+      card: "#EAE7DF",
+      border: "#D6D1C6",
+      ink: "#1B1917",
+      muted: "#57534E",
+      accentText: "#9F1239",
+      accentDot: "#BE123C",
+      btnBg: "#1B1917",
+      btnFg: "#FAF9F5",
+    },
+    dark: {
+      paper: "#131211",
+      list: "#1A1816",
+      card: "#23201E",
+      border: "#36322E",
+      ink: "#F5F3EE",
+      muted: "#A19C94",
+      accentText: "#F4728A",
+      accentDot: "#F4728A",
+      btnBg: "#F5F3EE",
+      btnFg: "#131211",
+    },
+  }),
+  definePreset({
+    id: "celadon-rain",
+    name: "雨霁天青",
+    subtitle: "Mineral Celadon",
+    description: "极淡矿物青瓷 × 墨玉松青，长文久读更护眼",
+    light: {
+      paper: "#FFFFFF",
+      list: "#F2F6F4",
+      card: "#E8EEEC",
+      border: "#D2DCD8",
+      ink: "#121A18",
+      muted: "#4D5D58",
+      accentText: "#175E56",
+      accentDot: "#1C6B5F",
+      btnBg: "#121A18",
+      btnFg: "#FFFFFF",
+    },
+    dark: {
+      paper: "#0E1312",
+      list: "#141A18",
+      card: "#1C2422",
+      border: "#2B3734",
+      ink: "#EEF3F1",
+      muted: "#91A39E",
+      accentText: "#45BDAA",
+      accentDot: "#45BDAA",
+      btnBg: "#EEF3F1",
+      btnFg: "#0E1312",
+    },
+  }),
+] as const;
+
+export function normalizeSipThemeId(id?: string | null): SipThemeId {
+  return SIP_THEMES.some((t) => t.id === id)
+    ? (id as SipThemeId)
+    : DEFAULT_SIP_THEME_ID;
+}
+
+export function normalizeSipColorMode(mode?: string | null): SipColorMode {
+  return mode === "light" || mode === "dark" || mode === "system"
+    ? mode
+    : DEFAULT_SIP_COLOR_MODE;
+}
+
+export function getSipTheme(id?: string | null): SipThemePreset {
+  const norm = normalizeSipThemeId(id);
+  return SIP_THEMES.find((t) => t.id === norm) ?? SIP_THEMES[0];
+}
+
+export const currentThemeId = signal<SipThemeId>(DEFAULT_SIP_THEME_ID);
+export const currentColorMode = signal<SipColorMode>(DEFAULT_SIP_COLOR_MODE);
+
+export function activeThemePalette(scheme: "light" | "dark" = colorScheme()): SipThemePalette {
+  return getSipTheme(currentThemeId())[scheme];
+}
+
+export function applySipAppearance(themeId?: string | null, colorMode?: string | null): void {
+  const nextThemeId = normalizeSipThemeId(themeId);
+  const nextColorMode = normalizeSipColorMode(colorMode);
+  currentThemeId.set(nextThemeId);
+  currentColorMode.set(nextColorMode);
+  const preset = getSipTheme(nextThemeId);
+  try {
+    setTheme(preset.nshTheme);
+  } catch {
+    // Ignore in environments without a full theme runtime
+  }
+  try {
+    setColorScheme(nextColorMode);
+  } catch {
+    // Ignore in environments without colorScheme override support
+  }
+}
+
+// 强调色与浅深色链接统一跟随当前激活主题，仅用于未读圆点、进度和可点链接。
 export const SIP_ACCENT = {
-  mark: "#E96F1A",
-  text: "text-[#AF490C] dark:text-[#FFA45C]",
-  icon: "text-[#D85D0B] dark:text-[#FFA45C]",
-  link: (scheme: "light" | "dark") => scheme === "dark" ? "#FFA45C" : "#AF490C",
+  get mark(): string {
+    return getSipTheme(currentThemeId())[colorScheme()].accentDot;
+  },
+  text: "text-sip-accent",
+  icon: "text-sip-dot",
+  dotBg: "bg-sip-dot",
+  link: (scheme: "light" | "dark") => getSipTheme(currentThemeId())[scheme].accentText,
 } as const;
 
 export const SIP_LAYOUT = {
@@ -20,6 +306,8 @@ export const SIP_LAYOUT = {
   TOP_BAR_H: 48,
   /** Safe left inset when Sidebar is hidden so traffic lights never overlap content */
   TRAFFIC_LIGHT_SAFE_LEFT: 84,
+  /** Collapsed icon-rail width: cleanly frames macOS traffic lights (x ≈ 14..66pt) with 14pt balanced margins and centers icons at 40pt */
+  COLLAPSED_RAIL_W: 80,
   /** Unified toolbar button height (28px) for crisp horizontal visual alignment */
   TOOLBAR_BTN_H: 28,
 } as const;

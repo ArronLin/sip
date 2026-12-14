@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (cleanup, effect, signal, Text, View, WebView, WebViewRef), SipDialog, SipButton, sipApi, appStore (notify), Icons
- * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account), Weibo, and Jike with automatic native HttpOnly cookie capture
+ * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account), Weibo, Zhihu, and Jike (640px desktop viewport + automatic cookie / localStorage token capture)
  * [POS]: Shared one-click social login modal invoked by SocialSettingsCard and PreviewDrawer
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,15 +13,16 @@ import { RefreshCw } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
 
-const LOGIN_URL: Record<"x" | "weibo" | "jike", string> = {
+const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu", string> = {
   x: "https://x.com/i/flow/login",
   weibo:
     "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2F",
   jike: "https://web.okjike.com",
+  zhihu: "https://www.zhihu.com/signin",
 };
 
 export function SocialLoginDialog(props: {
-  platform: () => "x" | "weibo" | "jike" | null;
+  platform: () => "x" | "weibo" | "jike" | "zhihu" | null;
   reason?: () => string | null;
   onClose: () => void;
   onSuccess: (config: SocialConfigStatus) => void;
@@ -40,6 +41,44 @@ export function SocialLoginDialog(props: {
       statusText.set("正在读取登录凭证…");
     }
     try {
+      if (p === "jike" && webViewRef) {
+        try {
+          const raw = await webViewRef.evaluate(
+            `(() => {
+              try {
+                return {
+                  accessToken: (localStorage.getItem("JK_ACCESS_TOKEN") || "").trim(),
+                  refreshToken: (localStorage.getItem("JK_REFRESH_TOKEN") || "").trim(),
+                  deviceId: (localStorage.getItem("JK_DEVICE_ID") || "").trim(),
+                };
+              } catch {
+                return { accessToken: "", refreshToken: "", deviceId: "" };
+              }
+            })()`,
+            { timeout: 2500 }
+          );
+          const val = raw?.value;
+          if (val && typeof val === "object" && !Array.isArray(val)) {
+            const rec = val as Record<string, unknown>;
+            const accessToken = typeof rec.accessToken === "string" ? rec.accessToken.trim() : "";
+            const refreshToken = typeof rec.refreshToken === "string" ? rec.refreshToken.trim() : "";
+            const deviceId = typeof rec.deviceId === "string" ? rec.deviceId.trim() : "";
+            if (accessToken.length >= 12) {
+              const parts = [`x-jike-access-token=${accessToken}`];
+              if (refreshToken) parts.push(`x-jike-refresh-token=${refreshToken}`);
+              if (deviceId) parts.push(`x-jike-device-id=${deviceId}`);
+              const config = await sipApi.saveSocialConfig({ jikeCookie: parts.join("; ") });
+              capturedOnce = true;
+              notify("已登录即刻，动态直连已就绪");
+              props.onSuccess(config);
+              props.onClose();
+              return;
+            }
+          }
+        } catch {
+          // Page may be navigating or evaluate unavailable; fall back to cookie store check.
+        }
+      }
       const res = await sipApi.captureSocialCookie(p);
       if (res.captured) {
         capturedOnce = true;
@@ -48,7 +87,9 @@ export function SocialLoginDialog(props: {
             ? "已登录 X 小号，实时时间线已就绪"
             : p === "jike"
               ? "已登录即刻，动态直连已就绪"
-              : "已登录微博，实时直连已就绪"
+              : p === "zhihu"
+                ? "已登录知乎，答主与专栏直连已就绪"
+                : "已登录微博，实时直连已就绪"
         );
         props.onSuccess(res.config);
         props.onClose();
@@ -88,7 +129,7 @@ export function SocialLoginDialog(props: {
         <SipDialog
           open={true}
           testID="social-login-dialog"
-          width={560}
+          width={640}
           height={660}
           onClose={props.onClose}
           title={() =>
@@ -96,7 +137,9 @@ export function SocialLoginDialog(props: {
               ? "登录 X（建议使用只读小号）"
               : plat() === "jike"
                 ? "登录即刻账号"
-                : "登录微博"
+                : plat() === "zhihu"
+                  ? "登录知乎账号"
+                  : "登录微博"
           }
           subtitle={() => {
             const custom = props.reason?.();
@@ -105,7 +148,9 @@ export function SocialLoginDialog(props: {
               ? "凭证仅保存在本机，与浏览器主号隔离；登录成功后自动关闭。"
               : plat() === "jike"
                 ? "使用即刻 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
-                : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
+                : plat() === "zhihu"
+                  ? "使用知乎 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
+                  : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
           }}
           bodyClass="flex-1 flex-col overflow-hidden bg-white dark:bg-[#141311]"
           footerLeft={
@@ -120,7 +165,7 @@ export function SocialLoginDialog(props: {
                   webViewRef?.reload();
                 }}
               />
-              <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93] line-clamp-1">
+              <Text class="text-[11.5px] text-muted-foreground line-clamp-1">
                 {statusText()}
               </Text>
             </View>

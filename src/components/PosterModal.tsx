@@ -136,12 +136,12 @@ export function PosterModal(props: PosterOptions) {
         </View>
         <Scroll style={{width:338}} contentClass="p-4 gap-4">
           <View class="gap-2.5">
-            <View class="flex-row rounded-lg p-0.5 bg-[#F3F1EC] dark:bg-[#292824]">
+            <View class="flex-row rounded-lg p-0.5 bg-muted">
               <Each of={shelves}>{(group,i)=>
                 <View testID={"poster-group-"+i()} role="button" style={{height:27,cursor:"pointer"}}
                   class={shelf()===i()?"flex-1 items-center justify-center rounded-md bg-white dark:bg-[#47433D]":"flex-1 items-center justify-center rounded-md hover:bg-black/[0.04]"}
                   onPress={()=>shelf.set(i())}>
-                  <Text class={shelf()===i()?"text-[12px] font-medium text-[#211F1C] dark:text-white":"text-[12px] text-[#736F68] dark:text-[#ABA69F]"}>{group().name}</Text>
+                  <Text class={shelf()===i()?"text-[12px] font-medium text-foreground":"text-[12px] text-[#736F68] dark:text-[#ABA69F]"}>{group().name}</Text>
                 </View>
               }</Each>
             </View>
@@ -150,10 +150,10 @@ export function PosterModal(props: PosterOptions) {
                 <View testID={"poster-"+(t().id==="washi"?"ink":t().id)} role="button"
                   style={{width:70,cursor:"pointer"}} onPress={()=>{theme.set(t().id);refresh();}}
                   class="items-center gap-1">
-                  <View class={theme()===t().id?"rounded-lg border-2 border-[#E96F1A] p-0.5":"rounded-lg border-2 border-transparent p-0.5 hover:border-black/10"}>
+                  <View class={theme()===t().id?"rounded-lg border-2 border-sip-dot p-0.5":"rounded-lg border-2 border-transparent p-0.5 hover:border-black/10"}>
                     <Image src={t().image} style={{width:62,height:83}} class="rounded object-cover"/>
                   </View>
-                  <Text class={theme()===t().id?"text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]":"text-[11px] text-[#57524A] dark:text-[#C6C1BA]"}>{t().name}</Text>
+                  <Text class={theme()===t().id?"text-[11px] font-medium text-sip-accent":"text-[11px] text-[#57524A] dark:text-[#C6C1BA]"}>{t().name}</Text>
                 </View>
               }</Each>
             </View>

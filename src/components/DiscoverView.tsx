@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 本地音视频导入提示从 Finder 复制路径。显示任务操作。recognition 选择本机模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, SettingsObsidianPanel, PreviewDrawer, Icons, format utilities
- * [OUTPUT]: exports DiscoverView clean scrollable discovery page modeled on SubCast (non-sticky search, borderless cover-first show grid, Qiaomu curated columns, RSS/WeChat/Blogs catalogs, live YouTube/Apple Podcasts search & preview)
- * [POS]: Full-width Studio view inside SipShell reachable from Sidebar「探索发现」or「+」icon
+ * [OUTPUT]: exports DiscoverView clean bookstore-style scrollable discovery page (in-place category & preview browsing with back breadcrumb, Readwise X leaderboard shelf & full tab, X Cookie user search prompt, adaptive catalogs, live YouTube/Apple Podcasts search)
+ * [POS]: Full-width Studio view inside SipShell reachable from Sidebar「探索发现」、专栏管理或「+」icon
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { TranscriptionProgress } from "./TranscriptionControls";
@@ -18,14 +18,19 @@ import {
   notify,
   obsidianSources,
   openSettingsPage,
+  openSingleUrlInReader,
   pendingDiscoverPreview,
+  pendingDiscoverQiaomuDivider,
+  pendingDiscoverQuery,
   personalFeeds,
   qiaomuSources,
   selectChannel,
   sipSettings,
+  socialLoginPrompt,
   subscribeSmart,
   tryPromptSocialLogin,
   unifiedSettings,
+  updateQiaomuSourceMeta,
 } from "../store/appStore";
 import type {
   DiscoverPreviewTarget,
@@ -34,9 +39,10 @@ import type {
   QiaomuSource,
   SocialSearchPerson,
 } from "../types";
-import { isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
+import { classifyClipboardUrl, isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
 import { platformBadgeMeta } from "../utils/socialMeta";
 import {
+  ArrowLeft,
   Check,
   Download,
   Eye,
@@ -98,6 +104,20 @@ export function DiscoverView() {
       activeTab.set("books");
     } else if (ch.mode === "discover" && ch.tab === "social" && sipSettings().showSocial !== false) {
       activeTab.set("social");
+    } else if (ch.mode === "discover" && ch.tab === "qiaomu") {
+      activeTab.set("qiaomu");
+    }
+    const div = pendingDiscoverQiaomuDivider();
+    if (ch.mode === "discover" && div) {
+      qiaomuDivider.set(div);
+      pendingDiscoverQiaomuDivider.set(null);
+    }
+    const pq = pendingDiscoverQuery();
+    if (ch.mode === "discover" && pq !== null) {
+      pendingDiscoverQuery.set(null);
+      query.set(pq);
+      previewTarget.set(null);
+      void runUnifiedSearch(pq);
     }
   });
   const query = signal("");
@@ -118,9 +138,18 @@ export function DiscoverView() {
   const rssSearchResults = signal<DiscoveryItem[]>([]);
   const socialSearchResults = signal<SocialSearchPerson[]>([]);
   const socialBrowseQuery = signal("");
-  const socialPlatform = signal<"all" | "x" | "weibo" | "bluesky" | "jike">("all");
+  const socialPlatform = signal<string>("all");
+  const morePlatformsOpen = signal(false);
   const socialBrowseItems = signal<SocialSearchPerson[]>([]);
   const socialBrowseLoading = signal(false);
+  const xLiveAvailable = signal(true);
+  const readwiseMode = signal<"threads" | "tweets">("threads");
+  const readwiseItems = signal<SocialSearchPerson[]>([]);
+  const readwiseTotal = signal(0);
+  const readwiseCatalogTotal = signal(0);
+  const readwiseLimit = signal(60);
+  const readwiseLoading = signal(false);
+  const readwiseOverview = signal<SocialSearchPerson[]>([]);
 
   // Catalog state
   const mediaPicks = signal<DiscoveryItem[]>([]);
@@ -133,6 +162,7 @@ export function DiscoverView() {
   // Filters & quiet bottom import drawers
   const mediaTopic = signal<string>("全部");
   const qiaomuDivider = signal<string>("全部");
+  const qiaomuLocalQuery = signal("");
   const busyKey = signal<string | null>(null);
   const linkBusy = signal(false);
   const opmlOpen = signal(false);
@@ -165,6 +195,7 @@ export function DiscoverView() {
       blogTotal.set(bRes.total);
       if (sipSettings().showSocial !== false) {
         void loadSocialDirectory("", "all");
+        void loadReadwiseLeaderboard("threads", "", 60, false, true);
       }
     } catch (e) {
       notify(`加载发现目录失败：${String(e)}`, "error");
@@ -172,18 +203,52 @@ export function DiscoverView() {
   }
 
   let socialSearchSeq = 0;
-  async function loadSocialDirectory(q: string, platform: "all" | "x" | "weibo" | "bluesky" | "jike") {
+  async function loadSocialDirectory(q: string, platform: string) {
+    if (platform === "readwise_x") {
+      await loadReadwiseLeaderboard(readwiseMode(), q, readwiseLimit(), false, false);
+      return;
+    }
     const seq = ++socialSearchSeq;
     socialBrowseLoading.set(true);
     try {
       const res = await sipApi.searchSocialPeople(q, platform);
       if (seq === socialSearchSeq) {
         socialBrowseItems.set(res.results);
+        if (typeof res.xLiveAvailable === "boolean") {
+          xLiveAvailable.set(res.xLiveAvailable);
+        }
       }
     } catch {
       // ignore transient network errors
     } finally {
       if (seq === socialSearchSeq) socialBrowseLoading.set(false);
+    }
+  }
+
+  let readwiseSeq = 0;
+  async function loadReadwiseLeaderboard(
+    mode: "threads" | "tweets",
+    q: string,
+    limit: number,
+    refresh = false,
+    seedOverview = false
+  ) {
+    const seq = ++readwiseSeq;
+    readwiseLoading.set(true);
+    try {
+      const res = await sipApi.getReadwiseLeaderboard({ mode, query: q, limit, refresh });
+      if (seq === readwiseSeq) {
+        readwiseItems.set(res.items);
+        readwiseTotal.set(res.total);
+        readwiseCatalogTotal.set(res.catalogTotal);
+        if (seedOverview && res.items.length > 0) {
+          readwiseOverview.set(res.items.slice(0, 6));
+        }
+      }
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      if (seq === readwiseSeq) readwiseLoading.set(false);
     }
   }
 
@@ -249,8 +314,13 @@ export function DiscoverView() {
 
   const filteredQiaomuBrowse = computed<QiaomuSource[]>(() => {
     const div = qiaomuDivider();
-    const list = qiaomuSources();
-    return div === "全部" ? list.slice(0, 80) : list.filter((s) => s.divider === div);
+    const q = qiaomuLocalQuery().trim().toLowerCase();
+    const list = qiaomuSources().filter((s) => (div === "全部" ? true : s.divider === div));
+    return q
+      ? list.filter((s) =>
+          `${s.name} ${s.originalName ?? ""} ${s.divider} ${s.category}`.toLowerCase().includes(q)
+        )
+      : list;
   });
 
   const filteredMediaPicks = computed<DiscoveryItem[]>(() => {
@@ -264,6 +334,54 @@ export function DiscoverView() {
       return hay.includes(tLow);
     });
   });
+
+  function QiaomuSourceCard(p: { src: QiaomuSource }) {
+    const isSub = () => p.src.subscribed !== false;
+    const key = () => `qm:${p.src.id}`;
+    const isBusy = () => busyKey() === key();
+    return (
+      <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5">
+        <View
+          onPress={() =>
+            previewTarget.set({
+              kind: "qiaomu",
+              sourceId: p.src.id,
+              title: p.src.name,
+              divider: p.src.divider,
+              siteUrl: p.src.siteUrl,
+            })
+          }
+          role="button"
+          style={{ cursor: "pointer" }}
+          class="flex-1 min-w-0 flex-row items-center gap-2 hover:opacity-80 active:opacity-65"
+        >
+          <Ico icon={dividerIcon(p.src.divider)} size={13} class={SIP_ACCENT.text} />
+          <View class="flex-1 min-w-0">
+            <Text class="line-clamp-1 text-[13.5px] font-medium text-foreground">
+              {p.src.name}
+            </Text>
+            <Text class="line-clamp-1 text-[11px] text-muted-foreground">
+              {p.src.divider}
+            </Text>
+          </View>
+        </View>
+        <SipButton
+          testID={`discover-qiaomu-sub-${p.src.id}`}
+          size="xs"
+          variant={isSub() ? "secondary" : "primary"}
+          label={isSub() ? "已订阅" : "订阅"}
+          loading={isBusy}
+          onPress={() => {
+            if (isBusy()) return;
+            busyKey.set(key());
+            void updateQiaomuSourceMeta(p.src.id, { subscribed: !isSub() }).finally(() => {
+              if (busyKey() === key()) busyKey.set(null);
+            });
+          }}
+        />
+      </View>
+    );
+  }
 
   function isMediaSubscribed(feedUrl: string): boolean {
     const k = normUrl(feedUrl);
@@ -431,7 +549,7 @@ export function DiscoverView() {
     return (
       <View class="flex-1 flex-col gap-2 min-w-0">
         {/* Square Cover Frame with Discreet Corner Badge & Floating Action */}
-        <View class="relative w-full rounded-xl overflow-hidden border border-[#EAE8E3] dark:border-[#272623] bg-[#F5F4F2] dark:bg-[#1E1D1B]" style={{ height: 176 }}>
+        <View class="relative w-full rounded-xl overflow-hidden border border-border bg-muted" style={{ height: 176 }}>
           <View
             onPress={openPreview}
             role="button"
@@ -443,7 +561,7 @@ export function DiscoverView() {
                 <Ico
                   icon={props.isVideo ? Tv : Headphones}
                   size={30}
-                  class="text-[#94908A]"
+                  class="text-muted-foreground"
                 />
               }
             >
@@ -501,14 +619,14 @@ export function DiscoverView() {
 
         {/* Clean Metadata Below Cover */}
         <View onPress={openPreview} role="button" class="flex-col gap-0.5 px-0.5">
-          <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
             {busy() ? `${props.title}（订阅中…）` : props.title}
           </Text>
           <If when={props.subtitle}>
-            <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84]">{props.subtitle}</Text>
+            <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">{props.subtitle}</Text>
           </If>
           <If when={props.intro}>
-            <Text class="line-clamp-2 text-[12px] leading-[17.5px] text-[#66635E] dark:text-[#9E9A93] pt-0.5">
+            <Text class="line-clamp-2 text-[12px] leading-[17.5px] text-[#66635E] dark:text-muted-foreground pt-0.5">
               {props.intro}
             </Text>
           </If>
@@ -534,16 +652,16 @@ export function DiscoverView() {
       });
 
     return (
-      <View class="flex-row items-center justify-between gap-3.5 rounded-xl border border-[#ECEAE5] dark:border-[#262522] bg-white dark:bg-[#191816] px-3.5 py-2.5 hover:bg-[#FAF9F7] dark:hover:bg-[#1E1D1B]">
+      <View class="flex-row items-center justify-between gap-3.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
         <View onPress={openPreview} role="button" class="flex-row items-center gap-3 flex-1 overflow-hidden">
           <If
             when={props.r.cover}
             else={
-              <View class="w-12 h-12 rounded-lg bg-[#F5F4F2] dark:bg-[#232220] items-center justify-center border border-[#EAE8E3]">
+              <View class="w-12 h-12 rounded-lg bg-muted items-center justify-center border border-border">
                 <Ico
                   icon={props.r.isVideo ? Tv : Headphones}
                   size={18}
-                  class="text-[#75716B]"
+                  class="text-muted-foreground"
                 />
               </View>
             }
@@ -551,7 +669,7 @@ export function DiscoverView() {
             {(img) => (
               <Image
                 src={img()}
-                class="rounded-lg border border-black/5 bg-[#F5F4F2]"
+                class="rounded-lg border border-black/5 bg-muted"
                 style={{ width: 48, height: 48 }}
               />
             )}
@@ -559,14 +677,14 @@ export function DiscoverView() {
 
           <View class="flex-1 flex-col gap-0.5 overflow-hidden">
             <View class="flex-row items-center gap-1.5">
-              <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+              <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
                 {props.r.title}
               </Text>
-              <Text class="text-[11px] text-[#94908A]">
+              <Text class="text-[11px] text-muted-foreground">
                 {props.r.isVideo ? "· 视频" : "· 播客"}
               </Text>
             </View>
-            <Text class="line-clamp-1 text-[12px] text-[#8E8A84]">
+            <Text class="line-clamp-1 text-[12px] text-muted-foreground">
               {props.r.episodes
                 ? `${props.r.author || "播客"} · ${props.r.episodes} 期`
                 : props.r.author || (props.r.isVideo ? "YouTube 频道" : "播客")}
@@ -578,9 +696,9 @@ export function DiscoverView() {
           <View
             onPress={openPreview}
             role="button"
-            class="flex-row items-center gap-1 rounded-lg border border-[#E6E4DF] dark:border-[#32302C] px-2.5 py-1.5 hover:bg-[#F4F3F0] active:opacity-75"
+            class="flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 hover:bg-accent active:opacity-75"
           >
-            <Ico icon={Eye} size={11} class="text-[#75716B]" />
+            <Ico icon={Eye} size={11} class="text-muted-foreground" />
             <Text class="text-[12px] text-[#4B4843] dark:text-[#C5C2BC]">预览</Text>
           </View>
           <If
@@ -589,10 +707,10 @@ export function DiscoverView() {
               <View
                 onPress={() => void handleQuickSubscribe(props.r.feedUrl, "media", props.r.title)}
                 role="button"
-                class="flex-row items-center gap-1 rounded-lg bg-[#181715] dark:bg-[#F5F4F0] hover:bg-[#2E2C29] px-3 py-1.5 active:opacity-80"
+                class="flex-row items-center gap-1 rounded-lg bg-primary hover:opacity-90 px-3 py-1.5 active:opacity-80"
               >
-                <Ico icon={Plus} size={11} class="text-white dark:text-[#181715]" />
-                <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                <Ico icon={Plus} size={11} class="text-primary-foreground" />
+                <Text class="text-[12px] font-medium text-primary-foreground">
                   {busy() ? "订阅中…" : "订阅"}
                 </Text>
               </View>
@@ -632,15 +750,15 @@ export function DiscoverView() {
       });
 
     return (
-      <View class="flex-1 min-w-0 flex-row items-center justify-between gap-3 rounded-xl border border-[#ECEAE5] dark:border-[#262522] bg-white dark:bg-[#191816] px-3.5 py-3 hover:bg-[#FAF9F7] dark:hover:bg-[#1E1D1B]">
+      <View class="flex-1 min-w-0 flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-3 hover:bg-accent">
         <View onPress={openPreview} role="button" class="flex-1 flex-col gap-0.5 overflow-hidden">
           <View class="flex-row items-center gap-1.5">
-            <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+            <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
               {props.item.name}
             </Text>
-            <Text class="text-[11px] text-[#94908A]">{props.item.subtitle}</Text>
+            <Text class="text-[11px] text-muted-foreground">{props.item.subtitle}</Text>
           </View>
-          <Text class="line-clamp-1 text-[12px] text-[#75716B] dark:text-[#96928B]">
+          <Text class="line-clamp-1 text-[12px] text-muted-foreground">
             {props.item.description}
           </Text>
         </View>
@@ -649,9 +767,9 @@ export function DiscoverView() {
           <View
             onPress={openPreview}
             role="button"
-            class="rounded-lg border border-[#E6E4DF] dark:border-[#32302C] px-2.5 py-1 hover:bg-[#F4F3F0] active:opacity-75"
+            class="rounded-lg border border-border px-2.5 py-1 hover:bg-accent active:opacity-75"
           >
-            <Text class="text-[11.5px] text-[#55524C] dark:text-[#B8B4AD]">预览</Text>
+            <Text class="text-[11.5px] text-muted-foreground">预览</Text>
           </View>
           <If
             when={done()}
@@ -666,9 +784,9 @@ export function DiscoverView() {
                   )
                 }
                 role="button"
-                class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] hover:bg-[#2E2C29] px-2.5 py-1 active:opacity-80"
+                class="rounded-lg bg-primary hover:opacity-90 px-2.5 py-1 active:opacity-80"
               >
-                <Text class="text-[11.5px] font-medium text-white dark:text-[#181715]">
+                <Text class="text-[11.5px] font-medium text-primary-foreground">
                   {busy() ? "订阅中…" : "订阅"}
                 </Text>
               </View>
@@ -715,7 +833,7 @@ export function DiscoverView() {
       });
 
     return (
-      <View class="flex-1 min-w-0 flex-row items-center justify-between gap-3 rounded-xl border border-[#ECEAE5] dark:border-[#262522] bg-white dark:bg-[#191816] px-3.5 py-3 hover:bg-[#FAF9F7] dark:hover:bg-[#1E1D1B]">
+      <View class="flex-1 min-w-0 flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-3 hover:bg-accent">
         <View
           onPress={openPreview}
           role="button"
@@ -725,8 +843,8 @@ export function DiscoverView() {
           <If
             when={props.p.avatar}
             else={
-              <View class="w-9 h-9 rounded-full bg-[#F5F1EA] dark:bg-[#252320] items-center justify-center border border-black/[0.06]">
-                <Text class="text-[12.5px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">
+              <View class="w-9 h-9 rounded-full bg-muted items-center justify-center border border-border">
+                <Text class="text-[12.5px] font-semibold text-sip-accent">
                   {props.p.name.slice(0, 1).toUpperCase()}
                 </Text>
               </View>
@@ -742,7 +860,7 @@ export function DiscoverView() {
           </If>
           <View class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden">
             <View class="flex-row items-center gap-1.5">
-              <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+              <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
                 {props.p.name}
               </Text>
               <View class={`rounded px-1.5 py-0.5 ${badge().pillClass}`}>
@@ -751,11 +869,11 @@ export function DiscoverView() {
                 </Text>
               </View>
             </View>
-            <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84]">
+            <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
               {[props.p.handle, props.p.followers].filter(Boolean).join(" · ")}
             </Text>
             <If when={props.p.bio !== ""}>
-              <Text class="line-clamp-1 text-[11.5px] text-[#75716B] dark:text-[#96928B]">
+              <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
                 {props.p.bio}
               </Text>
             </If>
@@ -767,9 +885,9 @@ export function DiscoverView() {
             onPress={openPreview}
             role="button"
             style={{ cursor: "pointer" }}
-            class="rounded-lg border border-[#E6E4DF] dark:border-[#32302C] px-2.5 py-1 hover:bg-[#F4F3F0] active:opacity-75"
+            class="rounded-lg border border-border px-2.5 py-1 hover:bg-accent active:opacity-75"
           >
-            <Text class="text-[11.5px] text-[#55524C] dark:text-[#B8B4AD]">预览</Text>
+            <Text class="text-[11.5px] text-muted-foreground">预览</Text>
           </View>
           <If
             when={done()}
@@ -778,9 +896,9 @@ export function DiscoverView() {
                 onPress={() => void handleQuickSubscribe(props.p.inputUrl, "social", props.p.name)}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] hover:bg-[#2E2C29] px-2.5 py-1 active:opacity-80"
+                class="rounded-lg bg-primary hover:opacity-90 px-2.5 py-1 active:opacity-80"
               >
-                <Text class="text-[11.5px] font-medium text-white dark:text-[#181715]">
+                <Text class="text-[11.5px] font-medium text-primary-foreground">
                   {busy() ? "订阅中…" : "订阅"}
                 </Text>
               </View>
@@ -814,15 +932,15 @@ export function DiscoverView() {
         role="button"
         class={
           active()
-            ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-3.5 py-1.5"
-            : "rounded-full bg-[#F4F3F0] dark:bg-[#1E1D1B] hover:bg-[#EAE8E3] dark:hover:bg-[#262522] px-3.5 py-1.5"
+            ? "rounded-full border border-transparent bg-primary px-3.5 py-1.5 items-center justify-center"
+            : "rounded-full border border-transparent bg-muted hover:bg-accent px-3.5 py-1.5 items-center justify-center"
         }
       >
         <Text
           class={
             active()
-              ? "text-[12.5px] font-medium text-white dark:text-[#181715]"
-              : "text-[12.5px] text-[#55524C] dark:text-[#B5B1AA]"
+              ? "text-[12.5px] font-medium text-primary-foreground"
+              : "text-[12.5px] text-muted-foreground"
           }
         >
           {props.label}
@@ -835,7 +953,7 @@ export function DiscoverView() {
     <If
       when={previewTarget()}
       else={
-        <View testID="discover-view" class="flex-1 bg-white dark:bg-[#111110] overflow-hidden">
+        <View testID="discover-view" class="flex-1 bg-background overflow-hidden">
           {/* Entire Page Scrolls Smoothly Together (SubCast Style — Zero Fixed Top Clutter) */}
           <Scroll class="flex-1" contentClass="px-10 pb-16 items-center">
             {/* Invisible macOS Titlebar Drag Strip */}
@@ -845,18 +963,18 @@ export function DiscoverView() {
               {/* Clean Minimal Header + Search Bar (Zero Subtitle Bloat, Scrolls Naturally) */}
               <View class="flex-col gap-3 pt-2">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[24px] font-semibold tracking-tight text-[#181715] dark:text-[#F5F4F0]">探索发现</Text>
+                  <Text class="text-[24px] font-semibold tracking-tight text-foreground">探索发现</Text>
                   <SipButton testID="discover-folder" label="添加本地文件夹" icon={Plus} variant="secondary" onPress={()=>showFolderDialog()} />
                 </View>
 
-                <View class="flex-row items-center gap-2.5 rounded-xl border border-[#E6E4DF] dark:border-[#2C2A27] bg-[#FAF9F7] dark:bg-[#181715] px-3.5 py-2">
+                <View class="flex-row items-center gap-2.5 rounded-xl border border-border bg-sidebar px-3.5 py-2">
                   <Ico
                     icon={isPastedLink() ? Link2 : Search}
                     size={15}
                     class={
                       isPastedLink()
                         ? SIP_ACCENT.text
-                        : "text-[#94908A]"
+                        : "text-muted-foreground"
                     }
                   />
                   <View class="flex-1">
@@ -865,7 +983,7 @@ export function DiscoverView() {
                       value={query()}
                       placeholder={
                         sipSettings().showSocial !== false
-                          ? "搜索节目、博客、X/微博/即刻博主，或粘贴链接 / rsshub://"
+                          ? "搜博主、贴主页或单篇链接（X / 知乎 / 小红书 / Reddit / GitHub / HN / 即刻）…"
                           : "搜索节目、博客，或粘贴订阅链接"
                       }
                       onChange={(e) => query.set(e.value)}
@@ -876,7 +994,7 @@ export function DiscoverView() {
                           void runUnifiedSearch(query());
                         }
                       }}
-                      class="text-[13.5px] text-[#181715] dark:text-[#F5F4F0]"
+                      class="text-[13.5px] text-foreground"
                     />
                   </View>
 
@@ -886,7 +1004,7 @@ export function DiscoverView() {
                       role="button"
                       class="p-1 rounded hover:bg-[#EAE8E3] dark:hover:bg-[#262522]"
                     >
-                      <Ico icon={X} size={13} class="text-[#94908A]" />
+                      <Ico icon={X} size={13} class="text-muted-foreground" />
                     </View>
                   </If>
 
@@ -894,9 +1012,9 @@ export function DiscoverView() {
                     <View
                       onPress={() => void runUnifiedSearch(query())}
                       role="button"
-                      class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1 active:opacity-80"
+                      class="rounded-lg bg-primary px-3 py-1 active:opacity-80"
                     >
-                      <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                      <Text class="text-[12px] font-medium text-primary-foreground">
                         {searching() ? "搜索中…" : "搜索"}
                       </Text>
                     </View>
@@ -904,13 +1022,30 @@ export function DiscoverView() {
 
                   <If when={isPastedLink()}>
                     <View class="flex-row items-center gap-1.5">
+                      <If when={classifyClipboardUrl(trimmedQuery())?.kind === "single_post"}>
+                        <View
+                          testID="discover-link-clip-btn"
+                          onPress={() => {
+                            const url = trimmedQuery();
+                            query.set("");
+                            void openSingleUrlInReader(url);
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg bg-[#E96F1A] px-3 py-1 hover:opacity-90 active:opacity-80"
+                        >
+                          <Text class="text-[12px] font-medium text-white">
+                            精读此条
+                          </Text>
+                        </View>
+                      </If>
                       <View
                         testID="discover-link-preview-btn"
                         onPress={handleLinkPreview}
                         role="button"
-                        class="rounded-lg border border-[#DCD9D2] dark:border-[#363430] bg-white dark:bg-[#232220] px-3 py-1 hover:bg-[#F4F3F0] active:opacity-80"
+                        class="rounded-lg border border-[#DCD9D2] dark:border-[#363430] bg-card px-3 py-1 hover:bg-accent active:opacity-80"
                       >
-                        <Text class="text-[12px] font-medium text-[#272522] dark:text-[#F5F4F0]">
+                        <Text class="text-[12px] font-medium text-foreground">
                           预览
                         </Text>
                       </View>
@@ -918,9 +1053,9 @@ export function DiscoverView() {
                         testID="discover-link-subscribe-btn"
                         onPress={() => void handleLinkDirectSubscribe()}
                         role="button"
-                        class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1 active:opacity-80"
+                        class="rounded-lg bg-primary px-3 py-1 active:opacity-80"
                       >
-                        <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                        <Text class="text-[12px] font-medium text-primary-foreground">
                           {linkBusy() ? "订阅中…" : "订阅"}
                         </Text>
                       </View>
@@ -952,6 +1087,38 @@ export function DiscoverView() {
                     />
                   </View>
                 </If>
+                <If when={(trimmedQuery() === "" || isPastedLink()) && activeTab() !== "overview"}>
+                  <View class="flex-row items-center justify-between gap-3 pt-1 border-t border-border">
+                    <View
+                      testID="discover-back-overview-btn"
+                      onPress={() => activeTab.set("overview")}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-accent active:opacity-75"
+                    >
+                      <Ico icon={ArrowLeft} size={13} class="text-muted-foreground" />
+                      <Text class="text-[12px] font-medium text-foreground">返回精选推荐</Text>
+                    </View>
+                    <If when={activeTab() === "qiaomu" && qiaomuDivider() !== "全部"}>
+                      <View
+                        onPress={() =>
+                          void selectChannel({
+                            mode: "qiaomu",
+                            divider: qiaomuDivider(),
+                            label: qiaomuDivider(),
+                          })
+                        }
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="rounded-lg border border-border bg-card px-2.5 py-1 hover:bg-accent active:opacity-75"
+                      >
+                        <Text class="text-[11.5px] text-muted-foreground">
+                          {`进入「${qiaomuDivider()}」阅读流`}
+                        </Text>
+                      </View>
+                    </If>
+                  </View>
+                </If>
               </View>
 
               {/* ── LIVE SEARCH RESULTS ────────────────────────────────────────── */}
@@ -959,7 +1126,7 @@ export function DiscoverView() {
                 <View testID="discover-search-results" class="flex-col gap-6">
                   <View class="flex-col gap-2.5">
                     <View class="flex-row items-center justify-between">
-                      <Text class="text-[13px] font-semibold text-[#272522] dark:text-[#E5E2DC]">
+                      <Text class="text-[13px] font-semibold text-foreground">
                         {searching()
                           ? `正在搜索「${trimmedQuery()}」…`
                           : `视频与播客（${mediaSearchResults().length}）`}
@@ -974,7 +1141,7 @@ export function DiscoverView() {
                       when={mediaSearchResults().length > 0}
                       else={
                         <If when={!searching()}>
-                          <Text class="text-[12.5px] text-[#8E8A84] py-2">
+                          <Text class="text-[12.5px] text-muted-foreground py-2">
                             未找到匹配的播客或 YouTube 频道，可以换个关键词，或直接粘贴小宇宙 / RSS 链接。
                           </Text>
                         </If>
@@ -990,35 +1157,19 @@ export function DiscoverView() {
 
                   <If when={matchingQiaomuSources().length > 0}>
                     <View class="flex-col gap-2.5">
-                      <Text class="text-[13px] font-semibold text-[#272522] dark:text-[#E5E2DC]">
+                      <Text class="text-[13px] font-semibold text-foreground">
                         {`乔木精选栏目（${matchingQiaomuSources().length}）`}
                       </Text>
-                      <View class="flex-row flex-wrap gap-2.5">
-                        <Each of={matchingQiaomuSources()}>
-                          {(src) => (
-                            <View
-                              onPress={() =>
-                                void selectChannel({
-                                  mode: "qiaomu",
-                                  sourceId: src().id,
-                                  label: src().name,
-                                })
-                              }
-                              role="button"
-                              class="flex-row items-center justify-between rounded-xl border border-[#ECEAE5] dark:border-[#262522] bg-white dark:bg-[#191816] px-3.5 py-2.5 hover:bg-[#FAF9F7]"
-                              style={{ width: "48.8%" }}
-                            >
-                              <View class="flex-row items-center gap-2 flex-1 overflow-hidden">
-                                <Ico
-                                  icon={dividerIcon(src().divider)}
-                                  size={13}
-                                  class={SIP_ACCENT.text}
-                                />
-                                <Text class="line-clamp-1 text-[13.5px] font-medium text-[#181715] dark:text-[#F5F4F0] flex-1">
-                                  {src().name}
-                                </Text>
-                              </View>
-                              <Text class="text-[11.5px] text-[#8E8A84]">进入阅读</Text>
+                      <View class="flex-col gap-2.5">
+                        <Each of={chunkRows(matchingQiaomuSources(), 2)}>
+                          {(row) => (
+                            <View class="flex-row gap-3">
+                              <Each of={row()}>
+                                {(src) => <QiaomuSourceCard src={src()} />}
+                              </Each>
+                              <If when={row().length < 2}>
+                                <View class="flex-1" />
+                              </If>
                             </View>
                           )}
                         </Each>
@@ -1028,7 +1179,7 @@ export function DiscoverView() {
 
                   <If when={sipSettings().showSocial !== false && socialSearchResults().length > 0}>
                     <View class="flex-col gap-2.5">
-                      <Text class="text-[13px] font-semibold text-[#272522] dark:text-[#E5E2DC]">
+                      <Text class="text-[13px] font-semibold text-foreground">
                         {`X 与微博博主（${socialSearchResults().length}）`}
                       </Text>
                       <View class="flex-col gap-2.5">
@@ -1050,7 +1201,7 @@ export function DiscoverView() {
 
                   <If when={rssSearchResults().length > 0}>
                     <View class="flex-col gap-2.5">
-                      <Text class="text-[13px] font-semibold text-[#272522] dark:text-[#E5E2DC]">
+                      <Text class="text-[13px] font-semibold text-foreground">
                         {`RSS 与独立博客（${rssSearchResults().length}）`}
                       </Text>
                       <View class="flex-col gap-2.5">
@@ -1083,15 +1234,15 @@ export function DiscoverView() {
                   {/* 乔木精选推荐栏目 (4 Equal flex-1 Columns — Zero Clipping!) */}
                   <View class="flex-col gap-3">
                     <View class="flex-row items-center justify-between">
-                      <Text class="text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                      <Text class="text-[15px] font-semibold text-foreground">
                         乔木精选推荐栏目
                       </Text>
                       <View
                         onPress={() => activeTab.set("qiaomu")}
                         role="button"
-                        class="px-2 py-0.5 rounded hover:bg-[#F4F3F0] dark:hover:bg-[#22211E]"
+                        class="px-2 py-0.5 rounded hover:bg-accent"
                       >
-                        <Text class="text-[12px] text-[#75716B] dark:text-[#96928B]">查看全部</Text>
+                        <Text class="text-[12px] text-muted-foreground">查看全部</Text>
                       </View>
                     </View>
 
@@ -1105,34 +1256,43 @@ export function DiscoverView() {
                         ]}
                       >
                         {(col) => {
-                          const count = () =>
+                          const totalCount = () =>
                             qiaomuSources().filter((s) => s.divider === col().div).length;
+                          const subCount = () =>
+                            qiaomuSources().filter(
+                              (s) => s.divider === col().div && s.subscribed !== false
+                            ).length;
                           return (
                             <View
-                              onPress={() =>
-                                void selectChannel({
-                                  mode: "qiaomu",
-                                  divider: col().div,
-                                  label: col().div,
-                                })
-                              }
+                              testID={`discover-qiaomu-col-${col().div}`}
+                              onPress={() => {
+                                qiaomuDivider.set(col().div);
+                                qiaomuLocalQuery.set("");
+                                activeTab.set("qiaomu");
+                              }}
                               role="button"
-                              class="flex-1 min-w-0 rounded-xl border border-[#ECEAE5] dark:border-[#262522] bg-[#FAF9F7] dark:bg-[#191816] p-3.5 flex-col gap-1.5 hover:bg-[#F3F1ED] dark:hover:bg-[#21201D] active:opacity-80"
+                              style={{ cursor: "pointer" }}
+                              class="flex-1 min-w-0 rounded-xl border border-border bg-card p-3.5 flex-col gap-1.5 hover:bg-accent active:opacity-80"
                             >
-                              <View class="flex-row items-center justify-between">
+                              <View class="flex-row items-center justify-between gap-2">
                                 <Ico
                                   icon={dividerIcon(col().div)}
                                   size={15}
                                   class={SIP_ACCENT.text}
                                 />
-                                <Text class="text-[11px] text-[#94908A]">{`${count()} 源`}</Text>
+                                <Text class="text-[11px] text-muted-foreground">
+                                  {totalCount() > 0 ? `已订 ${subCount()}/${totalCount()}` : "浏览目录"}
+                                </Text>
                               </View>
-                              <Text class="line-clamp-1 text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                              <Text class="line-clamp-1 text-[14px] font-semibold text-foreground">
                                 {col().div}
                               </Text>
-                              <Text class="line-clamp-1 text-[12px] text-[#75716B] dark:text-[#96928B]">
-                                {col().desc}
-                              </Text>
+                              <View class="flex-row items-center justify-between gap-2">
+                                <Text class="line-clamp-1 text-[12px] text-muted-foreground flex-1">
+                                  {col().desc}
+                                </Text>
+                                <Text class="text-[11px] font-medium text-sip-accent">浏览 →</Text>
+                              </View>
                             </View>
                           );
                         }}
@@ -1143,15 +1303,15 @@ export function DiscoverView() {
                   {/* 视频与播客精选 (4 Equal flex-1 Columns per Row — Zero Clipping!) */}
                   <View class="flex-col gap-3.5">
                     <View class="flex-row items-center justify-between">
-                      <Text class="text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                      <Text class="text-[15px] font-semibold text-foreground">
                         视频与播客精选
                       </Text>
                       <View
                         onPress={() => activeTab.set("media")}
                         role="button"
-                        class="px-2 py-0.5 rounded hover:bg-[#F4F3F0] dark:hover:bg-[#22211E]"
+                        class="px-2 py-0.5 rounded hover:bg-accent"
                       >
-                        <Text class="text-[12px] text-[#75716B] dark:text-[#96928B]">
+                        <Text class="text-[12px] text-muted-foreground">
                           {`全部 ${mediaPicks().length} 档`}
                         </Text>
                       </View>
@@ -1185,18 +1345,64 @@ export function DiscoverView() {
                     </View>
                   </View>
 
+                  {/* X 高被引创作者（Readwise 热藏榜） */}
+                  <If when={sipSettings().showSocial !== false && readwiseOverview().length > 0}>
+                    <View class="flex-col gap-3">
+                      <View class="flex-row items-center justify-between gap-2">
+                        <View class="flex-1 min-w-0">
+                          <Text class="text-[15px] font-semibold text-foreground">
+                            X 高被引创作者（Readwise 热藏榜）
+                          </Text>
+                          <Text class="text-[12px] text-muted-foreground">
+                            来自 Readwise 全球读者高频收藏与引用的 X 长推 / 单推榜单，支持点击预览与一键订阅
+                          </Text>
+                        </View>
+                        <View
+                          testID="discover-open-readwise-btn"
+                          onPress={() => {
+                            socialPlatform.set("readwise_x");
+                            activeTab.set("social");
+                            void loadReadwiseLeaderboard(readwiseMode(), socialBrowseQuery(), readwiseLimit());
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer", flexShrink: 0 }}
+                          class="px-2 py-0.5 rounded hover:bg-accent"
+                        >
+                          <Text class="text-[12px] text-sip-accent font-medium">
+                            {`浏览完整榜单${readwiseCatalogTotal() > 0 ? ` (${readwiseCatalogTotal()})` : ""} →`}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View class="flex-col gap-2.5">
+                        <Each of={chunkRows(readwiseOverview(), 2)}>
+                          {(row) => (
+                            <View class="flex-row gap-3">
+                              <Each of={row()}>
+                                {(p) => <SocialPersonCard p={p()} />}
+                              </Each>
+                              <If when={row().length < 2}>
+                                <View class="flex-1" />
+                              </If>
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </View>
+                  </If>
+
                   {/* 中文精选 RSS 博客 */}
                   <View class="flex-col gap-3">
                     <View class="flex-row items-center justify-between">
-                      <Text class="text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                      <Text class="text-[15px] font-semibold text-foreground">
                         中文精选博客
                       </Text>
                       <View
                         onPress={() => activeTab.set("blogs")}
                         role="button"
-                        class="px-2 py-0.5 rounded hover:bg-[#F4F3F0] dark:hover:bg-[#22211E]"
+                        class="px-2 py-0.5 rounded hover:bg-accent"
                       >
-                        <Text class="text-[12px] text-[#75716B] dark:text-[#96928B]">
+                        <Text class="text-[12px] text-muted-foreground">
                           {`全部 ${blogTotal() || 1342} 博客`}
                         </Text>
                       </View>
@@ -1219,7 +1425,7 @@ export function DiscoverView() {
                   </View>
 
                   <If when={activeTasks().find(t=>t.id===localJob()&&!t.done)}>{task=><TranscriptionProgress task={task}/>}</If>
-                  <View class="pt-4 border-t border-[#EFECE7] dark:border-[#232220] flex-col gap-3">
+                  <View class="pt-4 border-t border-border flex-col gap-3">
                     <View class="flex-row flex-wrap items-center gap-5">
                       <View
                         onPress={() => {
@@ -1229,8 +1435,8 @@ export function DiscoverView() {
                         role="button"
                         class="flex-row items-center gap-1.5 py-1 hover:opacity-75"
                       >
-                        <Ico icon={FileAudio} size={13} class="text-[#8E8A84]" />
-                        <Text class="text-[12px] text-[#75716B] dark:text-[#96928B]">
+                        <Ico icon={FileAudio} size={13} class="text-muted-foreground" />
+                        <Text class="text-[12px] text-muted-foreground">
                           导入本地音视频
                         </Text>
                       </View>
@@ -1242,30 +1448,30 @@ export function DiscoverView() {
                         role="button"
                         class="flex-row items-center gap-1.5 py-1 hover:opacity-75"
                       >
-                        <Ico icon={Upload} size={13} class="text-[#8E8A84]" />
-                        <Text class="text-[12px] text-[#75716B] dark:text-[#96928B]">
+                        <Ico icon={Upload} size={13} class="text-muted-foreground" />
+                        <Text class="text-[12px] text-muted-foreground">
                           批量导入或导出订阅
                         </Text>
                       </View>
                     </View>
 
                     <If when={localFileOpen()}>
-                      <View class="rounded-xl border border-[#ECEAE5] dark:border-[#2C2A27] bg-[#FAF9F7] dark:bg-[#171614] p-3 flex-row items-center gap-2">
-                        <View class="flex-1 rounded-lg border border-[#E6E4DF] dark:border-[#32302C] bg-white dark:bg-[#1E1D1B] px-3 py-1.5">
+                      <View class="rounded-xl border border-border bg-sidebar p-3 flex-row items-center gap-2">
+                        <View class="flex-1 rounded-lg border border-border bg-card px-3 py-1.5">
                           <Input
                             value={localFilePath()}
                             placeholder="粘贴音视频文件路径（可从 Finder 复制路径）"
                             onChange={(e) => localFilePath.set(e.value)}
                             onSubmit={() => void handleStartLocalFile()}
-                            class="text-[12.5px] text-[#181715] dark:text-[#F5F4F0]"
+                            class="text-[12.5px] text-foreground"
                           />
                         </View>
                         <View
                           onPress={() => void handleStartLocalFile()}
                           role="button"
-                          class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3.5 py-1.5 active:opacity-80"
+                          class="rounded-lg bg-primary px-3.5 py-1.5 active:opacity-80"
                         >
-                          <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                          <Text class="text-[12px] font-medium text-primary-foreground">
                             {localBusy() ? "启动中…" : "导入并生成字幕"}
                           </Text>
                         </View>
@@ -1273,37 +1479,37 @@ export function DiscoverView() {
                     </If>
 
                     <If when={opmlOpen()}>
-                      <View class="rounded-xl border border-[#ECEAE5] dark:border-[#2C2A27] bg-[#FAF9F7] dark:bg-[#171614] p-3 flex-col gap-2">
+                      <View class="rounded-xl border border-border bg-sidebar p-3 flex-col gap-2">
                         <View class="flex-row items-center justify-between">
-                          <Text class="text-[12px] text-[#66635E] dark:text-[#A29E97]">
+                          <Text class="text-[12px] text-[#66635E] dark:text-muted-foreground">
                             支持粘贴标准订阅备份文件（OPML XML）批量导入，或一键导出当前个人订阅
                           </Text>
                           <View
                             onPress={() => void handleExportOpml()}
                             role="button"
-                            class="flex-row items-center gap-1 rounded-lg border border-[#E6E4DF] dark:border-[#32302C] bg-white dark:bg-[#1E1D1B] px-2.5 py-1 active:opacity-75"
+                            class="flex-row items-center gap-1 rounded-lg border border-border bg-card px-2.5 py-1 active:opacity-75"
                           >
-                            <Ico icon={Download} size={11} class="text-[#75716B]" />
-                            <Text class="text-[11.5px] text-[#55524C] dark:text-[#B8B4AD]">
+                            <Ico icon={Download} size={11} class="text-muted-foreground" />
+                            <Text class="text-[11.5px] text-muted-foreground">
                               复制备份
                             </Text>
                           </View>
                         </View>
                         <View class="flex-row items-center gap-2">
-                          <View class="flex-1 rounded-lg border border-[#E6E4DF] dark:border-[#32302C] bg-white dark:bg-[#1E1D1B] px-3 py-1.5">
+                          <View class="flex-1 rounded-lg border border-border bg-card px-3 py-1.5">
                             <Input
                               value={opmlText()}
                               placeholder="粘贴订阅备份内容…"
                               onChange={(e) => opmlText.set(e.value)}
-                              class="text-[12px] text-[#181715] dark:text-[#F5F4F0]"
+                              class="text-[12px] text-foreground"
                             />
                           </View>
                           <View
                             onPress={() => void handleImportOpml()}
                             role="button"
-                            class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3.5 py-1.5 active:opacity-80"
+                            class="rounded-lg bg-primary px-3.5 py-1.5 active:opacity-80"
                           >
-                            <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                            <Text class="text-[12px] font-medium text-primary-foreground">
                               {opmlBusy() ? "导入中…" : "确认导入"}
                             </Text>
                           </View>
@@ -1327,15 +1533,15 @@ export function DiscoverView() {
                             role="button"
                             class={
                               on()
-                                ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1"
-                                : "rounded-full border border-[#E6E4DF] dark:border-[#2E2D2A] bg-white dark:bg-[#191816] px-3 py-1 hover:bg-[#FAF9F7]"
+                                ? "rounded-full border border-transparent bg-primary px-3 py-1 items-center justify-center"
+                                : "rounded-full border border-border bg-card px-3 py-1 hover:bg-accent items-center justify-center"
                             }
                           >
                             <Text
                               class={
                                 on()
-                                  ? "text-[12px] font-medium text-white dark:text-[#181715]"
-                                  : "text-[12px] text-[#55524C] dark:text-[#B8B4AD]"
+                                  ? "text-[12px] font-medium text-primary-foreground"
+                                  : "text-[12px] text-muted-foreground"
                               }
                             >
                               {topic()}
@@ -1383,44 +1589,46 @@ export function DiscoverView() {
                 }
               >
                 <View testID="discover-social-tab" class="flex-col gap-5">
-                  <View class="rounded-2xl border border-[#ECEAE5] dark:border-[#262522] bg-[#FAF9F7] dark:bg-[#171614] p-4 flex-col gap-3">
-                    <View class="flex-row items-center justify-between gap-2">
-                      <View class="flex-col gap-0.5">
-                        <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
-                          搜索并订阅 X / 微博 / Bluesky / 即刻 博主
+                  <View class="rounded-2xl border border-border bg-sidebar p-4 flex-col gap-3">
+                    <View class="flex-row items-start justify-between gap-3">
+                      <View class="flex-1 min-w-0 flex-col gap-0.5">
+                        <Text class="text-[14px] font-semibold text-foreground">
+                          搜索并订阅全平台创作者 / 社区 / 仓库
                         </Text>
-                        <Text class="text-[12px] text-[#7A7670] dark:text-[#9E9A93]">
-                          支持输入人名或 @账号名实时搜索（如 雷军、宝玉、Karpathy、瓦恁），也可直接粘贴主页链接或 rsshub:// 路由
+                        <Text class="text-[12px] text-muted-foreground">
+                          支持 X、Readwise 高被引榜、知乎、即刻、微博、Reddit、GitHub、Hacker News、Mastodon、Substack、V2EX、小红书（RSSHub）、Threads、B 站
                         </Text>
                       </View>
-                      <SipButton
-                        label="源与凭证配置"
-                        size="xs"
-                        variant="secondary"
-                        onPress={() => openSettingsPage("feeds")}
-                      />
+                      <View style={{ flexShrink: 0 }}>
+                        <SipButton
+                          label="源与凭证配置"
+                          size="xs"
+                          variant="secondary"
+                          onPress={() => openSettingsPage("feeds")}
+                        />
+                      </View>
                     </View>
 
                     <View class="flex-row items-center gap-2">
-                      <View class="flex-1 flex-row items-center gap-2 rounded-xl border border-[#E6E4DF] dark:border-[#2C2A27] bg-white dark:bg-[#1E1D1B] px-3 py-1.5">
-                        <Ico icon={Search} size={14} class="text-[#94908A]" />
+                      <View class="flex-1 flex-row items-center gap-2 rounded-xl border border-border bg-card px-3 py-1.5">
+                        <Ico icon={Search} size={14} class="text-muted-foreground" />
                         <View class="flex-1">
                           <Input
                             testID="social-person-search-input"
                             value={socialBrowseQuery()}
-                            placeholder="搜索某个人（微博昵称 / X 用户名 / Bluesky）…"
+                            placeholder="搜索某个人（X 中文昵称如“玉伯”/ handle / 微博 / Readwise 榜单）…"
                             onChange={(e) => socialBrowseQuery.set(e.value)}
                             onSubmit={() =>
                               void loadSocialDirectory(socialBrowseQuery(), socialPlatform())
                             }
-                            class="text-[13px] text-[#181715] dark:text-[#F5F4F0]"
+                            class="text-[13px] text-foreground"
                           />
                         </View>
                       </View>
                       <SipButton
                         label="搜索博主"
                         loadingLabel="搜索中…"
-                        loading={socialBrowseLoading}
+                        loading={() => socialBrowseLoading() || readwiseLoading()}
                         variant="primary"
                         size="sm"
                         onPress={() =>
@@ -1429,126 +1637,275 @@ export function DiscoverView() {
                       />
                     </View>
 
-                    <View class="flex-row flex-wrap items-center gap-1.5">
-                      <Each
-                        of={[
-                          { id: "all" as const, label: "全部平台" },
-                          { id: "x" as const, label: "X (Twitter)" },
-                          { id: "weibo" as const, label: "微博（免 RSSHub 直连）" },
-                          { id: "bluesky" as const, label: "Bluesky（免登录免费）" },
-                          { id: "jike" as const, label: "即刻" },
-                        ]}
-                      >
-                        {(opt) => {
-                          const on = () => socialPlatform() === opt().id;
+                    <View class="gap-1.5">
+                      <View class="flex-row flex-wrap items-center gap-1.5">
+                        <Each
+                          of={[
+                            { id: "all", label: "全部平台" },
+                            { id: "x", label: "X (Twitter)" },
+                            { id: "readwise_x", label: "Readwise 热藏榜" },
+                            { id: "zhihu", label: "知乎" },
+                            { id: "jike", label: "即刻" },
+                            { id: "weibo", label: "微博（免 RSSHub 直连）" },
+                            { id: "reddit", label: "Reddit" },
+                            { id: "github", label: "GitHub" },
+                          ]}
+                        >
+                          {(opt) => {
+                            const on = () => socialPlatform() === opt().id;
+                            return (
+                              <View
+                                onPress={() => {
+                                  socialPlatform.set(opt().id);
+                                  void loadSocialDirectory(socialBrowseQuery(), opt().id);
+                                }}
+                                role="button"
+                                style={{ cursor: "pointer" }}
+                                class={
+                                  on()
+                                    ? "rounded-full border border-transparent bg-primary px-3 py-1 items-center justify-center"
+                                    : "rounded-full border border-border bg-card hover:bg-accent px-3 py-1 items-center justify-center"
+                                }
+                              >
+                                <Text
+                                  class={
+                                    on()
+                                      ? "text-[11.5px] font-medium text-primary-foreground"
+                                      : "text-[11.5px] text-muted-foreground"
+                                  }
+                                >
+                                  {opt().label}
+                                </Text>
+                              </View>
+                            );
+                          }}
+                        </Each>
+                        <View
+                          testID="discover-social-more-platforms"
+                          onPress={() => morePlatformsOpen.update((v) => !v)}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-full border border-border bg-card hover:bg-accent px-3 py-1 items-center justify-center"
+                        >
+                          <Text class="text-[11.5px] text-muted-foreground">
+                            {morePlatformsOpen() ? "收起 ▴" : "更多平台 ▾"}
+                          </Text>
+                        </View>
+                      </View>
+                      <If when={morePlatformsOpen()}>
+                        <View class="flex-row flex-wrap items-center gap-1.5">
+                          <Each
+                            of={[
+                              { id: "bluesky", label: "Bluesky" },
+                              { id: "hn", label: "Hacker News" },
+                              { id: "mastodon", label: "Mastodon" },
+                              { id: "substack", label: "Substack" },
+                              { id: "v2ex", label: "V2EX" },
+                              { id: "xiaohongshu", label: "小红书" },
+                              { id: "threads", label: "Threads" },
+                              { id: "bilibili", label: "B 站" },
+                            ]}
+                          >
+                            {(opt) => {
+                              const on = () => socialPlatform() === opt().id;
+                              return (
+                                <View
+                                  onPress={() => {
+                                    socialPlatform.set(opt().id);
+                                    void loadSocialDirectory(socialBrowseQuery(), opt().id);
+                                  }}
+                                  role="button"
+                                  style={{ cursor: "pointer" }}
+                                  class={
+                                    on()
+                                      ? "rounded-full border border-transparent bg-primary px-3 py-1 items-center justify-center"
+                                      : "rounded-full border border-border bg-card hover:bg-accent px-3 py-1 items-center justify-center"
+                                  }
+                                >
+                                  <Text
+                                    class={
+                                      on()
+                                        ? "text-[11.5px] font-medium text-primary-foreground"
+                                        : "text-[11.5px] text-muted-foreground"
+                                    }
+                                  >
+                                    {opt().label}
+                                  </Text>
+                                </View>
+                              );
+                            }}
+                          </Each>
+                        </View>
+                      </If>
+                    </View>
+                  </View>
+
+                  {/* X Cookie Search Notice when searching by name without logged-in X session */}
+                  <If
+                    when={
+                      socialPlatform() !== "readwise_x" &&
+                      socialBrowseQuery().trim() !== "" &&
+                      (socialPlatform() === "all" || socialPlatform() === "x") &&
+                      !xLiveAvailable()
+                    }
+                  >
+                    <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-2.5">
+                      <Text class="flex-1 min-w-0 text-[12px] text-muted-foreground">
+                        尚未登录 X，目前仅匹配本地精选库。登录 X 后即可按中文昵称实时搜索全部 X 账号（如“玉伯”“宝玉”）。
+                      </Text>
+                      <SipButton
+                        size="xs"
+                        variant="primary"
+                        label="一键登录 X"
+                        onPress={() =>
+                          socialLoginPrompt.set({
+                            platform: "x",
+                            reason: "登录后即可按中文昵称实时搜索任意 X 账号并直连同步",
+                            onSuccess: () =>
+                              void loadSocialDirectory(socialBrowseQuery(), socialPlatform()),
+                          })
+                        }
+                      />
+                    </View>
+                  </If>
+
+                  <If
+                    when={socialPlatform() === "readwise_x"}
+                    else={
+                      <View class="flex-col gap-2.5">
+                        <Each of={chunkRows(socialBrowseItems(), 2)}>
+                          {(row) => (
+                            <View class="flex-row gap-3">
+                              <Each of={row()}>
+                                {(p) => <SocialPersonCard p={p()} />}
+                              </Each>
+                              <If when={row().length < 2}>
+                                <View class="flex-1" />
+                              </If>
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    }
+                  >
+                    <View class="flex-col gap-3">
+                      <View class="flex-row flex-wrap items-center justify-between gap-2">
+                        <View class="flex-row items-center gap-2">
+                          <SipButton
+                            testID="readwise-mode-threads"
+                            size="xs"
+                            variant={() => (readwiseMode() === "threads" ? "primary" : "secondary")}
+                            label="长推榜 (Threads)"
+                            onPress={() => {
+                              readwiseMode.set("threads");
+                              void loadReadwiseLeaderboard("threads", socialBrowseQuery(), readwiseLimit());
+                            }}
+                          />
+                          <SipButton
+                            testID="readwise-mode-tweets"
+                            size="xs"
+                            variant={() => (readwiseMode() === "tweets" ? "primary" : "secondary")}
+                            label="单推榜 (Tweets)"
+                            onPress={() => {
+                              readwiseMode.set("tweets");
+                              void loadReadwiseLeaderboard("tweets", socialBrowseQuery(), readwiseLimit());
+                            }}
+                          />
+                        </View>
+                        <Text class="text-[11.5px] text-muted-foreground">
+                          {`共 ${readwiseTotal()} 位高被引 X 创作者 · 支持点击预览与订阅`}
+                        </Text>
+                      </View>
+                      <View class="flex-col gap-2.5">
+                        <Each of={chunkRows(readwiseItems(), 2)}>
+                          {(row) => (
+                            <View class="flex-row gap-3">
+                              <Each of={row()}>
+                                {(p) => <SocialPersonCard p={p()} />}
+                              </Each>
+                              <If when={row().length < 2}>
+                                <View class="flex-1" />
+                              </If>
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                      <If when={readwiseItems().length < readwiseTotal()}>
+                        <View class="items-center pt-1">
+                          <SipButton
+                            size="sm"
+                            variant="secondary"
+                            loading={readwiseLoading}
+                            label={`展开更多（已显 ${readwiseItems().length} / ${readwiseTotal()}）`}
+                            onPress={() => {
+                              const next = readwiseLimit() + 60;
+                              readwiseLimit.set(next);
+                              void loadReadwiseLeaderboard(readwiseMode(), socialBrowseQuery(), next);
+                            }}
+                          />
+                        </View>
+                      </If>
+                    </View>
+                  </If>
+                </View>
+              </If>
+
+              {/* ── TAB 3: 乔木精选全部栏目 ──────────────────────────────────────── */}
+              <If when={(trimmedQuery() === "" || isPastedLink()) && activeTab() === "qiaomu"}>
+                <View class="flex-col gap-4">
+                  <View class="flex-row flex-wrap items-center justify-between gap-2.5">
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Each of={[...QIAOMU_DIVIDERS]}>
+                        {(div) => {
+                          const on = () => qiaomuDivider() === div();
+                          const divList = () =>
+                            div() === "全部"
+                              ? qiaomuSources()
+                              : qiaomuSources().filter((s) => s.divider === div());
+                          const subLen = () => divList().filter((s) => s.subscribed !== false).length;
                           return (
                             <View
-                              onPress={() => {
-                                socialPlatform.set(opt().id);
-                                void loadSocialDirectory(socialBrowseQuery(), opt().id);
-                              }}
+                              onPress={() => qiaomuDivider.set(div())}
                               role="button"
                               style={{ cursor: "pointer" }}
                               class={
                                 on()
-                                  ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1"
-                                  : "rounded-full border border-[#E6E4DF] dark:border-[#2E2D2A] bg-white dark:bg-[#191816] hover:bg-[#F4F3EF] px-3 py-1"
+                                  ? "rounded-full border border-transparent bg-primary px-3 py-1 items-center justify-center"
+                                  : "rounded-full border border-border bg-card px-3 py-1 hover:bg-accent items-center justify-center"
                               }
                             >
                               <Text
                                 class={
                                   on()
-                                    ? "text-[11.5px] font-medium text-white dark:text-[#181715]"
-                                    : "text-[11.5px] text-[#55524C] dark:text-[#B8B4AD]"
+                                    ? "text-[12px] font-medium text-primary-foreground"
+                                    : "text-[12px] text-muted-foreground"
                                 }
                               >
-                                {opt().label}
+                                {divList().length > 0
+                                  ? `${div()} (${subLen()}/${divList().length})`
+                                  : div()}
                               </Text>
                             </View>
                           );
                         }}
                       </Each>
                     </View>
-                  </View>
-
-                  <View class="flex-col gap-2.5">
-                    <Each of={chunkRows(socialBrowseItems(), 2)}>
-                      {(row) => (
-                        <View class="flex-row gap-3">
-                          <Each of={row()}>
-                            {(p) => <SocialPersonCard p={p()} />}
-                          </Each>
-                          <If when={row().length < 2}>
-                            <View class="flex-1" />
-                          </If>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
-              </If>
-
-              {/* ── TAB 3: 乔木精选全部栏目 ──────────────────────────────────────── */}
-              <If when={(trimmedQuery() === "" || isPastedLink()) && activeTab() === "qiaomu"}>
-                <View class="flex-col gap-5">
-                  <View class="flex-row flex-wrap items-center gap-2">
-                    <Each of={[...QIAOMU_DIVIDERS]}>
-                      {(div) => {
-                        const on = () => qiaomuDivider() === div();
-                        return (
-                          <View
-                            onPress={() => qiaomuDivider.set(div())}
-                            role="button"
-                            class={
-                              on()
-                                ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1"
-                                : "rounded-full border border-[#E6E4DF] dark:border-[#2E2D2A] bg-white dark:bg-[#191816] px-3 py-1 hover:bg-[#FAF9F7]"
-                            }
-                          >
-                            <Text
-                              class={
-                                on()
-                                  ? "text-[12px] font-medium text-white dark:text-[#181715]"
-                                  : "text-[12px] text-[#55524C] dark:text-[#B8B4AD]"
-                              }
-                            >
-                              {div()}
-                            </Text>
-                          </View>
-                        );
-                      }}
-                    </Each>
+                    <View style={{ width: 240 }}>
+                      <Input
+                        testID="discover-qiaomu-filter-input"
+                        value={qiaomuLocalQuery()}
+                        placeholder="筛选名称，例如 36氪、晚点…"
+                        onChange={(e) => qiaomuLocalQuery.set(e.value)}
+                        class="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-[12px] text-foreground"
+                      />
+                    </View>
                   </View>
                   <View class="flex-col gap-2.5">
                     <Each of={chunkRows(filteredQiaomuBrowse(), 2)}>
                       {(row) => (
                         <View class="flex-row gap-3">
                           <Each of={row()}>
-                            {(src) => (
-                              <View
-                                onPress={() =>
-                                  void selectChannel({
-                                    mode: "qiaomu",
-                                    sourceId: src().id,
-                                    label: src().name,
-                                  })
-                                }
-                                role="button"
-                                class="flex-1 min-w-0 flex-row items-center justify-between rounded-xl border border-[#ECEAE5] dark:border-[#252421] bg-white dark:bg-[#191816] px-3.5 py-2.5 hover:bg-[#FAF9F7]"
-                              >
-                                <View class="flex-row items-center gap-2 flex-1 overflow-hidden">
-                                  <Ico
-                                    icon={dividerIcon(src().divider)}
-                                    size={13}
-                                    class={SIP_ACCENT.text}
-                                  />
-                                  <Text class="line-clamp-1 text-[13.5px] font-medium text-[#181715] dark:text-[#F5F4F0] flex-1">
-                                    {src().name}
-                                  </Text>
-                                </View>
-                                <Text class="text-[11px] text-[#94908A]">{src().divider}</Text>
-                              </View>
-                            )}
+                            {(src) => <QiaomuSourceCard src={src()} />}
                           </Each>
                           <If when={row().length < 2}>
                             <View class="flex-1" />
@@ -1607,14 +1964,14 @@ export function DiscoverView() {
                     <If
                       when={personalFeeds().length > 0}
                       else={
-                        <Text class="text-[12.5px] text-[#8E8A84]">
+                        <Text class="text-[12.5px] text-muted-foreground">
                           暂无个人 RSS 订阅，可在精选推荐中浏览添加。
                         </Text>
                       }
                     >
                       <Each of={personalFeeds()}>
                         {(feed) => (
-                          <View class="flex-row items-center justify-between rounded-xl border border-[#ECEAE5] dark:border-[#252421] bg-white dark:bg-[#191816] px-4 py-2.5">
+                          <View class="flex-row items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5">
                             <View
                               onPress={() =>
                                 void selectChannel({
@@ -1626,10 +1983,10 @@ export function DiscoverView() {
                               role="button"
                               class="flex-1 flex-col gap-0.5 overflow-hidden"
                             >
-                              <Text class="line-clamp-1 text-[13.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                              <Text class="line-clamp-1 text-[13.5px] font-medium text-foreground">
                                 {feed().title}
                               </Text>
-                              <Text class="line-clamp-1 text-[11px] text-[#94908A]">
+                              <Text class="line-clamp-1 text-[11px] text-muted-foreground">
                                 {feed().url}
                               </Text>
                             </View>
@@ -1655,7 +2012,7 @@ export function DiscoverView() {
                     </Text>
                     <Each of={mediaShows().filter((s) => s.id !== "single")}>
                       {(show) => (
-                        <View class="flex-row items-center justify-between rounded-xl border border-[#ECEAE5] dark:border-[#252421] bg-white dark:bg-[#191816] px-4 py-2.5">
+                        <View class="flex-row items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5">
                           <View
                             onPress={() =>
                               void selectChannel({
@@ -1667,10 +2024,10 @@ export function DiscoverView() {
                             role="button"
                             class="flex-1 flex-col gap-0.5 overflow-hidden"
                           >
-                            <Text class="line-clamp-1 text-[13.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                            <Text class="line-clamp-1 text-[13.5px] font-medium text-foreground">
                               {show().title}
                             </Text>
-                            <Text class="line-clamp-1 text-[11px] text-[#94908A]">
+                            <Text class="line-clamp-1 text-[11px] text-muted-foreground">
                               {show().feedUrl}
                             </Text>
                           </View>

@@ -32,11 +32,11 @@ const hints = {
   word: "阅读或听播客时，查词后就能加入生词本。",
 };
 const modes: Filter[] = ["all", ...kinds];
-const accent = "text-[14px] font-medium text-[#AF490C] dark:text-[#FFA45C]";
+const accent = "text-[14px] font-medium text-sip-accent";
 const heading = "text-[27px] leading-[40px] font-semibold text-[#211F1C] dark:text-[#F6F5F0]";
 const body = "text-[18px] leading-[32px] text-[#47443E] dark:text-[#D6D2CB]";
 const source = "text-[14px] leading-[22px] text-[#77716B] dark:text-[#ABA69F]";
-const bar = "flex-row items-center gap-3 pr-6 border-b border-black/[0.06] dark:border-white/[0.07]";
+const bar = "flex-row items-center gap-3 pr-6 border-b border-border";
 const barStyle = () => ({
   height: SIP_LAYOUT.TOP_BAR_H,
   paddingLeft: sidebarVisible() ? 18 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
@@ -51,7 +51,7 @@ function WalkTab(p:{id:string; label:string; selected:()=>boolean; choose:()=>vo
         ? "items-center justify-center rounded-md bg-white dark:bg-[#47433D]"
         : "items-center justify-center rounded-md hover:bg-black/[0.04]"}>
       <Text class={p.selected()
-        ? "text-center text-[12px] font-medium text-[#211F1C] dark:text-white"
+        ? "text-center text-[12px] font-medium text-foreground"
         : "text-center text-[12px] text-[#736F68] dark:text-[#BBB6AD]"}>{p.label}</Text>
     </View>
   );
@@ -69,10 +69,10 @@ export function WalkReturn() {
       role="button"
       onPress={() => selectChannel({ mode: "walk", label: "随机漫步" })}
       style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, flexShrink: 0 }}
-      class="flex-row items-center gap-1 rounded-md px-2 hover:bg-[#F4F3F0] dark:hover:bg-[#1E1D1B] active:opacity-75"
+      class="flex-row items-center gap-1 rounded-md px-2 hover:bg-accent active:opacity-75"
     >
-      <Ico icon={ArrowLeft} size={13.5} class="text-[#5C5952] dark:text-[#C5C0B6]" />
-      <Text class="text-[12.5px] font-medium text-[#4A4741] dark:text-[#D4D0C8]">随机漫步</Text>
+      <Ico icon={ArrowLeft} size={13.5} class="text-muted-foreground" />
+      <Text class="text-[12.5px] font-medium text-muted-foreground">随机漫步</Text>
     </View>
   );
 }
@@ -230,7 +230,7 @@ export function WalkView() {
           <Ico icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen} size={15} class={source} />
         </View>
         <Text class="text-[15px] font-semibold flex-1 text-[#211F1C] dark:text-[#F6F5F0]">随机漫步</Text>
-        <View class="flex-row p-0.5 rounded-lg bg-[#F3F1EC] dark:bg-[#242320]">
+        <View class="flex-row p-0.5 rounded-lg bg-muted">
           {modes.map((mode) => (
             <WalkTab id={mode} label={labels[mode]}
               selected={()=>walk.filter()===mode} choose={()=>void walk.next(mode)}/>
@@ -256,7 +256,7 @@ export function WalkView() {
       </Scroll>
       <View class="items-center px-9 pb-8">
         <View
-          class="w-full pt-5 border-t border-black/[0.08] dark:border-white/[0.10] flex-row items-center justify-between"
+          class="w-full pt-5 border-t border-border flex-row items-center justify-between"
           style={{ maxWidth: 600 }}
         >
           <SipButton

@@ -1,11 +1,12 @@
 /**
- * [INPUT]: depends on Image/Text/View from "nsh" and platformBadgeMeta/resolveSocialMediaUrl from "../utils/socialMeta"
- * [OUTPUT]: exports SocialAvatar circular author avatar with micro bottom-right platform brand badge
+ * [INPUT]: depends on Image/Text/View from "nsh", PlatformIcon from "./PlatformIcon", and resolveSocialMediaUrl from "../utils/socialMeta"
+ * [OUTPUT]: exports SocialAvatar circular author avatar with micro bottom-right vector platform brand badge
  * [POS]: Shared social identity component used in StreamList rows, ArticleReader masthead, and SocialStreamView card headers
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Image, Text, View } from "nsh";
-import { platformBadgeMeta, resolveSocialMediaUrl } from "../utils/socialMeta";
+import { resolveSocialMediaUrl } from "../utils/socialMeta";
+import { PlatformIcon } from "./PlatformIcon";
 
 export function SocialAvatar(props: {
   avatar?: string | null;
@@ -17,7 +18,6 @@ export function SocialAvatar(props: {
 }) {
   const sz = () => props.size ?? 22;
   const badgeSz = () => Math.max(11, Math.round(sz() * 0.48));
-  const spec = () => platformBadgeMeta(props.platform);
   const resolved = () => (props.avatar ? resolveSocialMediaUrl(props.avatar, "image") : "");
   const initial = () => {
     const clean = (props.author || "").replace(/^@+/, "").trim();
@@ -33,11 +33,11 @@ export function SocialAvatar(props: {
         when={Boolean(resolved())}
         else={
           <View
-            class="rounded-full bg-[#F3EFE8] dark:bg-[#262420] items-center justify-center border border-black/[0.06] dark:border-white/[0.08]"
+            class="rounded-full bg-muted items-center justify-center border border-border"
             style={{ width: sz(), height: sz() }}
           >
             <Text
-              class="font-semibold text-[#AF490C] dark:text-[#FFA45C]"
+              class="font-semibold text-sip-accent"
               style={{ fontSize: Math.max(9.5, Math.round(sz() * 0.44)) }}
             >
               {initial()}
@@ -47,35 +47,25 @@ export function SocialAvatar(props: {
       >
         <Image
           src={resolved()}
-          class="rounded-full bg-[#F3EFE8] dark:bg-[#262420] border border-black/[0.06] dark:border-white/[0.08] object-cover"
+          class="rounded-full bg-muted border border-border object-cover"
           style={{ width: sz(), height: sz() }}
         />
       </If>
       <If when={props.showPlatformBadge !== false}>
         <View
-          class={`rounded-full items-center justify-center border ${
-            props.ringBgClass ?? "border-white dark:border-[#181715]"
-          }`}
           style={{
             position: "absolute",
             right: -2,
             bottom: -2,
-            width: badgeSz(),
-            height: badgeSz(),
-            backgroundColor: spec().badgeBg,
-            borderWidth: 1.5,
           }}
         >
-          <Text
-            class="font-bold"
-            style={{
-              fontSize: Math.max(6.5, Math.round(badgeSz() * 0.62)),
-              lineHeight: badgeSz(),
-              color: spec().badgeFg,
-            }}
-          >
-            {spec().glyph}
-          </Text>
+          <PlatformIcon
+            platform={props.platform}
+            size={badgeSz()}
+            variant="badge"
+            bordered
+            ringBgClass={props.ringBgClass ?? "border-card"}
+          />
         </View>
       </If>
     </View>

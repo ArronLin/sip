@@ -13,7 +13,7 @@ import { SipButton } from "./SipButton";
 
 const text="text-[13px] text-[#28251F] dark:text-[#F3F1EB]";
 const hint="text-[12px] leading-[19px] text-[#746F67] dark:text-[#B7B2AB]";
-const field="h-8 px-3 rounded-lg bg-[#F4F3F0] dark:bg-[#2B2925] text-[12px] text-[#25231F] dark:text-white";
+const field="h-8 px-3 rounded-lg bg-muted text-[12px] text-[#25231F] dark:text-white";
 export const syncingWeRead = signal(false);
 const changing = signal(false);
 
@@ -96,7 +96,7 @@ export function WeReadSettings(){
       <View style={{height:250}}>
         <If when={!!list().length} else={<Text class={hint}>此处暂无书籍</Text>}>
           <List class="flex-1" each={list()} estimatedItemSize={58} keyExtractor={b=>b.bookId}>
-            {b=><View class="flex-row items-center gap-2 border-b border-black/[0.06] dark:border-white/[0.08]" style={{height:58}}>
+            {b=><View class="flex-row items-center gap-2 border-b border-border" style={{height:58}}>
               <View class="flex-1 min-w-0 gap-1">
                 <Text class={text+" line-clamp-1"}>{b().title}</Text>
                 <Text class={hint+" line-clamp-1"}>{b().author}{b().localBookId?"　·　有本地版":""}</Text>

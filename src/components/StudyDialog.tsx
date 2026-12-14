@@ -112,7 +112,7 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
             })}/></If>
           <Each of={chapters()}>{ch=>
             <View role="button" class="flex-row gap-3 py-2 hover:bg-black/[0.04] rounded-lg" onPress={()=>{close();p.jump(playbackTime(ch().start,d().study));}}>
-              <Text class="text-[12px] font-mono text-[#AF490C] dark:text-[#FFA45C]">{formatClock(ch().start)}</Text>
+              <Text class="text-[12px] font-mono text-sip-accent">{formatClock(ch().start)}</Text>
               <Text class={"flex-1 "+title}>{ch().title||"跳到这里"}</Text>
             </View>}
           </Each>

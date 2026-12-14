@@ -1,24 +1,29 @@
 /**
- * [INPUT]: SelectionSettings 配置常用、更多和隐藏。 recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, cleanup, computed, signal, Text, View), Input from "nsh/base", sipApi, appStore, FONT_OPTIONS, Icons
- * [OUTPUT]: SettingsReadingSection 集中设置侧栏、默认双语显示模式与排印样式、以及选区工具。exports SettingsAsrSection (local + cloud audio recognition models), and SettingsTtsSection (read-aloud TTS engines with live audio preview)
+ * [INPUT]: SelectionSettings 配置常用、更多和隐藏。 recognition 读取本机默认模型。SIP_ACCENT 与 SIP_THEMES 提供外观与主题预设。depends on nsh primitives (AudioPlayer, cleanup, colorScheme, computed, signal, Text, View), Input from "nsh/base", sipApi, appStore, FONT_OPTIONS, Icons
+ * [OUTPUT]: SettingsReadingSection 集中设置「外观与主题」（5 套四字主题与浅/深/系统切换）、侧栏五大功能显隐（金句/生词本/X书签/学习统计/动态开关）、默认双语显示模式与排印样式、以及选区工具。exports SettingsAsrSection (local + cloud audio recognition models), and SettingsTtsSection (read-aloud TTS engines with live audio preview)
  * [POS]: Reading/Subtitles, ASR Audio Models, and TTS Read-Aloud sections inside standalone SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { COHERE_ID, recognition } from "../store/transcription";
 import { SelectionSettings } from "./SelectionTools";
-import { SIP_ACCENT } from "../utils/tokens";
-import { AudioPlayer, cleanup, computed, signal, Text, View } from "nsh";
+import { getSipTheme, SIP_ACCENT, SIP_THEMES } from "../utils/tokens";
+import { AudioPlayer, cleanup, colorScheme, computed, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
   activeChannel,
+  activeColorMode,
   activeTasks,
+  activeThemeId,
   notify,
   selectChannel,
+  setAppColorMode,
+  setAppTheme,
   sipSettings,
   unifiedSettings,
   updateSipTypography,
 } from "../store/appStore";
+import type { SipColorMode } from "../types";
 import { FONT_OPTIONS } from "../utils/fonts";
 import {
   Check,
@@ -28,8 +33,12 @@ import {
   Download,
   Ico,
   Mic,
+  Monitor,
+  Moon,
+  Palette,
   Rows2,
   Square,
+  Sun,
   Volume2,
 } from "./Icons";
 import { SipButton } from "./SipButton";
@@ -68,8 +77,8 @@ export function SettingsReadingSection() {
         style={{ cursor: "pointer" }}
         class={
           props.checked()
-            ? "flex-row items-center gap-1.5 rounded-lg border border-transparent bg-[#181715] dark:bg-[#F5F4F2] hover:bg-[#2F2D2A] px-3 py-1.5 active:opacity-75"
-            : "flex-row items-center gap-1.5 rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] bg-[#FAF9F7] dark:bg-[#141311] hover:bg-[#EFECE6] px-3 py-1.5 active:opacity-75"
+            ? "flex-row items-center gap-1.5 rounded-lg border border-transparent bg-primary hover:bg-[#2F2D2A] px-3 py-1.5 active:opacity-75"
+            : "flex-row items-center gap-1.5 rounded-lg border border-border bg-sidebar hover:bg-accent px-3 py-1.5 active:opacity-75"
         }
       >
         <If when={props.checked()}>
@@ -78,8 +87,8 @@ export function SettingsReadingSection() {
         <Text
           class={
             props.checked()
-              ? "text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]"
-              : "text-[12px] text-[#4A4741] dark:text-[#C5C0B6]"
+              ? "text-[12px] font-medium text-primary-foreground"
+              : "text-[12px] text-muted-foreground"
           }
         >
           {props.label}
@@ -90,9 +99,135 @@ export function SettingsReadingSection() {
 
   return (
     <View class="gap-5">
+      {/* Appearance & Theme Card */}
+      <View
+        testID="settings-appearance-card"
+        class="rounded-2xl border border-border bg-card p-5 gap-4"
+      >
+        <View class="flex-row flex-wrap items-center justify-between gap-3">
+          <View class="flex-row items-center gap-2">
+            <Ico icon={Palette} size={15} class={SIP_ACCENT.icon} />
+            <Text class="text-[14px] font-semibold text-foreground">外观与主题</Text>
+            <Text testID="appearance-status-text" class="text-[11.5px] text-muted-foreground">
+              {`· ${getSipTheme(activeThemeId()).name} · ${
+                activeColorMode() === "dark"
+                  ? "深色"
+                  : activeColorMode() === "light"
+                    ? "浅色"
+                    : `跟随系统（${colorScheme() === "dark" ? "深色" : "浅色"}）`
+              }`}
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
+            <Each
+              of={[
+                { id: "system" as SipColorMode, label: "跟随系统", icon: Monitor },
+                { id: "light" as SipColorMode, label: "浅色", icon: Sun },
+                { id: "dark" as SipColorMode, label: "深色", icon: Moon },
+              ]}
+            >
+              {(m) => {
+                const active = () => activeColorMode() === m().id;
+                return (
+                  <View
+                    testID={`appearance-mode-${m().id}`}
+                    onPress={() => void setAppColorMode(m().id)}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "flex-row items-center gap-1.5 rounded-md bg-background border border-border px-2.5 py-1 active:opacity-75"
+                        : "flex-row items-center gap-1.5 rounded-md border border-transparent px-2.5 py-1 hover:bg-accent active:opacity-75"
+                    }
+                  >
+                    <Ico
+                      icon={m().icon}
+                      size={12}
+                      class={active() ? "text-foreground" : "text-muted-foreground"}
+                    />
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11.5px] font-medium text-foreground"
+                          : "text-[11.5px] text-muted-foreground"
+                      }
+                    >
+                      {m().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+
+        <View class="flex-row flex-wrap gap-2.5">
+          <Each of={SIP_THEMES}>
+            {(t) => {
+              const active = () => activeThemeId() === t().id;
+              const pal = () => t()[colorScheme()];
+              return (
+                <View
+                  testID={`theme-card-${t().id}`}
+                  onPress={() => void setAppTheme(t().id)}
+                  role="button"
+                  style={{ width: 224, cursor: "pointer" }}
+                  class={
+                    active()
+                      ? "rounded-xl border border-sip-dot bg-card p-3 gap-2 active:opacity-80"
+                      : "rounded-xl border border-border bg-background hover:bg-secondary p-3 gap-2 active:opacity-80"
+                  }
+                >
+                  <View class="flex-row items-center justify-between gap-2">
+                    <View class="flex-row items-center gap-1">
+                      <View
+                        class="w-3.5 h-3.5 rounded-full border"
+                        style={{ backgroundColor: pal().paper, borderColor: pal().border }}
+                      />
+                      <View
+                        class="w-3.5 h-3.5 rounded-full border"
+                        style={{ backgroundColor: pal().list, borderColor: pal().border }}
+                      />
+                      <View
+                        class="w-3.5 h-3.5 rounded-full"
+                        style={{ backgroundColor: pal().border }}
+                      />
+                      <View
+                        class="w-3.5 h-3.5 rounded-full"
+                        style={{ backgroundColor: pal().accentDot }}
+                      />
+                    </View>
+                    <Text
+                      class={
+                        active()
+                          ? `text-[10.5px] font-medium ${SIP_ACCENT.text}`
+                          : t().isDefault
+                            ? "text-[10px] font-medium text-muted-foreground"
+                            : "text-[10px] text-transparent"
+                      }
+                    >
+                      {active() ? "✓ 使用中" : t().isDefault ? "默认" : " "}
+                    </Text>
+                  </View>
+                  <View class="gap-0.5">
+                    <View class="flex-row items-center gap-1.5">
+                      <Text class="text-[13px] font-semibold text-foreground">{t().name}</Text>
+                      <Text class="text-[10.5px] text-muted-foreground">{t().subtitle}</Text>
+                    </View>
+                    <Text class="line-clamp-1 text-[11px] text-muted-foreground">
+                      {t().description}
+                    </Text>
+                  </View>
+                </View>
+              );
+            }}
+          </Each>
+        </View>
+      </View>
+
       {/* Typography Card */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-4">
-        <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-4">
+        <Text class="text-[14px] font-semibold text-foreground">
           正文排版与字体
         </Text>
         <View class="flex-row flex-wrap gap-2">
@@ -106,15 +241,15 @@ export function SettingsReadingSection() {
                     style={{ cursor: "pointer" }}
                     class={
                       active()
-                        ? "rounded-xl border border-transparent bg-[#181715] dark:bg-[#F5F4F2] hover:bg-[#2F2D2A] px-3.5 py-2 active:opacity-75"
-                        : "rounded-xl border border-[#E2DFD7] dark:border-[#2E2C28] bg-[#FAF9F7] dark:bg-[#141311] hover:bg-[#EFECE6] px-3.5 py-2 active:opacity-75"
+                        ? "rounded-xl border border-transparent bg-primary hover:opacity-90 px-3.5 py-2 items-center justify-center active:opacity-75"
+                        : "rounded-xl border border-border bg-sidebar hover:bg-accent px-3.5 py-2 items-center justify-center active:opacity-75"
                     }
                   >
                   <Text
                     class={
                       active()
-                        ? "text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]"
-                        : "text-[12px] text-[#4A4741] dark:text-[#C5C0B6]"
+                        ? "text-[12px] font-medium text-primary-foreground"
+                        : "text-[12px] text-muted-foreground"
                     }
                   >
                     {f().label}
@@ -127,32 +262,32 @@ export function SettingsReadingSection() {
 
         <View class="flex-row flex-wrap gap-6 pt-1">
           <View class="gap-1.5">
-            <Text class="text-[11px] font-medium text-[#8A867E]">正文字号</Text>
+            <Text class="text-[11px] font-medium text-muted-foreground">正文字号</Text>
             <View class="flex-row items-center gap-2">
               <View
                 onPress={() => void updateSipTypography({ fontSize: Math.max(14, s().fontSize - 1) })}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75 px-3 py-1"
+                class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3 py-1"
               >
-                <Text class="text-[12px] text-[#1C1B18] dark:text-[#F5F2EB]">A-</Text>
+                <Text class="text-[12px] text-foreground">A-</Text>
               </View>
-              <Text class="text-[12px] font-mono text-[#1C1B18] dark:text-[#F5F2EB]">
+              <Text class="text-[12px] font-mono text-foreground">
                 {s().fontSize}px
               </Text>
               <View
                 onPress={() => void updateSipTypography({ fontSize: Math.min(24, s().fontSize + 1) })}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75 px-3 py-1"
+                class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3 py-1"
               >
-                <Text class="text-[12px] text-[#1C1B18] dark:text-[#F5F2EB]">A+</Text>
+                <Text class="text-[12px] text-foreground">A+</Text>
               </View>
             </View>
           </View>
 
           <View class="gap-1.5">
-            <Text class="text-[11px] font-medium text-[#8A867E]">字幕字号</Text>
+            <Text class="text-[11px] font-medium text-muted-foreground">字幕字号</Text>
             <View class="flex-row items-center gap-2">
               <View
                 onPress={() =>
@@ -162,11 +297,11 @@ export function SettingsReadingSection() {
                 }
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75 px-3 py-1"
+                class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3 py-1"
               >
-                <Text class="text-[12px] text-[#1C1B18] dark:text-[#F5F2EB]">A-</Text>
+                <Text class="text-[12px] text-foreground">A-</Text>
               </View>
-              <Text class="text-[12px] font-mono text-[#1C1B18] dark:text-[#F5F2EB]">
+              <Text class="text-[12px] font-mono text-foreground">
                 {s().subtitleFontSize || 15}px
               </Text>
               <View
@@ -177,9 +312,9 @@ export function SettingsReadingSection() {
                 }
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75 px-3 py-1"
+                class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3 py-1"
               >
-                <Text class="text-[12px] text-[#1C1B18] dark:text-[#F5F2EB]">A+</Text>
+                <Text class="text-[12px] text-foreground">A+</Text>
               </View>
             </View>
           </View>
@@ -187,8 +322,8 @@ export function SettingsReadingSection() {
       </View>
 
       {/* Bilingual Subtitles & Workspace Layout */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-4">
-        <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-4">
+        <Text class="text-[14px] font-semibold text-foreground">
           双语字幕与布局
         </Text>
         <View class="flex-row flex-wrap gap-2">
@@ -218,35 +353,61 @@ export function SettingsReadingSection() {
             }
             role="button"
             style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] bg-[#FAF9F7] dark:bg-[#141311] hover:bg-[#EFECE6] active:opacity-75 px-3 py-1.5"
+            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-sidebar hover:bg-accent active:opacity-75 px-3 py-1.5"
           >
-            <Ico icon={s().mediaLayout === "below" ? Rows2 : Columns2} size={12} class="text-[#5C5952]" />
-            <Text class="text-[12px] text-[#4A4741] dark:text-[#C5C0B6]">
+            <Ico icon={s().mediaLayout === "below" ? Rows2 : Columns2} size={12} class="text-muted-foreground" />
+            <Text class="text-[12px] text-muted-foreground">
               布局：{s().mediaLayout === "below" ? "上播下字幕" : "左播右字幕"}
             </Text>
           </View>
         </View>
       </View>
 
-      <View class="rounded-2xl border border-black/[0.08] dark:border-white/[0.1] bg-white dark:bg-[#1A1917] p-5 gap-2">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-2">
         <SelectionSettings/>
       </View>
 
       {/* Sidebar & Stream Customization */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-3.5">
-        <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
+        <Text class="text-[14px] font-semibold text-foreground">
           侧栏与列表显示
         </Text>
         <View class="flex-row flex-wrap gap-2">
           <ToggleChip
+            testID="toggle-show-highlights"
             label="显示「金句」"
             checked={() => s().showHighlights}
-            onToggle={() => void updateSipTypography({ showHighlights: !s().showHighlights })}
+            onToggle={() => {
+              const next = !s().showHighlights;
+              void updateSipTypography({ showHighlights: next });
+              if (!next && activeChannel().mode === "highlights") {
+                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+              }
+            }}
           />
           <ToggleChip
+            testID="toggle-show-vocab"
             label="显示「生词本」"
             checked={() => s().showVocab}
-            onToggle={() => void updateSipTypography({ showVocab: !s().showVocab })}
+            onToggle={() => {
+              const next = !s().showVocab;
+              void updateSipTypography({ showVocab: next });
+              if (!next && activeChannel().mode === "vocab") {
+                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+              }
+            }}
+          />
+          <ToggleChip
+            testID="toggle-show-x-bookmarks"
+            label="显示「X 书签」"
+            checked={() => s().showXBookmarks !== false}
+            onToggle={() => {
+              const next = !(s().showXBookmarks !== false);
+              void updateSipTypography({ showXBookmarks: next });
+              if (!next && activeChannel().mode === "x_bookmarks") {
+                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+              }
+            }}
           />
           <ToggleChip
             testID="toggle-show-stats"
@@ -298,14 +459,14 @@ export function SettingsReadingSection() {
       <View class="pt-3 border-t border-[#ECE9E1] dark:border-[#24231F] gap-2.5">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <View class="gap-0.5">
-            <Text class="text-[12px] font-medium text-[#4A4741] dark:text-[#CFCBC2]">
+            <Text class="text-[12px] font-medium text-muted-foreground">
               外文默认显示模式
             </Text>
-            <Text class="text-[11px] text-[#8E8A84]">
+            <Text class="text-[11px] text-muted-foreground">
               阅读非中文文章或动态时默认套用，随时可用顶栏或按 T 切换
             </Text>
           </View>
-          <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
             <Each
               of={[
                 { id: "bilingual" as const, label: "双语对照" },
@@ -330,15 +491,15 @@ export function SettingsReadingSection() {
                     style={{ cursor: "pointer" }}
                     class={
                       active()
-                        ? "rounded-md bg-white dark:bg-[#181715] border border-[#E5E2DA] dark:border-[#34312C] px-2.5 py-1"
+                        ? "rounded-md bg-card border border-border px-2.5 py-1"
                         : "rounded-md border border-transparent px-2.5 py-1 hover:opacity-85 active:opacity-75"
                     }
                   >
                     <Text
                       class={
                         active()
-                          ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
-                          : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                          ? "text-[11.5px] font-medium text-foreground"
+                          : "text-[11.5px] text-muted-foreground"
                       }
                     >
                       {opt().label}
@@ -351,10 +512,10 @@ export function SettingsReadingSection() {
         </View>
 
         <View class="flex-row flex-wrap items-center justify-between gap-2">
-          <Text class="text-[12px] font-medium text-[#4A4741] dark:text-[#CFCBC2]">
+          <Text class="text-[12px] font-medium text-muted-foreground">
             默认译文排印样式
           </Text>
-          <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
             <Each
               of={[
                 { id: "subtle" as const, label: "雅致纯排" },
@@ -372,15 +533,15 @@ export function SettingsReadingSection() {
                     style={{ cursor: "pointer" }}
                     class={
                       active()
-                        ? "rounded-md bg-white dark:bg-[#181715] border border-[#E5E2DA] dark:border-[#34312C] px-2.5 py-1"
+                        ? "rounded-md bg-card border border-border px-2.5 py-1"
                         : "rounded-md border border-transparent px-2.5 py-1 hover:opacity-85 active:opacity-75"
                     }
                   >
                     <Text
                       class={
                         active()
-                          ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
-                          : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                          ? "text-[11.5px] font-medium text-foreground"
+                          : "text-[11.5px] text-muted-foreground"
                       }
                     >
                       {opt().label}
@@ -466,17 +627,17 @@ export function SettingsAsrSection() {
           style={{ cursor: "pointer" }}
           class={
             asrEngine() === "local"
-              ? "flex-1 rounded-2xl border-2 border-[#E96F1A] bg-white dark:bg-[#1A1917] p-4 gap-1 active:opacity-80"
-              : "flex-1 rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] hover:bg-[#FAF9F7] p-4 gap-1 active:opacity-80"
+              ? "flex-1 rounded-2xl border-2 border-sip-dot bg-card p-4 gap-1 active:opacity-80"
+              : "flex-1 rounded-2xl border border-border bg-card hover:bg-accent p-4 gap-1 active:opacity-80"
           }
         >
           <View class="flex-row items-center gap-2">
             <Ico icon={Cpu} size={15} class={SIP_ACCENT.icon} />
-            <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+            <Text class="text-[14px] font-semibold text-foreground">
               本机离线模型
             </Text>
           </View>
-          <Text class="text-[12px] text-[#7A766E]">
+          <Text class="text-[12px] text-muted-foreground">
             下载后可离线使用
           </Text>
         </View>
@@ -486,27 +647,27 @@ export function SettingsAsrSection() {
           style={{ cursor: "pointer" }}
           class={
             asrEngine() !== "local"
-              ? "flex-1 rounded-2xl border-2 border-[#E96F1A] bg-white dark:bg-[#1A1917] p-4 gap-1 active:opacity-80"
-              : "flex-1 rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] hover:bg-[#FAF9F7] p-4 gap-1 active:opacity-80"
+              ? "flex-1 rounded-2xl border-2 border-sip-dot bg-card p-4 gap-1 active:opacity-80"
+              : "flex-1 rounded-2xl border border-border bg-card hover:bg-accent p-4 gap-1 active:opacity-80"
           }
         >
           <View class="flex-row items-center gap-2">
             <Ico icon={Cloud} size={15} class={SIP_ACCENT.icon} />
-            <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+            <Text class="text-[14px] font-semibold text-foreground">
               云端加速识别
             </Text>
           </View>
-          <Text class="text-[12px] text-[#7A766E]">
+          <Text class="text-[12px] text-muted-foreground">
             速度更快，支持豆包、DeepSeek、Groq 等
           </Text>
         </View>
       </View>
 
       {/* Local Models List */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-3">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3">
         <View class="flex-row items-center gap-2">
           <Ico icon={Mic} size={14} class={SIP_ACCENT.icon} />
-          <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+          <Text class="text-[14px] font-semibold text-foreground">
             本机模型库
           </Text>
         </View>
@@ -518,8 +679,8 @@ export function SettingsAsrSection() {
               <View
                 class={
                   active()
-                    ? "flex-row items-center justify-between rounded-xl border border-[#E96F1A]/50 bg-[#FAF6F0] dark:bg-[#221D18] px-4 py-3 gap-3"
-                    : "flex-row items-center justify-between rounded-xl border border-[#ECEAE3] dark:border-[#262420] px-4 py-3 gap-3"
+                    ? "flex-row items-center justify-between rounded-xl border border-sip-dot/50 bg-sip-dot/10 px-4 py-3 gap-3"
+                    : "flex-row items-center justify-between rounded-xl border border-border px-4 py-3 gap-3"
                 }
               >
                 <View
@@ -528,17 +689,17 @@ export function SettingsAsrSection() {
                   class="flex-1 gap-0.5"
                 >
                   <View class="flex-row items-center gap-2">
-                    <Text class="text-[13px] font-semibold text-[#1C1B18] dark:text-[#F5F2EB]">
+                    <Text class="text-[13px] font-semibold text-foreground">
                       {m().name}
                     </Text>
-                    <Text class="text-[11px] font-mono text-[#8A867E]">{m().sizeMb} MB</Text>
+                    <Text class="text-[11px] font-mono text-muted-foreground">{m().sizeMb} MB</Text>
                     <If when={active()}>
-                      <Text class="text-[10px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">
+                      <Text class="text-[10px] font-semibold text-sip-accent">
                         当前选中
                       </Text>
                     </If>
                   </View>
-                  <Text class="text-[12px] text-[#7A766E]">{m().note}</Text>
+                  <Text class="text-[12px] text-muted-foreground">{m().note}</Text>
                 </View>
                 <If
                   when={m().installed}
@@ -568,8 +729,8 @@ export function SettingsAsrSection() {
       </View>
 
       {/* Cloud ASR Services */}
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-3.5">
-        <Text class="text-[14px] font-semibold text-[#1C1B18] dark:text-[#F5F2EB]">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
+        <Text class="text-[14px] font-semibold text-foreground">
           云端语音识别服务配置
         </Text>
         <View class="flex-row flex-wrap gap-1.5">
@@ -582,15 +743,15 @@ export function SettingsAsrSection() {
                   role="button"
                   class={
                     active()
-                      ? "flex-row items-center gap-1 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1.5"
-                      : "flex-row items-center gap-1 rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] bg-[#FAF9F7] dark:bg-[#141311] px-3 py-1.5"
+                      ? "flex-row items-center justify-center gap-1 rounded-lg border border-transparent bg-primary px-3 py-1.5"
+                      : "flex-row items-center justify-center gap-1 rounded-lg border border-border bg-sidebar px-3 py-1.5"
                   }
                 >
                   <Text
                     class={
                       active()
-                        ? "text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]"
-                        : "text-[12px] text-[#4A4741] dark:text-[#C5C0B6]"
+                        ? "text-[12px] font-medium text-primary-foreground"
+                        : "text-[12px] text-muted-foreground"
                     }
                   >
                     {a().name}
@@ -604,13 +765,13 @@ export function SettingsAsrSection() {
           </Each>
         </View>
         <View class="flex-row items-center gap-2">
-          <View class="flex-1 rounded-lg border border-[#DDD9D0] dark:border-[#33312C] bg-[#FAF9F7] dark:bg-[#141311] px-3 py-2">
+          <View class="flex-1 rounded-lg border border-border bg-sidebar px-3 py-2">
             <Input
               value={asrKeyInput()}
               masked
               placeholder={`输入 ${selectedCloudAsr()} 识别服务 API Key（留空则复用已有密钥）`}
               onChange={(e) => asrKeyInput.set(e.value)}
-              class="text-[12px] text-[#1C1B18] dark:text-[#F5F2EB]"
+              class="text-[12px] text-foreground"
             />
           </View>
           <SipButton
@@ -744,14 +905,14 @@ export function SettingsTtsSection() {
 
   return (
     <View class="gap-5">
-      <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-4">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-4">
         <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-2 flex-1">
             <Ico icon={Volume2} size={14} class={SIP_ACCENT.icon} />
-            <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
+            <Text class="text-[14px] font-semibold text-foreground">
               朗读引擎
             </Text>
-            <Text class="text-[12px] text-[#8E8A84]">· 推荐免费的 Edge 在线语音</Text>
+            <Text class="text-[12px] text-muted-foreground">· 推荐免费的 Edge 在线语音</Text>
           </View>
           <SipButton
             label={() => (playingPreview() ? "停止试听" : "试听朗读")}
@@ -775,15 +936,15 @@ export function SettingsTtsSection() {
                   role="button"
                   class={
                     active()
-                      ? "flex-row items-center gap-1 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1.5"
-                      : "flex-row items-center gap-1 rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] bg-[#FAF9F7] dark:bg-[#141311] px-3 py-1.5"
+                      ? "flex-row items-center justify-center gap-1 rounded-lg border border-transparent bg-primary px-3 py-1.5"
+                      : "flex-row items-center justify-center gap-1 rounded-lg border border-border bg-sidebar px-3 py-1.5"
                   }
                 >
                   <Text
                     class={
                       active()
-                        ? "text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]"
-                        : "text-[12px] text-[#4A4741] dark:text-[#C5C0B6]"
+                        ? "text-[12px] font-medium text-primary-foreground"
+                        : "text-[12px] text-muted-foreground"
                     }
                   >
                     {t().name}
@@ -798,8 +959,8 @@ export function SettingsTtsSection() {
         </View>
 
         {/* Voice Selection */}
-        <View class="rounded-xl border border-[#ECEAE3] dark:border-[#262420] bg-[#FAF9F7] dark:bg-[#141311] p-4 gap-3">
-          <Text class="text-[12px] font-semibold text-[#4A4741] dark:text-[#C5C0B6]">
+        <View class="rounded-xl border border-border bg-sidebar p-4 gap-3">
+          <Text class="text-[12px] font-semibold text-muted-foreground">
             音色与语速（{String(sub().ttsEngine || "edge")}）
           </Text>
 
@@ -812,11 +973,11 @@ export function SettingsTtsSection() {
                     role="button"
                     class={
                       selectedVoice() === v().id
-                        ? "rounded-lg bg-[#E96F1A]/15 border border-[#E96F1A]/40 px-2.5 py-1"
-                        : "rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] px-2.5 py-1"
+                        ? "rounded-lg bg-sip-dot/12 border border-sip-dot/40 px-2.5 py-1"
+                        : "rounded-lg border border-border bg-card px-2.5 py-1"
                     }
                   >
-                    <Text class="text-[11px] text-[#1C1B18] dark:text-[#F5F2EB]">{v().label}</Text>
+                    <Text class="text-[11px] text-foreground">{v().label}</Text>
                   </View>
                 )}
               </Each>
@@ -825,18 +986,18 @@ export function SettingsTtsSection() {
 
           <View class="flex-row items-center gap-3">
             <View class="flex-1 gap-1">
-              <Text class="text-[11px] text-[#8A867E]">自定义音色 ID</Text>
-              <View class="rounded-lg border border-[#DDD9D0] dark:border-[#33312C] bg-white dark:bg-[#1A1917] px-3 py-1.5">
+              <Text class="text-[11px] text-muted-foreground">自定义音色 ID</Text>
+              <View class="rounded-lg border border-border bg-card px-3 py-1.5">
                 <Input
                   value={selectedVoice()}
                   placeholder="输入音色 ID（支持复刻音色）"
                   onChange={(e) => selectedVoice.set(e.value)}
-                  class="text-[12px] text-[#1C1B18] dark:text-[#F5F2EB]"
+                  class="text-[12px] text-foreground"
                 />
               </View>
             </View>
             <View class="gap-1">
-              <Text class="text-[11px] text-[#8A867E]">默认语速</Text>
+              <Text class="text-[11px] text-muted-foreground">默认语速</Text>
               <View class="flex-row items-center gap-1">
                 <Each of={[0.85, 1.0, 1.15, 1.3, 1.5]}>
                   {(r) => (
@@ -845,15 +1006,15 @@ export function SettingsTtsSection() {
                       role="button"
                       class={
                         ttsRate() === r()
-                          ? "rounded-md bg-[#181715] dark:bg-[#F5F4F2] px-2 py-1"
-                          : "rounded-md border border-[#E2DFD7] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] px-2 py-1"
+                          ? "rounded-md border border-transparent bg-primary px-2 py-1 items-center justify-center"
+                          : "rounded-md border border-border bg-card px-2 py-1 items-center justify-center"
                       }
                     >
                       <Text
                         class={
                           ttsRate() === r()
-                            ? "text-[11px] font-mono text-[#FFFFFF] dark:text-[#1C1B18]"
-                            : "text-[11px] font-mono text-[#4A4741] dark:text-[#C5C0B6]"
+                            ? "text-[11px] font-mono text-primary-foreground"
+                            : "text-[11px] font-mono text-muted-foreground"
                         }
                       >
                         {r()}x
@@ -867,16 +1028,16 @@ export function SettingsTtsSection() {
 
           <If when={Boolean(activePreset()?.needsKey)}>
             <View class="gap-1">
-              <Text class="text-[11px] text-[#8A867E]">
+              <Text class="text-[11px] text-muted-foreground">
                 朗读密钥
               </Text>
-              <View class="rounded-lg border border-[#DDD9D0] dark:border-[#33312C] bg-white dark:bg-[#1A1917] px-3 py-1.5">
+              <View class="rounded-lg border border-border bg-card px-3 py-1.5">
                 <Input
                   value={ttsKeyInput()}
                   masked
                   placeholder="留空使用同名模型的密钥"
                   onChange={(e) => ttsKeyInput.set(e.value)}
-                  class="text-[12px] text-[#1C1B18] dark:text-[#F5F2EB]"
+                  class="text-[12px] text-foreground"
                 />
               </View>
             </View>

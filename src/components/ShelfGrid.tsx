@@ -81,7 +81,7 @@ export function ShelfCover(p: { book: ShelfBook; width: number }) {
           <Ico icon={Cloud} size={11} class="text-white" />
         </View>
       </If>
-      <View class="absolute inset-0 border border-black/[0.09] rounded" />
+      <View class="absolute inset-0 border border-border rounded" />
     </View>
   );
 }
@@ -145,7 +145,7 @@ export function ShelfGrid<T extends ShelfBook>(p: {
                     <View
                       class={
                         selected()
-                          ? "rounded-lg border-2 border-[#E96F1A] p-0.5"
+                          ? "rounded-lg border-2 border-sip-dot p-0.5"
                           : "rounded-lg border-2 border-transparent p-0.5 hover:border-[#DAD6CF] dark:hover:border-[#4A4845]"
                       }
                     >
@@ -177,7 +177,7 @@ export function ShelfGrid<T extends ShelfBook>(p: {
                     <Text
                       class={
                         selected()
-                          ? "text-[11px] text-[#AF490C] dark:text-[#FFA45C]"
+                          ? "text-[11px] text-sip-accent"
                           : "text-[11px] text-[#68655F] dark:text-[#B6B1A9]"
                       }
                     >

@@ -1,17 +1,26 @@
 /**
  * [INPUT]: study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
- * [OUTPUT]: 节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
+ * [OUTPUT]: 提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新（`/rss/personal/batch`）、节目自定义改名（`/media/show/update`）与本地文件夹分组（`/obsidian/source/group`）。节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
  * [POS]: Single unified IPC router bridging TSX UI requests to Rust RSS/SubCast/AI modules
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::{
     ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools,
     book_webdav, cards, discovery, kindle_sync, knowledge, mcp_server, media, obsidian_source,
-    recommender, rss_api, social, state::SipState, stats, web_archive, weread_sync, x_bookmarks,
-    x_sync_sources,
+    recommender, rss_api, rss_db::RssDb, social, state::SipState, stats, web_archive, weread_sync,
+    x_bookmarks, x_sync_sources,
 };
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+
+fn apply_media_show_names(db: &RssDb, shows: &mut [subcast_core::model::Show]) {
+    let names = db.get_media_show_names();
+    for show in shows {
+        if let Some(custom) = names.get(&show.id).filter(|v| !v.trim().is_empty()) {
+            show.title = custom.clone();
+        }
+    }
+}
 
 pub fn dispatch(route: &str, body: &str) -> Result<String> {
     let state = SipState::global()?;
@@ -31,8 +40,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let show_groups = db.get_media_show_groups();
             let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
             let all_labels = db.list_all_labels();
+            let mut shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            apply_media_show_names(&db, &mut shows);
             drop(db);
-            let shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
             let settings = media::get_unified_settings(&state)?;
             let mut books = state.book_db.lock().list_books()?;
             let book_hls = state.rss_db.lock().list_highlights(Some("book"), None).unwrap_or_default();
@@ -300,6 +310,18 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             drop(db);
             obsidian_source::start_or_refresh_watcher(std::sync::Arc::clone(&state));
             json!({ "sources": sources })
+        }
+        "/obsidian/source/group" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            let group = payload.get("group").and_then(Value::as_str).unwrap_or("");
+            let db = state.rss_db.lock();
+            db.set_obsidian_source_group(id, group)?;
+            let sources = db.list_obsidian_sources()?;
+            let folders = db.list_feed_folders();
+            json!({ "sources": sources, "folders": folders })
         }
         "/obsidian/source/add" => {
             let raw_path = payload
@@ -581,6 +603,59 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let folders = db.list_feed_folders();
             json!({ "personalFeeds": feeds, "folders": folders })
         }
+        "/rss/qiaomu/update" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 id"))?;
+            let name = payload.get("name").and_then(Value::as_str);
+            let group = payload.get("group").and_then(Value::as_str);
+            let subscribed = payload.get("subscribed").and_then(Value::as_bool);
+            let db = state.rss_db.lock();
+            db.update_qiaomu_source_meta(id, name, group, subscribed)?;
+            let sources = db.list_qiaomu_sources()?;
+            let folders = db.list_feed_folders();
+            json!({ "qiaomuSources": sources, "folders": folders })
+        }
+        "/rss/qiaomu/batch" => {
+            let ids: Vec<String> = payload
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let group = payload.get("group").and_then(Value::as_str);
+            let subscribed = payload.get("subscribed").and_then(Value::as_bool);
+            let db = state.rss_db.lock();
+            db.batch_update_qiaomu_sources(&ids, group, subscribed)?;
+            let sources = db.list_qiaomu_sources()?;
+            let folders = db.list_feed_folders();
+            json!({ "qiaomuSources": sources, "folders": folders })
+        }
+        "/rss/personal/batch" => {
+            let ids: Vec<String> = payload
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let group = payload.get("group").and_then(Value::as_str);
+            let delete = payload
+                .get("delete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let db = state.rss_db.lock();
+            db.batch_update_personal_feeds(&ids, group, delete)?;
+            let feeds = db.list_personal_feeds()?;
+            let folders = db.list_feed_folders();
+            json!({ "personalFeeds": feeds, "folders": folders })
+        }
         "/rss/folders/list" => {
             let db = state.rss_db.lock();
             json!({
@@ -615,7 +690,15 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let folders = db.rename_feed_folder(old_name, new_name)?;
             let feeds = db.list_personal_feeds()?;
             let show_groups = db.get_media_show_groups();
-            json!({ "folders": folders, "personalFeeds": feeds, "showGroups": show_groups })
+            let qiaomu_sources = db.list_qiaomu_sources()?;
+            let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
+            json!({
+                "folders": folders,
+                "personalFeeds": feeds,
+                "showGroups": show_groups,
+                "qiaomuSources": qiaomu_sources,
+                "obsidianSources": obsidian_sources,
+            })
         }
         "/rss/folders/delete" => {
             let name = payload
@@ -630,7 +713,15 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let folders = db.delete_feed_folder(name, delete_feeds)?;
             let feeds = db.list_personal_feeds()?;
             let show_groups = db.get_media_show_groups();
-            json!({ "folders": folders, "personalFeeds": feeds, "showGroups": show_groups })
+            let qiaomu_sources = db.list_qiaomu_sources()?;
+            let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
+            json!({
+                "folders": folders,
+                "personalFeeds": feeds,
+                "showGroups": show_groups,
+                "qiaomuSources": qiaomu_sources,
+                "obsidianSources": obsidian_sources,
+            })
         }
         "/media/show/group" => {
             let id = payload
@@ -642,6 +733,26 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let show_groups = db.set_media_show_group(id, group)?;
             let folders = db.list_feed_folders();
             json!({ "showGroups": show_groups, "folders": folders })
+        }
+        "/media/show/update" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少节目 id"))?;
+            let title = payload.get("title").and_then(Value::as_str);
+            let group = payload.get("group").and_then(Value::as_str);
+            let db = state.rss_db.lock();
+            if let Some(t) = title {
+                db.set_media_show_name(id, t)?;
+            }
+            if let Some(g) = group {
+                db.set_media_show_group(id, g)?;
+            }
+            let show_groups = db.get_media_show_groups();
+            let folders = db.list_feed_folders();
+            let mut shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            apply_media_show_names(&db, &mut shows);
+            json!({ "shows": shows, "showGroups": show_groups, "folders": folders })
         }
         "/rss/personal/delete" => {
             let id = payload
@@ -745,7 +856,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("缺少订阅地址或名称"))?;
             let res = state.rt.block_on(media::subscribe_media(&state, input))?;
-            let shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            let mut shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            let db = state.rss_db.lock();
+            apply_media_show_names(&db, &mut shows);
             json!({ "added": res, "shows": shows })
         }
         "/media/refresh" => {
@@ -764,7 +877,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("缺少 showId"))?;
             media::delete_show(&state, show_id)?;
-            let shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            let mut shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            let db = state.rss_db.lock();
+            apply_media_show_names(&db, &mut shows);
             json!({ "shows": shows })
         }
         "/media/episode" => {
@@ -1726,6 +1841,15 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .rt
                 .block_on(social::search_people(&state, query, platform))?
         }
+        "/social/readwise-leaderboard" => {
+            let mode = payload.get("mode").and_then(Value::as_str).unwrap_or("threads");
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(60) as usize;
+            let refresh = payload.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .rt
+                .block_on(social::list_readwise_leaderboard(&state, mode, query, limit, refresh))?
+        }
         "/social/preview" => {
             let input = payload
                 .get("input")
@@ -1735,6 +1859,15 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state
                 .rt
                 .block_on(social::preview_social(&state, input, title))?
+        }
+        "/social/clip-url" => {
+            let url = payload
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 url"))?;
+            state
+                .rt
+                .block_on(social::clip_single_url(&state, url))?
         }
         "/social/subscribe" => {
             let input = payload

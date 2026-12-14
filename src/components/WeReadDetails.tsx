@@ -100,7 +100,7 @@ export function WeReadDetails(p: {
                   style={{
                     width: `${book().finishReading ? 100 : Math.max(0, Math.min(100, book().readingProgress))}%`,
                   }}
-                  class="h-1 rounded-full bg-[#E96F1A]"
+                  class="h-1 rounded-full bg-sip-dot"
                 />
               </View>
               <If when={book().readUpdateTime > 0}>
@@ -123,7 +123,7 @@ export function WeReadDetails(p: {
             <Text class="text-[11.5px] leading-[17px] line-clamp-2 text-[#827D76] dark:text-[#ACA69F]">
               {metadata()}
             </Text>
-            <View class="flex-row items-center gap-5 my-1 py-3 border-y border-black/[0.08] dark:border-white/[0.10]">
+            <View class="flex-row items-center gap-5 my-1 py-3 border-y border-border">
               <Each
                 of={[
                   [book().noteCount, "划线"],

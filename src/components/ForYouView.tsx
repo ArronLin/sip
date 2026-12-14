@@ -223,11 +223,11 @@ export function ForYouView() {
         />
       }
     >
-      <View testID="for-you-view" class="flex-1 bg-white dark:bg-[#111110] flex-col overflow-hidden">
+      <View testID="for-you-view" class="flex-1 bg-background flex-col overflow-hidden">
       {/* Unified 48px Top Header aligned to global baseline & traffic-light safe zone */}
       <View
         desktop={{ windowDrag: true }}
-        class="flex-row items-center justify-between px-6 border-b border-black/[0.06] dark:border-white/[0.07] bg-white dark:bg-[#111110]"
+        class="flex-row items-center justify-between px-6 border-b border-border bg-background"
         style={{
           height: SIP_LAYOUT.TOP_BAR_H,
           paddingLeft: sidebarVisible() ? 24 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
@@ -238,16 +238,16 @@ export function ForYouView() {
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
             style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
-            class="items-center justify-center rounded-md hover:bg-[#F4F3F0] dark:hover:bg-[#1E1D1B] active:opacity-75"
+            class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
           >
             <Ico
               icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
               size={15}
-              class="text-[#75716B] dark:text-[#96928B]"
+              class="text-muted-foreground"
             />
           </View>
           <Ico icon={Sun} size={15} class={SIP_ACCENT.icon} />
-          <Text class="text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="text-[14.5px] font-semibold text-foreground">
             为你推荐
           </Text>
         </View>
@@ -287,15 +287,15 @@ export function ForYouView() {
                 style={{ cursor: "pointer" }}
                 class={
                   kindFilter() === id
-                    ? "rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1.5"
-                    : "rounded-lg bg-[#F5F4F1] dark:bg-[#1B1A18] hover:bg-[#ECEAE4] dark:hover:bg-[#252421] px-3 py-1.5 active:opacity-75"
+                    ? "rounded-lg bg-primary px-3 py-1.5"
+                    : "rounded-lg bg-[#F5F4F1] dark:bg-[#1B1A18] hover:bg-muted px-3 py-1.5 active:opacity-75"
                 }
               >
                 <Text
                   class={
                     kindFilter() === id
-                      ? "text-[12px] font-medium text-[#FAF5EC] dark:text-[#181715]"
-                      : "text-[12px] text-[#55524C] dark:text-[#B5B1AA]"
+                      ? "text-[12px] font-medium text-[#FAF5EC] dark:text-foreground"
+                      : "text-[12px] text-muted-foreground"
                   }
                 >
                   {label}
@@ -305,7 +305,7 @@ export function ForYouView() {
           </View>
 
           <If when={Boolean(data())}>
-            <Text class="text-[11.5px] text-[#8E8A84]">
+            <Text class="text-[11.5px] text-muted-foreground">
               {data()!.signalCount > 0 ? `基于 ${data()!.signalCount} 条本地阅读偏好` : "本地偏好推荐"}
             </Text>
           </If>
@@ -315,7 +315,7 @@ export function ForYouView() {
         <If when={loading() && visibleItems().length === 0}>
           <View class="py-16 items-center justify-center gap-3">
             <SipSpinner size={22} />
-            <Text class="text-[12.5px] text-[#8E8A84]">正在挑选推荐内容…</Text>
+            <Text class="text-[12.5px] text-muted-foreground">正在挑选推荐内容…</Text>
           </View>
         </If>
 
@@ -340,14 +340,14 @@ export function ForYouView() {
                   onContextMenu={(e) => openCardContextMenu(item(), e.pagePosition)}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="rounded-2xl border border-[#ECE9E2] dark:border-[#262421] bg-[#FAF9F6] dark:bg-[#171614] hover:border-[#D7D1C6] dark:hover:border-[#3A3732] hover:bg-white dark:hover:bg-[#1B1A18] p-4 flex-row gap-4 items-start"
+                  class="rounded-2xl border border-[#ECE9E2] dark:border-[#262421] bg-sidebar hover:border-[#D7D1C6] dark:hover:border-[#3A3732] hover:bg-white dark:hover:bg-[#1B1A18] p-4 flex-row gap-4 items-start"
                 >
                   <View class="flex-1 min-w-0 gap-2">
                     {/* Top Meta Line: Kind + Source + Explainable Reason Capsule */}
                     <View class="flex-row items-center flex-wrap gap-2">
                       <View class="flex-row items-center gap-1 rounded-md bg-black/[0.045] dark:bg-white/[0.08] px-2 py-0.5">
-                        <Ico icon={badge().icon} size={11} class="text-[#55524C] dark:text-[#C5C0B6]" />
-                        <Text class="text-[10.5px] font-medium text-[#4A4741] dark:text-[#C5C0B6]">
+                        <Ico icon={badge().icon} size={11} class="text-muted-foreground" />
+                        <Text class="text-[10.5px] font-medium text-muted-foreground">
                           {badge().label}
                         </Text>
                       </View>
@@ -356,7 +356,7 @@ export function ForYouView() {
                         class={
                           item().serendipity
                             ? "flex-row items-center gap-1 rounded-md bg-[#EEF4F0] dark:bg-[#1B2A22] px-2 py-0.5"
-                            : "flex-row items-center gap-1 rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2 py-0.5"
+                            : "flex-row items-center gap-1 rounded-md bg-sip-dot/10 px-2 py-0.5"
                         }
                       >
                         <If when={item().isExternal}>
@@ -369,14 +369,14 @@ export function ForYouView() {
                           class={
                             item().serendipity
                               ? "text-[10.5px] font-medium text-[#3C6E52] dark:text-[#7EC49A]"
-                              : "text-[10.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
+                              : "text-[10.5px] font-medium text-sip-accent"
                           }
                         >
                           {item().reasonTag}
                         </Text>
                       </View>
 
-                      <Text class="text-[11px] text-[#8E8A84] line-clamp-1">
+                      <Text class="text-[11px] text-muted-foreground line-clamp-1">
                         {item().sourceName}
                         {item().publishedTs > 0 ? ` · ${formatRelativeTime(item().publishedTs)}` : ""}
                         {item().durationSec ? ` · ${formatDuration(item().durationSec!)}` : ""}
@@ -385,11 +385,11 @@ export function ForYouView() {
 
                     {/* Title & Optional Chinese Translation */}
                     <View class="gap-0.5">
-                      <Text class="line-clamp-2 text-[15px] font-semibold leading-[22px] text-[#181715] dark:text-[#F5F4F0]">
+                      <Text class="line-clamp-2 text-[15px] font-semibold leading-[22px] text-foreground">
                         {item().titleZh || item().title}
                       </Text>
                       <If when={Boolean(item().titleZh && item().titleZh !== item().title)}>
-                        <Text class="line-clamp-1 text-[12px] text-[#8E8A84]">
+                        <Text class="line-clamp-1 text-[12px] text-muted-foreground">
                           {item().title}
                         </Text>
                       </If>
@@ -397,7 +397,7 @@ export function ForYouView() {
 
                     {/* Summary */}
                     <If when={Boolean(item().summary)}>
-                      <Text class="line-clamp-2 text-[12.5px] leading-[19px] text-[#66625B] dark:text-[#A5A097]">
+                      <Text class="line-clamp-2 text-[12.5px] leading-[19px] text-muted-foreground">
                         {item().summary}
                       </Text>
                     </If>
@@ -405,8 +405,8 @@ export function ForYouView() {
                     {/* Bottom Reason Detail + Quick Local Feedback Controls (Zero Hover Jitter) */}
                     <View class="flex-row items-center justify-between pt-1">
                       <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                        <Ico icon={Clock} size={11} class="text-[#9C978E]" />
-                        <Text class="line-clamp-1 text-[11px] text-[#94908A]">
+                        <Ico icon={Clock} size={11} class="text-muted-foreground" />
+                        <Text class="line-clamp-1 text-[11px] text-muted-foreground">
                           {item().reasonDetail}
                         </Text>
                       </View>
@@ -417,20 +417,20 @@ export function ForYouView() {
                           style={{ cursor: "pointer" }}
                           class={
                             isLiked()
-                              ? "flex-row items-center gap-1 rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2 py-1"
+                              ? "flex-row items-center gap-1 rounded-md bg-sip-dot/10 px-2 py-1"
                               : "flex-row items-center gap-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] px-2 py-1 active:opacity-75"
                           }
                         >
                           <Ico
                             icon={Heart}
                             size={11}
-                            class={isLiked() ? SIP_ACCENT.text : "text-[#8E8A84]"}
+                            class={isLiked() ? SIP_ACCENT.text : "text-muted-foreground"}
                           />
                           <Text
                             class={
                               isLiked()
-                                ? "text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
-                                : "text-[11px] text-[#75716B] dark:text-[#96928B]"
+                                ? "text-[11px] font-medium text-sip-accent"
+                                : "text-[11px] text-muted-foreground"
                             }
                           >
                             {isLiked() ? "已偏好" : "更多类似"}
@@ -442,8 +442,8 @@ export function ForYouView() {
                           style={{ cursor: "pointer" }}
                           class="flex-row items-center gap-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] px-2 py-1 active:opacity-75"
                         >
-                          <Ico icon={EyeOff} size={11} class="text-[#8E8A84]" />
-                          <Text class="text-[11px] text-[#75716B] dark:text-[#96928B]">不感兴趣</Text>
+                          <Ico icon={EyeOff} size={11} class="text-muted-foreground" />
+                          <Text class="text-[11px] text-muted-foreground">不感兴趣</Text>
                         </View>
                       </View>
                     </View>
@@ -452,7 +452,7 @@ export function ForYouView() {
                   {/* Optional Right Thumbnail (only for HTTP/HTTPS cover URLs) */}
                   <If when={Boolean(item().cover && item().cover!.startsWith("http"))}>
                     <View
-                      class="rounded-xl overflow-hidden border border-black/[0.06] dark:border-white/[0.08] bg-[#F2EFEA] dark:bg-[#22201D]"
+                      class="rounded-xl overflow-hidden border border-border bg-muted"
                       style={{ width: 96, height: 72, flexShrink: 0 }}
                     >
                       <Image

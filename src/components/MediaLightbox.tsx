@@ -257,7 +257,7 @@ export function MediaLightbox(props: MediaLightboxProps) {
                                 }}
                                 role="button"
                                 style={{ cursor: "pointer" }}
-                                class="flex-row items-center gap-1.5 rounded-lg bg-[#E96F1A] hover:opacity-90 active:opacity-75 px-3.5 py-2"
+                                class="flex-row items-center gap-1.5 rounded-lg bg-sip-dot hover:opacity-90 active:opacity-75 px-3.5 py-2"
                               >
                                 <Ico icon={Globe} size={13} class="text-white" />
                                 <Text class="text-[12.5px] font-medium text-white">应用内网页播放</Text>

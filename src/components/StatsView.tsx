@@ -326,28 +326,28 @@ export function StatsView() {
   function KpiTile(props: { label: string; value: string; sub?: string; accent?: boolean }) {
     return (
       <View
-        class="flex-1 min-w-0 rounded-xl border border-[#ECE8E0] dark:border-[#282622] bg-[#FAF8F4] dark:bg-[#141311] px-4 py-3 gap-0.5"
+        class="flex-1 min-w-0 rounded-xl border border-border bg-[#FAF8F4] dark:bg-[#141311] px-4 py-3 gap-0.5"
         style={{ minWidth: 140 }}
       >
-        <Text class="text-[11px] font-medium text-[#8A867E]">{props.label}</Text>
+        <Text class="text-[11px] font-medium text-muted-foreground">{props.label}</Text>
         <Text
           class={
             props.accent
-              ? "text-[20px] font-semibold font-mono text-[#AF490C] dark:text-[#FFA45C]"
-              : "text-[20px] font-semibold font-mono text-[#181715] dark:text-[#F5F4F0]"
+              ? "text-[20px] font-semibold font-mono text-sip-accent"
+              : "text-[20px] font-semibold font-mono text-foreground"
           }
         >
           {props.value}
         </Text>
         <If when={Boolean(props.sub)}>
-          <Text class="line-clamp-1 text-[11px] text-[#8E8A84]">{props.sub}</Text>
+          <Text class="line-clamp-1 text-[11px] text-muted-foreground">{props.sub}</Text>
         </If>
       </View>
     );
   }
 
   return (
-    <View testID="stats-view" class="flex-1 flex-col bg-[#FAF9F6] dark:bg-[#111110] overflow-hidden">
+    <View testID="stats-view" class="flex-1 flex-col bg-background overflow-hidden">
       <Scroll class="flex-1" contentClass="px-10 pb-16 items-center">
         {/* Titlebar Drag Inset */}
         <View desktop={{ windowDrag: true }} class="w-full" style={{ height: 34 }} />
@@ -358,17 +358,17 @@ export function StatsView() {
             <View class="flex-col gap-0.5">
               <View class="flex-row items-center gap-2">
                 <Ico icon={BarChart3} size={18} class={SIP_ACCENT.icon} />
-                <Text class="text-[24px] font-semibold tracking-tight text-[#181715] dark:text-[#F5F4F0]">
+                <Text class="text-[24px] font-semibold tracking-tight text-foreground">
                   学习统计
                 </Text>
               </View>
-              <Text class="text-[12px] text-[#8A867E]">
+              <Text class="text-[12px] text-muted-foreground">
                 统一聚合播客视频、电子书、文章、社交动态、金句与生词 · 数据仅存在你的本机
               </Text>
             </View>
 
             <View class="flex-row items-center gap-2">
-              <View class="flex-row items-center rounded-xl border border-[#E6E3DC] dark:border-[#2B2925] bg-white dark:bg-[#1A1917] p-1 gap-0.5">
+              <View class="flex-row items-center rounded-xl border border-border bg-card p-1 gap-0.5">
                 <Each of={RANGES}>
                   {(r) => {
                     const on = () => range() === r().id;
@@ -380,15 +380,15 @@ export function StatsView() {
                         style={{ cursor: "pointer" }}
                         class={
                           on()
-                            ? "rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1"
-                            : "rounded-lg hover:bg-[#F4F3EF] dark:hover:bg-[#252420] px-3 py-1"
+                            ? "rounded-lg bg-primary px-3 py-1"
+                            : "rounded-lg hover:bg-accent px-3 py-1"
                         }
                       >
                         <Text
                           class={
                             on()
-                              ? "text-[12px] font-medium text-white dark:text-[#181715]"
-                              : "text-[12px] text-[#6E6B65] dark:text-[#A39E95]"
+                              ? "text-[12px] font-medium text-primary-foreground"
+                              : "text-[12px] text-muted-foreground"
                           }
                         >
                           {r().label}
@@ -402,9 +402,9 @@ export function StatsView() {
                 onPress={() => void loadStats(range())}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="p-2 rounded-xl border border-[#E6E3DC] dark:border-[#2B2925] bg-white dark:bg-[#1A1917] hover:bg-[#F4F3EF] active:opacity-75"
+                class="p-2 rounded-xl border border-border bg-card hover:bg-accent active:opacity-75"
               >
-                <Ico icon={RefreshCw} size={13} class="text-[#6E6B65] dark:text-[#A39E95]" />
+                <Ico icon={RefreshCw} size={13} class="text-muted-foreground" />
               </View>
             </View>
           </View>
@@ -426,12 +426,12 @@ export function StatsView() {
               <If
                 when={st().hasAnyData}
                 else={
-                  <View class="rounded-2xl border border-[#E8E4DC] dark:border-[#262420] bg-white dark:bg-[#181715] py-16 px-8 items-center gap-3">
+                  <View class="rounded-2xl border border-[#E8E4DC] dark:border-[#262420] bg-card py-16 px-8 items-center gap-3">
                     <SipPixelFriend kind="read" />
-                    <Text class="text-[18px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                    <Text class="text-[18px] font-semibold text-foreground">
                       你的学习档案正待开启
                     </Text>
-                    <Text class="text-[12.5px] text-[#7A7670] dark:text-[#9E9A93] text-center max-w-[420px]">
+                    <Text class="text-[12.5px] text-muted-foreground text-center max-w-[420px]">
                       在 Sip 里听播客、读文章、看电子书、刷精选动态、收金句或背生词，每一分钟都会悄悄沉淀在这里。
                     </Text>
                     <View class="flex-row gap-2.5 pt-2">
@@ -451,10 +451,10 @@ export function StatsView() {
               >
                 <View class="flex-col gap-5">
                   {/* ── 1. HERO NARRATIVE + 6-METRIC UNIFIED KPI STRIP ─────────── */}
-                  <View class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-white dark:bg-[#181715] p-6 gap-5">
+                  <View class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-card p-6 gap-5">
                     <View class="gap-1.5">
                       <Text
-                        class="text-[21px] leading-[32px] font-medium text-[#181715] dark:text-[#F5F2EB]"
+                        class="text-[21px] leading-[32px] font-medium text-foreground"
                         style={{ fontFamily: activeFontFamily() }}
                       >
                         {st().totals.totalSeconds >= 60
@@ -463,17 +463,17 @@ export function StatsView() {
                       </Text>
                       <View class="flex-row flex-wrap items-center gap-3">
                         <If when={st().totals.estimatedForeignWords >= 300}>
-                          <Text class="text-[12.5px] text-[#7A7670] dark:text-[#A39E95]">
+                          <Text class="text-[12.5px] text-muted-foreground">
                             {`外语输入约 ${st().totals.estimatedForeignWords.toLocaleString()} 词`}
                           </Text>
                         </If>
                         <If when={st().totals.totalSeconds >= 60}>
-                          <Text class="text-[12.5px] text-[#8E8A84]">
+                          <Text class="text-[12.5px] text-muted-foreground">
                             {`· ${equivalentCopy(st().totals.totalSeconds).basis}`}
                           </Text>
                         </If>
                         <If when={st().totals.highlights > 0}>
-                          <Text class="text-[12.5px] text-[#AF490C] dark:text-[#FFA45C]">
+                          <Text class="text-[12.5px] text-sip-accent">
                             {`· 平均每小时沉淀 ${st().totals.outputPerHour} 条金句/词条`}
                           </Text>
                         </If>
@@ -533,18 +533,18 @@ export function StatsView() {
                   </View>
 
                   {/* ── 2. MODALITY BALANCE RIBBON ("知识食谱 · 多模态配比") ───── */}
-                  <View class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-white dark:bg-[#181715] p-5 gap-3.5">
+                  <View class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-card p-5 gap-3.5">
                     <View class="flex-row items-center justify-between">
-                      <Text class="text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                      <Text class="text-[14.5px] font-semibold text-foreground">
                         知识食谱 · 多模态配比
                       </Text>
-                      <Text class="text-[11.5px] text-[#8E8A84]">
+                      <Text class="text-[11.5px] text-muted-foreground">
                         把碎片化视听、阅读与记忆汇成同一份学习时间账本
                       </Text>
                     </View>
 
                     {/* Stacked Proportional Ribbon */}
-                    <View class="w-full flex-row rounded-full overflow-hidden bg-[#EFECE7] dark:bg-[#262420]" style={{ height: 12 }}>
+                    <View class="w-full flex-row rounded-full overflow-hidden bg-muted" style={{ height: 12 }}>
                       <Each of={st().modalities.filter((m) => m.seconds > 0)}>
                         {(m) => (
                           <View
@@ -570,13 +570,13 @@ export function StatsView() {
                                 backgroundColor: MODALITY_COLORS[m().id] ?? "#8A867E",
                               }}
                             />
-                            <Text class="text-[12px] font-medium text-[#272522] dark:text-[#E5E2DC]">
+                            <Text class="text-[12px] font-medium text-foreground">
                               {m().label}
                             </Text>
-                            <Text class="text-[11.5px] font-mono text-[#7A7670] dark:text-[#9E9A93]">
+                            <Text class="text-[11.5px] font-mono text-muted-foreground">
                               {formatSpan(m().seconds)}
                             </Text>
-                            <Text class="text-[11px] font-mono text-[#A29E97]">{`${m().pct}%`}</Text>
+                            <Text class="text-[11px] font-mono text-muted-foreground">{`${m().pct}%`}</Text>
                           </View>
                         )}
                       </Each>
@@ -586,17 +586,17 @@ export function StatsView() {
                   {/* ── 3. TOP SOURCES + 24-HOUR BIO-CLOCK (2 COLUMNS) ─────────── */}
                   <View class="flex-row gap-5">
                     {/* Left: Cross-Modal Top Sources */}
-                    <View class="flex-1 min-w-0 rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-white dark:bg-[#181715] p-5 gap-3.5">
+                    <View class="flex-1 min-w-0 rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-card p-5 gap-3.5">
                       <View class="flex-row items-center justify-between">
-                        <Text class="text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                        <Text class="text-[14.5px] font-semibold text-foreground">
                           你把时间给了谁
                         </Text>
-                        <Text class="text-[11.5px] text-[#8E8A84]">跨播客 · 书籍 · 专栏 · 博主</Text>
+                        <Text class="text-[11.5px] text-muted-foreground">跨播客 · 书籍 · 专栏 · 博主</Text>
                       </View>
                       <If
                         when={st().topSources.length > 0}
                         else={
-                          <Text class="text-[12.5px] text-[#8E8A84] py-6">
+                          <Text class="text-[12.5px] text-muted-foreground py-6">
                             开始听节目、读书或阅读文章后，这里会排出最常陪伴你的创作者与书单。
                           </Text>
                         }
@@ -613,13 +613,13 @@ export function StatsView() {
                                   style={{ cursor: "pointer" }}
                                   class="flex-row items-center gap-3 rounded-xl px-2.5 py-2 hover:bg-[#FAF8F4] dark:hover:bg-[#21201D] active:opacity-80"
                                 >
-                                  <Text class="text-[11.5px] font-mono text-[#9A968F] w-4 text-center">
+                                  <Text class="text-[11.5px] font-mono text-muted-foreground w-4 text-center">
                                     {String(idx() + 1)}
                                   </Text>
                                   <If
                                     when={src().cover}
                                     else={
-                                      <View class="w-9 h-9 rounded-lg bg-[#F5F1EA] dark:bg-[#252320] items-center justify-center">
+                                      <View class="w-9 h-9 rounded-lg bg-muted items-center justify-center">
                                         <Ico
                                           icon={
                                             src().kind === "book"
@@ -639,30 +639,30 @@ export function StatsView() {
                                     {(cov) => (
                                       <Image
                                         src={cov()}
-                                        class="rounded-lg bg-[#F3F0EA]"
+                                        class="rounded-lg bg-muted"
                                         style={{ width: 36, height: 36 }}
                                       />
                                     )}
                                   </If>
                                   <View class="flex-1 min-w-0 gap-1">
                                     <View class="flex-row items-center gap-1.5">
-                                      <Text class="line-clamp-1 text-[13px] font-medium text-[#181715] dark:text-[#F5F4F0] shrink">
+                                      <Text class="line-clamp-1 text-[13px] font-medium text-foreground shrink">
                                         {src().title}
                                       </Text>
                                       <View class="rounded bg-[#F5F2EC] dark:bg-[#262420] px-1.5 py-0.5">
-                                        <Text class="text-[9.5px] text-[#7A7670] dark:text-[#B5B0A6]">
+                                        <Text class="text-[9.5px] text-muted-foreground">
                                           {kindLabel(src().kind)}
                                         </Text>
                                       </View>
                                       <If when={src().badge !== ""}>
-                                        <View class="rounded bg-[#FFF3E6] dark:bg-[#322315] px-1.5 py-0.5">
-                                          <Text class="text-[9.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                        <View class="rounded bg-sip-dot/10 px-1.5 py-0.5">
+                                          <Text class="text-[9.5px] font-medium text-sip-accent">
                                             {src().badge}
                                           </Text>
                                         </View>
                                       </If>
                                     </View>
-                                    <View class="w-full rounded-full bg-[#EFECE7] dark:bg-[#262420] overflow-hidden" style={{ height: 5 }}>
+                                    <View class="w-full rounded-full bg-muted overflow-hidden" style={{ height: 5 }}>
                                       <View
                                         class="rounded-full"
                                         style={{
@@ -673,7 +673,7 @@ export function StatsView() {
                                       />
                                     </View>
                                   </View>
-                                  <Text class="text-[11.5px] font-mono text-[#6E6B65] dark:text-[#A39E95]">
+                                  <Text class="text-[11.5px] font-mono text-muted-foreground">
                                     {formatSpan(src().seconds)}
                                   </Text>
                                 </View>
@@ -686,14 +686,14 @@ export function StatsView() {
 
                     {/* Right: 24-Hour Learning Bio-Clock Canvas */}
                     <View
-                      class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-white dark:bg-[#181715] p-5 items-center justify-between gap-3"
+                      class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-card p-5 items-center justify-between gap-3"
                       style={{ width: 320, flexShrink: 0 }}
                     >
                       <View class="w-full flex-row items-center justify-between">
-                        <Text class="text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                        <Text class="text-[14.5px] font-semibold text-foreground">
                           你的学习生物钟
                         </Text>
-                        <Ico icon={Clock} size={14} class="text-[#8E8A84]" />
+                        <Ico icon={Clock} size={14} class="text-muted-foreground" />
                       </View>
 
                       <BioClockCanvas
@@ -702,14 +702,14 @@ export function StatsView() {
                       />
 
                       <View class="items-center gap-1">
-                        <Text class="text-[16px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                        <Text class="text-[16px] font-semibold text-foreground">
                           {personaOf(st().clock.peakHour).name}
                         </Text>
-                        <Text class="text-[12px] leading-[18px] text-[#6E6B65] dark:text-[#A39E95] text-center">
+                        <Text class="text-[12px] leading-[18px] text-muted-foreground text-center">
                           {`${personaOf(st().clock.peakHour).line} 最常在 ${st().clock.peakHour}:00–${(st().clock.peakHour + 3) % 24}:00 之间沉浸学习。`}
                         </Text>
                         <If when={st().clock.weekdayAvg > 0 && st().clock.weekendAvg > 0}>
-                          <Text class="text-[11.5px] text-[#8E8A84] text-center pt-0.5">
+                          <Text class="text-[11.5px] text-muted-foreground text-center pt-0.5">
                             {st().clock.weekendAvg > st().clock.weekdayAvg * 1.15
                               ? `周末平均每天比工作日多学 ${Math.round((st().clock.weekendAvg / st().clock.weekdayAvg - 1) * 100)}%。`
                               : st().clock.weekdayAvg > st().clock.weekendAvg * 1.15
@@ -727,20 +727,20 @@ export function StatsView() {
                       <Each of={st().facts}>
                         {(f) => (
                           <View
-                            class="flex-1 min-w-0 rounded-2xl border border-[#EAE5DC] dark:border-[#262420] bg-white dark:bg-[#181715] p-4 gap-1.5"
+                            class="flex-1 min-w-0 rounded-2xl border border-border bg-card p-4 gap-1.5"
                             style={{ minWidth: 210 }}
                           >
                             <View class="flex-row items-center justify-between">
-                              <Text class="text-[22px] font-semibold font-mono text-[#AF490C] dark:text-[#FFA45C]">
+                              <Text class="text-[22px] font-semibold font-mono text-sip-accent">
                                 {f().big}
                               </Text>
                               <View class="rounded-md bg-[#FAF6F0] dark:bg-[#25221D] px-2 py-0.5">
-                                <Text class="text-[10.5px] font-medium text-[#7A7670] dark:text-[#B5B0A6]">
+                                <Text class="text-[10.5px] font-medium text-muted-foreground">
                                   {f().tag}
                                 </Text>
                               </View>
                             </View>
-                            <Text class="text-[12.5px] leading-[19px] text-[#4A4741] dark:text-[#C5C0B6]">
+                            <Text class="text-[12.5px] leading-[19px] text-muted-foreground">
                               {f().line}
                             </Text>
                           </View>
@@ -752,18 +752,18 @@ export function StatsView() {
                   {/* ── 5. TOPICS + EARS / VOCAB GROWTH (2 COLUMNS) ────────────── */}
                   <View class="flex-row gap-5">
                     {/* Left: Topic Landscape */}
-                    <View class="flex-1 min-w-0 rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-white dark:bg-[#181715] p-5 gap-3.5">
+                    <View class="flex-1 min-w-0 rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-card p-5 gap-3.5">
                       <View class="flex-row items-center justify-between">
-                        <Text class="text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                        <Text class="text-[14.5px] font-semibold text-foreground">
                           话题版图
                         </Text>
-                        <Text class="text-[11.5px] text-[#8E8A84]">按内容来源归类</Text>
+                        <Text class="text-[11.5px] text-muted-foreground">按内容来源归类</Text>
                       </View>
                       <If
                         when={st().topics.length > 0}
-                        else={<Text class="text-[12px] text-[#8E8A84]">暂无足够时长绘制话题分布。</Text>}
+                        else={<Text class="text-[12px] text-muted-foreground">暂无足够时长绘制话题分布。</Text>}
                       >
-                        <View class="w-full flex-row rounded-full overflow-hidden bg-[#EFECE7] dark:bg-[#262420]" style={{ height: 10 }}>
+                        <View class="w-full flex-row rounded-full overflow-hidden bg-muted" style={{ height: 10 }}>
                           <Each of={st().topics}>
                             {(tp, i) => (
                               <View
@@ -789,14 +789,14 @@ export function StatsView() {
                                       backgroundColor: TOPIC_COLORS[i() % TOPIC_COLORS.length],
                                     }}
                                   />
-                                  <Text class="line-clamp-1 text-[12.5px] text-[#272522] dark:text-[#E5E2DC]">
+                                  <Text class="line-clamp-1 text-[12.5px] text-foreground">
                                     {tp().name}
                                   </Text>
                                 </View>
-                                <Text class="text-[11.5px] font-mono text-[#8E8A84]">
+                                <Text class="text-[11.5px] font-mono text-muted-foreground">
                                   {formatSpan(tp().seconds)}
                                 </Text>
-                                <Text class="text-[12px] font-mono font-medium text-[#181715] dark:text-[#F5F4F0] w-9 text-right">
+                                <Text class="text-[12px] font-mono font-medium text-foreground w-9 text-right">
                                   {`${tp().pct}%`}
                                 </Text>
                               </View>
@@ -807,7 +807,7 @@ export function StatsView() {
                     </View>
 
                     {/* Right: Dual-Tab Ears Growth + Vocab Mastery */}
-                    <View class="flex-1 min-w-0 rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-white dark:bg-[#181715] p-5 gap-3.5">
+                    <View class="flex-1 min-w-0 rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-card p-5 gap-3.5">
                       <View class="flex-row items-center justify-between gap-2">
                         <View class="flex-row items-center gap-1 rounded-lg bg-[#F5F3EE] dark:bg-[#23211E] p-0.5">
                           <View
@@ -823,8 +823,8 @@ export function StatsView() {
                             <Text
                               class={
                                 growthTab() === "ears"
-                                  ? "text-[12px] font-medium text-[#181715] dark:text-[#F5F4F0]"
-                                  : "text-[12px] text-[#7A7670]"
+                                  ? "text-[12px] font-medium text-foreground"
+                                  : "text-[12px] text-muted-foreground"
                               }
                             >
                               耳朵的成长
@@ -843,15 +843,15 @@ export function StatsView() {
                             <Text
                               class={
                                 growthTab() === "vocab"
-                                  ? "text-[12px] font-medium text-[#181715] dark:text-[#F5F4F0]"
-                                  : "text-[12px] text-[#7A7670]"
+                                  ? "text-[12px] font-medium text-foreground"
+                                  : "text-[12px] text-muted-foreground"
                               }
                             >
                               词汇记忆力
                             </Text>
                           </View>
                         </View>
-                        <Text class="text-[11px] text-[#8E8A84]">
+                        <Text class="text-[11px] text-muted-foreground">
                           {growthTab() === "ears" ? "近 12 周无中字比例" : "间隔重复留存"}
                         </Text>
                       </View>
@@ -864,28 +864,28 @@ export function StatsView() {
                               <View class="flex-1 rounded-xl bg-[#FAF8F4] dark:bg-[#141311] p-3 gap-0.5">
                                 <View class="flex-row items-center gap-1">
                                   <Ico icon={Flame} size={12} class={SIP_ACCENT.icon} />
-                                  <Text class="text-[11px] text-[#8E8A84]">连续背词</Text>
+                                  <Text class="text-[11px] text-muted-foreground">连续背词</Text>
                                 </View>
-                                <Text class="text-[19px] font-semibold font-mono text-[#181715] dark:text-[#F5F4F0]">
+                                <Text class="text-[19px] font-semibold font-mono text-foreground">
                                   {`${st().vocab.streak} 天`}
                                 </Text>
                               </View>
                               <View class="flex-1 rounded-xl bg-[#FAF8F4] dark:bg-[#141311] p-3 gap-0.5">
-                                <Text class="text-[11px] text-[#8E8A84]">近 30 天记住率</Text>
+                                <Text class="text-[11px] text-muted-foreground">近 30 天记住率</Text>
                                 <Text class="text-[19px] font-semibold font-mono text-emerald-700 dark:text-emerald-400">
                                   {st().vocab.retention != null ? `${st().vocab.retention}%` : "—"}
                                 </Text>
                               </View>
                               <View class="flex-1 rounded-xl bg-[#FAF8F4] dark:bg-[#141311] p-3 gap-0.5">
-                                <Text class="text-[11px] text-[#8E8A84]">近 7 天复习</Text>
-                                <Text class="text-[19px] font-semibold font-mono text-[#181715] dark:text-[#F5F4F0]">
+                                <Text class="text-[11px] text-muted-foreground">近 7 天复习</Text>
+                                <Text class="text-[19px] font-semibold font-mono text-foreground">
                                   {`${st().vocab.weekReviews} 次`}
                                 </Text>
                               </View>
                             </View>
                             <View class="gap-1.5">
                               <View class="flex-row items-center justify-between">
-                                <Text class="text-[12px] text-[#5C5952] dark:text-[#B5B0A6]">
+                                <Text class="text-[12px] text-muted-foreground">
                                   {`已掌握 ${st().vocab.mastered} / ${st().vocab.total} 词`}
                                 </Text>
                                 <If when={st().vocab.due > 0}>
@@ -894,13 +894,13 @@ export function StatsView() {
                                     role="button"
                                     style={{ cursor: "pointer" }}
                                   >
-                                    <Text class="text-[12px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                    <Text class="text-[12px] font-medium text-sip-accent">
                                       {`${st().vocab.due} 词待复习 →`}
                                     </Text>
                                   </View>
                                 </If>
                               </View>
-                              <View class="w-full rounded-full bg-[#EFECE7] dark:bg-[#262420] overflow-hidden" style={{ height: 8 }}>
+                              <View class="w-full rounded-full bg-muted overflow-hidden" style={{ height: 8 }}>
                                 <View
                                   class="rounded-full bg-[#15803D]"
                                   style={{
@@ -919,7 +919,7 @@ export function StatsView() {
                           if (activeW.length < 2) {
                             return (
                               <View class="py-6 gap-2">
-                                <Text class="text-[12.5px] leading-[20px] text-[#7A7670] dark:text-[#9E9A93]">
+                                <Text class="text-[12.5px] leading-[20px] text-muted-foreground">
                                   多听几周外语节目，这里会画出你不开中文字幕直接听懂的时间比例变化。字幕是拐杖，也是梯子。
                                 </Text>
                               </View>
@@ -947,7 +947,7 @@ export function StatsView() {
                                             }}
                                           />
                                         </View>
-                                        <Text class="text-[9.5px] font-mono text-[#8E8A84]">
+                                        <Text class="text-[9.5px] font-mono text-muted-foreground">
                                           {idx() % 3 === 0 ? w().label : ""}
                                         </Text>
                                       </View>
@@ -955,7 +955,7 @@ export function StatsView() {
                                   }}
                                 </Each>
                               </View>
-                              <Text class="text-[12px] text-[#7A7670] dark:text-[#9E9A93]">
+                              <Text class="text-[12px] text-muted-foreground">
                                 {last > first + 0.05
                                   ? `不开中文字幕听的比例，从 ${Math.round(first * 100)}% 升到了 ${Math.round(last * 100)}%。耳朵在悄悄变好。`
                                   : "柱子表示每周不开中文字幕听外语节目的比例。字幕是拐杖，也是梯子。"}
@@ -968,13 +968,13 @@ export function StatsView() {
                   </View>
 
                   {/* ── 6. INTERACTIVE 52-WEEK CLICKABLE CONTRIBUTION HEATMAP ──── */}
-                  <View class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-white dark:bg-[#181715] p-5 gap-3.5">
+                  <View class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-card p-5 gap-3.5">
                     <View class="flex-row flex-wrap items-center justify-between gap-2">
                       <View class="flex-col gap-0.5">
-                        <Text class="text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                        <Text class="text-[14.5px] font-semibold text-foreground">
                           一年的学习足迹
                         </Text>
-                        <Text class="text-[11.5px] text-[#8E8A84]">
+                        <Text class="text-[11.5px] text-muted-foreground">
                           每一格是一天，点击任意一天查看当日学习回放
                         </Text>
                       </View>
@@ -996,15 +996,15 @@ export function StatsView() {
                                 style={{ cursor: "pointer" }}
                                 class={
                                   on()
-                                    ? "rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2.5 py-1"
-                                    : "rounded-md hover:bg-[#F4F3EF] dark:hover:bg-[#242320] px-2.5 py-1"
+                                    ? "rounded-md bg-sip-dot/10 px-2.5 py-1"
+                                    : "rounded-md hover:bg-accent px-2.5 py-1"
                                 }
                               >
                                 <Text
                                   class={
                                     on()
-                                      ? "text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
-                                      : "text-[11px] text-[#7A7670] dark:text-[#9E9A93]"
+                                      ? "text-[11px] font-medium text-sip-accent"
+                                      : "text-[11px] text-muted-foreground"
                                   }
                                 >
                                   {m().label}
@@ -1022,7 +1022,7 @@ export function StatsView() {
                         <Each of={heatmapWeeks()}>
                           {(col) => (
                             <View class="flex-col gap-[3px] items-center" style={{ width: 13 }}>
-                              <Text class="text-[9px] text-[#9A968F]" style={{ height: 12 }}>
+                              <Text class="text-[9px] text-muted-foreground" style={{ height: 12 }}>
                                 {col().monthLabel}
                               </Text>
                               <Each of={col().days}>
@@ -1057,7 +1057,7 @@ export function StatsView() {
                     </Scroll>
 
                     <View class="flex-row items-center justify-end gap-1.5">
-                      <Text class="text-[10.5px] text-[#8E8A84]">少</Text>
+                      <Text class="text-[10.5px] text-muted-foreground">少</Text>
                       <Each of={[0, 1, 2, 3, 4] as const}>
                         {(lvl) => (
                           <View
@@ -1070,7 +1070,7 @@ export function StatsView() {
                           />
                         )}
                       </Each>
-                      <Text class="text-[10.5px] text-[#8E8A84]">多</Text>
+                      <Text class="text-[10.5px] text-muted-foreground">多</Text>
                     </View>
 
                     {/* Clickable Day Replay Panel */}
@@ -1078,44 +1078,44 @@ export function StatsView() {
                       {(d) => (
                         <View
                           testID="stats-day-replay"
-                          class="rounded-xl bg-[#FAF8F4] dark:bg-[#141311] border border-[#EAE5DC] dark:border-[#2B2925] p-4 gap-2.5"
+                          class="rounded-xl bg-[#FAF8F4] dark:bg-[#141311] border border-border p-4 gap-2.5"
                         >
                           <View class="flex-row items-center justify-between">
-                            <Text class="text-[13px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                            <Text class="text-[13px] font-semibold text-foreground">
                               {`${d().day} · 当日学习回放`}
                             </Text>
-                            <Text class="text-[12px] font-mono text-[#AF490C] dark:text-[#FFA45C]">
+                            <Text class="text-[12px] font-mono text-sip-accent">
                               {d().totalSec > 0 ? `累计 ${formatSpan(d().totalSec)}` : "轻量浏览日"}
                             </Text>
                           </View>
                           <View class="flex-row flex-wrap gap-2">
                             <If when={d().mediaSec > 0}>
-                              <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">
+                              <Text class="text-[11.5px] text-muted-foreground">
                                 {`音视频 ${formatSpan(d().mediaSec)}`}
                               </Text>
                             </If>
                             <If when={d().bookSec > 0}>
-                              <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">
+                              <Text class="text-[11.5px] text-muted-foreground">
                                 {`· 电子书 ${formatSpan(d().bookSec)}`}
                               </Text>
                             </If>
                             <If when={d().articlesRead > 0}>
-                              <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">
+                              <Text class="text-[11.5px] text-muted-foreground">
                                 {`· 文章 ${d().articlesRead} 篇`}
                               </Text>
                             </If>
                             <If when={d().socialRead > 0}>
-                              <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">
+                              <Text class="text-[11.5px] text-muted-foreground">
                                 {`· 动态 ${d().socialRead} 条`}
                               </Text>
                             </If>
                             <If when={d().highlights > 0}>
-                              <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">
+                              <Text class="text-[11.5px] text-muted-foreground">
                                 {`· 金句 ${d().highlights} 条`}
                               </Text>
                             </If>
                             <If when={d().vocabReviews > 0 || d().vocabAdded > 0}>
-                              <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">
+                              <Text class="text-[11.5px] text-muted-foreground">
                                 {`· 复习 ${d().vocabReviews} 次 / 新词 ${d().vocabAdded} 个`}
                               </Text>
                             </If>
@@ -1124,11 +1124,11 @@ export function StatsView() {
                             <View class="flex-row flex-wrap gap-1.5 pt-0.5">
                               <Each of={d().items}>
                                 {(it) => (
-                                  <View class="rounded-lg border border-[#E6E2DA] dark:border-[#2E2C28] bg-white dark:bg-[#1B1A17] px-2.5 py-1 flex-row items-center gap-1">
-                                    <Text class="text-[10px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                  <View class="rounded-lg border border-[#E6E2DA] dark:border-[#2E2C28] bg-card px-2.5 py-1 flex-row items-center gap-1">
+                                    <Text class="text-[10px] font-medium text-sip-accent">
                                       {kindLabel(it().kind)}
                                     </Text>
-                                    <Text class="text-[11.5px] text-[#272522] dark:text-[#E5E2DC]">
+                                    <Text class="text-[11.5px] text-foreground">
                                       {it().title}
                                     </Text>
                                   </View>
@@ -1138,7 +1138,7 @@ export function StatsView() {
                           </If>
                           <If when={d().vocabWords.length > 0}>
                             <View class="flex-row flex-wrap items-center gap-1.5">
-                              <Ico icon={GraduationCap} size={12} class="text-[#8E8A84]" />
+                              <Ico icon={GraduationCap} size={12} class="text-muted-foreground" />
                               <Each of={d().vocabWords.slice(0, 12)}>
                                 {(w) => (
                                   <View
@@ -1161,11 +1161,11 @@ export function StatsView() {
                   </View>
 
                   {/* ── 7. AI CROSS-MODAL LEARNING PORTRAIT (Zero Sparkles!) ──── */}
-                  <View class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-white dark:bg-[#181715] p-5 gap-3">
+                  <View class="rounded-2xl border border-[#E8E3D9] dark:border-[#272521] bg-card p-5 gap-3">
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2">
                         <Ico icon={Feather} size={15} class={SIP_ACCENT.icon} />
-                        <Text class="text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                        <Text class="text-[14.5px] font-semibold text-foreground">
                           AI 跨模态学习画像
                         </Text>
                       </View>
@@ -1184,7 +1184,7 @@ export function StatsView() {
                       when={Boolean(portraitStream() || portraitText())}
                       else={
                         <View class="flex-row flex-wrap items-center justify-between gap-3">
-                          <Text class="flex-1 text-[12.5px] leading-[20px] text-[#7A7670] dark:text-[#9E9A93]">
+                          <Text class="flex-1 text-[12.5px] leading-[20px] text-muted-foreground">
                             结合你在播客、书籍、文章、动态、金句与生词本里的真实记录，生成一段专属的书房学习画像。仅在你点击下方按钮时发送汇总摘要给已配置的 AI 模型。
                           </Text>
                           <SipButton
@@ -1204,7 +1204,7 @@ export function StatsView() {
                         <If when={portraitBusy()}>
                           <View class="flex-row items-center gap-2">
                             <SipSpinner size={12} color={SIP_ACCENT.mark} />
-                            <Text class="text-[11.5px] text-[#AF490C] dark:text-[#FFA45C]">
+                            <Text class="text-[11.5px] text-sip-accent">
                               正在撰写跨模态学习画像…
                             </Text>
                           </View>
@@ -1233,7 +1233,7 @@ export function StatsView() {
                     </If>
                   </View>
 
-                  <Text class="text-[11.5px] text-[#9A968F] text-center">
+                  <Text class="text-[11.5px] text-muted-foreground text-center">
                     音视频只统计真实播放时间（拖动进度条不算），电子书与阅读按实际停留记录；全部原始数据仅保存在这台电脑。
                   </Text>
                 </View>

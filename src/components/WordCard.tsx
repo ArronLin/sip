@@ -10,7 +10,7 @@ import { sipApi } from "../api/client";
 import { notify, vocabBook } from "../store/appStore";
 import type { VocabLookupResult, VocabWord } from "../types";
 import { formatDuration } from "../utils/format";
-import { SIP_ACCENT } from "../utils/tokens";
+import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import { Volume2, Square } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
@@ -114,7 +114,7 @@ export function LookupSentence(p:{text:string; source:Source; focus?:string; fon
   if(end<p.text.length)parts.push({type:"text",text:p.text.slice(end)});
   return {parts,words};
   });
-  const ink=()=>colorScheme()==="dark"?"#D6D2CB":"#47443E";
+  const ink=()=>activeThemePalette(colorScheme()).ink;
   return <TextView testID={p.testID??"lookup-sentence"} document={{blocks:[{type:"paragraph",content:rich().parts}]}}
     selectable={true} links="report"
     styles={{root:{fontSize:p.fontSize??18,lineHeight:p.fontSize?Math.round(p.fontSize*1.55):32,fontFamily:p.family,color:ink()},paragraph:{marginBottom:0},
@@ -126,7 +126,7 @@ export function LookupSentence(p:{text:string; source:Source; focus?:string; fon
     }}/>
 }
 
-const hint="text-[12px] leading-[19px] text-[#706B65] dark:text-[#ADA9A2]";
+const hint="text-[12px] leading-[19px] text-muted-foreground";
 // 所有词条共享一次播放。关闭词卡或切换词条后，丢弃迟到的音频。
 let stopCurrent: (()=>void) | undefined;
 export function PronounceButton(p:{word:string; testID?:string;clip?:Pick<Source,"episodeId"|"start"|"end">}){
@@ -265,13 +265,13 @@ export function WordCard(){
           <If when={failed()}><Text class={hint}>暂时查不到这个词，可以自己填写释义。</Text></If>
           <If when={!!meaning() && !failed()} else={
             <Input testID="word-meaning" value={meaning()} onChange={e=>meaning.set(e.value)} placeholder="填写释义"
-              class="rounded-lg border border-black/15 dark:border-white/20 px-3 py-2 text-[14px] text-[#181715] dark:text-white"/>
+              class="rounded-lg border border-black/15 dark:border-white/20 px-3 py-2 text-[14px] text-foreground"/>
           }>
             <Text class="text-[16px] leading-[24px] text-[#24211E] dark:text-[#F5F4F0] line-clamp-4">{meaning()}</Text>
           </If>
         </If>
       </If>
-      <View class="border-t border-black/[0.07] dark:border-white/10 pt-3 gap-1.5">
+      <View class="border-t border-border pt-3 gap-1.5">
         <Text class="text-[14px] leading-[22px] text-[#423D38] dark:text-[#DBD7D1] line-clamp-4">{sentence()}</Text>
         <If when={!!src().sentenceZh}><Text class={hint+" line-clamp-3"}>{src().sentenceZh}</Text></If>
         <View class="flex-row items-center gap-2">

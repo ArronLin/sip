@@ -1,13 +1,20 @@
 /**
- * [INPUT]: 字体注册表、宿主传入的排版值、双语排印偏好和更新函数。
- * [OUTPUT]: ReadingType 提供五种字体、六项基础排版控制以及可选的「双语排印」（顺序与 4 套译文样式）。
+ * [INPUT]: 字体注册表、SIP_THEMES、appStore 明暗与主题动作、宿主传入的排版值、双语排印偏好和更新函数。
+ * [OUTPUT]: ReadingType 提供明暗与五套界面主题快捷切换、五种字体、六项基础排版控制以及可选的「双语排印」（顺序与 4 套译文样式）。
  * [POS]: 文章与书摘共用 Popup 内的排版面板。各自负责保存和恢复设置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Text, View } from "nsh";
+import { colorScheme, Text, View } from "nsh";
 import { FONT_OPTIONS } from "../utils/fonts";
-import type { BilingualOrder, BilingualStyle, SipSettings } from "../types";
-import type { CompanionTypographyPrefs } from "../store/appStore";
+import { SIP_THEMES } from "../utils/tokens";
+import type { BilingualOrder, BilingualStyle, SipColorMode, SipSettings } from "../types";
+import {
+  activeColorMode,
+  activeThemeId,
+  setAppColorMode,
+  setAppTheme,
+  type CompanionTypographyPrefs,
+} from "../store/appStore";
 
 type TypePrefs = Pick<SipSettings, "fontFamily" | "fontSize" | "lineHeight" | "maxWidth">;
 type SpacingPrefs = Pick<CompanionTypographyPrefs, "articlePaper" | "articleParaSpacing" | "articleLetterSpacing">;
@@ -26,42 +33,105 @@ export function ReadingType(p: {
 }) {
   return (
     <View
-      class="rounded-2xl border border-black/[0.08] dark:border-white/[0.10] bg-white dark:bg-[#1C1B18] p-4 gap-3.5 shadow-lg"
+      class="rounded-2xl border border-border bg-card p-4 gap-3.5 shadow-lg"
       style={{ width: 296 }}
     >
-      <View class="flex-row items-center justify-between pb-1 border-b border-[#F0EEEA] dark:border-[#262420]">
+      <View class="flex-row items-center justify-between pb-1 border-b border-border">
         <View class="flex-row items-center gap-1.5">
-          <Text class="text-[12px] font-semibold text-[#181715] dark:text-[#F5F4F0]">{p.title}</Text>
-          <Text class="text-[10px] text-[#8E8A84]">{p.hint}</Text>
+          <Text class="text-[12px] font-semibold text-foreground">{p.title}</Text>
+          <Text class="text-[10px] text-muted-foreground">{p.hint}</Text>
         </View>
         <View
           onPress={() => void p.reset()}
           role="button"
           style={{ cursor: "pointer" }}
-          class="rounded-md px-1.5 py-0.5 hover:bg-[#F2F1ED] dark:hover:bg-[#252420] active:opacity-75"
+          class="rounded-md px-1.5 py-0.5 hover:bg-accent active:opacity-75"
         >
-          <Text class="text-[10.5px] text-[#AF490C] dark:text-[#FFA45C]">恢复默认</Text>
+          <Text class="text-[10.5px] text-sip-accent">恢复默认</Text>
+        </View>
+      </View>
+      <View class="gap-1.5 pb-1 border-b border-border">
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[11px] font-medium text-muted-foreground">明暗与主题</Text>
+          <View class="flex-row items-center gap-0.5 rounded-md bg-muted p-0.5">
+            <Each
+              of={[
+                { id: "system" as SipColorMode, label: "系统" },
+                { id: "light" as SipColorMode, label: "浅" },
+                { id: "dark" as SipColorMode, label: "深" },
+              ]}
+            >
+              {(m) => (
+                <View
+                  onPress={() => void setAppColorMode(m().id)}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class={
+                    activeColorMode() === m().id
+                      ? "rounded px-2 py-0.5 bg-background border border-border"
+                      : "rounded px-2 py-0.5 border border-transparent hover:bg-accent"
+                  }
+                >
+                  <Text class="text-[10.5px] text-foreground">{m().label}</Text>
+                </View>
+              )}
+            </Each>
+          </View>
+        </View>
+        <View class="flex-row flex-wrap gap-1.5">
+          <Each of={SIP_THEMES}>
+            {(t) => {
+              const active = () => activeThemeId() === t().id;
+              return (
+                <View
+                  onPress={() => void setAppTheme(t().id)}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class={
+                    active()
+                      ? "flex-row items-center gap-1 rounded-md border border-sip-dot bg-card px-2 py-1 active:opacity-75"
+                      : "flex-row items-center gap-1 rounded-md border border-border bg-background hover:bg-secondary px-2 py-1 active:opacity-75"
+                  }
+                >
+                  <View
+                    class="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: t()[colorScheme()].accentDot }}
+                  />
+                  <Text
+                    class={
+                      active()
+                        ? "text-[11px] font-medium text-foreground"
+                        : "text-[11px] text-muted-foreground"
+                    }
+                  >
+                    {t().name}
+                  </Text>
+                </View>
+              );
+            }}
+          </Each>
         </View>
       </View>
       <View class="gap-1.5">
-        <Text class="text-[11px] font-medium text-[#8A867E]">阅读字体</Text>
+        <Text class="text-[11px] font-medium text-muted-foreground">阅读字体</Text>
         <View class="flex-row flex-wrap gap-1.5">
           <Each of={FONT_OPTIONS}>
             {(f) => (
               <View
                 onPress={() => void p.onType({ fontFamily: f().id })}
                 role="button"
+                style={{ cursor: "pointer" }}
                 class={
                   p.type().fontFamily === f().id
-                    ? "rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-2.5 py-1"
-                    : "rounded-lg border border-[#E2DFD7] dark:border-[#2E2C28] px-2.5 py-1"
+                    ? "rounded-lg border border-transparent bg-primary px-2.5 py-1 items-center justify-center"
+                    : "rounded-lg border border-border bg-background hover:bg-secondary px-2.5 py-1 items-center justify-center"
                 }
               >
                 <Text
                   class={
                     p.type().fontFamily === f().id
-                      ? "text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]"
-                      : "text-[12px] text-[#4A4741] dark:text-[#B5B0A6]"
+                      ? "text-[12px] font-medium text-primary-foreground"
+                      : "text-[12px] text-muted-foreground"
                   }
                 >
                   {f().label}
@@ -73,29 +143,31 @@ export function ReadingType(p: {
       </View>
 
       <View class="flex-row items-center justify-between">
-        <Text class="text-[11px] font-medium text-[#8A867E]">字号</Text>
+        <Text class="text-[11px] font-medium text-muted-foreground">字号</Text>
         <View class="flex-row items-center gap-2">
           <View
             onPress={() => void p.onType({ fontSize: Math.max(14, p.type().fontSize - 1) })}
             role="button"
-            class="rounded-md border border-[#E2DFD7] dark:border-[#2E2C28] px-2.5 py-0.5"
+            style={{ cursor: "pointer" }}
+            class="rounded-md border border-border px-2.5 py-0.5 items-center justify-center"
           >
-            <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">A-</Text>
+            <Text class="text-[12px] text-foreground">A-</Text>
           </View>
-          <Text class="text-[12px] font-mono text-[#1C1B18] dark:text-[#F0EDE6]">{p.type().fontSize}px</Text>
+          <Text class="text-[12px] font-mono text-foreground">{p.type().fontSize}px</Text>
           <View
             onPress={() => void p.onType({ fontSize: Math.min(26, p.type().fontSize + 1) })}
             role="button"
-            class="rounded-md border border-[#E2DFD7] dark:border-[#2E2C28] px-2.5 py-0.5"
+            style={{ cursor: "pointer" }}
+            class="rounded-md border border-border px-2.5 py-0.5 items-center justify-center"
           >
-            <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">A+</Text>
+            <Text class="text-[12px] text-foreground">A+</Text>
           </View>
         </View>
       </View>
 
       <View class="flex-row items-center justify-between">
-        <Text class="text-[11px] font-medium text-[#8A867E]">行距</Text>
-        <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+        <Text class="text-[11px] font-medium text-muted-foreground">行距</Text>
+        <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
           <Each
             of={[
               { v: 1.65, label: "紧凑" },
@@ -109,11 +181,11 @@ export function ReadingType(p: {
                 role="button"
                 class={
                   Math.abs(p.type().lineHeight - lh().v) < 0.05
-                    ? "rounded-md bg-white dark:bg-[#171614] px-2.5 py-0.5"
-                    : "rounded-md px-2.5 py-0.5"
+                    ? "rounded-md border border-transparent bg-background px-2.5 py-0.5 items-center justify-center"
+                    : "rounded-md border border-transparent px-2.5 py-0.5 items-center justify-center"
                 }
               >
-                <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{lh().label}</Text>
+                <Text class="text-[11px] text-foreground">{lh().label}</Text>
               </View>
             )}
           </Each>
@@ -121,8 +193,8 @@ export function ReadingType(p: {
       </View>
 
       <View class="flex-row items-center justify-between">
-        <Text class="text-[11px] font-medium text-[#8A867E]">段距</Text>
-        <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+        <Text class="text-[11px] font-medium text-muted-foreground">段距</Text>
+        <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
           <Each
             of={[
               { v: 0.65, label: "紧凑" },
@@ -137,11 +209,11 @@ export function ReadingType(p: {
                 style={{ cursor: "pointer" }}
                 class={
                   Math.abs(p.spacing().articleParaSpacing - opt().v) < 0.1
-                    ? "rounded-md bg-white dark:bg-[#171614] px-2.5 py-0.5"
-                    : "rounded-md px-2.5 py-0.5"
+                    ? "rounded-md border border-transparent bg-background px-2.5 py-0.5 items-center justify-center"
+                    : "rounded-md border border-transparent px-2.5 py-0.5 items-center justify-center"
                 }
               >
-                <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{opt().label}</Text>
+                <Text class="text-[11px] text-foreground">{opt().label}</Text>
               </View>
             )}
           </Each>
@@ -149,8 +221,8 @@ export function ReadingType(p: {
       </View>
 
       <View class="flex-row items-center justify-between">
-        <Text class="text-[11px] font-medium text-[#8A867E]">字距</Text>
-        <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+        <Text class="text-[11px] font-medium text-muted-foreground">字距</Text>
+        <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
           <Each
             of={[
               { v: 0, label: "标准" },
@@ -165,11 +237,11 @@ export function ReadingType(p: {
                 style={{ cursor: "pointer" }}
                 class={
                   Math.abs(p.spacing().articleLetterSpacing - opt().v) < 0.15
-                    ? "rounded-md bg-white dark:bg-[#171614] px-2.5 py-0.5"
-                    : "rounded-md px-2.5 py-0.5"
+                    ? "rounded-md border border-transparent bg-background px-2.5 py-0.5 items-center justify-center"
+                    : "rounded-md border border-transparent px-2.5 py-0.5 items-center justify-center"
                 }
               >
-                <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{opt().label}</Text>
+                <Text class="text-[11px] text-foreground">{opt().label}</Text>
               </View>
             )}
           </Each>
@@ -177,8 +249,8 @@ export function ReadingType(p: {
       </View>
 
       <View class="flex-row items-center justify-between">
-        <Text class="text-[11px] font-medium text-[#8A867E]">纸面</Text>
-        <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+        <Text class="text-[11px] font-medium text-muted-foreground">纸面</Text>
+        <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
           <Each
             of={[
               { id: "default" as const, label: "纯白" },
@@ -193,11 +265,11 @@ export function ReadingType(p: {
                 style={{ cursor: "pointer" }}
                 class={
                   p.spacing().articlePaper === opt().id
-                    ? "rounded-md bg-white dark:bg-[#171614] px-2.5 py-0.5"
-                    : "rounded-md px-2.5 py-0.5"
+                    ? "rounded-md border border-transparent bg-background px-2.5 py-0.5 items-center justify-center"
+                    : "rounded-md border border-transparent px-2.5 py-0.5 items-center justify-center"
                 }
               >
-                <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{opt().label}</Text>
+                <Text class="text-[11px] text-foreground">{opt().label}</Text>
               </View>
             )}
           </Each>
@@ -205,8 +277,8 @@ export function ReadingType(p: {
       </View>
 
       <View class="flex-row items-center justify-between">
-        <Text class="text-[11px] font-medium text-[#8A867E]">版心宽度</Text>
-        <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+        <Text class="text-[11px] font-medium text-muted-foreground">版心宽度</Text>
+        <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
           <Each
             of={[
               { w: 620, label: "窄" },
@@ -220,11 +292,11 @@ export function ReadingType(p: {
                 role="button"
                 class={
                   p.type().maxWidth === opt().w
-                    ? "rounded-md bg-white dark:bg-[#171614] px-2.5 py-0.5"
-                    : "rounded-md px-2.5 py-0.5"
+                    ? "rounded-md border border-transparent bg-background px-2.5 py-0.5 items-center justify-center"
+                    : "rounded-md border border-transparent px-2.5 py-0.5 items-center justify-center"
                 }
               >
-                <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{opt().label}</Text>
+                <Text class="text-[11px] text-foreground">{opt().label}</Text>
               </View>
             )}
           </Each>
@@ -232,10 +304,10 @@ export function ReadingType(p: {
       </View>
 
       <If when={Boolean(p.bilingual && p.onBilingual)}>
-        <View class="pt-2.5 mt-0.5 border-t border-[#F0EEEA] dark:border-[#262420] gap-2.5">
+        <View class="pt-2.5 mt-0.5 border-t border-border gap-2.5">
           <View class="flex-row items-center justify-between">
-            <Text class="text-[11px] font-medium text-[#8A867E]">双语顺序</Text>
-            <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">双语顺序</Text>
+            <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
               <Each
                 of={[
                   { id: "orig-first" as BilingualOrder, label: "原文在上" },
@@ -252,11 +324,11 @@ export function ReadingType(p: {
                       style={{ cursor: "pointer" }}
                       class={
                         active()
-                          ? "rounded-md bg-white dark:bg-[#171614] px-2.5 py-0.5"
-                          : "rounded-md px-2.5 py-0.5"
+                          ? "rounded-md border border-transparent bg-background px-2.5 py-0.5 items-center justify-center"
+                          : "rounded-md border border-transparent px-2.5 py-0.5 items-center justify-center"
                       }
                     >
-                      <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{opt().label}</Text>
+                      <Text class="text-[11px] text-foreground">{opt().label}</Text>
                     </View>
                   );
                 }}
@@ -265,8 +337,8 @@ export function ReadingType(p: {
           </View>
 
           <View class="flex-row items-center justify-between">
-            <Text class="text-[11px] font-medium text-[#8A867E]">译文样式</Text>
-            <View class="flex-row items-center gap-1 rounded-lg bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">译文样式</Text>
+            <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
               <Each
                 of={[
                   { id: "subtle" as BilingualStyle, label: "纯排" },
@@ -285,11 +357,11 @@ export function ReadingType(p: {
                       style={{ cursor: "pointer" }}
                       class={
                         active()
-                          ? "rounded-md bg-white dark:bg-[#171614] px-2 py-0.5"
-                          : "rounded-md px-2 py-0.5"
+                          ? "rounded-md border border-transparent bg-background px-2 py-0.5 items-center justify-center"
+                          : "rounded-md border border-transparent px-2 py-0.5 items-center justify-center"
                       }
                     >
-                      <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">{opt().label}</Text>
+                      <Text class="text-[11px] text-foreground">{opt().label}</Text>
                     </View>
                   );
                 }}

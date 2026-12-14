@@ -5,18 +5,37 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { expect, open, test } from "nsh/test";
-import { inferSocialAuthPlatform } from "../src/utils/socialMeta";
+import { classifyClipboardUrl } from "../src/utils/format";
+import {
+  extractArticleMediaFlags,
+  extractArticleThumbnail,
+  extractSocialThumbnail,
+  inferSocialAuthPlatform,
+  parseSocialMeta,
+} from "../src/utils/socialMeta";
 
 test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订阅与设置开关", async () => {
   using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
   await app.setViewport(1380, 860);
 
-  // 1. 侧栏显示精简「动态」，展开后进入「全部动态」默认复用三栏精读工作台（含朗读/Aa/折叠引用）
+  // 1. 侧栏显示精简「动态」，支持「按人物 / 按平台 / 按主题」切换；展开后进入「全部动态」并可开关「仅原创」
   await app.waitFor("id:sidebar-social-branch");
   await app.press("id:sidebar-social-branch");
   await app.waitFor("id:sidebar-social-all");
+  await app.waitFor("id:sidebar-social-groupby-btn");
+  await app.press("id:sidebar-social-groupby-btn");
+  await app.waitFor("id:sidebar-social-platform-x");
+  await app.press("id:sidebar-social-platform-x");
+  await app.waitFor("id:article-social-masthead");
+  await app.press("id:sidebar-social-groupby-btn");
+  await app.waitFor("text:未分组");
+  await app.press("id:sidebar-social-groupby-btn");
+  await app.waitFor("text:按人物");
   await app.press("id:sidebar-social-all");
   await app.waitFor("id:article-social-masthead");
+  await app.waitFor("id:social-original-only-btn");
+  await app.press("id:social-original-only-btn");
+  await app.press("id:social-original-only-btn");
   await app.waitFor("text:熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。");
   await app.waitFor("text:朗读");
   await app.waitFor("text:Aa");
@@ -53,6 +72,7 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
   await app.waitFor("id:social-video-play-btn");
   await app.waitFor("id:social-video-expand-btn");
+  await app.wait(150);
   await app.press("id:social-video-expand-btn");
   await app.waitFor("id:media-lightbox-video");
   await app.press("id:media-lightbox-close");
@@ -176,16 +196,103 @@ test("X 免登录预览支持一键登录入口与跳转设置，设置页精简
   await app.wait(250);
   expect(app.shows("id:social-x-circuit-banner")).toBe(false);
 
-  // 3. 高级选项默认收起，展开后显示手动粘贴 Cookie 与 RSSHub
-  expect(app.shows("id:social-x-auth-input")).toBe(false);
-  await app.press("id:social-advanced-toggle");
-  await app.waitFor("id:social-x-auth-input");
+  // 4. 单博主视图展示矢量平台角标 + 紧凑模式下依然显示缩略图与媒体微标
+  await app.waitFor("id:sidebar-social-branch");
+  await app.press("id:sidebar-social-branch");
+  await app.waitFor("text:向阳乔木 >> nth=0");
+  await app.press("text:向阳乔木 >> nth=0");
+  await app.waitFor("id:stream-single-author-badge");
+  await app.waitFor("id:stream-entry-thumb");
+  await app.press("id:stream-options");
+  await app.waitFor("text:紧凑");
+  await app.press("text:紧凑");
+  await app.wait(150);
+  expect(app.shows("id:stream-entry-thumb")).toBe(true);
 });
 
 test("inferSocialAuthPlatform 准确识别即刻/微博/X 鉴权与读取失败信号", () => {
   expect(inferSocialAuthPlatform("无法读取该即刻主页（m.okjike.com 返回 HTTP 404）")).toBe("jike");
   expect(inferSocialAuthPlatform("微博暂未返回用户数据（可能需要填写微博 Cookie）")).toBe("weibo");
   expect(inferSocialAuthPlatform("未能从 X 拉取书签（可能登录态已过期）")).toBe("x");
+  expect(inferSocialAuthPlatform("无法读取该知乎主页（需要知乎登录态）")).toBe("zhihu");
   expect(inferSocialAuthPlatform("404 Not Found", "https://web.okjike.com/u/123")).toBe("jike");
   expect(inferSocialAuthPlatform("RSS 解析超时", "https://example.com/feed.xml")).toBeNull();
+});
+
+test("classifyClipboardUrl 准确区分单篇直读与博主/社区/仓库主页", () => {
+  expect(classifyClipboardUrl("https://www.zhihu.com/question/12345/answer/67890")?.kind).toBe("single_post");
+  expect(classifyClipboardUrl("https://www.xiaohongshu.com/explore/674ab1234")?.kind).toBe("single_post");
+  expect(classifyClipboardUrl("https://www.reddit.com/r/LocalLLaMA/comments/abc/title")?.kind).toBe("single_post");
+  expect(classifyClipboardUrl("https://www.reddit.com/r/LocalLLaMA")?.kind).toBe("social_profile");
+  expect(classifyClipboardUrl("https://github.com/anthropics/claude-code")?.kind).toBe("social_profile");
+  expect(classifyClipboardUrl("not a url")).toBeNull();
+});
+
+test("extractArticleThumbnail 与 extractArticleMediaFlags 支持 HTML 首图兜底、引用视频与多媒体微标统计", () => {
+  const base = {
+    id: "art-1",
+    sourceId: "feed-1",
+    sourceName: "歸藏",
+    origin: "social" as const,
+    title: "测试动态",
+    summary: "测试正文",
+    link: "https://x.com/op7418/status/1",
+    image: null,
+    audioUrl: null,
+    videoUrl: null,
+    published: "2026-12-14T10:00:00Z",
+    publishedTs: 1797242400000,
+    contentHtml: '<p>正文</p><img src="https://example.com/pic1.jpg" /><img src="https://example.com/pixel.svg" />',
+    isRead: false,
+    isBookmarked: false,
+    hasRewrite: false,
+    hasTranslation: false,
+    socialMetaJson: null,
+  };
+
+  // 1. HTML 正文首图兜底（即使 art.image 和 meta.images 均为空）
+  const htmlThumb = extractArticleThumbnail(base, null);
+  expect(htmlThumb?.url).toBe("https://example.com/pic1.jpg");
+  expect(htmlThumb?.kind).toBe("image");
+
+  // 2. 多图社交动态：显示 +extraCount 与 imageCount
+  const multiMeta = parseSocialMeta(
+    JSON.stringify({
+      platform: "x",
+      author: "歸藏",
+      images: ["https://pbs.twimg.com/a.jpg", "https://pbs.twimg.com/b.jpg", "https://pbs.twimg.com/c.jpg"],
+      links: [{ domain: "github.com", url: "https://github.com/a/b" }],
+    })
+  );
+  const multiThumb = extractSocialThumbnail(base, multiMeta);
+  expect(multiThumb?.extraCount).toBe(2);
+  const multiFlags = extractArticleMediaFlags(base, multiMeta);
+  expect(multiFlags.imageCount).toBe(3);
+  expect(multiFlags.hasLink).toBe(true);
+  expect(multiFlags.hasVideo).toBe(false);
+
+  // 3. 引用贴内含视频封面时仍提炼 quoted 缩略图与视频时长微标
+  const quotedVideoMeta = parseSocialMeta(
+    JSON.stringify({
+      platform: "x",
+      author: "歸藏",
+      quoted: {
+        author: "OpenAI",
+        text: "Video demo",
+        images: [],
+        video: {
+          url: "https://video.twimg.com/clip.mp4",
+          poster: "https://pbs.twimg.com/poster.jpg",
+          durationMs: 42000,
+        },
+      },
+    })
+  );
+  const qThumb = extractArticleThumbnail(base, quotedVideoMeta);
+  expect(qThumb?.kind).toBe("quoted");
+  expect(qThumb?.url).toBe("https://pbs.twimg.com/poster.jpg");
+  const qFlags = extractArticleMediaFlags(base, quotedVideoMeta);
+  expect(qFlags.hasVideo).toBe(true);
+  expect(qFlags.videoDurationMs).toBe(42000);
+  expect(qFlags.hasQuoted).toBe(true);
 });

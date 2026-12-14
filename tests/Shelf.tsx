@@ -7,6 +7,7 @@
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { BookshelfView } from "../src/components/BookshelfView";
+import { WebDavBrowserModal } from "../src/components/WebDavBrowserModal";
 import { books, weReadStatus } from "../src/store/bookStore";
 import { posterDraft } from "../src/store/appStore";
 import { sipApi } from "../src/api/client";
@@ -120,8 +121,20 @@ let mockWebDav: WebDavStatus = {
   syncing: false,
   cloudOnlyCount: 1,
   syncedCount: 1,
+  detectedFolders: [
+    {
+      id: "icloud",
+      label: "iCloud 云盘",
+      path: "/Users/test/Library/Mobile Documents/com~apple~CloudDocs/SipBooks",
+      exists: true,
+      bookCount: 2,
+    },
+  ],
   config: {
     enabled: false,
+    mode: "folder",
+    localFolder: "",
+    localFolderLabel: "",
     preset: "nutstore",
     url: "",
     remoteDir: "/SipBooks",
@@ -148,22 +161,30 @@ sipApi.disconnectWebDav = async () => {
     ...mockWebDav,
     configured: false,
     hasPassword: false,
-    config: { ...mockWebDav.config, enabled: false, url: "", username: "" },
+    config: { ...mockWebDav.config, enabled: false, url: "", username: "", localFolder: "" },
   };
   return mockWebDav;
 };
 sipApi.saveWebDavConfig = async (payload) => {
+  const nextMode = payload.mode ?? mockWebDav.config.mode;
+  const nextLocal = payload.localFolder ?? mockWebDav.config.localFolder;
+  const nextUrl = payload.url ?? mockWebDav.config.url;
+  const nextUser = payload.username ?? mockWebDav.config.username;
   mockWebDav = {
     ...mockWebDav,
-    configured: Boolean(payload.url ?? mockWebDav.config.url) && Boolean(payload.username ?? mockWebDav.config.username),
+    configured:
+      nextMode === "folder" ? Boolean(nextLocal) : Boolean(nextUrl) && Boolean(nextUser),
     hasPassword: mockWebDav.hasPassword || Boolean(payload.password),
     config: {
       ...mockWebDav.config,
       enabled: payload.enabled ?? mockWebDav.config.enabled,
+      mode: nextMode,
+      localFolder: nextLocal,
+      localFolderLabel: payload.localFolderLabel ?? mockWebDav.config.localFolderLabel,
       preset: payload.preset ?? mockWebDav.config.preset,
-      url: payload.url ?? mockWebDav.config.url,
+      url: nextUrl,
       remoteDir: payload.remoteDir ?? mockWebDav.config.remoteDir,
-      username: payload.username ?? mockWebDav.config.username,
+      username: nextUser,
       autoSync: payload.autoSync ?? mockWebDav.config.autoSync,
       onDemandDownload: payload.onDemandDownload ?? mockWebDav.config.onDemandDownload,
     },
@@ -190,9 +211,43 @@ sipApi.syncWebDav = async () => {
     status: mockWebDav,
   };
 };
+let pickedRemote = new Set<string>();
+sipApi.browseWebDavDir = async (relPath = "") => {
+  if (!relPath) {
+    return {
+      path: "",
+      parentPath: null,
+      rootLabel: "/SipBooks",
+      items: [
+        { name: "历史", relPath: "历史", isDir: true, format: "", size: 0, inLibrary: false, localBookId: null },
+      ],
+    };
+  }
+  return {
+    path: "历史",
+    parentPath: "",
+    rootLabel: "/SipBooks",
+    items: [
+      {
+        name: "资治通鉴.epub",
+        relPath: "历史/资治通鉴.epub",
+        isDir: false,
+        format: "epub",
+        size: 2048000,
+        inLibrary: pickedRemote.has("历史/资治通鉴.epub"),
+        localBookId: pickedRemote.has("历史/资治通鉴.epub") ? "local0" : null,
+      },
+    ],
+  };
+};
+sipApi.importWebDavRemoteItems = async (items) => {
+  for (const it of items) pickedRemote.add(it.relPath);
+  return { importedCount: items.length, books: [], firstBook: null };
+};
 mount(() => (
   <Window id="main" title="Sip" defaultSize={{ width: 1150, height: 800 }}>
     <BookshelfView />
+    <WebDavBrowserModal />
     <View
       onPress={() => {
         stats.set(String(seen.size));

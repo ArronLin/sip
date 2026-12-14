@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives, sipApi, appStore, Icons, format utilities, and DiscoverPreviewTarget
- * [OUTPUT]: 支持 RSS/公众号/动态单篇直读与小宇宙单集完整列表预览。exports PreviewDrawer inline full-height preview view for SubCast Media shows (with playable episodes before subscribing), Social feeds, and RSS/Blog/WeChat feeds
+ * [OUTPUT]: 支持乔木精选、RSS、公众号与动态源在线预览（含一键订阅/退订、进入阅读与单篇直读）以及小宇宙单集完整列表预览。exports PreviewDrawer inline full-height preview view for SubCast Media shows (with playable episodes before subscribing), Social feeds, Qiaomu curated columns, and RSS/Blog/WeChat feeds
  * [POS]: Detail preview view rendered inside DiscoverView when inspecting a show, podcast, YouTube channel, or RSS feed
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,10 +15,12 @@ import {
   openPreviewEpisode,
   openSettingsPage,
   personalFeeds,
+  qiaomuSources,
   selectChannel,
   subscribeSmart,
   translatedTitles,
   tryPromptSocialLogin,
+  updateQiaomuSourceMeta,
 } from "../store/appStore";
 import type {
   DiscoverPreviewTarget,
@@ -77,7 +79,7 @@ export function PreviewDrawer(props: {
   const socialPlatform = signal<string>("");
   const socialFetchMode = signal<string>("");
   const socialNotice = signal<string | null>(null);
-  const loginPlatform = signal<"x" | "weibo" | "jike" | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | null>(null);
   const openingArtId = signal<string | null>(null);
 
   const attempt = signal(0);
@@ -159,6 +161,38 @@ export function PreviewDrawer(props: {
       } finally {
         loading.set(false);
       }
+    } else if (t.kind === "qiaomu") {
+      loading.set(true);
+      try {
+        rssTitle.set(t.title);
+        rssFeedUrl.set(t.siteUrl ?? "");
+        rssSiteUrl.set(t.siteUrl ?? null);
+        let list = (
+          await sipApi.listArticles({
+            origin: "qiaomu",
+            sourceId: t.sourceId,
+            limit: 30,
+          })
+        ).articles;
+        if (list.length === 0) {
+          await sipApi.syncQiaomu({ sourceId: t.sourceId, limit: 25 });
+          list = (
+            await sipApi.listArticles({
+              origin: "qiaomu",
+              sourceId: t.sourceId,
+              limit: 30,
+            })
+          ).articles;
+        }
+        rssArticles.set(list);
+        ensureBilingualTitles(
+          list.filter((a) => !a.titleZh).map((a) => ({ id: a.id, text: a.title }))
+        );
+      } catch (e) {
+        error.set(String(e));
+      } finally {
+        loading.set(false);
+      }
     } else {
       loading.set(true);
       try {
@@ -204,13 +238,19 @@ export function PreviewDrawer(props: {
 
   function subscribedPersonalFeed() {
     const t = props.target();
-    if (t.kind === "media") return undefined;
+    if (t.kind === "media" || t.kind === "qiaomu") return undefined;
     const raw = t.kind === "social" ? t.input : t.url;
     const key1 = normUrl(raw);
     const key2 = rssFeedUrl() ? normUrl(rssFeedUrl()) : "";
     return personalFeeds().find(
       (f) => normUrl(f.url) === key1 || (key2 !== "" && normUrl(f.url) === key2)
     );
+  }
+
+  function subscribedQiaomuSource() {
+    const t = props.target();
+    if (t.kind !== "qiaomu") return false;
+    return qiaomuSources().find((s) => s.id === t.sourceId)?.subscribed !== false;
   }
 
   async function handleSubscribe(retried = false) {
@@ -222,6 +262,8 @@ export function PreviewDrawer(props: {
         await subscribeSmart(previewShow()?.feedUrl || t.input, "media", undefined, false);
       } else if (t.kind === "social") {
         await subscribeSmart(rssFeedUrl() || t.input, "social", undefined, false);
+      } else if (t.kind === "qiaomu") {
+        await updateQiaomuSourceMeta(t.sourceId, { subscribed: !subscribedQiaomuSource() });
       } else {
         await subscribeSmart(rssFeedUrl() || t.url, "rss", t.subtitle, false);
       }
@@ -246,6 +288,7 @@ export function PreviewDrawer(props: {
     const t = props.target();
     if (t.kind === "media") return t.title || previewShow()?.title || t.input;
     if (t.kind === "social") return rssTitle() || t.title || t.input;
+    if (t.kind === "qiaomu") return t.title;
     return rssTitle() || t.title || t.url;
   };
 
@@ -258,6 +301,9 @@ export function PreviewDrawer(props: {
     if (t.kind === "social") {
       return t.bio || socialHandle() || rssSiteUrl() || t.input;
     }
+    if (t.kind === "qiaomu") {
+      return t.siteUrl || `乔木精选 · ${t.divider}`;
+    }
     return t.description || rssSiteUrl() || t.url;
   };
 
@@ -269,32 +315,32 @@ export function PreviewDrawer(props: {
   };
 
   return (
-    <View testID="discover-preview-panel" class="flex-1 flex-col bg-white dark:bg-[#111110] overflow-hidden">
+    <View testID="discover-preview-panel" class="flex-1 flex-col bg-background overflow-hidden">
       {/* Top Breadcrumb Bar */}
       <View
         desktop={{ windowDrag: true }}
-        class="flex-row items-center justify-between px-8 border-b border-[#EFECE7] dark:border-[#232220] bg-white dark:bg-[#111110]"
+        class="flex-row items-center justify-between px-8 border-b border-border bg-background"
         style={{ paddingTop: 34, paddingBottom: 12 }}
       >
         <View
           testID="preview-back-btn"
           onPress={props.onBack}
           role="button"
-          class="flex-row items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-[#F5F4F2] dark:hover:bg-[#22211E] active:opacity-75"
+          class="flex-row items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
         >
-          <Ico icon={ArrowLeft} size={14} class="text-[#55524C] dark:text-[#C5C2BC]" />
-          <Text class="text-[13px] font-medium text-[#272522] dark:text-[#F5F4F0]">返回探索发现</Text>
+          <Ico icon={ArrowLeft} size={14} class="text-muted-foreground" />
+          <Text class="text-[13px] font-medium text-foreground">返回探索发现</Text>
         </View>
         <View class="flex-row items-center gap-2">
           <If when={refreshing()}>
-            <Text class="text-[11px] text-[#8A867E]">正在同步最新期数…</Text>
+            <Text class="text-[11px] text-muted-foreground">正在同步最新期数…</Text>
           </If>
           <View
             onPress={() => attempt.update((n) => n + 1)}
             role="button"
-            class="p-1.5 rounded-lg hover:bg-[#F2EFE8] dark:hover:bg-[#25231F]"
+            class="p-1.5 rounded-lg hover:bg-accent"
           >
-            <Ico icon={RefreshCw} size={13} class="text-[#6E6B65] dark:text-[#9C978E]" />
+            <Ico icon={RefreshCw} size={13} class="text-muted-foreground" />
           </View>
         </View>
       </View>
@@ -303,14 +349,14 @@ export function PreviewDrawer(props: {
       <Scroll class="flex-1" contentClass="px-8 py-6 gap-6 items-center">
         <View class="w-full flex-col gap-6" style={{ maxWidth: 820 }}>
           {/* Editorial Show / Feed Hero Header */}
-          <View class="flex-row items-start gap-5 rounded-2xl border border-[#E6E1D8] dark:border-[#272521] bg-[#FFFEFB] dark:bg-[#1B1A17] p-5">
+          <View class="flex-row items-start gap-5 rounded-2xl border border-border bg-card p-5">
             <If
               when={displayCover()}
               else={
-                <View class="w-24 h-24 rounded-xl bg-[#F3EFE8] dark:bg-[#25231F] items-center justify-center border border-[#E5E0D6] dark:border-[#302D28]">
+                <View class="w-24 h-24 rounded-xl bg-muted items-center justify-center border border-[#E5E0D6] dark:border-[#302D28]">
                   <Ico
                     icon={
-                      props.target().kind === "rss"
+                      props.target().kind === "rss" || props.target().kind === "qiaomu"
                         ? Rss
                         : props.target().kind === "media" &&
                             (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
@@ -326,7 +372,7 @@ export function PreviewDrawer(props: {
               {(cover) => (
                 <Image
                   src={cover()}
-                  class="rounded-xl bg-[#EFECE5] dark:bg-[#25231F]"
+                  class="rounded-xl bg-muted"
                   style={{ width: 96, height: 96 }}
                 />
               )}
@@ -334,10 +380,12 @@ export function PreviewDrawer(props: {
 
             <View class="flex-1 flex-col gap-2">
               <View class="flex-row flex-wrap items-center gap-2">
-                <View class="rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2 py-0.5">
-                  <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                <View class="rounded-md bg-sip-dot/10 px-2 py-0.5">
+                  <Text class="text-[11px] font-medium text-sip-accent">
                     {props.target().kind === "rss"
                       ? (props.target() as Extract<DiscoverPreviewTarget, { kind: "rss" }>).subtitle || "RSS 订阅源"
+                      : props.target().kind === "qiaomu"
+                        ? `乔木精选 · ${(props.target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>).divider}`
                       : props.target().kind === "social"
                         ? socialPlatform() === "weibo"
                           ? "微博博主"
@@ -383,11 +431,11 @@ export function PreviewDrawer(props: {
                   }
                 >
                   <View class="rounded-md bg-[#EDE9E0] dark:bg-[#25231F] px-2 py-0.5">
-                    <Text class="text-[11px] text-[#5C5952] dark:text-[#C5C0B6]">含乔木精读</Text>
+                    <Text class="text-[11px] text-muted-foreground">含乔木精读</Text>
                   </View>
                 </If>
                 <If when={props.target().kind === "media" && previewShow()?.author}>
-                  <Text class="text-[12px] text-[#78746C] dark:text-[#9C978E]">
+                  <Text class="text-[12px] text-muted-foreground dark:text-muted-foreground">
                     {previewShow()?.author}
                   </Text>
                 </If>
@@ -398,72 +446,126 @@ export function PreviewDrawer(props: {
               </Text>
 
               <If when={displayDesc() !== ""}>
-                <Text class="line-clamp-3 text-[13px] leading-relaxed text-[#5C5952] dark:text-[#B5B0A6]">
+                <Text class="line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
                   {displayDesc()}
                 </Text>
               </If>
 
               <View class="flex-row flex-wrap items-center gap-2.5 pt-1">
                 <If
-                  when={
-                    props.target().kind === "media"
-                      ? Boolean(subscribedMediaShow())
-                      : Boolean(subscribedPersonalFeed())
-                  }
+                  when={props.target().kind === "qiaomu"}
                   else={
+                    <If
+                      when={
+                        props.target().kind === "media"
+                          ? Boolean(subscribedMediaShow())
+                          : Boolean(subscribedPersonalFeed())
+                      }
+                      else={
+                        <View
+                          testID="preview-subscribe-btn"
+                          onPress={() => void handleSubscribe()}
+                          role="button"
+                          class="flex-row items-center gap-1.5 rounded-xl bg-primary px-4 py-2 hover:opacity-90 active:opacity-80"
+                        >
+                          <Ico icon={Plus} size={14} class="text-primary-foreground" />
+                          <Text class="text-[13px] font-medium text-primary-foreground">
+                            {subscribing() ? "订阅中…" : "订阅"}
+                          </Text>
+                        </View>
+                      }
+                    >
+                      <View
+                        onPress={() => {
+                          if (props.target().kind === "media") {
+                            const sub = subscribedMediaShow();
+                            if (sub) void selectChannel({ mode: "media", showId: sub.id, label: sub.title });
+                          } else if (props.target().kind === "social") {
+                            const feed = subscribedPersonalFeed();
+                            if (feed)
+                              void selectChannel({
+                                mode: "social",
+                                feedId: feed.id,
+                                label: feed.title,
+                              });
+                          } else {
+                            const feed = subscribedPersonalFeed();
+                            if (feed)
+                              void selectChannel({
+                                mode: "personal",
+                                feedId: feed.id,
+                                label: feed.title,
+                              });
+                          }
+                        }}
+                        role="button"
+                        class="flex-row items-center gap-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2"
+                      >
+                        <Ico icon={Check} size={14} class="text-emerald-700 dark:text-emerald-300" />
+                        <Text class="text-[13px] font-medium text-emerald-700 dark:text-emerald-300">
+                          已订阅 · 进入查看
+                        </Text>
+                      </View>
+                    </If>
+                  }
+                >
+                  <>
                     <View
                       testID="preview-subscribe-btn"
                       onPress={() => void handleSubscribe()}
                       role="button"
-                      class="flex-row items-center gap-1.5 rounded-xl bg-[#181715] dark:bg-[#F5F4F0] px-4 py-2 hover:bg-[#2E2C29] active:opacity-80"
+                      style={{ cursor: "pointer" }}
+                      class={
+                        subscribedQiaomuSource()
+                          ? "flex-row items-center gap-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2 hover:opacity-90"
+                          : "flex-row items-center gap-1.5 rounded-xl bg-primary px-4 py-2 hover:opacity-90 active:opacity-80"
+                      }
                     >
-                      <Ico icon={Plus} size={14} class="text-white dark:text-[#181715]" />
-                      <Text class="text-[13px] font-medium text-white dark:text-[#181715]">
-                        {subscribing() ? "订阅中…" : "订阅"}
+                      <Ico
+                        icon={subscribedQiaomuSource() ? Check : Plus}
+                        size={14}
+                        class={
+                          subscribedQiaomuSource()
+                            ? "text-emerald-700 dark:text-emerald-300"
+                            : "text-primary-foreground"
+                        }
+                      />
+                      <Text
+                        class={
+                          subscribedQiaomuSource()
+                            ? "text-[13px] font-medium text-emerald-700 dark:text-emerald-300"
+                            : "text-[13px] font-medium text-primary-foreground"
+                        }
+                      >
+                        {subscribing()
+                          ? "处理中…"
+                          : subscribedQiaomuSource()
+                            ? "已订阅（点击取消）"
+                            : "订阅此源"}
                       </Text>
                     </View>
-                  }
-                >
-                  <View
-                    onPress={() => {
-                      if (props.target().kind === "media") {
-                        const sub = subscribedMediaShow();
-                        if (sub) void selectChannel({ mode: "media", showId: sub.id, label: sub.title });
-                      } else if (props.target().kind === "social") {
-                        const feed = subscribedPersonalFeed();
-                        if (feed)
-                          void selectChannel({
-                            mode: "social",
-                            feedId: feed.id,
-                            label: feed.title,
-                          });
-                      } else {
-                        const feed = subscribedPersonalFeed();
-                        if (feed)
-                          void selectChannel({
-                            mode: "personal",
-                            feedId: feed.id,
-                            label: feed.title,
-                          });
-                      }
-                    }}
-                    role="button"
-                    class="flex-row items-center gap-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2"
-                  >
-                    <Ico icon={Check} size={14} class="text-emerald-700 dark:text-emerald-300" />
-                    <Text class="text-[13px] font-medium text-emerald-700 dark:text-emerald-300">
-                      已订阅 · 进入查看
-                    </Text>
-                  </View>
+                    <View
+                      testID="preview-qiaomu-open-stream"
+                      onPress={() => {
+                        const t = props.target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>;
+                        void selectChannel({ mode: "qiaomu", sourceId: t.sourceId, label: t.title });
+                      }}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-xl border border-border bg-secondary px-3.5 py-2 hover:bg-accent"
+                    >
+                      <Text class="text-[13px] font-medium text-foreground">进入阅读</Text>
+                    </View>
+                  </>
                 </If>
 
                 <If when={props.target().kind === "media" && previewEpisodes().length > 0}>
-                  <Text class="text-[12px] text-[#8A867E]">
+                  <Text class="text-[12px] text-muted-foreground">
                     {`共预览 ${previewEpisodes().length} 期 · 不订阅也可以直接试听或观看`}
                   </Text>
                 </If>
                 <If when={props.target().kind !== "media" && rssArticles().length > 0}>
-                  <Text class="text-[12px] text-[#8A867E]">
+                  <Text class="text-[12px] text-muted-foreground">
                     {`最近 ${rssArticles().length} 条内容 · 不订阅也可以直接点击阅读`}
                   </Text>
                 </If>
@@ -484,7 +586,15 @@ export function PreviewDrawer(props: {
                 t.kind === "social" ? t.input : t.kind === "rss" ? t.url : null
               );
               const authLabel =
-                authPlat === "x" ? "一键登录 X" : authPlat === "jike" ? "扫码登录即刻" : authPlat === "weibo" ? "扫码登录微博" : "";
+                authPlat === "x"
+                  ? "一键登录 X"
+                  : authPlat === "jike"
+                    ? "扫码登录即刻"
+                    : authPlat === "zhihu"
+                      ? "扫码登录知乎"
+                      : authPlat === "weibo"
+                        ? "扫码登录微博"
+                        : "";
               return (
                 <View class="rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/25 p-5 flex-col gap-3">
                   <Text class="text-[13px] text-rose-700 dark:text-rose-300">
@@ -496,9 +606,9 @@ export function PreviewDrawer(props: {
                         onPress={() => loginPlatform.set(authPlat)}
                         role="button"
                         style={{ cursor: "pointer" }}
-                        class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1.5 hover:opacity-90 active:opacity-75"
+                        class="rounded-lg bg-primary px-3 py-1.5 hover:opacity-90 active:opacity-75"
                       >
-                        <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                        <Text class="text-[12px] font-medium text-primary-foreground">
                           {authLabel}
                         </Text>
                       </View>
@@ -534,9 +644,9 @@ export function PreviewDrawer(props: {
                     onPress={() => loginPlatform.set("x")}
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1.5 hover:opacity-90 active:opacity-75"
+                    class="rounded-lg bg-primary px-3 py-1.5 hover:opacity-90 active:opacity-75"
                   >
-                    <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                    <Text class="text-[12px] font-medium text-primary-foreground">
                       登录 X 小号
                     </Text>
                   </View>
@@ -577,20 +687,20 @@ export function PreviewDrawer(props: {
                       }
                     }}
                     role="button"
-                    class="flex-row items-center justify-between gap-4 rounded-xl border border-[#ECEAE5] dark:border-[#262522] bg-white dark:bg-[#191816] px-4 py-3 hover:bg-[#FAF9F7] dark:hover:bg-[#22211E] active:opacity-80"
+                    class="flex-row items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
                   >
                     <View class="flex-row items-center gap-3 flex-1 overflow-hidden">
                       <If when={ep().cover}>
                         {(img) => (
                           <Image
                             src={img()}
-                            class="rounded-lg border border-black/5 bg-[#F5F4F2]"
+                            class="rounded-lg border border-black/5 bg-muted"
                             style={{ width: 64, height: 40 }}
                           />
                         )}
                       </If>
                       <View class="flex-1 flex-col gap-0.5 overflow-hidden">
-                        <Text class="line-clamp-1 text-[13.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                        <Text class="line-clamp-1 text-[13.5px] font-medium text-foreground">
                           {translatedTitles()[ep().id] || ep().title}
                         </Text>
                         <If
@@ -599,23 +709,23 @@ export function PreviewDrawer(props: {
                             translatedTitles()[ep().id] !== ep().title
                           }
                         >
-                          <Text class="line-clamp-1 text-[11px] text-[#9A968F] dark:text-[#78746E]">
+                          <Text class="line-clamp-1 text-[11px] text-muted-foreground">
                             {ep().title}
                           </Text>
                         </If>
                         <View class="flex-row items-center gap-2.5">
                           <If when={ep().published}>
-                            <Text class="text-[11px] text-[#8E8A84]">
+                            <Text class="text-[11px] text-muted-foreground">
                               {formatRelativeTime(ep().published)}
                             </Text>
                           </If>
                           <If when={ep().duration}>
-                            <Text class="text-[11px] font-mono text-[#8E8A84]">
+                            <Text class="text-[11px] font-mono text-muted-foreground">
                               {formatDuration(ep().duration)}
                             </Text>
                           </If>
                           <If when={ep().hasTranscript}>
-                            <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                            <Text class="text-[11px] font-medium text-sip-accent">
                               已有字幕
                             </Text>
                           </If>
@@ -623,9 +733,9 @@ export function PreviewDrawer(props: {
                       </View>
                     </View>
 
-                    <View class="flex-row items-center gap-1 rounded-lg border border-[#E6E4DF] dark:border-[#32302C] bg-[#FAF9F7] dark:bg-[#252421] px-2.5 py-1.5">
+                    <View class="flex-row items-center gap-1 rounded-lg border border-border bg-muted px-2.5 py-1.5">
                       <Ico icon={Play} size={11} class={SIP_ACCENT.icon} />
-                      <Text class="text-[11.5px] font-medium text-[#272522] dark:text-[#F5F4F0]">
+                      <Text class="text-[11.5px] font-medium text-foreground">
                         {openingEpId() === ep().id
                           ? "打开中…"
                           : ep().videoId
@@ -644,7 +754,7 @@ export function PreviewDrawer(props: {
             <View class="flex-col gap-2">
               <Each of={rssArticles()}>
                 {(art) => (
-                  <View class="flex-row items-center justify-between gap-4 rounded-xl border border-[#EAE5DC] dark:border-[#262420] bg-[#FFFEFB] dark:bg-[#1B1A17] px-4 py-3.5 hover:bg-[#FAF7F2] dark:hover:bg-[#22211E]">
+                  <View class="flex-row items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3.5 hover:bg-accent">
                     <View
                       testID={`preview-rss-item-${art().id}`}
                       onPress={async () => {
@@ -683,7 +793,7 @@ export function PreviewDrawer(props: {
                           <View class="flex-1 flex-row items-center gap-3 overflow-hidden">
                             <If when={Boolean(thumb)}>
                               <View
-                                class="rounded-xl overflow-hidden border border-[#E6E3DC] dark:border-[#2E2D2A] bg-[#F3F1EC] dark:bg-[#232220]"
+                                class="rounded-xl overflow-hidden border border-border bg-muted"
                                 style={{ width: 56, height: 56, flexShrink: 0 }}
                               >
                                 <Image
@@ -703,31 +813,31 @@ export function PreviewDrawer(props: {
                                   (art().titleZh || translatedTitles()[art().id]) !== art().title
                                 }
                               >
-                                <Text class="line-clamp-1 text-[11px] text-[#9A968F] dark:text-[#78746E]">
+                                <Text class="line-clamp-1 text-[11px] text-muted-foreground">
                                   {art().title}
                                 </Text>
                               </If>
                               <If when={cleanSummary && cleanSummary !== art().title}>
-                                <Text class="line-clamp-2 text-[12px] leading-relaxed text-[#6E6B65] dark:text-[#9C978E]">
+                                <Text class="line-clamp-2 text-[12px] leading-relaxed text-muted-foreground">
                                   {cleanSummary}
                                 </Text>
                               </If>
                               <View class="flex-row items-center gap-2 pt-0.5">
                                 <If when={art().publishedTs > 0}>
-                                  <Text class="text-[11px] text-[#8A867E]">
+                                  <Text class="text-[11px] text-muted-foreground">
                                     {formatRelativeTime(art().publishedTs)}
                                   </Text>
                                 </If>
                                 <If when={Boolean(sMeta?.images && sMeta.images.length > 1)}>
-                                  <View class="rounded bg-[#F3EFE8] dark:bg-[#262420] px-1.5 py-0.5">
-                                    <Text class="text-[10px] text-[#7A7670] dark:text-[#B5B0A6]">
+                                  <View class="rounded bg-muted px-1.5 py-0.5">
+                                    <Text class="text-[10px] text-muted-foreground">
                                       {`${sMeta!.images.length} 图`}
                                     </Text>
                                   </View>
                                 </If>
                                 <If when={hasVideo}>
-                                  <View class="rounded bg-[#FFF1E6] dark:bg-[#332215] px-1.5 py-0.5">
-                                    <Text class="text-[10px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                  <View class="rounded bg-sip-dot/10 px-1.5 py-0.5">
+                                    <Text class="text-[10px] font-medium text-sip-accent">
                                       ▶ 视频
                                     </Text>
                                   </View>
@@ -741,13 +851,13 @@ export function PreviewDrawer(props: {
                                 </If>
                                 <If when={Boolean(sMeta?.quoted)}>
                                   <View class="rounded bg-[#F6F4EE] dark:bg-[#252420] px-1.5 py-0.5">
-                                    <Text class="text-[10px] text-[#7A7670] dark:text-[#B5B0A6]">
+                                    <Text class="text-[10px] text-muted-foreground">
                                       {`↳ 引用 ${sMeta!.quoted!.author || sMeta!.quoted!.handle}`}
                                     </Text>
                                   </View>
                                 </If>
                                 <If when={Boolean(art().audioUrl)}>
-                                  <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                  <Text class="text-[11px] font-medium text-sip-accent">
                                     含音频
                                   </Text>
                                 </If>
@@ -757,11 +867,11 @@ export function PreviewDrawer(props: {
                         );
                       })()}
                       <View
-                        class="flex-row items-center gap-1 rounded-lg border border-[#E6E4DF] dark:border-[#32302C] bg-[#FAF9F7] dark:bg-[#252421] px-2.5 py-1.5"
+                        class="flex-row items-center gap-1 rounded-lg border border-border bg-muted px-2.5 py-1.5"
                         style={{ flexShrink: 0 }}
                       >
                         <Ico icon={art().audioUrl ? Headphones : Play} size={11} class={SIP_ACCENT.icon} />
-                        <Text class="text-[11.5px] font-medium text-[#272522] dark:text-[#F5F4F0]">
+                        <Text class="text-[11.5px] font-medium text-foreground">
                           {openingArtId() === art().id
                             ? "打开中…"
                             : art().audioUrl
@@ -777,8 +887,8 @@ export function PreviewDrawer(props: {
                         style={{ cursor: "pointer", flexShrink: 0 }}
                         class="flex-row items-center gap-1 rounded-lg border border-[#E2DDD4] dark:border-[#322F2A] px-2 py-1.5 hover:bg-[#F3EFE8] dark:hover:bg-[#25231F]"
                       >
-                        <Ico icon={ExternalLink} size={11} class="text-[#6E6B65] dark:text-[#9C978E]" />
-                        <Text class="text-[11px] text-[#5C5952] dark:text-[#C5C0B6]">原文</Text>
+                        <Ico icon={ExternalLink} size={11} class="text-muted-foreground" />
+                        <Text class="text-[11px] text-muted-foreground">原文</Text>
                       </View>
                     </If>
                   </View>

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 提供时间轴与章节。transcript_history 提供上一版标识。transcription 控制转写。cohere 提供独立模型。depends on subcast_core::{ai, asr, db, llm, model, ops, settings}, state::{SipState, TaskSink}
- * [OUTPUT]: 按发布时间分页列出订阅和独立单集。校验 SubCast 本机模型 ID。云端服务独立读取模型。exports SubCast media subscription, multi-engine transcription, translation, AI Guide, AI Q&A, Article AI Q&A, and settings handlers
+ * [OUTPUT]: 按发布时间分页列出订阅和独立单集。校验 SubCast 本机模型 ID。云端服务独立读取模型。规范化 Gemini 模型 ID 并支持本地 Agent 模型拉取、并发池状态查询/重置与任务取消。exports SubCast media subscription, multi-engine transcription, translation, AI Guide, AI Q&A, Article AI Q&A, and settings handlers
  * [POS]: Native Rust bridge unifying SubCast's video/podcast/ASR/LLM engine into Sip
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -202,7 +202,13 @@ pub async fn preview_media(state: &SipState, input: &str, cached_only: bool) -> 
 }
 
 pub fn list_shows(state: &SipState) -> Result<Value> {
-    let shows = db::list_shows(&state.subcast.db.lock())?;
+    let mut shows = db::list_shows(&state.subcast.db.lock())?;
+    let show_names = state.rss_db.lock().get_media_show_names();
+    for s in &mut shows {
+        if let Some(custom) = show_names.get(&s.id).filter(|v| !v.trim().is_empty()) {
+            s.title = custom.clone();
+        }
+    }
     Ok(json!({ "shows": shows }))
 }
 
@@ -559,7 +565,7 @@ pub fn start_translate_job(
 
     let task_id_bg = task_id.clone();
     let state_bg = Arc::clone(&state);
-    state.rt.spawn(async move {
+    let handle = state.rt.spawn(async move {
         let sink = TaskSink {
             tasks: Arc::clone(&state_bg.tasks),
             task_id: task_id_bg.clone(),
@@ -580,6 +586,8 @@ pub fn start_translate_job(
         )
         .await;
 
+        state_bg.translate_handles.lock().remove(&task_id_bg);
+
         match res {
             Ok(report) => {
                 let eng = if report.engine == "llm" { "AI 精翻" } else { "字幕翻译" };
@@ -594,18 +602,21 @@ pub fn start_translate_job(
                 );
             }
             Err(e) => {
+                let msg = e.to_string();
+                let stopped = msg.contains("已取消") || msg.contains("已重置");
                 state_bg.update_task(
                     &task_id_bg,
                     "translate",
-                    "error",
+                    if stopped { "stopped" } else { "error" },
                     0.0,
-                    format!("翻译失败：{e}"),
+                    if stopped { msg } else { format!("翻译失败：{e}") },
                     true,
-                    Some(e.to_string()),
+                    if stopped { None } else { Some(e.to_string()) },
                 );
             }
         }
     });
+    state.translate_handles.lock().insert(task_id.clone(), handle.abort_handle());
 
     Ok(json!({ "taskId": task_id, "alreadyRunning": false }))
 }
@@ -688,7 +699,7 @@ pub async fn generate_episode_article(
         (ep, t, zh)
     };
 
-    let resolved = settings::resolve_chat_provider(
+    let resolved = settings::resolve_article_provider(
         &state.subcast,
         provider_id.filter(|s| !s.is_empty()),
         model.filter(|s| !s.is_empty()),
@@ -712,7 +723,11 @@ pub async fn generate_episode_article(
     );
 
     let sink = state.stream_sink(stream_key);
-    let req_id = format!("deep-article:{}", chrono::Utc::now().timestamp_millis());
+    let req_id = stream_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("deep-article:{}", chrono::Utc::now().timestamp_millis()));
     let article_res = ops::llm_chat(
         &state.subcast,
         &req_id,
@@ -929,6 +944,122 @@ pub async fn detect_local_agents() -> Result<Value> {
         })
         .collect();
     Ok(json!({ "agents": list }))
+}
+
+pub async fn fetch_local_agent_models(state: &SipState, kind_str: &str) -> Result<Value> {
+    let kind_name = kind_str.trim().trim_start_matches("cli-");
+    let kind = agents::Kind::parse(kind_name)
+        .ok_or_else(|| anyhow!("未知的本地 Agent：{kind_str}"))?;
+    let list = if kind == agents::Kind::Claude {
+        vec![
+            agents::AgentModel { id: "sonnet".into(), name: "Claude Sonnet（默认）".into() },
+            agents::AgentModel { id: "opus".into(), name: "Claude Opus".into() },
+            agents::AgentModel { id: "haiku".into(), name: "Claude Haiku".into() },
+        ]
+    } else {
+        let path = agents::path_of(kind)
+            .ok_or_else(|| anyhow!("未找到 {} 可执行文件", agents::display(kind)))?;
+        agents::models(kind, &path).await?
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<String> = list
+        .iter()
+        .map(|m| m.id.trim().to_string())
+        .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+        .collect();
+
+    let cli_id = format!("cli-{}", kind.id());
+    if !ids.is_empty() {
+        let mut sub = settings::load_effective(&state.subcast)
+            .unwrap_or_else(|_| settings::defaults_json());
+        if !sub["providers"].is_object() {
+            sub["providers"] = json!({});
+        }
+        if !sub["providers"][&cli_id].is_object() {
+            sub["providers"][&cli_id] = json!({
+                "id": cli_id,
+                "name": agents::display(kind),
+                "group": "cli",
+                "protocol": "cli",
+                "baseUrl": "",
+                "model": "",
+                "needsKey": false,
+            });
+        }
+        sub["providers"][&cli_id]["models"] = json!(ids);
+        ops::set_settings(&state.subcast, &sub)?;
+    }
+
+    Ok(json!({
+        "models": list,
+        "providerId": cli_id,
+        "savedIds": ids,
+    }))
+}
+
+pub fn get_agent_pool_status() -> Value {
+    json!({
+        "pools": agents::pool_status(),
+        "maxConcurrency": agents::max_parallel_limit(),
+    })
+}
+
+pub async fn reset_agent_pool(state: &SipState, kind_str: Option<&str>) -> Result<Value> {
+    let parsed = kind_str
+        .map(|k| k.trim().trim_start_matches("cli-"))
+        .filter(|s| !s.is_empty())
+        .and_then(agents::Kind::parse);
+    state.subcast.cancel_all();
+    {
+        let mut handles = state.translate_handles.lock();
+        for (_, h) in handles.drain() {
+            h.abort();
+        }
+    }
+    {
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut tasks = state.tasks.lock();
+        for t in tasks.values_mut() {
+            if !t.done && t.kind == "translate" {
+                t.stage = "stopped".into();
+                t.done = true;
+                t.error = None;
+                t.message = "已重置 AI 连接".into();
+                t.updated_at = now;
+            }
+        }
+    }
+    let pools = agents::reset_pool(parsed).await;
+    Ok(json!({ "ok": true, "pools": pools }))
+}
+
+pub fn cancel_ai_job(state: &SipState, request_id: Option<&str>, task_id: Option<&str>) -> Value {
+    if let Some(rid) = request_id.map(str::trim).filter(|s| !s.is_empty()) {
+        state.subcast.cancel(rid);
+        if let Some(rest) = rid.strip_prefix("ep-guide:") {
+            if let Some((ep_id, _)) = rest.rsplit_once(':') {
+                state.subcast.cancel(&format!("guide:{ep_id}"));
+            }
+        }
+    }
+    if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(h) = state.translate_handles.lock().remove(tid) {
+            h.abort();
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut tasks = state.tasks.lock();
+        if let Some(t) = tasks.get_mut(tid) {
+            if !t.done {
+                t.stage = "stopped".into();
+                t.done = true;
+                t.error = None;
+                t.message = "已取消翻译".into();
+                t.updated_at = now;
+            }
+        }
+    }
+    json!({ "ok": true })
 }
 
 pub async fn test_llm_connection(
@@ -1185,9 +1316,93 @@ pub fn start_model_download(state: Arc<SipState>, model_id: String) -> Result<Va
     Ok(json!({ "taskId": task_id }))
 }
 
+fn dedup_normalized_models(list: &[Value], is_gemini: bool) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in list {
+        if let Some(raw) = item.as_str() {
+            let trimmed = raw.trim();
+            let norm = if is_gemini {
+                trimmed.strip_prefix("models/").unwrap_or(trimmed)
+            } else {
+                trimmed
+            };
+            if !norm.is_empty() && seen.insert(norm.to_string()) {
+                out.push(norm.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn normalize_gemini_settings(subcast: &mut Value) {
+    let is_legacy_trio = |models: &[String]| -> bool {
+        if models.len() != 3 {
+            return false;
+        }
+        let set: std::collections::HashSet<&str> = models.iter().map(String::as_str).collect();
+        set.contains("gemini-3.5-flash")
+            && set.contains("gemini-3.1-flash-lite")
+            && set.contains("gemini-3.1-pro-preview")
+    };
+
+    if let Some(gem) = subcast
+        .get_mut("providers")
+        .and_then(|p| p.get_mut("google-gemini"))
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(m) = gem.get("model").and_then(Value::as_str) {
+            let norm = m.trim().strip_prefix("models/").unwrap_or(m.trim()).to_string();
+            gem.insert("model".into(), Value::String(norm));
+        }
+        if let Some(arr) = gem.get("models").and_then(Value::as_array) {
+            let mut models = dedup_normalized_models(arr, true);
+            if is_legacy_trio(&models) {
+                models = vec![
+                    "gemini-4-hydrogen".into(),
+                    "gemini-4-neon".into(),
+                    "gemini-4-carbon".into(),
+                ];
+                if let Some(cur) = gem.get("model").and_then(Value::as_str).map(str::trim) {
+                    if !cur.is_empty() && !models.iter().any(|x| x == cur) {
+                        models.push(cur.to_string());
+                    }
+                }
+            }
+            gem.insert("models".into(), json!(models));
+        }
+    }
+
+    let def_provider = subcast["defaultProvider"].as_str().unwrap_or("").to_string();
+    for (p_key, m_key) in [
+        ("", "defaultModel"),
+        ("chatProvider", "chatModel"),
+        ("articleProvider", "articleModel"),
+        ("guideProvider", "guideModel"),
+        ("chaptersProvider", "chaptersModel"),
+        ("translateProvider", "translateModel"),
+    ] {
+        let eff_provider = if p_key.is_empty() {
+            def_provider.as_str()
+        } else {
+            subcast[p_key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(def_provider.as_str())
+        };
+        if eff_provider == "google-gemini" {
+            if let Some(m) = subcast[m_key].as_str() {
+                let norm = m.trim().strip_prefix("models/").unwrap_or(m.trim()).to_string();
+                subcast[m_key] = Value::String(norm);
+            }
+        }
+    }
+}
+
 pub fn get_unified_settings(state: &SipState) -> Result<Value> {
     let sip = state.rss_db.lock().get_sip_settings();
-    let subcast = settings::load_effective(&state.subcast).unwrap_or_else(|_| settings::defaults_json());
+    let mut subcast = settings::load_effective(&state.subcast).unwrap_or_else(|_| settings::defaults_json());
+    normalize_gemini_settings(&mut subcast);
     let providers: Vec<Value> = settings::PROVIDER_PRESETS
         .iter()
         .map(|p| {
@@ -1283,7 +1498,12 @@ pub fn save_unified_settings(state: &SipState, payload: &Value) -> Result<Value>
         state.rss_db.lock().save_sip_settings(&sip)?;
     }
     if let Some(sub_val) = payload.get("subcast") {
-        ops::set_settings(&state.subcast, sub_val)?;
+        let mut normalized = sub_val.clone();
+        normalize_gemini_settings(&mut normalized);
+        if let Some(n) = normalized["cliMaxConcurrency"].as_u64() {
+            agents::set_max_parallel(n as usize);
+        }
+        ops::set_settings(&state.subcast, &normalized)?;
     }
     if let Some(enabled) = payload.get("useCohere").and_then(Value::as_bool) {
         state.rss_db.lock().set_kv("use_cohere", if enabled {"1"}else{"0"})?;

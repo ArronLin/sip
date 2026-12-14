@@ -4,8 +4,8 @@
  * [POS]: Shared interactive button primitive across Settings, Discover, Reader, and Media panels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { SIP_ACCENT } from "../utils/tokens";
-import { Text, View } from "nsh";
+import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
+import { colorScheme, Text, View } from "nsh";
 import { Check, Ico } from "./Icons";
 import { SipSpinner } from "./SipArt";
 
@@ -40,22 +40,23 @@ function variantClasses(v: SipButtonVariant, inactive: boolean): {
   spinnerTrack: string;
 } {
   const interactive = inactive ? "opacity-75" : "active:opacity-70";
+  const pal = activeThemePalette(colorScheme());
   switch (v) {
     case "primary":
       return {
-        box: `border border-transparent bg-[#181715] dark:bg-[#F5F4F0] ${inactive ? "" : "hover:bg-[#2F2D2A] dark:hover:bg-[#E4E2DC]"} ${interactive}`,
-        text: "font-medium text-white dark:text-[#181715]",
-        ico: "text-white dark:text-[#181715]",
-        spinnerColor: "#FFFFFF",
-        spinnerTrack: "rgba(255,255,255,0.28)",
+        box: `border border-transparent bg-primary ${inactive ? "" : "hover:opacity-90"} ${interactive}`,
+        text: "font-medium text-primary-foreground",
+        ico: "text-primary-foreground",
+        spinnerColor: pal.btnFg,
+        spinnerTrack: "rgba(128,128,128,0.28)",
       };
     case "accent":
       return {
-        box: `border border-[#E96F1A]/28 bg-[#E96F1A]/10 dark:bg-[#FFA45C]/15 ${inactive ? "" : "hover:bg-[#E96F1A]/16"} ${interactive}`,
-        text: "font-medium text-[#AF490C] dark:text-[#FFA45C]",
+        box: `border border-sip-dot/30 bg-sip-dot/10 ${inactive ? "" : "hover:bg-sip-dot/15"} ${interactive}`,
+        text: `font-medium ${SIP_ACCENT.text}`,
         ico: SIP_ACCENT.icon,
         spinnerColor: SIP_ACCENT.mark,
-        spinnerTrack: "rgba(233,111,26,0.2)",
+        spinnerTrack: "rgba(128,128,128,0.22)",
       };
     case "success":
       return {
@@ -67,20 +68,20 @@ function variantClasses(v: SipButtonVariant, inactive: boolean): {
       };
     case "ghost":
       return {
-        box: `border border-transparent ${inactive ? "" : "hover:bg-[#F2F1ED] dark:hover:bg-[#232220]"} ${interactive}`,
-        text: "font-medium text-[#4A4741] dark:text-[#C5C0B6]",
-        ico: "text-[#6B6761] dark:text-[#9C978E]",
-        spinnerColor: "#6B6761",
-        spinnerTrack: "rgba(107,103,97,0.2)",
+        box: `border border-transparent ${inactive ? "" : "hover:bg-accent"} ${interactive}`,
+        text: "font-medium text-muted-foreground",
+        ico: "text-muted-foreground",
+        spinnerColor: pal.muted,
+        spinnerTrack: "rgba(128,128,128,0.2)",
       };
     case "secondary":
     default:
       return {
-        box: `border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] ${inactive ? "" : "hover:bg-[#F5F4F0] dark:hover:bg-[#252420] hover:border-[#CBC6BA]"} ${interactive}`,
-        text: "font-medium text-[#3F3C37] dark:text-[#D5D1C9]",
-        ico: "text-[#5C5952] dark:text-[#B5B0A6]",
-        spinnerColor: "#5C5952",
-        spinnerTrack: "rgba(92,89,82,0.22)",
+        box: `border border-border bg-card ${inactive ? "" : "hover:bg-muted hover:border-border"} ${interactive}`,
+        text: "font-medium text-foreground",
+        ico: "text-muted-foreground",
+        spinnerColor: pal.muted,
+        spinnerTrack: "rgba(128,128,128,0.22)",
       };
   }
 }

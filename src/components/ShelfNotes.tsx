@@ -174,10 +174,10 @@ export function ShelfNotes(p: {
   }
   const saved = computed(() => new Set(mine().map((h) => h.quoteOrig.trim())));
   const tabStyle = (active: boolean) =>
-    active ? "pb-2 border-b-2 border-[#E96F1A]" : "pb-2 border-b-2 border-transparent";
+    active ? "pb-2 border-b-2 border-sip-dot" : "pb-2 border-b-2 border-transparent";
   const tabText = (active: boolean) =>
     active
-      ? "text-[12.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]"
+      ? "text-[12.5px] font-semibold text-foreground"
       : "text-[12.5px] text-[#77736D] dark:text-[#B5B1A9]";
   const inset = () => (prefs().maxWidth === 620 ? 34 : prefs().maxWidth === 860 ? 14 : 22);
   return (
@@ -194,7 +194,7 @@ export function ShelfNotes(p: {
       />
       <View class="relative overflow-hidden" style={{ width: width() }} testID="shelf-notes">
         <View
-          class="pt-4 px-4 gap-3 border-b border-black/[0.08] dark:border-white/[0.1]"
+          class="pt-4 px-4 gap-3 border-b border-border"
         >
           <View class="flex-row items-start gap-3">
             <View
@@ -326,7 +326,7 @@ export function ShelfNotes(p: {
                 <Ico icon={ChevronDown} size={12} class="text-[#817D76]" />
               </View>
               <If when={!busy() && !error() && !chooser()}>
-                <Text class="text-[11px] text-[#78746E] dark:text-[#AAA69E]">
+                <Text class="text-[11px] text-muted-foreground">
                   {chapter().chapterUid ? "本章" : "全书"}
                   {popular().length === 20 ? "前 20 条" : `${popular().length} 条`}
                 </Text>
@@ -403,7 +403,7 @@ export function ShelfNotes(p: {
               when={mine().length > 0}
               else={
                 <View class="px-6 py-10 items-center gap-3">
-                  <Text class="text-[13px] text-[#75716B] dark:text-[#A9A59C] text-center">
+                  <Text class="text-[13px] text-muted-foreground text-center">
                     {loading()
                       ? "正在读取划线…"
                       : mineError() ||

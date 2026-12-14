@@ -1,13 +1,13 @@
 /**
  * [INPUT]: depends on SocialPostMeta, SocialVideoMeta, SocialLinkCard, RssArticle from ../types and bookServer from ../store/bookStore
- * [OUTPUT]: exports MAC_SAFARI_UA, SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, extractSocialThumbnail, parseSocialMeta, platformBadgeMeta, inferSocialAuthPlatform, stripLegacyQuotedTail, extractSocialPlainText, and prepareSocialArticleView
+ * [OUTPUT]: exports MAC_SAFARI_UA, SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, extractSocialThumbnail, extractArticleThumbnail, extractArticleMediaFlags, parseSocialMeta, platformBadgeMeta, inferSocialAuthPlatform, stripLegacyQuotedTail, extractSocialPlainText, and prepareSocialArticleView
  * [POS]: Single source of truth for parsing structured social envelopes, normalizing/re-signing proxy media URLs, inferring auth prompts, cleaning legacy quote pollution, and deduplicating social headlines across StreamList, ArticleReader, SocialStreamView, Sidebar, PreviewDrawer, DiscoverView, and SocialLoginDialog
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { bookServer } from "../store/bookStore";
 import type { RssArticle, SocialLinkCard, SocialPostMeta, SocialVideoMeta } from "../types";
 
-export type SocialDisplayHint = "microblog" | "visual" | "longform";
+export type SocialDisplayHint = "microblog" | "forum" | "visual" | "longform";
 
 export interface PlatformBadgeSpec {
   id: string;
@@ -15,6 +15,8 @@ export interface PlatformBadgeSpec {
   glyph: string;
   badgeBg: string;
   badgeFg: string;
+  badgeContainerClass: string;
+  badgeGlyphClass: string;
   displayHint: SocialDisplayHint;
   pillClass: string;
   textClass: string;
@@ -27,6 +29,8 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     glyph: "𝕏",
     badgeBg: "#181715",
     badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#181715] dark:bg-[#F5F4F0]",
+    badgeGlyphClass: "text-white dark:text-[#181715]",
     displayHint: "microblog",
     pillClass: "bg-[#EFECE6] dark:bg-[#252420]",
     textClass: "text-[#3D3A34] dark:text-[#D5D0C7]",
@@ -35,8 +39,10 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     id: "weibo",
     label: "微博",
     glyph: "微",
-    badgeBg: "#E65100",
+    badgeBg: "#E6162D",
     badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#E6162D]",
+    badgeGlyphClass: "text-white",
     displayHint: "microblog",
     pillClass: "bg-[#FFF3E6] dark:bg-[#322315]",
     textClass: "text-[#AF490C] dark:text-[#FFA45C]",
@@ -45,8 +51,10 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     id: "bluesky",
     label: "Bluesky",
     glyph: "B",
-    badgeBg: "#1D7AFC",
+    badgeBg: "#1185FE",
     badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#1185FE]",
+    badgeGlyphClass: "text-white",
     displayHint: "microblog",
     pillClass: "bg-[#EAF3FF] dark:bg-[#19283A]",
     textClass: "text-[#1D5FA7] dark:text-[#7BB8FF]",
@@ -57,6 +65,8 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     glyph: "J",
     badgeBg: "#FFE411",
     badgeFg: "#181715",
+    badgeContainerClass: "bg-[#FFE411]",
+    badgeGlyphClass: "text-[#181715]",
     displayHint: "microblog",
     pillClass: "bg-[#FEF7DB] dark:bg-[#332B12]",
     textClass: "text-[#8A6500] dark:text-[#FCD34D]",
@@ -67,6 +77,8 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     glyph: "@",
     badgeBg: "#272522",
     badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#181715] dark:bg-[#F5F4F0]",
+    badgeGlyphClass: "text-white dark:text-[#181715]",
     displayHint: "microblog",
     pillClass: "bg-[#EFECE6] dark:bg-[#252420]",
     textClass: "text-[#3D3A34] dark:text-[#D5D0C7]",
@@ -75,8 +87,10 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     id: "mastodon",
     label: "Mastodon",
     glyph: "M",
-    badgeBg: "#5B43D6",
+    badgeBg: "#6364FF",
     badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#6364FF]",
+    badgeGlyphClass: "text-white",
     displayHint: "microblog",
     pillClass: "bg-[#EFEAFF] dark:bg-[#241E38]",
     textClass: "text-[#5842A8] dark:text-[#B9A8FF]",
@@ -87,9 +101,95 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     glyph: "红",
     badgeBg: "#FF2442",
     badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#FF2442]",
+    badgeGlyphClass: "text-white",
     displayHint: "visual",
     pillClass: "bg-[#FFEBEF] dark:bg-[#35181F]",
     textClass: "text-[#C81B34] dark:text-[#FF7D91]",
+  },
+  zhihu: {
+    id: "zhihu",
+    label: "知乎",
+    glyph: "知",
+    badgeBg: "#056DE8",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#056DE8]",
+    badgeGlyphClass: "text-white",
+    displayHint: "forum",
+    pillClass: "bg-[#EBF4FF] dark:bg-[#17283D]",
+    textClass: "text-[#056DE8] dark:text-[#66A8FF]",
+  },
+  reddit: {
+    id: "reddit",
+    label: "Reddit",
+    glyph: "r",
+    badgeBg: "#FF4500",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#FF4500]",
+    badgeGlyphClass: "text-white",
+    displayHint: "forum",
+    pillClass: "bg-[#FFF1EB] dark:bg-[#351D13]",
+    textClass: "text-[#CC3700] dark:text-[#FF8252]",
+  },
+  github: {
+    id: "github",
+    label: "GitHub",
+    glyph: "G",
+    badgeBg: "#24292F",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#24292F] dark:bg-[#EAE8E1]",
+    badgeGlyphClass: "text-white dark:text-[#181715]",
+    displayHint: "forum",
+    pillClass: "bg-[#EFECE6] dark:bg-[#252420]",
+    textClass: "text-[#3D3A34] dark:text-[#D5D0C7]",
+  },
+  hn: {
+    id: "hn",
+    label: "Hacker News",
+    glyph: "Y",
+    badgeBg: "#FF6600",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#FF6600]",
+    badgeGlyphClass: "text-white",
+    displayHint: "forum",
+    pillClass: "bg-[#FFF3E6] dark:bg-[#332110]",
+    textClass: "text-[#C94A00] dark:text-[#FF954D]",
+  },
+  substack: {
+    id: "substack",
+    label: "Substack",
+    glyph: "S",
+    badgeBg: "#FF6719",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#FF6719]",
+    badgeGlyphClass: "text-white",
+    displayHint: "longform",
+    pillClass: "bg-[#FFF1EA] dark:bg-[#331F14]",
+    textClass: "text-[#C94D0F] dark:text-[#FF8C52]",
+  },
+  v2ex: {
+    id: "v2ex",
+    label: "V2EX",
+    glyph: "V",
+    badgeBg: "#333344",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#333344] dark:bg-[#4B4B60]",
+    badgeGlyphClass: "text-white",
+    displayHint: "forum",
+    pillClass: "bg-[#EDEDF2] dark:bg-[#24242C]",
+    textClass: "text-[#3A3A4E] dark:text-[#C5C5D6]",
+  },
+  bilibili: {
+    id: "bilibili",
+    label: "B 站",
+    glyph: "B",
+    badgeBg: "#FB7299",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#FB7299]",
+    badgeGlyphClass: "text-white",
+    displayHint: "microblog",
+    pillClass: "bg-[#FFEDF3] dark:bg-[#351824]",
+    textClass: "text-[#D44470] dark:text-[#FF8EB0]",
   },
   rsshub: {
     id: "rsshub",
@@ -97,6 +197,8 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     glyph: "R",
     badgeBg: "#E96F1A",
     badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#E96F1A]",
+    badgeGlyphClass: "text-white",
     displayHint: "longform",
     pillClass: "bg-[#EFECE6] dark:bg-[#252420]",
     textClass: "text-[#5C5952] dark:text-[#B5B0A6]",
@@ -105,12 +207,19 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
 
 export const PLATFORM_ORDER = [
   "x",
-  "weibo",
-  "bluesky",
+  "zhihu",
   "jike",
-  "threads",
+  "weibo",
+  "reddit",
+  "github",
+  "hn",
+  "bluesky",
   "mastodon",
+  "substack",
+  "v2ex",
   "xiaohongshu",
+  "threads",
+  "bilibili",
   "rsshub",
 ] as const;
 
@@ -125,9 +234,42 @@ export interface SocialThumbInfo {
   extraCount: number;
 }
 
+export interface ArticleMediaFlags {
+  imageCount: number;
+  hasVideo: boolean;
+  videoDurationMs: number | null;
+  hasAudio: boolean;
+  hasLink: boolean;
+  hasQuoted: boolean;
+}
+
+const SKIP_HTML_IMAGE_RE = /(?:spacer|pixel|tracking|1x1|favicon|emoji|twemoji|\.svg(?:$|\?))/i;
+
+function extractHtmlImageUrls(html?: string | null): string[] {
+  if (!html) return [];
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const re = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    const raw = (m[1] || m[2] || "").trim().replace(/&amp;/g, "&");
+    if (!raw || raw.startsWith("data:") || SKIP_HTML_IMAGE_RE.test(raw)) continue;
+    if (!seen.has(raw)) {
+      seen.add(raw);
+      results.push(raw);
+    }
+    if (results.length >= 12) break;
+  }
+  return results;
+}
+
+export function extractFirstHtmlImage(html?: string | null): string | null {
+  return extractHtmlImageUrls(html)[0] ?? null;
+}
+
 /**
- * 4 级社交列表缩略图兜底提取：
- * 1. 主帖首图（多图带 extraCount）；2. 主帖视频封面；3. 外链卡片图；4. 引用原帖配图/视频封面；5. art.image。
+ * 6 级社交列表缩略图兜底提取：
+ * 1. 主帖首图（多图带 extraCount）；2. 主帖视频封面；3. 外链卡片图；4. 引用原帖配图/视频封面；5. art.image；6. 正文 HTML 首图。
  */
 export function extractSocialThumbnail(
   art: RssArticle,
@@ -154,7 +296,13 @@ export function extractSocialThumbnail(
   }
   if (meta?.quoted?.images && meta.quoted.images.length > 0) {
     const qImg = resolveSocialMediaUrl(meta.quoted.images[0], "image");
-    if (qImg) return { url: qImg, kind: "quoted", extraCount: 0 };
+    if (qImg) {
+      return {
+        url: qImg,
+        kind: "quoted",
+        extraCount: Math.max(0, meta.quoted.images.length - 1),
+      };
+    }
   }
   if (meta?.quoted?.video?.poster) {
     const qPoster = resolveSocialMediaUrl(meta.quoted.video.poster, "image");
@@ -249,6 +397,13 @@ const REFERER_PROXY_HOSTS = [
   "hdslb.com",
   "cdninstagram.com",
   "fbcdn.net",
+  "zhimg.com",
+  "zhihu.com",
+  "redd.it",
+  "redditmedia.com",
+  "redditstatic.com",
+  "githubusercontent.com",
+  "v2ex.co",
   "twimg.com",
 ];
 
@@ -459,7 +614,8 @@ export function prepareSocialArticleView(
     .map((l) => l.trim())
     .filter(Boolean);
   const firstLine = lines[0] ?? "";
-  const isLongPost = plain.length > 180 && lines.length >= 2 && firstLine.length <= 72;
+  const isForumPost = meta ? platformBadgeMeta(meta.platform).displayHint === "forum" : false;
+  const isLongPost = isForumPost || (plain.length > 180 && lines.length >= 2 && firstLine.length <= 72);
 
   if (!isLongPost) {
     return {
@@ -498,7 +654,7 @@ export function prepareSocialArticleView(
 export function inferSocialAuthPlatform(
   err: unknown,
   hintUrl?: string | null,
-): "x" | "weibo" | "jike" | null {
+): "x" | "weibo" | "jike" | "zhihu" | null {
   const msg = String(err ?? "").toLowerCase();
   const hint = (hintUrl ?? "").toLowerCase();
   const hasFailSignal =
@@ -515,6 +671,14 @@ export function inferSocialAuthPlatform(
     msg.includes("失败");
   if (!hasFailSignal) return null;
 
+  if (
+    msg.includes("知乎") ||
+    msg.includes("zhihu") ||
+    hint.includes("zhihu.com") ||
+    hint.startsWith("zhihu:")
+  ) {
+    return "zhihu";
+  }
   if (
     msg.includes("即刻") ||
     msg.includes("okjike") ||

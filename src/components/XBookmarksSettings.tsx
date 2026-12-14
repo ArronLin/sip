@@ -33,14 +33,14 @@ import { SocialLoginDialog } from "./SocialLoginDialog";
 
 function SettingsCard(props: { title: string; desc?: string; right?: unknown; children: unknown }) {
   return (
-    <View class="rounded-2xl border border-[#ECEAE5] dark:border-[#262522] bg-white dark:bg-[#171715] p-5 gap-3.5">
+    <View class="rounded-2xl border border-border bg-white dark:bg-[#171715] p-5 gap-3.5">
       <View class="flex-row items-start justify-between gap-3">
         <View class="flex-1 gap-0.5">
-          <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="text-[14px] font-semibold text-foreground">
             {props.title}
           </Text>
           <If when={Boolean(props.desc)}>
-            <Text class="text-[12px] leading-[18px] text-[#7E7A74] dark:text-[#96928B]">
+            <Text class="text-[12px] leading-[18px] text-muted-foreground">
               {props.desc}
             </Text>
           </If>
@@ -65,18 +65,18 @@ function ToggleRow(props: {
       role="button"
       onPress={props.onToggle}
       style={{ cursor: "pointer" }}
-      class="flex-row items-center justify-between gap-3 rounded-xl border border-[#EFECE7] dark:border-[#282623] bg-[#FAF9F7] dark:bg-[#1C1B18] px-3.5 py-2.5 hover:bg-[#F4F2ED] dark:hover:bg-[#22211E] active:opacity-80"
+      class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-[#F4F2ED] dark:hover:bg-[#22211E] active:opacity-80"
     >
       <View class="flex-1 gap-0.5">
-        <Text class="text-[12.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+        <Text class="text-[12.5px] font-medium text-foreground">
           {props.label}
         </Text>
-        <Text class="text-[11px] text-[#7E7A74] dark:text-[#8E8A84]">{props.hint}</Text>
+        <Text class="text-[11px] text-muted-foreground">{props.hint}</Text>
       </View>
       <View
         class={
           props.checked()
-            ? "rounded-full bg-[#E96F1A] dark:bg-[#FFA45C] p-0.5 items-end justify-center"
+            ? "rounded-full bg-sip-dot p-0.5 items-end justify-center"
             : "rounded-full bg-[#D7D4CC] dark:bg-[#3A3834] p-0.5 items-start justify-center"
         }
         style={{ width: 34, height: 20 }}
@@ -312,22 +312,22 @@ export function XBookmarksSettings() {
         }
       >
         <View class="flex-row flex-wrap gap-2.5">
-          <View class="rounded-xl bg-[#FAF9F7] dark:bg-[#1D1C19] border border-[#EFECE7] dark:border-[#2A2825] px-3.5 py-2.5" style={{ minWidth: 120 }}>
-            <Text class="text-[11px] text-[#8E8A84]">已同步书签</Text>
-            <Text class="text-[18px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <View class="rounded-xl bg-muted border border-border px-3.5 py-2.5" style={{ minWidth: 120 }}>
+            <Text class="text-[11px] text-muted-foreground">已同步书签</Text>
+            <Text class="text-[18px] font-semibold text-foreground">
               {xStatus()?.total ?? 0}
             </Text>
           </View>
-          <View class="rounded-xl bg-[#FAF9F7] dark:bg-[#1D1C19] border border-[#EFECE7] dark:border-[#2A2825] px-3.5 py-2.5" style={{ minWidth: 120 }}>
-            <Text class="text-[11px] text-[#8E8A84]">文件夹</Text>
-            <Text class="text-[18px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <View class="rounded-xl bg-muted border border-border px-3.5 py-2.5" style={{ minWidth: 120 }}>
+            <Text class="text-[11px] text-muted-foreground">文件夹</Text>
+            <Text class="text-[18px] font-semibold text-foreground">
               {xStatus()?.folders.length ?? 0}
             </Text>
           </View>
           <If when={(xStatus()?.pendingUnbookmarks.length ?? 0) > 0}>
-            <View class="rounded-xl bg-[#FAF9F7] dark:bg-[#1D1C19] border border-[#EFECE7] dark:border-[#2A2825] px-3.5 py-2.5" style={{ minWidth: 120 }}>
-              <Text class="text-[11px] text-[#8E8A84]">待取消 X 收藏</Text>
-              <Text class="text-[18px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+            <View class="rounded-xl bg-muted border border-border px-3.5 py-2.5" style={{ minWidth: 120 }}>
+              <Text class="text-[11px] text-muted-foreground">待取消 X 收藏</Text>
+              <Text class="text-[18px] font-semibold text-foreground">
                 {xStatus()?.pendingUnbookmarks.length ?? 0}
               </Text>
             </View>
@@ -337,12 +337,12 @@ export function XBookmarksSettings() {
         {/* Option 1: Built-in One-Click X Login */}
         <View
           testID="x-bookmarks-native-login-box"
-          class="rounded-xl border border-[#EFECE7] dark:border-[#2A2825] bg-[#FAF9F7] dark:bg-[#1B1A17] p-3.5 gap-2.5"
+          class="rounded-xl border border-border bg-muted p-3.5 gap-2.5"
         >
           <View class="flex-row items-center justify-between gap-3">
             <View class="flex-1 gap-0.5">
               <View class="flex-row items-center gap-2">
-                <Text class="text-[12.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                <Text class="text-[12.5px] font-semibold text-foreground">
                   方式一：登录 X 账号直接同步（推荐 · 免费）
                 </Text>
                 <If when={Boolean(xStatus()?.nativeXConnected)}>
@@ -353,7 +353,7 @@ export function XBookmarksSettings() {
                   </View>
                 </If>
               </View>
-              <Text class="text-[11.5px] leading-[18px] text-[#75716B] dark:text-[#96928B]">
+              <Text class="text-[11.5px] leading-[18px] text-muted-foreground">
                 应用内登录即可直接拉取最新书签与取消收藏，凭证仅存本机，无需安装任何外部工具。
               </Text>
             </View>
@@ -424,20 +424,20 @@ export function XBookmarksSettings() {
           </If>
 
           <If when={Boolean(nativeFeedback())}>
-            <Text class="text-[12px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+            <Text class="text-[12px] font-medium text-sip-accent">
               {nativeFeedback()}
             </Text>
           </If>
         </View>
 
         {/* Option 2: Qiaomu Clipper Chrome Extension */}
-        <View class="rounded-xl border border-[#EFECE7] dark:border-[#2A2825] bg-[#FAF9F7] dark:bg-[#1B1A17] p-3.5 gap-2">
+        <View class="rounded-xl border border-border bg-muted p-3.5 gap-2">
           <View class="flex-row items-center justify-between gap-3">
             <View class="flex-1 gap-0.5">
-              <Text class="text-[12.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+              <Text class="text-[12.5px] font-medium text-foreground">
                 方式二：乔木剪藏扩展自动同步
               </Text>
-              <Text class="text-[11.5px] leading-[18px] text-[#75716B] dark:text-[#96928B]">
+              <Text class="text-[11.5px] leading-[18px] text-muted-foreground">
                 点右侧「复制连接码」，到 Chrome「乔木剪藏 → 设置 → X 书签同步」粘贴后，刷 X 点收藏自动入库。
               </Text>
             </View>
@@ -455,11 +455,11 @@ export function XBookmarksSettings() {
           <View class="gap-1.5">
             <Each of={xStatus()?.accounts ?? []}>
               {(acc) => (
-                <View class="flex-row items-center justify-between rounded-lg bg-[#FAF9F7] dark:bg-[#1C1B18] px-3 py-1.5">
-                  <Text class="text-[12px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                <View class="flex-row items-center justify-between rounded-lg bg-card px-3 py-1.5">
+                  <Text class="text-[12px] font-medium text-foreground">
                     @{acc().accountHandle} · {acc().totalSynced} 条
                   </Text>
-                  <Text class="text-[11px] text-[#8E8A84]">
+                  <Text class="text-[11px] text-muted-foreground">
                     上次同步：{formatRelativeTime(acc().lastSyncedAt)}
                   </Text>
                 </View>
@@ -502,7 +502,7 @@ export function XBookmarksSettings() {
         }
       >
         <If when={Boolean(jsonFeedback())}>
-          <Text class="text-[12px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+          <Text class="text-[12px] font-medium text-sip-accent">
             {jsonFeedback()}
           </Text>
         </If>
@@ -534,8 +534,8 @@ export function XBookmarksSettings() {
         <If when={apiSectionOpen() || Boolean(xStatus()?.apiConnected)}>
           <View class="gap-2.5">
             <View class="flex-row items-center gap-2">
-              <Text class="text-[11.5px] text-[#75716B] dark:text-[#96928B]">回调地址：</Text>
-              <Text class="text-[11.5px] font-mono text-[#181715] dark:text-[#F5F4F0] flex-1">
+              <Text class="text-[11.5px] text-muted-foreground">回调地址：</Text>
+              <Text class="text-[11.5px] font-mono text-foreground flex-1">
                 {xStatus()?.oauthRedirectUri || "http://127.0.0.1:41938/x-callback"}
               </Text>
               <SipButton
@@ -559,7 +559,7 @@ export function XBookmarksSettings() {
                   value={clientIdDraft()}
                   onChange={(e) => clientIdDraft.set(e.value)}
                   placeholder="填写你的 X App Client ID"
-                  class="rounded-xl border border-[#E2DFD8] dark:border-[#32302C] bg-[#FAF9F7] dark:bg-[#1E1D1A] px-3 py-2 text-[12.5px] text-[#181715] dark:text-[#F5F4F0]"
+                  class="rounded-xl border border-[#E2DFD8] dark:border-[#32302C] bg-secondary px-3 py-2 text-[12.5px] text-foreground"
                 />
               </View>
               <SipButton
@@ -612,7 +612,7 @@ export function XBookmarksSettings() {
             </If>
 
             <If when={Boolean(apiBusyFeedback())}>
-              <Text class="text-[12px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+              <Text class="text-[12px] font-medium text-sip-accent">
                 {apiBusyFeedback()}
               </Text>
             </If>
@@ -629,12 +629,12 @@ export function XBookmarksSettings() {
           <View class="gap-1.5">
             <Each of={xStatus()?.pendingUnbookmarks ?? []}>
               {(p) => (
-                <View class="flex-row items-center justify-between gap-2 rounded-xl border border-[#EFECE7] dark:border-[#2A2825] bg-[#FAF9F7] dark:bg-[#1B1A17] px-3 py-2">
+                <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
                   <View class="flex-1 gap-0.5">
-                    <Text class="text-[12.5px] font-medium text-[#181715] dark:text-[#F5F4F0] line-clamp-1">
+                    <Text class="text-[12.5px] font-medium text-foreground line-clamp-1">
                       {p().titlePreview || `#${p().tweetId}`}
                     </Text>
-                    <Text class="text-[11px] text-[#8E8A84]">
+                    <Text class="text-[11px] text-muted-foreground">
                       @{p().authorHandle || "X"} · {formatRelativeTime(p().queuedAt)}
                       {p().lastError ? ` · 上次失败：${p().lastError}` : ""}
                     </Text>
@@ -681,12 +681,12 @@ export function XBookmarksSettings() {
             <View class="gap-1.5">
               <Each of={xTombstones()}>
                 {(tb) => (
-                  <View class="flex-row items-center justify-between gap-2 rounded-xl border border-[#EFECE7] dark:border-[#2A2825] bg-[#FAF9F7] dark:bg-[#1B1A17] px-3 py-2">
+                  <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted px-3 py-2">
                     <View class="flex-1 gap-0.5">
-                      <Text class="text-[12.5px] font-medium text-[#181715] dark:text-[#F5F4F0] line-clamp-1">
+                      <Text class="text-[12.5px] font-medium text-foreground line-clamp-1">
                         {tb().titlePreview}
                       </Text>
-                      <Text class="text-[11px] text-[#8E8A84]">
+                      <Text class="text-[11px] text-muted-foreground">
                         @{tb().authorHandle || "X"} · 移除于 {formatRelativeTime(tb().deletedAt)}
                       </Text>
                     </View>

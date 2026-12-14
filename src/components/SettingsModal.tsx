@@ -130,11 +130,11 @@ export function SettingsModal() {
       <View class="absolute inset-0" focusable={false} onPress={() => settingsOpen.set(false)} />
       <View
         onPress={() => {}}
-        class="w-full bg-[#FDFCFA] dark:bg-stone-950 rounded-2xl border border-[#E7E5DF] dark:border-stone-800 overflow-hidden flex-col shadow-2xl"
+        class="w-full bg-[#FDFCFA] dark:bg-stone-950 rounded-2xl border border-border dark:border-stone-800 overflow-hidden flex-col shadow-2xl"
         style={{ maxWidth: 740, height: 600 }}
       >
           {/* Header */}
-          <View class="flex-row items-center justify-between px-5 py-3.5 border-b border-[#E7E5DF] dark:border-stone-800">
+          <View class="flex-row items-center justify-between px-5 py-3.5 border-b border-border dark:border-stone-800">
             <View class="flex-row items-center gap-2">
               <Ico icon={Settings} size={16} class="text-[#9A3412] dark:text-amber-400" />
               <Text class="text-[15px] font-semibold text-stone-900 dark:text-stone-50">
@@ -151,7 +151,7 @@ export function SettingsModal() {
           </View>
 
           {/* Tabs */}
-          <View class="flex-row items-center gap-1.5 px-5 py-2.5 bg-[#F7F6F3] dark:bg-stone-900/50 border-b border-[#E7E5DF] dark:border-stone-800">
+          <View class="flex-row items-center gap-1.5 px-5 py-2.5 bg-muted dark:bg-stone-900/50 border-b border-border dark:border-stone-800">
             <TabItem id="ai" label="AI 模型与密钥" />
             <TabItem id="asr" label="本机与云端转写" />
             <TabItem id="general" label="代理与 RSS 服务" />
@@ -176,7 +176,7 @@ export function SettingsModal() {
                           class={
                             active()
                               ? "flex-row items-center gap-1.5 rounded-lg border border-[#2B1F17] dark:border-stone-100 bg-[#2B1F17] dark:bg-stone-100 px-3 py-1.5"
-                              : "flex-row items-center gap-1.5 rounded-lg border border-[#E7E5DF] dark:border-stone-800 px-3 py-1.5 hover:bg-[#F3EFE8] dark:hover:bg-stone-800/60"
+                              : "flex-row items-center gap-1.5 rounded-lg border border-border dark:border-stone-800 px-3 py-1.5 hover:bg-[#F3EFE8] dark:hover:bg-stone-800/60"
                           }
                         >
                           <Text
@@ -238,7 +238,7 @@ export function SettingsModal() {
                 </Text>
                 <Each of={unifiedSettings()?.localModels ?? []}>
                   {(m) => (
-                    <View class="flex-row items-center justify-between rounded-xl border border-[#E7E5DF] dark:border-stone-800 px-4 py-3 gap-3">
+                    <View class="flex-row items-center justify-between rounded-xl border border-border dark:border-stone-800 px-4 py-3 gap-3">
                       <View class="flex-1 gap-0.5">
                         <View class="flex-row items-center gap-2">
                           <Ico icon={Cpu} size={14} class="text-stone-600 dark:text-stone-400" />

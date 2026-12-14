@@ -179,6 +179,30 @@ fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
     {
         return Some("https://www.threads.net/");
     }
+    if ["zhimg.com", "zhihu.com"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
+        return Some("https://www.zhihu.com/");
+    }
+    if ["redd.it", "redditmedia.com", "redditstatic.com"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
+        return Some("https://www.reddit.com/");
+    }
+    if ["githubusercontent.com", "githubassets.com"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
+        return Some("https://github.com/");
+    }
+    if ["v2ex.co", "v2ex.com"]
+        .iter()
+        .any(|d| host_matches(&host, d))
+    {
+        return Some("https://www.v2ex.com/");
+    }
     if host_matches(&host, "pximg.net") {
         return Some("https://www.pixiv.net/");
     }
@@ -764,6 +788,22 @@ mod tests {
         assert_eq!(
             allowed_proxy_referer("https://scontent.cdninstagram.com/v/t50/video.mp4"),
             Some("https://www.threads.net/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://picx.zhimg.com/v2-abc_r.jpg"),
+            Some("https://www.zhihu.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://i.redd.it/demo.png"),
+            Some("https://www.reddit.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://avatars.githubusercontent.com/u/1?v=4"),
+            Some("https://github.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://cdn.v2ex.co/avatar/1.png"),
+            Some("https://www.v2ex.com/")
         );
         assert_eq!(allowed_proxy_referer("https://evil.example.com/a.mp4"), None);
         assert_eq!(allowed_proxy_referer("file:///etc/passwd"), None);

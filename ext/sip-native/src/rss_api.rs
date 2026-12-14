@@ -4,7 +4,7 @@
  * [POS]: Network and feed parsing engine for all text/RSS channels in ext/sip-native
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
-use crate::rss_db::{PersonalFeed, QiaomuSource, RssArticle};
+use crate::rss_db::{default_qiaomu_subscribed, PersonalFeed, QiaomuSource, RssArticle, FEATURED_WECHAT_IDS};
 use crate::state::SipState;
 use anyhow::{anyhow, Result};
 use regex::Regex;
@@ -295,16 +295,24 @@ pub async fn sync_qiaomu_sources(state: &SipState) -> Result<Vec<QiaomuSource>> 
             let divider = classify_qiaomu_divider(id, &name, &category, site_url.as_deref());
             sources.push(QiaomuSource {
                 id: id.to_string(),
+                original_name: name.clone(),
                 name,
+                custom_name: String::new(),
+                group_name: String::new(),
                 category,
                 site_url,
                 enabled,
+                subscribed: default_qiaomu_subscribed(id, &divider),
                 divider,
             });
         }
     }
-    state.rss_db.lock().upsert_qiaomu_sources(&sources)?;
-    Ok(sources)
+    let merged = {
+        let mut db = state.rss_db.lock();
+        db.upsert_qiaomu_sources(&sources)?;
+        db.list_qiaomu_sources()?
+    };
+    Ok(merged)
 }
 
 #[derive(Serialize)]
@@ -369,19 +377,6 @@ pub async fn sync_qiaomu_entries(
     })
 }
 
-const FEATURED_WECHAT_IDS: &[&str] = &[
-    "wechat-qiaomu",
-    "wechat-agentju",
-    "wechat-cyberzen",
-    "wechat-kazike",
-    "wechat-latepost",
-    "wechat-xinzhiyuan",
-    "wechat-elsewhere",
-    "wechat-zangai",
-    "wechat-bestblogs-1c3e3571b1627d23ee9c64521a0b0a41d3fe2987",
-    "wechat-bestblogs-9645a69180041ff935c458753174fa8bc2061295",
-];
-
 /// Syncs entries across the top sources in a Qiaomu divider (especially `微信公众号`,
 /// whose sources are `optIn: true` and omitted from the global `/api/entries` feed).
 pub async fn sync_qiaomu_divider_entries(
@@ -398,7 +393,7 @@ pub async fn sync_qiaomu_divider_entries(
 
     let mut matching: Vec<QiaomuSource> = all_sources
         .into_iter()
-        .filter(|s| s.divider == divider)
+        .filter(|s| s.divider == divider && s.subscribed)
         .collect();
     if matching.is_empty() {
         return Ok(QiaomuSyncResult {

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta, SocialVideoPlayer, MediaLightbox, Icons, format, fonts, SipArt, SipButton, SipPixelFriend
+ * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta, AdaptiveMediaGrid, SocialVideoPlayer, MediaLightbox, Icons, format, fonts, SipArt, SipButton, SipPixelFriend
  * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, and RSSHub micro-posts with automatic bilingual translation, inline video playback, multi-link cards, fullscreen lightbox gallery, quote/poster bridge, and deep-read handoff
  * [POS]: Full-width calm social stream workspace inside SipShell when activeChannel().mode === "social"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -41,6 +41,7 @@ import {
   stripLegacyQuotedTail,
 } from "../utils/socialMeta";
 import { SocialAvatar } from "./SocialAvatar";
+import { PlatformIcon } from "./PlatformIcon";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
   Bookmark,
@@ -64,6 +65,7 @@ import { SipButton } from "./SipButton";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { MediaLightbox } from "./MediaLightbox";
 import { SocialVideoPlayer } from "./SocialVideoPlayer";
+import { AdaptiveMediaGrid } from "./AdaptiveMediaGrid";
 
 function resolveMetaOrFallback(art: RssArticle): SocialPostMeta {
   const img = art.image ? resolveSocialMediaUrl(art.image, "image") : "";
@@ -130,7 +132,10 @@ export function SocialStreamView() {
   });
 
   const filteredPosts = computed(() => {
-    const pf = platformFilter();
+    const ch = activeChannel();
+    const chPlat = ch.mode === "social" && !ch.feedId ? ch.platform : undefined;
+    const pf = chPlat || platformFilter();
+    const originalOnly = Boolean(sipSettings().socialOriginalOnly);
     const q = localQuery().trim().toLowerCase();
     const f = streamFilter();
     return articles().filter((art) => {
@@ -138,6 +143,7 @@ export function SocialStreamView() {
       if (f === "unread" && art.isRead) return false;
       const meta = resolveMetaOrFallback(art);
       if (pf !== "all" && meta.platform !== pf) return false;
+      if (originalOnly && meta.isRepost) return false;
       if (q) {
         const hay = `${art.sourceName} ${meta.handle} ${art.title} ${art.summary} ${art.contentHtml ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -271,28 +277,28 @@ export function SocialStreamView() {
   }
 
   return (
-    <View testID="social-stream-view" class="flex-1 flex-col bg-[#FAF9F6] dark:bg-[#111110] overflow-hidden">
+    <View testID="social-stream-view" class="flex-1 flex-col bg-background overflow-hidden">
       {/* Calm Top Header */}
       <View
         desktop={{ windowDrag: true }}
-        class="flex-row items-center justify-between gap-3 px-6 border-b border-black/[0.06] dark:border-white/[0.07] bg-white/92 dark:bg-[#161514]/92"
+        class="flex-row items-center justify-between gap-3 px-6 border-b border-border bg-background/95"
         style={{ height: SIP_LAYOUT.TOP_BAR_H + 8, paddingTop: 10 }}
       >
         <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
           <Ico icon={MessageCircle} size={15} class={SIP_ACCENT.icon} />
-          <Text class="line-clamp-1 text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="line-clamp-1 text-[14.5px] font-semibold text-foreground">
             {activeChannel().label || "全部动态"}
           </Text>
           <If when={Boolean(activeFeed()?.handle)}>
-            <Text class="text-[12px] text-[#8E8A84]">{activeFeed()?.handle}</Text>
+            <Text class="text-[12px] text-muted-foreground">{activeFeed()?.handle}</Text>
           </If>
-          <Text class="text-[11.5px] text-[#9A968F]">{`${filteredPosts().length} 条`}</Text>
+          <Text class="text-[11.5px] text-muted-foreground">{`${filteredPosts().length} 条`}</Text>
         </View>
 
         <View class="flex-row items-center gap-2">
           <View
             testID="social-stream-bilingual-bar"
-            class="flex-row items-center gap-0.5 rounded-lg bg-[#F2EFE8] dark:bg-[#23211E] p-0.5"
+            class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5"
           >
             <Each
               of={[
@@ -310,15 +316,15 @@ export function SocialStreamView() {
                     style={{ cursor: "pointer" }}
                     class={
                       active()
-                        ? "rounded-md bg-white dark:bg-[#171614] px-2 py-1"
+                        ? "rounded-md bg-background px-2 py-1"
                         : "rounded-md px-2 py-1 hover:opacity-85 active:opacity-75"
                     }
                   >
                     <Text
                       class={
                         active()
-                          ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
-                          : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                          ? "text-[11.5px] font-medium text-foreground"
+                          : "text-[11.5px] text-muted-foreground"
                       }
                     >
                       {opt().label}
@@ -358,15 +364,15 @@ export function SocialStreamView() {
             onPress={() => openSettingsPage("feeds")}
             role="button"
             style={{ cursor: "pointer" }}
-            class="p-1.5 rounded-lg border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] hover:bg-[#F4F3EF] active:opacity-75"
+            class="p-1.5 rounded-lg border border-border bg-card hover:bg-accent active:opacity-75"
           >
-            <Ico icon={Settings} size={13} class="text-[#6E6B65] dark:text-[#A39E95]" />
+            <Ico icon={Settings} size={13} class="text-muted-foreground" />
           </View>
         </View>
       </View>
 
       {/* Filter & Quick Search Strip */}
-      <View class="flex-row flex-wrap items-center justify-between gap-2.5 px-6 py-2.5 border-b border-black/[0.05] dark:border-white/[0.06] bg-white/70 dark:bg-[#141312]">
+      <View class="flex-row flex-wrap items-center justify-between gap-2.5 px-6 py-2.5 border-b border-border bg-secondary">
         <View class="flex-row flex-wrap items-center gap-1.5">
           <If when={!activeFeed() && subscribedPlatforms().length >= 2}>
             <View
@@ -375,15 +381,15 @@ export function SocialStreamView() {
               style={{ cursor: "pointer" }}
               class={
                 platformFilter() === "all"
-                  ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-2.5 py-1"
-                  : "rounded-full border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] hover:bg-[#F4F3EF] px-2.5 py-1"
+                  ? "rounded-full border border-transparent bg-primary px-2.5 py-1 items-center justify-center"
+                  : "rounded-full border border-border bg-card hover:bg-accent px-2.5 py-1 items-center justify-center"
               }
             >
               <Text
                 class={
                   platformFilter() === "all"
-                    ? "text-[11.5px] font-medium text-white dark:text-[#181715]"
-                    : "text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]"
+                    ? "text-[11.5px] font-medium text-primary-foreground"
+                    : "text-[11.5px] text-muted-foreground"
                 }
               >
                 全部平台
@@ -400,15 +406,21 @@ export function SocialStreamView() {
                     style={{ cursor: "pointer" }}
                     class={
                       on()
-                        ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-2.5 py-1"
-                        : "rounded-full border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] hover:bg-[#F4F3EF] px-2.5 py-1"
+                        ? "rounded-full border border-transparent bg-primary px-2.5 py-1 flex-row items-center justify-center gap-1"
+                        : "rounded-full border border-border bg-card hover:bg-accent px-2.5 py-1 flex-row items-center justify-center gap-1"
                     }
                   >
+                    <PlatformIcon
+                      platform={p()}
+                      size={11}
+                      variant="glyph"
+                      class={on() ? "text-primary-foreground" : "text-muted-foreground"}
+                    />
                     <Text
                       class={
                         on()
-                          ? "text-[11.5px] font-medium text-white dark:text-[#181715]"
-                          : "text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]"
+                          ? "text-[11.5px] font-medium text-primary-foreground"
+                          : "text-[11.5px] text-muted-foreground"
                       }
                     >
                       {badge().label}
@@ -419,6 +431,30 @@ export function SocialStreamView() {
             </Each>
           </If>
 
+          <View
+            onPress={() =>
+              void updateSipTypography({
+                socialOriginalOnly: !sipSettings().socialOriginalOnly,
+              })
+            }
+            role="button"
+            style={{ cursor: "pointer" }}
+            class={
+              sipSettings().socialOriginalOnly
+                ? "rounded-md bg-sip-dot/10 px-2.5 py-1"
+                : "rounded-md hover:bg-accent px-2.5 py-1"
+            }
+          >
+            <Text
+              class={
+                sipSettings().socialOriginalOnly
+                  ? "text-[11.5px] font-medium text-sip-accent"
+                  : "text-[11.5px] text-muted-foreground"
+              }
+            >
+              仅看原创
+            </Text>
+          </View>
           <Each
             of={[
               { id: "all" as const, label: "全部" },
@@ -434,15 +470,15 @@ export function SocialStreamView() {
                   style={{ cursor: "pointer" }}
                   class={
                     on()
-                      ? "rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2.5 py-1"
-                      : "rounded-md hover:bg-[#EFECE7] dark:hover:bg-[#22211E] px-2.5 py-1"
+                      ? "rounded-md bg-sip-dot/10 px-2.5 py-1"
+                      : "rounded-md hover:bg-accent px-2.5 py-1"
                   }
                 >
                   <Text
                     class={
                       on()
-                        ? "text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
-                        : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                        ? "text-[11.5px] font-medium text-sip-accent"
+                        : "text-[11.5px] text-muted-foreground"
                     }
                   >
                     {f().label}
@@ -453,19 +489,19 @@ export function SocialStreamView() {
           </Each>
         </View>
 
-        <View class="flex-row items-center gap-1.5 rounded-lg border border-[#E6E4DF] dark:border-[#2C2A27] bg-[#FAF9F7] dark:bg-[#1A1917] px-2.5 py-1" style={{ width: 220 }}>
-          <Ico icon={Search} size={12} class="text-[#94908A]" />
+        <View class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1" style={{ width: 220 }}>
+          <Ico icon={Search} size={12} class="text-muted-foreground" />
           <View class="flex-1">
             <Input
               value={localQuery()}
               placeholder="筛选动态关键词…"
               onChange={(e) => localQuery.set(e.value)}
-              class="text-[12px] text-[#181715] dark:text-[#F5F4F0]"
+              class="text-[12px] text-foreground"
             />
           </View>
           <If when={localQuery() !== ""}>
             <View onPress={() => localQuery.set("")} role="button" style={{ cursor: "pointer" }}>
-              <Ico icon={X} size={11} class="text-[#94908A]" />
+              <Ico icon={X} size={11} class="text-muted-foreground" />
             </View>
           </If>
         </View>
@@ -489,10 +525,10 @@ export function SocialStreamView() {
               else={
                 <View class="py-16 items-center gap-3">
                   <SipPixelFriend kind="read" />
-                  <Text class="text-[17px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                  <Text class="text-[17px] font-semibold text-foreground">
                     {socialFeeds().length === 0 ? "还没有订阅任何 X 或微博博主" : "当前筛选下暂无动态"}
                   </Text>
-                  <Text class="text-[12.5px] text-[#7A7670] dark:text-[#9E9A93] text-center max-w-[380px]">
+                  <Text class="text-[12.5px] text-muted-foreground text-center max-w-[380px]">
                     支持搜索订阅 X、微博、Bluesky 博主，或粘贴主页链接与 rsshub:// 路由；动态不打扰长文未读数，可随时翻译、收金句与生成海报。
                   </Text>
                   <View class="flex-row items-center gap-2.5 pt-2">
@@ -530,7 +566,7 @@ export function SocialStreamView() {
                   return (
                     <View
                       testID={`social-post-${art().id}`}
-                      class="rounded-2xl border border-[#EAE6DF] dark:border-[#262420] bg-white dark:bg-[#181715] p-5 flex-col gap-3.5"
+                      class="rounded-2xl border border-border bg-card p-5 flex-col gap-3.5"
                     >
                       {/* Post Author Header */}
                       <View class="flex-row items-center justify-between gap-3">
@@ -548,11 +584,11 @@ export function SocialStreamView() {
                             author={meta().author}
                             platform={meta().platform}
                             size={36}
-                            ringBgClass="border-white dark:border-[#181715]"
+                            ringBgClass="border-card"
                           />
                           <View class="flex-1 min-w-0">
                             <View class="flex-row items-center gap-1.5">
-                              <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                              <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
                                 {meta().author}
                               </Text>
                               <View class={`rounded-md px-1.5 py-0.5 ${badge().pillClass}`}>
@@ -563,12 +599,12 @@ export function SocialStreamView() {
                             </View>
                             <View class="flex-row items-center gap-1.5">
                               <If when={meta().handle !== ""}>
-                                <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84]">
+                                <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
                                   {meta().handle}
                                 </Text>
                               </If>
                               <If when={art().publishedTs > 0}>
-                                <Text class="text-[11px] text-[#A29E97]">
+                                <Text class="text-[11px] text-muted-foreground">
                                   {`· ${formatRelativeTime(art().publishedTs)}`}
                                 </Text>
                               </If>
@@ -608,7 +644,7 @@ export function SocialStreamView() {
                                 style={{ cursor: "pointer", alignSelf: "flex-start" }}
                                 class="rounded-md px-2 py-0.5 bg-[#F5F3EE] dark:bg-[#23221E] hover:opacity-85 active:opacity-75"
                               >
-                                <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                <Text class="text-[11px] font-medium text-sip-accent">
                                   {bodyExpanded() ? "收起长文" : "展开全文"}
                                 </Text>
                               </View>
@@ -625,7 +661,7 @@ export function SocialStreamView() {
                                 style={{ cursor: "pointer", alignSelf: "flex-start" }}
                                 class="rounded-lg bg-[#F3F0E9] dark:bg-[#1F1E1A] hover:bg-[#EAE5DC] px-3 py-1.5"
                               >
-                                <Text class="text-[12px] text-[#7A756C] dark:text-[#9E998E]">
+                                <Text class="text-[12px] text-muted-foreground">
                                   点击显现中文对照
                                 </Text>
                               </View>
@@ -691,27 +727,27 @@ export function SocialStreamView() {
                             onPress={() => void openUrl(lc().url)}
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-3 rounded-xl border border-[#ECE8DF] dark:border-[#2E2C28] bg-[#FAF9F6] dark:bg-[#1D1C19] p-3 hover:bg-[#F3F1EB] dark:hover:bg-[#24231F]"
+                            class="flex-row items-center gap-3 rounded-xl border border-border bg-muted p-3 hover:bg-accent"
                           >
                             <If when={Boolean(lc().thumb)}>
                               <Image
                                 src={lc().thumb!}
-                                class="rounded-lg object-cover bg-[#ECEAE4]"
+                                class="rounded-lg object-cover bg-muted"
                                 style={{ width: 56, height: 56, flexShrink: 0 }}
                               />
                             </If>
                             <View class="flex-1 min-w-0 gap-0.5">
                               <View class="flex-row items-center gap-1">
-                                <Ico icon={Link2} size={10} class="text-[#8E8A84]" />
-                                <Text class="text-[10.5px] text-[#8E8A84]">
+                                <Ico icon={Link2} size={10} class="text-muted-foreground" />
+                                <Text class="text-[10.5px] text-muted-foreground">
                                   {lc().domain || "外链"}
                                 </Text>
                               </View>
-                              <Text class="line-clamp-1 text-[13px] font-medium text-[#1F1D1A] dark:text-[#F0EDE6]">
+                              <Text class="line-clamp-1 text-[13px] font-medium text-foreground">
                                 {lc().title || lc().url}
                               </Text>
                               <If when={Boolean(lc().description)}>
-                                <Text class="line-clamp-1 text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                                <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
                                   {lc().description}
                                 </Text>
                               </If>
@@ -722,14 +758,14 @@ export function SocialStreamView() {
 
                       {/* Quoted / Reposted Soft Surface Card (Auto-collapsed to 2 lines, zero left vertical bar!) */}
                       <If when={Boolean(meta().quoted)}>
-                        <View class="rounded-xl bg-[#F7F5F0] dark:bg-[#21201D] border border-[#ECE8DF] dark:border-[#2E2C28] p-3.5 gap-1.5">
+                        <View class="rounded-xl bg-secondary border border-border p-3.5 gap-1.5">
                           <View class="flex-row items-center justify-between gap-2">
                             <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                              <Text class="text-[11px] text-[#8E8A84]">引用</Text>
-                              <Text class="text-[12px] font-semibold text-[#3C3934] dark:text-[#DDD8CE]">
+                              <Text class="text-[11px] text-muted-foreground">引用</Text>
+                              <Text class="text-[12px] font-semibold text-foreground">
                                 {meta().quoted!.author}
                               </Text>
-                              <Text class="line-clamp-1 text-[11px] text-[#8E8A84]">{meta().quoted!.handle}</Text>
+                              <Text class="line-clamp-1 text-[11px] text-muted-foreground">{meta().quoted!.handle}</Text>
                             </View>
                             <If when={meta().quoted!.text.length > 100 || Boolean(meta().quoted!.video)}>
                               <View
@@ -740,7 +776,7 @@ export function SocialStreamView() {
                                 style={{ cursor: "pointer" }}
                                 class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
                               >
-                                <Text class="text-[10.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                <Text class="text-[10.5px] font-medium text-sip-accent">
                                   {quoteExpanded() ? "收起" : "展开"}
                                 </Text>
                               </View>
@@ -749,8 +785,8 @@ export function SocialStreamView() {
                           <Text
                             class={
                               meta().quoted!.text.length > 100 && !quoteExpanded()
-                                ? "line-clamp-2 text-[13px] leading-[21px] text-[#55524C] dark:text-[#B8B4AD]"
-                                : "text-[13px] leading-[21px] text-[#55524C] dark:text-[#B8B4AD]"
+                                ? "line-clamp-2 text-[13px] leading-[21px] text-muted-foreground"
+                                : "text-[13px] leading-[21px] text-muted-foreground"
                             }
                           >
                             {meta().quoted!.text}
@@ -765,51 +801,32 @@ export function SocialStreamView() {
                         </View>
                       </If>
 
-                      {/* Clean Image Grid with Lightbox Zoom */}
+                      {/* Adaptive Natural-Ratio Image Grid with Lightbox Zoom */}
                       <If when={meta().images.length > 0}>
-                        <View class="flex-row flex-wrap gap-2">
-                          <Each of={meta().images.slice(0, 6)}>
-                            {(imgUrl) => {
-                              const single = () => meta().images.length === 1;
-                              return (
-                                <View
-                                  onPress={() => openLightbox(meta().images, Math.max(0, meta().images.indexOf(imgUrl())))}
-                                  role="button"
-                                  style={{
-                                    cursor: "pointer",
-                                    width: single() ? "100%" : meta().images.length === 2 ? "48.8%" : "31.8%",
-                                    height: single() ? 280 : 164,
-                                  }}
-                                  class="rounded-xl overflow-hidden border border-black/[0.06] dark:border-white/[0.08] bg-[#F3F1ED] dark:bg-[#22211E]"
-                                >
-                                  <Image
-                                    src={imgUrl()}
-                                    class="w-full h-full object-cover"
-                                    style={{ width: "100%", height: "100%" }}
-                                  />
-                                </View>
-                              );
-                            }}
-                          </Each>
-                        </View>
+                        <AdaptiveMediaGrid
+                          images={meta().images}
+                          maxCount={6}
+                          maxSingleHeight={380}
+                          onOpen={(idx) => openLightbox(meta().images, idx)}
+                        />
                       </If>
 
                       {/* Quiet Action Footer */}
-                      <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                      <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
                         <View class="flex-row items-center gap-1">
                           <View
                             onPress={() => void handleTranslatePost(art())}
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-accent active:opacity-75"
                           >
                             <If
                               when={translatingId() === art().id}
-                              else={<Ico icon={Languages} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />}
+                              else={<Ico icon={Languages} size={12} class="text-muted-foreground" />}
                             >
                               <SipSpinner size={11} color={SIP_ACCENT.mark} />
                             </If>
-                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">
+                            <Text class="text-[11.5px] text-muted-foreground">
                               {translatingId() === art().id
                                 ? "翻译中…"
                                 : zhText()
@@ -822,18 +839,18 @@ export function SocialStreamView() {
                             onPress={() => void toggleArticleBookmark(art())}
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-accent active:opacity-75"
                           >
                             <Ico
                               icon={Bookmark}
                               size={12}
-                              class={art().isBookmarked ? SIP_ACCENT.icon : "text-[#6E6B65] dark:text-[#9E9A93]"}
+                              class={art().isBookmarked ? SIP_ACCENT.icon : "text-muted-foreground"}
                             />
                             <Text
                               class={
                                 art().isBookmarked
-                                  ? "text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
-                                  : "text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]"
+                                  ? "text-[11.5px] font-medium text-sip-accent"
+                                  : "text-[11.5px] text-muted-foreground"
                               }
                             >
                               {art().isBookmarked ? "已收藏" : "收藏"}
@@ -844,20 +861,20 @@ export function SocialStreamView() {
                             onPress={() => void handleQuotePost(art(), meta())}
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-accent active:opacity-75"
                           >
-                            <Ico icon={Highlighter} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />
-                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">收金句</Text>
+                            <Ico icon={Highlighter} size={12} class="text-muted-foreground" />
+                            <Text class="text-[11.5px] text-muted-foreground">收金句</Text>
                           </View>
 
                           <View
                             onPress={() => handlePosterPost(art(), meta())}
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-accent active:opacity-75"
                           >
-                            <Ico icon={ImageIcon} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />
-                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">做海报</Text>
+                            <Ico icon={ImageIcon} size={12} class="text-muted-foreground" />
+                            <Text class="text-[11.5px] text-muted-foreground">做海报</Text>
                           </View>
                         </View>
 
@@ -866,20 +883,20 @@ export function SocialStreamView() {
                             onPress={() => void handleOpenInReader(art())}
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-accent active:opacity-75"
                           >
-                            <Ico icon={BookOpen} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />
-                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">精读与朗读</Text>
+                            <Ico icon={BookOpen} size={12} class="text-muted-foreground" />
+                            <Text class="text-[11.5px] text-muted-foreground">精读与朗读</Text>
                           </View>
                           <If when={Boolean(art().link)}>
                             <View
                               onPress={() => void openUrl(art().link)}
                               role="button"
                               style={{ cursor: "pointer" }}
-                              class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                              class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-accent active:opacity-75"
                             >
-                              <Ico icon={ExternalLink} size={11.5} class="text-[#8E8A84]" />
-                              <Text class="text-[11.5px] text-[#8E8A84]">原文</Text>
+                              <Ico icon={ExternalLink} size={11.5} class="text-muted-foreground" />
+                              <Text class="text-[11.5px] text-muted-foreground">原文</Text>
                             </View>
                           </If>
                         </View>

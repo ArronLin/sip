@@ -86,6 +86,7 @@ export const metaScraperBookId = signal<string | null>(null);
 export const webDavStatus = signal<WebDavStatus | null>(null);
 export const webDavSyncing = signal(false);
 export const webDavModalOpen = signal(false);
+export const webDavBrowserOpen = signal(false);
 export const coverCacheBust = signal(1);
 
 export const readingBooks = computed(() =>

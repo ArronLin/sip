@@ -14,6 +14,7 @@ import type {
 } from "../types";
 import { extractTranslatableBlocks, type TranslatableBlock } from "../utils/bilingual";
 import { applyHighlightsToDocument } from "../utils/textHighlights";
+import { activeThemePalette } from "../utils/tokens";
 
 export interface BilingualArticleBodyProps {
   rawHtml: () => string;
@@ -73,20 +74,21 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
           onPress={() => toggleReveal(idx)}
           role="button"
           style={{ cursor: "pointer", alignSelf: "flex-start" }}
-          class="rounded-lg bg-[#F3F0E9] dark:bg-[#1F1E1A] hover:bg-[#EAE5DC] dark:hover:bg-[#292723] px-3 py-1.5 active:opacity-75"
+          class="rounded-lg bg-[#F3F0E9] dark:bg-[#1F1E1A] hover:bg-accent px-3 py-1.5 active:opacity-75"
         >
-          <Text class="text-[12px] text-[#7A756C] dark:text-[#9E998E]">
+          <Text class="text-[12px] text-muted-foreground">
             点击显现中文对照
           </Text>
         </View>
       );
     }
 
+    const pal = activeThemePalette(colorScheme());
     const inkColor = primaryZh
-      ? dark ? "#EFECE6" : "#181715"
+      ? pal.ink
       : style === "tint"
-        ? dark ? "#D4A87E" : "#7A5230"
-        : dark ? "#A9A398" : "#5D5850";
+        ? pal.accentText
+        : pal.muted;
 
     const innerText = (
       <Text
@@ -159,7 +161,7 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
                     onSelectionChange={props.onSelectionChange}
                     onContextMenuSelect={props.onContextMenuSelect}
                     styles={props.textStyles()}
-                    class="text-[#272522] dark:text-[#EAE6DD]"
+                    class="text-foreground"
                   />
                 </View>
               </If>

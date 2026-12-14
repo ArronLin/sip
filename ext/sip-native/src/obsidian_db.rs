@@ -19,6 +19,8 @@ pub struct ObsidianSource {
     pub recursive: bool,
     /// "managed_block" | "readonly"
     pub writeback_mode: String,
+    #[serde(default)]
+    pub group_name: String,
     pub enabled: bool,
     pub file_count: i64,
     pub unread_count: i64,
@@ -53,13 +55,26 @@ impl RssDb {
         Ok(())
     }
 
+    pub fn set_obsidian_source_group(&self, id: &str, group_name: &str) -> Result<()> {
+        let trimmed = group_name.trim();
+        self.conn().execute(
+            "UPDATE obsidian_sources SET group_name = ?2 WHERE id = ?1",
+            params![id, trimmed],
+        )?;
+        if !trimmed.is_empty() {
+            let _ = self.create_feed_folder(trimmed);
+        }
+        Ok(())
+    }
+
     pub fn list_obsidian_sources(&self) -> Result<Vec<ObsidianSource>> {
         let mut stmt = self.conn().prepare(
             "SELECT os.id, os.name, os.folder_path, os.vault_root, os.recursive,
                     os.writeback_mode, os.enabled, os.file_count, os.last_scan_at, os.created_at,
                     (SELECT COUNT(*) FROM articles a
                      WHERE a.source_id = os.id AND a.origin = 'obsidian'
-                       AND a.id NOT IN (SELECT article_id FROM read_state)) AS unread_count
+                       AND a.id NOT IN (SELECT article_id FROM read_state)) AS unread_count,
+                    COALESCE(os.group_name, '') AS group_name
              FROM obsidian_sources os
              ORDER BY os.created_at ASC, os.name ASC",
         )?;
@@ -71,6 +86,7 @@ impl RssDb {
                 vault_root: r.get(3)?,
                 recursive: r.get::<_, i32>(4)? != 0,
                 writeback_mode: r.get(5)?,
+                group_name: r.get(11)?,
                 enabled: r.get::<_, i32>(6)? != 0,
                 file_count: r.get(7)?,
                 last_scan_at: r.get(8)?,

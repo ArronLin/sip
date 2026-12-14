@@ -1,0 +1,463 @@
+/**
+ * [INPUT]: SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供根层下拉菜单。normalizeModelId 归一化模型 ID。depends on nsh primitives, appStore (unifiedSettings, localAgents, activeChatProviderId, activeChatModel, notify), sipApi.saveSettings, Icons
+ * [OUTPUT]: exports SettingsAiScenarios per-scenario Provider & Model routing card (Global Default, Chat Q&A, Deep Read, AI Guide, Subtitle Translation)
+ * [POS]: Mounted inside SettingsAiPanel enabling multi-model & multi-tier assignment across Sip AI workflows
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { SIP_ACCENT } from "../utils/tokens";
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { sipApi } from "../api/client";
+import {
+  activeChatModel,
+  activeChatProviderId,
+  escapeDismissTick,
+  localAgents,
+  notify,
+  unifiedSettings,
+} from "../store/appStore";
+import { Check, ChevronsUpDown, Cpu, Ico, Layers, Terminal } from "./Icons";
+import { Popup, popupAnchor } from "./Popup";
+import { normalizeModelId } from "./ProviderModelCatalog";
+
+interface PickerOption {
+  value: string;
+  label: string;
+  sub?: string;
+}
+
+function ScenarioPicker(props: {
+  value: () => string;
+  displayLabel: () => string;
+  options: () => PickerOption[];
+  disabled?: () => boolean;
+  onSelect: (val: string) => void;
+  width?: number;
+}) {
+  const anchor = popupAnchor();
+  const open = signal(false);
+  let lastEsc = escapeDismissTick();
+
+  effect(() => {
+    const t = escapeDismissTick();
+    if (t !== lastEsc) {
+      lastEsc = t;
+      open.set(false);
+    }
+  });
+
+  return (
+    <View class="relative">
+      <View
+        ref={anchor.ref}
+        onPress={() => {
+          if (props.disabled?.()) return;
+          open.update((v) => !v);
+        }}
+        role="button"
+        style={{
+          cursor: props.disabled?.() ? "default" : "pointer",
+          width: props.width ?? 176,
+          opacity: props.disabled?.() ? 0.55 : 1,
+        }}
+        class="flex-row items-center justify-between gap-1.5 rounded-lg border border-border bg-card hover:bg-accent px-2.5 py-1.5 active:opacity-75"
+      >
+        <Text class="flex-1 min-w-0 line-clamp-1 text-[11.5px] font-medium text-foreground">
+          {props.displayLabel()}
+        </Text>
+        <Ico icon={ChevronsUpDown} size={11} class="text-muted-foreground" />
+      </View>
+
+      <If when={open()}>
+        <Popup anchor={anchor} close={() => open.set(false)} align="end">
+          <View
+            class="rounded-xl border border-border bg-card overflow-hidden"
+            style={{ width: Math.max(220, (props.width ?? 176) + 44), maxHeight: 280 }}
+          >
+            <Scroll contentClass="p-1.5 gap-0.5">
+              <Each of={props.options()}>
+                {(opt) => {
+                  const selected = () => props.value() === opt().value;
+                  return (
+                    <View
+                      onPress={() => {
+                        open.set(false);
+                        props.onSelect(opt().value);
+                      }}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class={
+                        selected()
+                          ? "flex-row items-center justify-between gap-2 rounded-lg bg-[#FAF5F0] dark:bg-[#2A221A] px-2.5 py-1.5"
+                          : "flex-row items-center justify-between gap-2 rounded-lg hover:bg-accent px-2.5 py-1.5 active:opacity-75"
+                      }
+                    >
+                      <View class="flex-1 min-w-0">
+                        <Text
+                          class={
+                            selected()
+                              ? "line-clamp-1 text-[11.5px] font-medium text-sip-accent"
+                              : "line-clamp-1 text-[11.5px] text-foreground"
+                          }
+                        >
+                          {opt().label}
+                        </Text>
+                        <If when={Boolean(opt().sub)}>
+                          <Text class="line-clamp-1 text-[10px] text-muted-foreground">
+                            {opt().sub}
+                          </Text>
+                        </If>
+                      </View>
+                      <If when={selected()}>
+                        <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
+                      </If>
+                    </View>
+                  );
+                }}
+              </Each>
+            </Scroll>
+          </View>
+        </Popup>
+      </If>
+    </View>
+  );
+}
+
+interface ScenarioRowDef {
+  id: "default" | "chat" | "article" | "guide" | "translate";
+  title: string;
+  desc: string;
+  pKey: string;
+  mKey: string;
+}
+
+const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
+  {
+    id: "default",
+    title: "全局默认",
+    desc: "未单独指定的 AI 功能均使用此兜底配置",
+    pKey: "defaultProvider",
+    mKey: "defaultModel",
+  },
+  {
+    id: "chat",
+    title: "AI 问答",
+    desc: "文章与单集对话（也可在问答框内随时切换）",
+    pKey: "chatProvider",
+    mKey: "chatModel",
+  },
+  {
+    id: "article",
+    title: "深度精读",
+    desc: "整期深度精读长文，建议使用中高档推理模型",
+    pKey: "articleProvider",
+    mKey: "articleModel",
+  },
+  {
+    id: "guide",
+    title: "AI 导读",
+    desc: "快速提炼核心观点与时间线",
+    pKey: "guideProvider",
+    mKey: "guideModel",
+  },
+  {
+    id: "translate",
+    title: "字幕翻译",
+    desc: "推荐轻量快速模型（如 Gemini 4 Hydrogen / Low）或免费谷歌翻译",
+    pKey: "translateProvider",
+    mKey: "translateModel",
+  },
+];
+
+export function SettingsAiScenarios() {
+  const savingKey = signal<string | null>(null);
+
+  const sub = computed(() => (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>);
+  const savedProvs = computed(
+    () => (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {}
+  );
+
+  const defaultProviderId = computed<string>(() => {
+    const dp = sub().defaultProvider;
+    return typeof dp === "string" && dp.trim() ? dp.trim() : "deepseek";
+  });
+  const defaultModelId = computed(() => {
+    const dm = sub().defaultModel;
+    const raw = typeof dm === "string" ? dm : "";
+    return normalizeModelId(defaultProviderId(), raw);
+  });
+
+  function providerLabel(pid: string): string {
+    if (pid.startsWith("cli-")) {
+      const ag = localAgents().find((a) => a.id === pid);
+      if (ag) return ag.name;
+      const savedName = savedProvs()[pid]?.name;
+      return typeof savedName === "string" && savedName ? savedName : pid.replace(/^cli-/, "");
+    }
+    const prov = unifiedSettings()?.providers?.find((p) => p.id === pid);
+    return prov?.name || pid;
+  }
+
+  function providerDefaultModel(pid: string): string {
+    const savedM = savedProvs()[pid]?.model;
+    if (typeof savedM === "string" && savedM.trim()) {
+      return normalizeModelId(pid, savedM);
+    }
+    const prov = unifiedSettings()?.providers?.find((p) => p.id === pid);
+    return prov?.model ? normalizeModelId(pid, prov.model) : "";
+  }
+
+  function modelOptionsForProvider(pid: string, currentVal: string): string[] {
+    const prov = unifiedSettings()?.providers?.find((p) => p.id === pid);
+    const savedEntry = savedProvs()[pid];
+    const savedList = Array.isArray(savedEntry?.models)
+      ? (savedEntry.models as unknown[]).filter((x): x is string => typeof x === "string")
+      : [];
+    const presetList = prov?.models ?? [];
+    const candidates = [
+      providerDefaultModel(pid),
+      currentVal,
+      ...savedList,
+      ...presetList,
+    ];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of candidates) {
+      const id = normalizeModelId(pid, raw);
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  const baseProviderChoices = computed<PickerOption[]>(() => {
+    const list: PickerOption[] = [];
+    const seen = new Set<string>();
+    for (const ag of localAgents()) {
+      seen.add(ag.id);
+      list.push({
+        value: ag.id,
+        label: ag.name,
+        sub: ag.login === "needsLogin" ? "本机 Agent · 需先登录" : "本机 Agent · 免 Key",
+      });
+    }
+    for (const p of unifiedSettings()?.providers ?? []) {
+      if (p.hasKey || !p.needsKey || p.id === defaultProviderId()) {
+        if (!seen.has(p.id)) {
+          seen.add(p.id);
+          list.push({
+            value: p.id,
+            label: p.name,
+            sub: p.needsKey ? "已配置 Key" : "免密钥",
+          });
+        }
+      }
+    }
+    return list;
+  });
+
+  async function updateScenario(patch: Record<string, unknown>, label: string) {
+    const u = unifiedSettings();
+    if (!u || savingKey()) return;
+    savingKey.set(label);
+    try {
+      const nextSub = { ...u.subcast, ...patch };
+      const saved = await sipApi.saveSettings({ subcast: nextSub });
+      unifiedSettings.set(saved);
+
+      const savedSub = (saved.subcast ?? {}) as Record<string, unknown>;
+      const effChatP =
+        (typeof savedSub.chatProvider === "string" && savedSub.chatProvider) ||
+        (typeof savedSub.defaultProvider === "string" && savedSub.defaultProvider) ||
+        "deepseek";
+      const effChatM =
+        (typeof savedSub.chatModel === "string" && savedSub.chatModel) ||
+        (!savedSub.chatProvider && typeof savedSub.defaultModel === "string"
+          ? savedSub.defaultModel
+          : "") ||
+        "";
+      activeChatProviderId.set(effChatP);
+      activeChatModel.set(normalizeModelId(effChatP, effChatM));
+
+      notify(`已更新「${label}」模型配置`);
+    } catch (e) {
+      notify(`保存失败：${String(e)}`, "error");
+    } finally {
+      savingKey.set(null);
+    }
+  }
+
+  return (
+    <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
+      <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-2">
+          <Ico icon={Layers} size={14} class={SIP_ACCENT.icon} />
+          <Text class="text-[14px] font-semibold text-foreground">
+            按场景分配模型
+          </Text>
+          <Text class="text-[12px] text-muted-foreground">
+            · 为问答、精读、导读与翻译分别指定服务商和模型档位
+          </Text>
+        </View>
+      </View>
+
+      <View class="rounded-xl border border-border bg-sidebar overflow-hidden">
+        <Each of={[...SCENARIO_ROWS]}>
+          {(row, idx) => {
+            const isDefaultRow = () => row().id === "default";
+            const isTranslateRow = () => row().id === "translate";
+            const isGoogleTranslate = () =>
+              isTranslateRow() && sub().translateMode === "google";
+
+            const rawProvVal = (): string => {
+              const v = sub()[row().pKey];
+              return typeof v === "string" ? v : "";
+            };
+
+            const effProviderId = (): string => {
+              if (isDefaultRow()) return defaultProviderId();
+              return rawProvVal() || defaultProviderId();
+            };
+
+            const providerPickerVal = () => {
+              if (isGoogleTranslate()) return "__google__";
+              if (isDefaultRow()) return defaultProviderId();
+              return rawProvVal() || "__default__";
+            };
+
+            const providerDisplay = () => {
+              if (isGoogleTranslate()) return "谷歌翻译（免费）";
+              if (isDefaultRow()) return providerLabel(defaultProviderId());
+              if (!rawProvVal()) return `跟随默认（${providerLabel(defaultProviderId())}）`;
+              return providerLabel(rawProvVal());
+            };
+
+            const providerOptions = computed<PickerOption[]>(() => {
+              const opts: PickerOption[] = [];
+              if (!isDefaultRow()) {
+                opts.push({
+                  value: "__default__",
+                  label: `跟随全局默认（${providerLabel(defaultProviderId())}）`,
+                });
+              }
+              if (isTranslateRow()) {
+                opts.push({
+                  value: "__google__",
+                  label: "谷歌翻译（免费）",
+                  sub: "不消耗模型额度，极速出字",
+                });
+              }
+              const base = baseProviderChoices();
+              const cur = rawProvVal();
+              if (cur && !base.some((x) => x.value === cur)) {
+                opts.push({ value: cur, label: providerLabel(cur) });
+              }
+              opts.push(...base);
+              return opts;
+            });
+
+            const rawModelVal = () => {
+              const v = sub()[row().mKey];
+              return typeof v === "string" ? normalizeModelId(effProviderId(), v) : "";
+            };
+
+            const fallbackModelName = () => {
+              if (!isDefaultRow() && !rawProvVal() && defaultModelId()) {
+                return defaultModelId();
+              }
+              return providerDefaultModel(effProviderId()) || "Agent 默认";
+            };
+
+            const modelDisplay = () => {
+              if (isGoogleTranslate()) return "免模型配置";
+              return rawModelVal() || `默认（${fallbackModelName()}）`;
+            };
+
+            const modelOptions = computed<PickerOption[]>(() => {
+              const pid = effProviderId();
+              const list = modelOptionsForProvider(pid, rawModelVal());
+              const opts: PickerOption[] = [
+                {
+                  value: "",
+                  label: `跟随默认（${fallbackModelName()}）`,
+                },
+              ];
+              for (const id of list) {
+                opts.push({ value: id, label: id });
+              }
+              return opts;
+            });
+
+            return (
+              <View
+                class={
+                  idx() > 0
+                    ? "flex-row items-center justify-between gap-3 border-t border-border px-3.5 py-2.5"
+                    : "flex-row items-center justify-between gap-3 px-3.5 py-2.5"
+                }
+              >
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <View class="flex-row items-center gap-1.5">
+                    <Ico
+                      icon={effProviderId().startsWith("cli-") && !isGoogleTranslate() ? Terminal : Cpu}
+                      size={12}
+                      class={isDefaultRow() ? SIP_ACCENT.icon : "text-muted-foreground"}
+                    />
+                    <Text class="text-[12.5px] font-medium text-foreground">
+                      {row().title}
+                    </Text>
+                  </View>
+                  <Text class="text-[11px] text-muted-foreground line-clamp-1">{row().desc}</Text>
+                </View>
+
+                <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
+                  <ScenarioPicker
+                    value={providerPickerVal}
+                    displayLabel={providerDisplay}
+                    options={() => providerOptions()}
+                    width={168}
+                    onSelect={(val) => {
+                      if (val === "__google__") {
+                        void updateScenario(
+                          { translateMode: "google", translateProvider: "", translateModel: "" },
+                          row().title
+                        );
+                        return;
+                      }
+                      const nextP = val === "__default__" ? "" : val;
+                      const patch: Record<string, unknown> = {
+                        [row().pKey]: nextP,
+                        [row().mKey]: "",
+                      };
+                      if (isTranslateRow()) {
+                        patch.translateMode = "auto";
+                      }
+                      void updateScenario(patch, row().title);
+                    }}
+                  />
+                  <ScenarioPicker
+                    value={rawModelVal}
+                    displayLabel={modelDisplay}
+                    options={() => modelOptions()}
+                    disabled={isGoogleTranslate}
+                    width={198}
+                    onSelect={(val) => {
+                      const patch: Record<string, unknown> = {
+                        [row().mKey]: val,
+                      };
+                      if (isTranslateRow() && isGoogleTranslate()) {
+                        patch.translateMode = "auto";
+                      }
+                      void updateScenario(patch, row().title);
+                    }}
+                  />
+                </View>
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+    </View>
+  );
+}

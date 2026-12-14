@@ -4,8 +4,8 @@
  * [POS]: Reusable column resizer used across SipShell (Sidebar/StreamList), ArticleReader (Inspector), and MediaWorkspace (Video/Companion Panel)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { SIP_ACCENT } from "../utils/tokens";
-import { PanResponder, signal, View } from "nsh";
+import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
+import { colorScheme, PanResponder, signal, View } from "nsh";
 
 export interface SplitterProps {
   /** Current width accessor of the target column */
@@ -83,8 +83,9 @@ export function Splitter(props: SplitterProps) {
           backgroundColor: dragging()
             ? SIP_ACCENT.mark
             : hovered()
-              ? "rgba(233, 111, 26, 0.45)"
-              : "rgba(24, 23, 21, 0.08)",
+              ? SIP_ACCENT.mark
+              : activeThemePalette(colorScheme()).border,
+          opacity: dragging() ? 1 : hovered() ? 0.55 : 0.75,
         }}
         class="h-full"
       />

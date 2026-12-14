@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on state::SipState, rss_db::{PersonalFeed, RssArticle}, rss_api::{parse_feed_xml, sha256_short}, x_client, reqwest, regex, serde_json, chrono
- * [OUTPUT]: exports X / Weibo / Bluesky / Jike / RSSHub social target resolver, live person search, platform connector registry, Bluesky 4-embed extractor, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, and connection test
+ * [OUTPUT]: exports X / Weibo / Bluesky / Jike / RSSHub social target resolver, live person search (incl. X Cookie typeahead & Readwise X Leaderboard), platform connector registry, Bluesky 4-embed extractor, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, and connection test
  * [POS]: Native social subscription engine in ext/sip-native unifying micro-posts into Sip's local RSS/Knowledge pipeline
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,6 +17,7 @@ pub const KEY_WEIBO_COOKIE: &str = "social_weibo_cookie";
 pub const KEY_TWITTERAPI_KEY: &str = "social_twitterapi_key";
 pub const KEY_X_COOKIE: &str = "social_x_cookie";
 pub const KEY_JIKE_COOKIE: &str = "social_jike_cookie";
+pub const KEY_ZHIHU_COOKIE: &str = "social_zhihu_cookie";
 pub const KEY_RSSHUB_KEY: &str = "social_rsshub_key";
 
 const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
@@ -136,6 +137,18 @@ pub enum SocialTarget {
     WeiboName { name: String },
     Bluesky { handle: String },
     Jike { id: String },
+    ZhihuPeople { token: String },
+    ZhihuColumn { id: String },
+    RedditSub { sub: String },
+    RedditUser { user: String },
+    GitHubRepo { owner: String, repo: String },
+    GitHubUser { user: String },
+    HackerNews { kind: String },
+    V2ex { target: String },
+    Substack { host: String },
+    XiaohongshuUser { id: String },
+    ThreadsUser { handle: String },
+    BilibiliUser { uid: String },
     RssHub { route: String },
     DirectFeed { url: String, platform: String, handle: String },
 }
@@ -148,6 +161,35 @@ impl SocialTarget {
             SocialTarget::WeiboName { name } => format!("https://weibo.com/n/{name}"),
             SocialTarget::Bluesky { handle } => format!("https://bsky.app/profile/{handle}"),
             SocialTarget::Jike { id } => format!("https://web.okjike.com/u/{id}"),
+            SocialTarget::ZhihuPeople { token } => format!("https://www.zhihu.com/people/{token}"),
+            SocialTarget::ZhihuColumn { id } => format!("https://zhuanlan.zhihu.com/{id}"),
+            SocialTarget::RedditSub { sub } => format!("https://www.reddit.com/r/{sub}"),
+            SocialTarget::RedditUser { user } => format!("https://www.reddit.com/user/{user}"),
+            SocialTarget::GitHubRepo { owner, repo } => format!("https://github.com/{owner}/{repo}"),
+            SocialTarget::GitHubUser { user } => format!("https://github.com/{user}"),
+            SocialTarget::HackerNews { kind } => match kind.as_str() {
+                "show" => "https://news.ycombinator.com/show".to_string(),
+                "ask" => "https://news.ycombinator.com/ask".to_string(),
+                "best" => "https://news.ycombinator.com/best".to_string(),
+                _ => "https://news.ycombinator.com/".to_string(),
+            },
+            SocialTarget::V2ex { target } => {
+                if let Some(u) = target.strip_prefix("member:") {
+                    format!("https://www.v2ex.com/member/{u}")
+                } else if target == "hot" || target == "index" {
+                    "https://www.v2ex.com/".to_string()
+                } else {
+                    format!("https://www.v2ex.com/go/{target}")
+                }
+            }
+            SocialTarget::Substack { host } => format!("https://{host}"),
+            SocialTarget::XiaohongshuUser { id } => {
+                format!("https://www.xiaohongshu.com/user/profile/{id}")
+            }
+            SocialTarget::ThreadsUser { handle } => {
+                format!("https://www.threads.net/@{}", handle.trim_start_matches('@'))
+            }
+            SocialTarget::BilibiliUser { uid } => format!("https://space.bilibili.com/{uid}"),
             SocialTarget::RssHub { route } => format!("rsshub://{}", route.trim_start_matches('/')),
             SocialTarget::DirectFeed { url, .. } => url.clone(),
         }
@@ -159,6 +201,15 @@ impl SocialTarget {
             SocialTarget::WeiboUid { .. } | SocialTarget::WeiboName { .. } => "weibo",
             SocialTarget::Bluesky { .. } => "bluesky",
             SocialTarget::Jike { .. } => "jike",
+            SocialTarget::ZhihuPeople { .. } | SocialTarget::ZhihuColumn { .. } => "zhihu",
+            SocialTarget::RedditSub { .. } | SocialTarget::RedditUser { .. } => "reddit",
+            SocialTarget::GitHubRepo { .. } | SocialTarget::GitHubUser { .. } => "github",
+            SocialTarget::HackerNews { .. } => "hn",
+            SocialTarget::V2ex { .. } => "v2ex",
+            SocialTarget::Substack { .. } => "substack",
+            SocialTarget::XiaohongshuUser { .. } => "xiaohongshu",
+            SocialTarget::ThreadsUser { .. } => "threads",
+            SocialTarget::BilibiliUser { .. } => "bilibili",
             SocialTarget::RssHub { route } => {
                 let r = route.trim_start_matches('/').to_ascii_lowercase();
                 if r.starts_with("twitter/") || r.starts_with("x/") {
@@ -169,6 +220,18 @@ impl SocialTarget {
                     "bluesky"
                 } else if r.starts_with("jike/") {
                     "jike"
+                } else if r.starts_with("zhihu/") {
+                    "zhihu"
+                } else if r.starts_with("xiaohongshu/") {
+                    "xiaohongshu"
+                } else if r.starts_with("threads/") {
+                    "threads"
+                } else if r.starts_with("bilibili/") {
+                    "bilibili"
+                } else if r.starts_with("reddit/") {
+                    "reddit"
+                } else if r.starts_with("github/") {
+                    "github"
                 } else {
                     "rsshub"
                 }
@@ -179,6 +242,15 @@ impl SocialTarget {
                 "weibo" => "weibo",
                 "bluesky" => "bluesky",
                 "jike" => "jike",
+                "zhihu" => "zhihu",
+                "reddit" => "reddit",
+                "github" => "github",
+                "hn" => "hn",
+                "v2ex" => "v2ex",
+                "substack" => "substack",
+                "xiaohongshu" => "xiaohongshu",
+                "threads" => "threads",
+                "bilibili" => "bilibili",
                 _ => "rsshub",
             },
         }
@@ -194,6 +266,34 @@ impl SocialTarget {
                 let short: String = id.chars().take(12).collect();
                 format!("jike:{short}")
             }
+            SocialTarget::ZhihuPeople { token } => format!("zhihu:{token}"),
+            SocialTarget::ZhihuColumn { id } => format!("专栏:{id}"),
+            SocialTarget::RedditSub { sub } => format!("r/{sub}"),
+            SocialTarget::RedditUser { user } => format!("u/{user}"),
+            SocialTarget::GitHubRepo { owner, repo } => format!("{owner}/{repo}"),
+            SocialTarget::GitHubUser { user } => format!("@{user}"),
+            SocialTarget::HackerNews { kind } => match kind.as_str() {
+                "show" => "Show HN".to_string(),
+                "ask" => "Ask HN".to_string(),
+                "best" => "HN Best".to_string(),
+                _ => "HN Front Page".to_string(),
+            },
+            SocialTarget::V2ex { target } => {
+                if target == "hot" || target == "index" {
+                    "V2EX 热门".to_string()
+                } else if let Some(u) = target.strip_prefix("member:") {
+                    format!("@{u}")
+                } else {
+                    format!("v2ex/{target}")
+                }
+            }
+            SocialTarget::Substack { host } => host.clone(),
+            SocialTarget::XiaohongshuUser { id } => {
+                let short: String = id.chars().take(10).collect();
+                format!("xhs:{short}")
+            }
+            SocialTarget::ThreadsUser { handle } => format!("@{}", handle.trim_start_matches('@')),
+            SocialTarget::BilibiliUser { uid } => format!("B站:{uid}"),
             SocialTarget::RssHub { route } => format!("rsshub://{}", route.trim_start_matches('/')),
             SocialTarget::DirectFeed { handle, .. } => handle.clone(),
         }
@@ -249,6 +349,73 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
             return Some(SocialTarget::Jike { id: id.to_string() });
         }
     }
+    if let Some(rest) = trimmed.strip_prefix("zhihu:") {
+        let token = rest.trim().trim_matches('/');
+        if !token.is_empty() {
+            return Some(SocialTarget::ZhihuPeople { token: token.to_string() });
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("reddit:").or_else(|| trimmed.strip_prefix("r/")) {
+        let clean = rest.trim().trim_start_matches("r/").trim_matches('/');
+        if !clean.is_empty() {
+            return Some(SocialTarget::RedditSub { sub: clean.to_string() });
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("github:") {
+        let clean = rest.trim().trim_matches('/');
+        if let Some((owner, repo)) = clean.split_once('/') {
+            if !owner.is_empty() && !repo.is_empty() {
+                return Some(SocialTarget::GitHubRepo {
+                    owner: owner.to_string(),
+                    repo: repo.trim_end_matches(".git").to_string(),
+                });
+            }
+        } else if !clean.is_empty() {
+            return Some(SocialTarget::GitHubUser { user: clean.to_string() });
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("hn:") {
+        let kind = rest.trim().to_ascii_lowercase();
+        if !kind.is_empty() {
+            return Some(SocialTarget::HackerNews { kind });
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("v2ex:") {
+        let target = rest.trim().trim_matches('/');
+        if !target.is_empty() {
+            return Some(SocialTarget::V2ex { target: target.to_string() });
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("xhs:") {
+        let id = rest.trim().trim_matches('/');
+        if !id.is_empty() {
+            return Some(SocialTarget::XiaohongshuUser { id: id.to_string() });
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("threads:") {
+        let h = rest.trim().trim_start_matches('@').trim_matches('/');
+        if !h.is_empty() {
+            return Some(SocialTarget::ThreadsUser { handle: h.to_string() });
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("bili:") {
+        let uid = rest.trim().trim_matches('/');
+        if !uid.is_empty() {
+            return Some(SocialTarget::BilibiliUser { uid: uid.to_string() });
+        }
+    }
+    // Mastodon @user@instance.social shorthand
+    if let Some(rest) = trimmed.strip_prefix('@') {
+        if let Some((user, host)) = rest.split_once('@') {
+            if !user.is_empty() && host.contains('.') && !host.contains('/') {
+                return Some(SocialTarget::DirectFeed {
+                    url: format!("https://{host}/@{user}.rss"),
+                    platform: "mastodon".to_string(),
+                    handle: format!("@{user}@{host}"),
+                });
+            }
+        }
+    }
 
     // URL forms
     let with_scheme = if low.starts_with("http://") || low.starts_with("https://") {
@@ -261,6 +428,23 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
         || low.starts_with("web.okjike.com/")
         || low.starts_with("m.okjike.com/")
         || low.starts_with("okjike.com/")
+        || low.starts_with("www.zhihu.com/")
+        || low.starts_with("zhihu.com/")
+        || low.starts_with("zhuanlan.zhihu.com/")
+        || low.starts_with("www.reddit.com/")
+        || low.starts_with("reddit.com/")
+        || low.starts_with("old.reddit.com/")
+        || low.starts_with("github.com/")
+        || low.starts_with("news.ycombinator.com")
+        || low.starts_with("v2ex.com")
+        || low.starts_with("www.v2ex.com")
+        || low.starts_with("www.xiaohongshu.com/")
+        || low.starts_with("xiaohongshu.com/")
+        || low.starts_with("www.threads.net/")
+        || low.starts_with("threads.net/")
+        || low.starts_with("www.threads.com/")
+        || low.starts_with("threads.com/")
+        || low.starts_with("space.bilibili.com/")
     {
         format!("https://{trimmed}")
     } else {
@@ -340,6 +524,119 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
                     if !uid.is_empty() {
                         return Some(SocialTarget::Jike {
                             id: uid.to_string(),
+                        });
+                    }
+                }
+            }
+
+            if host == "www.zhihu.com" || host == "zhihu.com" {
+                if segs.len() >= 2 && (segs[0] == "people" || segs[0] == "org") {
+                    return Some(SocialTarget::ZhihuPeople {
+                        token: segs[1].to_string(),
+                    });
+                }
+                if segs.len() >= 2 && segs[0] == "column" {
+                    return Some(SocialTarget::ZhihuColumn {
+                        id: segs[1].to_string(),
+                    });
+                }
+            }
+            if host == "zhuanlan.zhihu.com" && !segs.is_empty() && segs[0] != "p" {
+                return Some(SocialTarget::ZhihuColumn {
+                    id: segs[0].to_string(),
+                });
+            }
+
+            if host == "www.reddit.com" || host == "reddit.com" || host == "old.reddit.com" {
+                if segs.len() >= 2 && segs[0] == "r" {
+                    return Some(SocialTarget::RedditSub {
+                        sub: segs[1].to_string(),
+                    });
+                }
+                if segs.len() >= 2 && (segs[0] == "user" || segs[0] == "u") {
+                    return Some(SocialTarget::RedditUser {
+                        user: segs[1].to_string(),
+                    });
+                }
+            }
+
+            if host == "github.com" || host == "www.github.com" {
+                let reserved = ["features", "explore", "topics", "trending", "sponsors", "login", "settings", "orgs", "marketplace", "pulls", "issues"];
+                if segs.len() >= 2 && !reserved.contains(&segs[0].to_ascii_lowercase().as_str()) {
+                    return Some(SocialTarget::GitHubRepo {
+                        owner: segs[0].to_string(),
+                        repo: segs[1].trim_end_matches(".git").to_string(),
+                    });
+                }
+                if segs.len() == 1 && !reserved.contains(&segs[0].to_ascii_lowercase().as_str()) {
+                    return Some(SocialTarget::GitHubUser {
+                        user: segs[0].to_string(),
+                    });
+                }
+            }
+
+            if host == "news.ycombinator.com" {
+                let kind = match segs.first().copied().unwrap_or("") {
+                    "show" | "shownew" => "show",
+                    "ask" => "ask",
+                    "best" => "best",
+                    _ => "frontpage",
+                };
+                return Some(SocialTarget::HackerNews {
+                    kind: kind.to_string(),
+                });
+            }
+
+            if host == "v2ex.com" || host == "www.v2ex.com" {
+                if segs.len() >= 2 && segs[0] == "go" {
+                    return Some(SocialTarget::V2ex {
+                        target: segs[1].to_string(),
+                    });
+                }
+                if segs.len() >= 2 && segs[0] == "member" {
+                    return Some(SocialTarget::V2ex {
+                        target: format!("member:{}", segs[1]),
+                    });
+                }
+                if segs.is_empty() {
+                    return Some(SocialTarget::V2ex {
+                        target: "hot".to_string(),
+                    });
+                }
+            }
+
+            if host.ends_with(".substack.com") && host != "substack.com" {
+                return Some(SocialTarget::Substack { host });
+            }
+
+            if host == "www.xiaohongshu.com" || host == "xiaohongshu.com" {
+                if segs.len() >= 3 && segs[0] == "user" && segs[1] == "profile" {
+                    return Some(SocialTarget::XiaohongshuUser {
+                        id: segs[2].to_string(),
+                    });
+                }
+            }
+
+            if host == "www.threads.net"
+                || host == "threads.net"
+                || host == "www.threads.com"
+                || host == "threads.com"
+            {
+                if let Some(first) = segs.first() {
+                    let h = first.trim_start_matches('@');
+                    if !h.is_empty() {
+                        return Some(SocialTarget::ThreadsUser {
+                            handle: h.to_string(),
+                        });
+                    }
+                }
+            }
+
+            if host == "space.bilibili.com" {
+                if let Some(first) = segs.first() {
+                    if first.chars().all(|c| c.is_ascii_digit()) && !first.is_empty() {
+                        return Some(SocialTarget::BilibiliUser {
+                            uid: (*first).to_string(),
                         });
                     }
                 }
@@ -438,6 +735,7 @@ pub fn list_platform_specs(state: &SipState) -> Vec<SocialPlatformSpec> {
     let (has_tw, tw_mask) = mask_secret(get_secret(state, KEY_TWITTERAPI_KEY));
     let (has_x, x_mask) = mask_secret(get_secret(state, KEY_X_COOKIE));
     let (has_jk, jk_mask) = mask_secret(get_secret(state, KEY_JIKE_COOKIE));
+    let (has_zh, zh_mask) = mask_secret(get_secret(state, KEY_ZHIHU_COOKIE));
     vec![
         SocialPlatformSpec {
             id: "x".to_string(),
@@ -484,6 +782,50 @@ pub fn list_platform_specs(state: &SipState) -> Vec<SocialPlatformSpec> {
             supports_search: false,
         },
         SocialPlatformSpec {
+            id: "zhihu".to_string(),
+            name: "知乎".to_string(),
+            short_label: "知乎".to_string(),
+            auth_kind: "webkit_login".to_string(),
+            login_url: Some("https://www.zhihu.com/signin".to_string()),
+            placeholder: "https://www.zhihu.com/people/用户".to_string(),
+            connected: has_zh,
+            account_mask: zh_mask,
+            supports_search: false,
+        },
+        SocialPlatformSpec {
+            id: "reddit".to_string(),
+            name: "Reddit".to_string(),
+            short_label: "Reddit".to_string(),
+            auth_kind: "public".to_string(),
+            login_url: None,
+            placeholder: "https://reddit.com/r/LocalLLaMA".to_string(),
+            connected: true,
+            account_mask: "免登录直连".to_string(),
+            supports_search: false,
+        },
+        SocialPlatformSpec {
+            id: "github".to_string(),
+            name: "GitHub".to_string(),
+            short_label: "GitHub".to_string(),
+            auth_kind: "public".to_string(),
+            login_url: None,
+            placeholder: "https://github.com/anthropics/claude-code".to_string(),
+            connected: true,
+            account_mask: "免登录直连".to_string(),
+            supports_search: false,
+        },
+        SocialPlatformSpec {
+            id: "hn".to_string(),
+            name: "Hacker News".to_string(),
+            short_label: "HN".to_string(),
+            auth_kind: "public".to_string(),
+            login_url: None,
+            placeholder: "hn:frontpage 或 https://news.ycombinator.com".to_string(),
+            connected: true,
+            account_mask: "免登录直连".to_string(),
+            supports_search: false,
+        },
+        SocialPlatformSpec {
             id: "rsshub".to_string(),
             name: "RSSHub 万能路由".to_string(),
             short_label: "RSSHub".to_string(),
@@ -503,6 +845,7 @@ pub fn get_social_config(state: &SipState) -> Value {
     let (has_tw, tw_mask) = mask_secret(get_secret(state, KEY_TWITTERAPI_KEY));
     let (has_x, x_mask) = mask_secret(get_secret(state, KEY_X_COOKIE));
     let (has_jk, jk_mask) = mask_secret(get_secret(state, KEY_JIKE_COOKIE));
+    let (has_zh, zh_mask) = mask_secret(get_secret(state, KEY_ZHIHU_COOKIE));
     let (has_rh, rh_mask) = mask_secret(get_secret(state, KEY_RSSHUB_KEY));
     let (x_circuit_open, x_circuit_rem, x_circuit_reason) = crate::x_client::circuit_status();
     let platforms = list_platform_specs(state);
@@ -517,6 +860,8 @@ pub fn get_social_config(state: &SipState) -> Value {
         "xCookieMask": x_mask,
         "jikeCookieConfigured": has_jk,
         "jikeCookieMask": jk_mask,
+        "zhihuCookieConfigured": has_zh,
+        "zhihuCookieMask": zh_mask,
         "xCircuitOpen": x_circuit_open,
         "xCircuitRemainingSecs": x_circuit_rem,
         "xCircuitReason": x_circuit_reason,
@@ -556,6 +901,9 @@ pub fn capture_webview_cookie(state: &SipState, platform: &str) -> Result<Value>
         "jike" => {
             state.set_local_api_key(KEY_JIKE_COOKIE, &extracted)?;
         }
+        "zhihu" => {
+            state.set_local_api_key(KEY_ZHIHU_COOKIE, &extracted)?;
+        }
         _ => return Err(anyhow!("不支持一键登录捕获的平台：{platform}")),
     }
     Ok(json!({
@@ -575,6 +923,9 @@ pub fn logout_platform_cookie(state: &SipState, platform: &str) -> Result<Value>
         }
         "jike" => {
             state.set_local_api_key(KEY_JIKE_COOKIE, "")?;
+        }
+        "zhihu" => {
+            state.set_local_api_key(KEY_ZHIHU_COOKIE, "")?;
         }
         _ => return Err(anyhow!("未知平台：{platform}")),
     }
@@ -602,6 +953,7 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
         ("twitterApiKey", KEY_TWITTERAPI_KEY),
         ("xCookie", KEY_X_COOKIE),
         ("jikeCookie", KEY_JIKE_COOKIE),
+        ("zhihuCookie", KEY_ZHIHU_COOKIE),
         ("rsshubKey", KEY_RSSHUB_KEY),
     ] {
         if let Some(v) = payload.get(field).and_then(Value::as_str) {
@@ -616,6 +968,8 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
                 crate::wk_cookies::clear_platform_wk_cookies("weibo");
             } else if slot == KEY_JIKE_COOKIE && clean.is_empty() {
                 crate::wk_cookies::clear_platform_wk_cookies("jike");
+            } else if slot == KEY_ZHIHU_COOKIE && clean.is_empty() {
+                crate::wk_cookies::clear_platform_wk_cookies("zhihu");
             }
         }
     }
@@ -2303,20 +2657,160 @@ async fn fetch_bluesky_user(
     Ok((display_name, avatar, site_url, out))
 }
 
-fn parse_jike_next_data(
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct JikeAuth {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    device_id: Option<String>,
+    raw_cookie: String,
+}
+
+fn parse_jike_auth(raw: &str) -> JikeAuth {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return JikeAuth::default();
+    }
+    let mut access_token: Option<String> = None;
+    let mut refresh_token: Option<String> = None;
+    let mut device_id: Option<String> = None;
+
+    for part in trimmed.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if val.is_empty() {
+                continue;
+            }
+            if key.eq_ignore_ascii_case("x-jike-access-token") {
+                access_token = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("x-jike-refresh-token") {
+                refresh_token = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("x-jike-device-id") {
+                device_id = Some(val.to_string());
+            }
+        }
+    }
+
+    if access_token.is_none() && !trimmed.contains('=') && trimmed.len() >= 12 {
+        return JikeAuth {
+            access_token: Some(trimmed.to_string()),
+            refresh_token: None,
+            device_id: None,
+            raw_cookie: format!("x-jike-access-token={trimmed}"),
+        };
+    }
+
+    JikeAuth {
+        access_token,
+        refresh_token,
+        device_id,
+        raw_cookie: trimmed.to_string(),
+    }
+}
+
+fn format_jike_auth(access_token: &str, refresh_token: Option<&str>, device_id: Option<&str>) -> String {
+    let mut parts = vec![format!("x-jike-access-token={}", access_token.trim())];
+    if let Some(rt) = refresh_token.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("x-jike-refresh-token={rt}"));
+    }
+    if let Some(did) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("x-jike-device-id={did}"));
+    }
+    parts.join("; ")
+}
+
+fn apply_jike_api_headers(
+    req: reqwest::RequestBuilder,
+    access_token: &str,
+    device_id: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let mut req = req
+        .header("User-Agent", DESKTOP_UA)
+        .header("x-jike-access-token", access_token)
+        .header("platform", "web")
+        .header("Origin", "https://web.okjike.com")
+        .header("Referer", "https://web.okjike.com/");
+    if let Some(did) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("x-jike-device-id", did);
+    }
+    req
+}
+
+async fn refresh_jike_token(
+    state: &SipState,
+    refresh_token: &str,
+    device_id: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let mut req = state
+        .http
+        .post("https://api.ruguoapp.com/app_auth_tokens.refresh")
+        .header("User-Agent", DESKTOP_UA)
+        .header("x-jike-refresh-token", refresh_token)
+        .header("platform", "web")
+        .header("Origin", "https://web.okjike.com")
+        .header("Referer", "https://web.okjike.com/")
+        .json(&json!({}));
+    if let Some(did) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("x-jike-device-id", did);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: Value = resp.json().await.ok()?;
+    let new_access = v
+        .get("x-jike-access-token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.len() >= 12)?
+        .to_string();
+    let new_refresh = v
+        .get("x-jike-refresh-token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| Some(refresh_token.to_string()));
+    let formatted = format_jike_auth(&new_access, new_refresh.as_deref(), device_id);
+    let _ = state.set_local_api_key(KEY_JIKE_COOKIE, &formatted);
+    Some((new_access, new_refresh))
+}
+
+async fn fetch_jike_api_profile(
+    state: &SipState,
+    auth: &JikeAuth,
+    username: Option<&str>,
+) -> std::result::Result<Value, u16> {
+    let Some(tok) = auth.access_token.as_deref().filter(|s| !s.is_empty()) else {
+        return Err(401);
+    };
+    let mut req = apply_jike_api_headers(
+        state.http.get("https://api.ruguoapp.com/1.0/users/profile"),
+        tok,
+        auth.device_id.as_deref(),
+    );
+    if let Some(u) = username.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.query(&[("username", u)]);
+    }
+    let resp = req.send().await.map_err(|_| 0u16)?;
+    let status = resp.status().as_u16();
+    if !resp.status().is_success() {
+        return Err(status);
+    }
+    let v: Value = resp.json().await.map_err(|_| 500u16)?;
+    if v.get("code").and_then(Value::as_str) == Some("E101") {
+        return Err(401);
+    }
+    v.get("user").cloned().ok_or(500u16)
+}
+
+fn parse_jike_posts(
     proxy_fn: impl Fn(&str) -> String,
     feed_id: &str,
     user_id: &str,
-    html: &str,
-) -> Option<(String, Option<String>, Vec<RssArticle>)> {
-    static NEXT_RE: Lazy<Regex> = Lazy::new(|| {
-        Regex::new(r#"(?is)<script[^>]*id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>"#).unwrap()
-    });
-    let json_str = NEXT_RE.captures(html)?.get(1)?.as_str();
-    let v: Value = serde_json::from_str(json_str).ok()?;
-    let page_props = v.pointer("/props/pageProps")?;
-    let posts = page_props.get("posts").and_then(Value::as_array)?;
-    let user = page_props.get("user").unwrap_or(&Value::Null);
+    user: &Value,
+    posts: &[Value],
+) -> (String, Option<String>, Vec<RssArticle>) {
     let display_name = user
         .get("screenName")
         .or_else(|| user.get("nickname"))
@@ -2494,7 +2988,101 @@ fn parse_jike_next_data(
             social_meta_json: serde_json::to_string(&meta).ok(),
         });
     }
-    Some((display_name, avatar, out))
+    (display_name, avatar, out)
+}
+
+fn parse_jike_next_data(
+    proxy_fn: impl Fn(&str) -> String,
+    feed_id: &str,
+    user_id: &str,
+    html: &str,
+) -> Option<(String, Option<String>, Vec<RssArticle>)> {
+    static NEXT_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?is)<script[^>]*id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>"#).unwrap()
+    });
+    let json_str = NEXT_RE.captures(html)?.get(1)?.as_str();
+    let v: Value = serde_json::from_str(json_str).ok()?;
+    let page_props = v.pointer("/props/pageProps")?;
+    let posts = page_props.get("posts").and_then(Value::as_array)?;
+    let user = page_props.get("user").unwrap_or(&Value::Null);
+    Some(parse_jike_posts(proxy_fn, feed_id, user_id, user, posts))
+}
+
+async fn fetch_jike_user_via_api(
+    state: &SipState,
+    feed_id: &str,
+    clean: &str,
+    initial_auth: &JikeAuth,
+) -> std::result::Result<(String, Option<String>, Vec<RssArticle>), String> {
+    let Some(mut access_token) = initial_auth.access_token.clone() else {
+        return Err("缺少即刻访问令牌".to_string());
+    };
+    let mut active_auth = initial_auth.clone();
+    let body = json!({ "username": clean, "limit": 20 });
+
+    let mut resp = apply_jike_api_headers(
+        state.http.post("https://api.ruguoapp.com/1.0/personalUpdate/single"),
+        &access_token,
+        active_auth.device_id.as_deref(),
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("api.ruguoapp.com 请求失败：{e}"))?;
+
+    let mut status = resp.status();
+    let mut v: Value = resp
+        .json()
+        .await
+        .map_err(|_| format!("api.ruguoapp.com 返回 HTTP {}", status.as_u16()))?;
+
+    let needs_refresh = status.as_u16() == 401 || v.get("code").and_then(Value::as_str) == Some("E101");
+    if needs_refresh {
+        if let Some(rt) = active_auth.refresh_token.as_deref() {
+            if let Some((new_tok, new_rt)) =
+                refresh_jike_token(state, rt, active_auth.device_id.as_deref()).await
+            {
+                access_token = new_tok.clone();
+                active_auth.access_token = Some(new_tok);
+                active_auth.refresh_token = new_rt;
+                resp = apply_jike_api_headers(
+                    state.http.post("https://api.ruguoapp.com/1.0/personalUpdate/single"),
+                    &access_token,
+                    active_auth.device_id.as_deref(),
+                )
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("api.ruguoapp.com 重试失败：{e}"))?;
+                status = resp.status();
+                v = resp
+                    .json()
+                    .await
+                    .map_err(|_| format!("api.ruguoapp.com 返回 HTTP {}", status.as_u16()))?;
+            }
+        }
+    }
+
+    if !status.is_success() || v.get("code").and_then(Value::as_str) == Some("E101") {
+        return Err(format!("api.ruguoapp.com 返回 HTTP {}", status.as_u16()));
+    }
+
+    let posts = v
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "api.ruguoapp.com 未返回动态列表".to_string())?;
+    let user_val = fetch_jike_api_profile(state, &active_auth, Some(clean))
+        .await
+        .ok()
+        .or_else(|| posts.first().and_then(|p| p.get("user")).cloned())
+        .unwrap_or(Value::Null);
+    Ok(parse_jike_posts(
+        |u| proxy_if_needed(state, u),
+        feed_id,
+        clean,
+        &user_val,
+        posts,
+    ))
 }
 
 async fn fetch_jike_user(
@@ -2506,6 +3094,17 @@ async fn fetch_jike_user(
     let site_url = format!("https://web.okjike.com/u/{clean}");
     let mobile_url = format!("https://m.okjike.com/users/{clean}");
     let mut errs: Vec<String> = Vec::new();
+    let jike_auth = get_secret(state, KEY_JIKE_COOKIE).map(|c| parse_jike_auth(&c));
+
+    if let Some(auth) = jike_auth.as_ref().filter(|a| a.access_token.is_some()) {
+        match fetch_jike_user_via_api(state, feed_id, clean, auth).await {
+            Ok((name, avatar, arts)) if !arts.is_empty() => {
+                return Ok((name, avatar, site_url, arts));
+            }
+            Ok(_) => errs.push("api.ruguoapp.com 未返回动态".to_string()),
+            Err(e) => errs.push(e),
+        }
+    }
 
     let mut req = state
         .http
@@ -2513,8 +3112,13 @@ async fn fetch_jike_user(
         .header("User-Agent", MOBILE_UA)
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         .header("Referer", "https://m.okjike.com/");
-    if let Some(c) = get_secret(state, KEY_JIKE_COOKIE) {
-        req = req.header("Cookie", c);
+    if let Some(auth) = jike_auth.as_ref() {
+        if !auth.raw_cookie.is_empty() {
+            req = req.header("Cookie", &auth.raw_cookie);
+        }
+        if let Some(tok) = auth.access_token.as_deref() {
+            req = req.header("x-jike-access-token", tok);
+        }
     }
 
     if let Ok(resp) = req.send().await {
@@ -2573,7 +3177,16 @@ async fn fetch_social_rss_xml(
         "weibo" => "微博",
         "bluesky" => "Bluesky",
         "jike" => "即刻",
+        "zhihu" => "知乎",
+        "reddit" => "Reddit",
+        "github" => "GitHub",
+        "hn" => "Hacker News",
         "mastodon" => "Mastodon",
+        "substack" => "Substack",
+        "v2ex" => "V2EX",
+        "xiaohongshu" => "小红书",
+        "threads" => "Threads",
+        "bilibili" => "B 站",
         _ => "RSSHub",
     };
     for art in &mut articles {
@@ -2676,6 +3289,295 @@ async fn resolve_weibo_name_to_uid(state: &SipState, name: &str) -> Result<Strin
     Err(anyhow!("未能将微博昵称「{name}」解析为 UID，请直接搜索并选择博主"))
 }
 
+async fn fetch_zhihu_items(
+    state: &SipState,
+    feed_id: &str,
+    api_url: &str,
+    fallback_route: &str,
+    handle: &str,
+    site_url: String,
+    default_title: String,
+) -> Result<(String, Option<String>, String, Vec<RssArticle>)> {
+    let mut req = state
+        .http
+        .get(api_url)
+        .header("User-Agent", DESKTOP_UA)
+        .header("Referer", "https://www.zhihu.com/")
+        .header("Accept", "application/json, text/plain, */*");
+    if let Some(c) = get_secret(state, KEY_ZHIHU_COOKIE) {
+        req = req.header("Cookie", c);
+    }
+
+    let mut api_err: Option<String> = None;
+    if let Ok(resp) = req.send().await {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                let items = v.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut articles = Vec::new();
+                let mut resolved_name = default_title.clone();
+                let mut resolved_avatar: Option<String> = None;
+                for item in items {
+                    let obj = item.get("target").unwrap_or(&item);
+                    let id = obj
+                        .get("id")
+                        .and_then(|x| x.as_i64().map(|n| n.to_string()).or_else(|| x.as_str().map(String::from)))
+                        .unwrap_or_else(|| sha256_short(&item.to_string()));
+                    let q_title = obj
+                        .pointer("/question/title")
+                        .and_then(Value::as_str)
+                        .or_else(|| obj.get("title").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let raw_content = obj
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .or_else(|| obj.get("excerpt").and_then(Value::as_str))
+                        .unwrap_or("");
+                    let plain = strip_tags_keep_breaks(raw_content);
+                    let title = if !q_title.is_empty() {
+                        q_title
+                    } else {
+                        plain.lines().next().unwrap_or("知乎动态").chars().take(60).collect()
+                    };
+                    if let Some(a_name) = obj.pointer("/author/name").and_then(Value::as_str) {
+                        if !a_name.trim().is_empty() {
+                            resolved_name = a_name.trim().to_string();
+                        }
+                    }
+                    if resolved_avatar.is_none() {
+                        resolved_avatar = obj
+                            .pointer("/author/avatar_url")
+                            .and_then(Value::as_str)
+                            .map(|u| proxy_if_needed(state, u));
+                    }
+                    let q_id = obj
+                        .pointer("/question/id")
+                        .and_then(|x| x.as_i64().map(|n| n.to_string()).or_else(|| x.as_str().map(String::from)));
+                    let link = if let Some(qid) = q_id {
+                        format!("https://www.zhihu.com/question/{qid}/answer/{id}")
+                    } else if obj.get("type").and_then(Value::as_str) == Some("article") {
+                        format!("https://zhuanlan.zhihu.com/p/{id}")
+                    } else {
+                        site_url.clone()
+                    };
+                    let ts_sec = obj
+                        .get("updated_time")
+                        .or_else(|| obj.get("created_time"))
+                        .or_else(|| obj.get("updated"))
+                        .or_else(|| obj.get("created"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or_else(|| chrono::Utc::now().timestamp());
+                    let imgs: Vec<String> = extract_all_images(raw_content)
+                        .into_iter()
+                        .map(|u| proxy_if_needed(state, &u))
+                        .collect();
+                    let likes = obj
+                        .get("voteup_count")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let replies = obj
+                        .get("comment_count")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let content_html = if !raw_content.trim().is_empty() {
+                        raw_content.to_string()
+                    } else {
+                        plain_social_text_to_html(&plain)
+                    };
+                    let meta = SocialPostMeta {
+                        platform: "zhihu".to_string(),
+                        author: resolved_name.clone(),
+                        handle: handle.to_string(),
+                        avatar: resolved_avatar.clone(),
+                        images: imgs.clone(),
+                        video: None,
+                        quoted: None,
+                        link_card: None,
+                        links: Vec::new(),
+                        repost_by: None,
+                        likes,
+                        reposts: 0,
+                        replies,
+                        is_repost: false,
+                    };
+                    articles.push(RssArticle {
+                        id: format!("{feed_id}:zhihu:{id}"),
+                        source_id: feed_id.to_string(),
+                        source_name: resolved_name.clone(),
+                        origin: "social".to_string(),
+                        title,
+                        title_zh: None,
+                        summary: plain.chars().take(280).collect(),
+                        link,
+                        image: imgs.first().cloned(),
+                        audio_url: None,
+                        video_url: None,
+                        published: chrono::DateTime::<chrono::Utc>::from_timestamp(ts_sec, 0)
+                            .map(|d| d.to_rfc3339()),
+                        published_ts: ts_sec * 1000,
+                        content_html: Some(content_html),
+                        rewrite_title: None,
+                        rewrite_body: None,
+                        translation_md: None,
+                        is_read: false,
+                        is_bookmarked: false,
+                        has_rewrite: false,
+                        has_translation: false,
+                        local_path: None,
+                        labels: vec!["知乎".to_string()],
+                        doc_note: None,
+                        triage_status: String::new(),
+                        reading_minutes: ((plain.chars().count() / 350).max(1)) as i32,
+                        highlight_count: 0,
+                        social_meta_json: serde_json::to_string(&meta).ok(),
+                    });
+                }
+                if !articles.is_empty() {
+                    return Ok((resolved_name, resolved_avatar, site_url, articles));
+                }
+            }
+        } else {
+            api_err = Some(format!("HTTP {}", resp.status().as_u16()));
+        }
+    }
+
+    let rh_url = expand_rsshub_url(state, fallback_route);
+    if let Ok((title, site, arts)) =
+        fetch_social_rss_xml(state, feed_id, &rh_url, "zhihu", handle, None).await
+    {
+        if !arts.is_empty() {
+            return Ok((title, None, site.unwrap_or(site_url), arts));
+        }
+    }
+
+    Err(anyhow!(
+        "无法读取该知乎主页（{}）。请一键扫码登录知乎后重试。",
+        api_err.unwrap_or_else(|| "需要知乎登录态".to_string())
+    ))
+}
+
+async fn fetch_hackernews(
+    state: &SipState,
+    feed_id: &str,
+    kind: &str,
+) -> Result<(String, Option<String>, String, Vec<RssArticle>)> {
+    let (tag, title, site_url) = match kind {
+        "show" => ("show_hn", "Show HN", "https://news.ycombinator.com/show"),
+        "ask" => ("ask_hn", "Ask HN", "https://news.ycombinator.com/ask"),
+        "best" => ("story", "Hacker News Best", "https://news.ycombinator.com/best"),
+        _ => ("front_page", "Hacker News 热门", "https://news.ycombinator.com/"),
+    };
+    let api_url = format!(
+        "https://hn.algolia.com/api/v1/search?tags={tag}&hitsPerPage=25"
+    );
+    let resp = state.http.get(&api_url).send().await?.error_for_status()?;
+    let v: Value = resp.json().await?;
+    let hits = v.get("hits").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut articles = Vec::new();
+    for h in hits {
+        let oid = h.get("objectID").and_then(Value::as_str).unwrap_or("");
+        let item_title = h.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        if oid.is_empty() || item_title.is_empty() {
+            continue;
+        }
+        let author = h.get("author").and_then(Value::as_str).unwrap_or("hn");
+        let points = h.get("points").and_then(Value::as_i64).unwrap_or(0);
+        let comments = h.get("num_comments").and_then(Value::as_i64).unwrap_or(0);
+        let hn_url = format!("https://news.ycombinator.com/item?id={oid}");
+        let ext_url = h
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&hn_url)
+            .to_string();
+        let story_text = h.get("story_text").and_then(Value::as_str).unwrap_or("");
+        let plain = strip_tags_keep_breaks(story_text);
+        let summary = if !plain.is_empty() {
+            plain.chars().take(240).collect()
+        } else {
+            format!("{points} points · {comments} comments · by {author}")
+        };
+        let ts_sec = h
+            .get("created_at_i")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(|| chrono::Utc::now().timestamp());
+        let dom = domain_from_url(&ext_url);
+        let card = SocialLinkCard {
+            url: ext_url.clone(),
+            title: item_title.to_string(),
+            description: format!("{dom} · {points}▲ · {comments} 评论"),
+            thumb: None,
+            domain: dom,
+        };
+        let hn_card = SocialLinkCard {
+            url: hn_url.clone(),
+            title: format!("Hacker News 原讨论（{comments} 条评论）"),
+            description: String::new(),
+            thumb: None,
+            domain: "news.ycombinator.com".to_string(),
+        };
+        let links = if ext_url != hn_url {
+            vec![card.clone(), hn_card]
+        } else {
+            vec![card.clone()]
+        };
+        let meta = SocialPostMeta {
+            platform: "hn".to_string(),
+            author: author.to_string(),
+            handle: format!("hn:{author}"),
+            avatar: None,
+            images: Vec::new(),
+            video: None,
+            quoted: None,
+            link_card: Some(card),
+            links,
+            repost_by: None,
+            likes: points,
+            reposts: 0,
+            replies: comments,
+            is_repost: false,
+        };
+        let body = if !plain.is_empty() {
+            plain_social_text_to_html(&plain)
+        } else {
+            plain_social_text_to_html(&format!("{item_title}\n\n来源：{ext_url}\n讨论：{hn_url}"))
+        };
+        articles.push(RssArticle {
+            id: format!("{feed_id}:hn:{oid}"),
+            source_id: feed_id.to_string(),
+            source_name: title.to_string(),
+            origin: "social".to_string(),
+            title: item_title.to_string(),
+            title_zh: None,
+            summary,
+            link: ext_url,
+            image: None,
+            audio_url: None,
+            video_url: None,
+            published: h.get("created_at").and_then(Value::as_str).map(String::from),
+            published_ts: ts_sec * 1000,
+            content_html: Some(body),
+            rewrite_title: None,
+            rewrite_body: None,
+            translation_md: None,
+            is_read: false,
+            is_bookmarked: false,
+            has_rewrite: false,
+            has_translation: false,
+            local_path: None,
+            labels: vec!["Hacker News".to_string()],
+            doc_note: None,
+            triage_status: String::new(),
+            reading_minutes: 1,
+            highlight_count: 0,
+            social_meta_json: serde_json::to_string(&meta).ok(),
+        });
+    }
+    Ok((title.to_string(), None, site_url.to_string(), articles))
+}
+
 async fn fetch_by_target(
     state: &SipState,
     feed_id: &str,
@@ -2728,6 +3630,231 @@ async fn fetch_by_target(
                 site_url: Some(site),
                 articles: arts,
                 fetch_mode: "jike_direct",
+                notice: None,
+            })
+        }
+        SocialTarget::ZhihuPeople { token } => {
+            let api = format!("https://www.zhihu.com/api/v4/members/{token}/answers?include=data[*].question,content,voteup_count,comment_count&limit=20&sort_by=created");
+            let (name, av, site, arts) = fetch_zhihu_items(
+                state,
+                feed_id,
+                &api,
+                &format!("zhihu/people/activities/{token}"),
+                &format!("zhihu:{token}"),
+                format!("https://www.zhihu.com/people/{token}"),
+                token.clone(),
+            )
+            .await?;
+            Ok(SocialFetchOutcome {
+                title: name,
+                avatar: av,
+                site_url: Some(site),
+                articles: arts,
+                fetch_mode: "zhihu_direct",
+                notice: None,
+            })
+        }
+        SocialTarget::ZhihuColumn { id } => {
+            let api = format!("https://www.zhihu.com/api/v4/columns/{id}/items?limit=20");
+            let (name, av, site, arts) = fetch_zhihu_items(
+                state,
+                feed_id,
+                &api,
+                &format!("zhihu/zhuanlan/{id}"),
+                &format!("专栏:{id}"),
+                format!("https://zhuanlan.zhihu.com/{id}"),
+                format!("知乎专栏 · {id}"),
+            )
+            .await?;
+            Ok(SocialFetchOutcome {
+                title: name,
+                avatar: av,
+                site_url: Some(site),
+                articles: arts,
+                fetch_mode: "zhihu_direct",
+                notice: None,
+            })
+        }
+        SocialTarget::RedditSub { sub } => {
+            let url = format!("https://www.reddit.com/r/{sub}/.rss?limit=25");
+            let (title, site, arts) = fetch_social_rss_xml(
+                state,
+                feed_id,
+                &url,
+                "reddit",
+                &format!("r/{sub}"),
+                None,
+            )
+            .await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site.or_else(|| Some(format!("https://www.reddit.com/r/{sub}"))),
+                articles: arts,
+                fetch_mode: "reddit_rss",
+                notice: None,
+            })
+        }
+        SocialTarget::RedditUser { user } => {
+            let url = format!("https://www.reddit.com/user/{user}/.rss?limit=25");
+            let (title, site, arts) = fetch_social_rss_xml(
+                state,
+                feed_id,
+                &url,
+                "reddit",
+                &format!("u/{user}"),
+                None,
+            )
+            .await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site.or_else(|| Some(format!("https://www.reddit.com/user/{user}"))),
+                articles: arts,
+                fetch_mode: "reddit_rss",
+                notice: None,
+            })
+        }
+        SocialTarget::GitHubRepo { owner, repo } => {
+            let rel_url = format!("https://github.com/{owner}/{repo}/releases.atom");
+            let commit_url = format!("https://github.com/{owner}/{repo}/commits.atom");
+            let (title, site, arts) = match fetch_social_rss_xml(
+                state,
+                feed_id,
+                &rel_url,
+                "github",
+                &format!("{owner}/{repo}"),
+                None,
+            )
+            .await
+            {
+                Ok((_, site, arts)) if !arts.is_empty() => (format!("{owner}/{repo}"), site, arts),
+                _ => {
+                    let (_, site, arts) = fetch_social_rss_xml(
+                        state,
+                        feed_id,
+                        &commit_url,
+                        "github",
+                        &format!("{owner}/{repo}"),
+                        None,
+                    )
+                    .await?;
+                    (format!("{owner}/{repo}"), site, arts)
+                }
+            };
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: Some(format!("https://github.com/{owner}.png")),
+                site_url: site.or_else(|| Some(format!("https://github.com/{owner}/{repo}"))),
+                articles: arts,
+                fetch_mode: "github_atom",
+                notice: None,
+            })
+        }
+        SocialTarget::GitHubUser { user } => {
+            let url = format!("https://github.com/{user}.atom");
+            let (_, site, arts) = fetch_social_rss_xml(
+                state,
+                feed_id,
+                &url,
+                "github",
+                &format!("@{user}"),
+                Some(format!("https://github.com/{user}.png")),
+            )
+            .await?;
+            Ok(SocialFetchOutcome {
+                title: user.clone(),
+                avatar: Some(format!("https://github.com/{user}.png")),
+                site_url: site.or_else(|| Some(format!("https://github.com/{user}"))),
+                articles: arts,
+                fetch_mode: "github_atom",
+                notice: None,
+            })
+        }
+        SocialTarget::HackerNews { kind } => {
+            let (title, av, site, arts) = fetch_hackernews(state, feed_id, kind).await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: av,
+                site_url: Some(site),
+                articles: arts,
+                fetch_mode: "hn_algolia",
+                notice: None,
+            })
+        }
+        SocialTarget::V2ex { target: t } => {
+            let url = if t == "hot" || t == "index" {
+                "https://www.v2ex.com/index.xml".to_string()
+            } else if let Some(u) = t.strip_prefix("member:") {
+                format!("https://www.v2ex.com/feed/member/{u}.xml")
+            } else {
+                format!("https://www.v2ex.com/feed/{t}.xml")
+            };
+            let (title, site, arts) =
+                fetch_social_rss_xml(state, feed_id, &url, "v2ex", &target.handle_label(), None)
+                    .await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site,
+                articles: arts,
+                fetch_mode: "v2ex_rss",
+                notice: None,
+            })
+        }
+        SocialTarget::Substack { host } => {
+            let url = format!("https://{host}/feed");
+            let (title, site, arts) =
+                fetch_social_rss_xml(state, feed_id, &url, "substack", host, None).await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site.or_else(|| Some(format!("https://{host}"))),
+                articles: arts,
+                fetch_mode: "substack_rss",
+                notice: None,
+            })
+        }
+        SocialTarget::XiaohongshuUser { id } => {
+            let url = expand_rsshub_url(state, &format!("xiaohongshu/user/{id}/notes"));
+            let (title, site, arts) =
+                fetch_social_rss_xml(state, feed_id, &url, "xiaohongshu", &target.handle_label(), None)
+                    .await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site.or_else(|| Some(format!("https://www.xiaohongshu.com/user/profile/{id}"))),
+                articles: arts,
+                fetch_mode: "rsshub",
+                notice: Some("小红书博主订阅通过 RSSHub 安全代理更新，零主号封号风险；单篇笔记也可直接粘贴链接进 Sip 精读。".to_string()),
+            })
+        }
+        SocialTarget::ThreadsUser { handle } => {
+            let h = handle.trim_start_matches('@');
+            let url = expand_rsshub_url(state, &format!("threads/{h}"));
+            let (title, site, arts) =
+                fetch_social_rss_xml(state, feed_id, &url, "threads", &format!("@{h}"), None)
+                    .await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site.or_else(|| Some(format!("https://www.threads.net/@{h}"))),
+                articles: arts,
+                fetch_mode: "rsshub",
+                notice: None,
+            })
+        }
+        SocialTarget::BilibiliUser { uid } => {
+            let url = expand_rsshub_url(state, &format!("bilibili/user/dynamic/{uid}"));
+            let (title, site, arts) =
+                fetch_social_rss_xml(state, feed_id, &url, "bilibili", &format!("B站:{uid}"), None)
+                    .await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site.or_else(|| Some(format!("https://space.bilibili.com/{uid}"))),
+                articles: arts,
+                fetch_mode: "rsshub",
                 notice: None,
             })
         }
@@ -2918,6 +4045,20 @@ pub fn social_picks() -> Vec<SocialSearchPerson> {
         ("jike", "瓦恁", "jike:82D23B32", "https://web.okjike.com/u/82D23B32-CF36-4C59-AD6F-D05E3552CBF3", "即刻 CEO，产品设计、创业复盘与 AI 工具观察。", "产品与思考"),
         ("jike", "歸藏", "jike:0ae2afa7", "https://web.okjike.com/u/0ae2afa7-9b10-4b3a-ab7e-15fbf847038d", "AI、大模型、独立开发与产品设计一线观察。", "AI 前沿"),
         ("jike", "李继刚", "jike:752D3103", "https://web.okjike.com/u/752D3103-1107-43A0-BA49-20EC29D09E36", "提示词架构师、深度思考与知识工具写作。", "思维与创作"),
+        ("zhihu", "张佳玮", "zhihu:zhang-jia-wei", "https://www.zhihu.com/people/zhang-jia-wei", "随笔、文化、历史与体育长文写作者。", "人文与长文"),
+        ("zhihu", "李开复", "zhihu:kaifulee", "https://www.zhihu.com/people/kaifulee", "AI 产业、技术趋势与创业思考（知乎精选）。", "AI 与科技"),
+        ("reddit", "r/LocalLLaMA", "r/LocalLLaMA", "https://www.reddit.com/r/LocalLLaMA", "开源大模型、本地推理与量化实战社区（免登录直连）。", "AI 开源"),
+        ("reddit", "r/ClaudeAI", "r/ClaudeAI", "https://www.reddit.com/r/ClaudeAI", "Claude Code、工作流与工程提示词实践交流（免登录直连）。", "AI 工程"),
+        ("reddit", "r/SideProject", "r/SideProject", "https://www.reddit.com/r/SideProject", "全球独立开发者产品冷启动与收入复盘（免登录直连）。", "独立开发"),
+        ("github", "Claude Code Releases", "anthropics/claude-code", "https://github.com/anthropics/claude-code", "Anthropic 官方终端 AI 编码助手发版更新（免登录 Atom）。", "开源发版"),
+        ("github", "DeepSeek V3", "deepseek-ai/DeepSeek-V3", "https://github.com/deepseek-ai/DeepSeek-V3", "DeepSeek 模型开源仓库动态与版本发布。", "开源发版"),
+        ("github", "simonw/llm", "simonw/llm", "https://github.com/simonw/llm", "Simon Willison 维护的命令行大模型工具箱更新。", "开源工具"),
+        ("hn", "Hacker News 热门", "HN Front Page", "https://news.ycombinator.com/", "硅谷一线开发者实时热议技术与创业文章（免登录直连）。", "科技资讯"),
+        ("hn", "Show HN 创造者", "Show HN", "https://news.ycombinator.com/show", "每日独立开发者亲手发布的最新作品与开源项目。", "独立开发"),
+        ("mastodon", "Simon Willison (Fediverse)", "@simon@fedi.simonwillison.net", "https://fedi.simonwillison.net/@simon", "开放协议 Fediverse 动态全文直连（免登录）。", "独立开发"),
+        ("substack", "One Useful Thing", "oneusefulthing.substack.com", "https://www.oneusefulthing.org/", "Ethan Mollick 的 AI 实证观察长文专栏。", "AI 深度"),
+        ("v2ex", "V2EX 创造者", "v2ex/create", "https://www.v2ex.com/go/create", "中文开发者创意分享、独立产品上线与反馈节点（免登录）。", "独立开发"),
+        ("v2ex", "V2EX 酷工作/分享", "v2ex/share", "https://www.v2ex.com/go/share", "中文工程师效率工具与踩坑经验分享。", "效率与工具"),
     ];
     rows.iter()
         .map(|(platform, name, handle, url, bio, cat)| SocialSearchPerson {
@@ -2934,6 +4075,250 @@ pub fn social_picks() -> Vec<SocialSearchPerson> {
             subscribed: false,
         })
         .collect()
+}
+
+fn known_readwise_x_profile(handle_low: &str) -> Option<(&'static str, &'static str)> {
+    Some(match handle_low {
+        "sahilbloom" => ("Sahil Bloom", "Curiosity Chronicle 主理人，商业洞察、心智模型与长期复利方法论。"),
+        "dickiebush" => ("Dickie Bush", "Ship 30 for 30 联合创始人，数字写作与个人成长长推。"),
+        "justinsaas" => ("Justin Welsh", "Solo 创业者导师，一人公司架构与内容变现体系。"),
+        "david_perell" => ("David Perell", "Write of Passage 创始人，写作思考、阅读札记与文化观察。"),
+        "dotey" => ("宝玉", "高质量中文 AI 译介、大模型论文与工程实践长推。"),
+        "alexandbooks_" => ("Alex & Books", "书评与精读博主，经典非虚构书籍核心笔记整理。"),
+        "matt_gray_" => ("Matt Gray", "Founder OS 创始人，创始人系统化运营与增长手册。"),
+        "shreyas" => ("Shreyas Doshi", "前 Stripe/Twitter 产品负责人，硅谷经典产品思维框架与组织洞察。"),
+        "aliabdaal" => ("Ali Abdaal", "《Feel-Good Productivity》作者，高效学习、生产力与创作体系。"),
+        "_alexbrogan" => ("Alex Brogan", "Faster Than Normal 作者，心理偏误、决策模型与人物传记笔记。"),
+        "gregisenberg" => ("Greg Isenberg", "AI 时代社区驱动型 SaaS 与独立创业点子拆解。"),
+        "systemsunday" => ("Ben Meer", "System Sunday 作者，生活操作系统与习惯养成清单。"),
+        "nicolascole77" => ("Nicolas Cole", "《The Art and Business of Online Writing》作者，数字写作框架。"),
+        "codie_sanchez" => ("Codie Sanchez", "逆向思维商业并购与现金流生意观察。"),
+        "brianferoldi" => ("Brian Feroldi", "公司基本面、护城河与长期投资可视化拆解。"),
+        "fortelabs" => ("Tiago Forte", "《打造第二大脑》作者，PARA 笔记法与个人知识管理。"),
+        "culturaltutor" => ("The Cultural Tutor", "历史、建筑、艺术与古典文化深度图文长推。"),
+        "george__mack" => ("George Mack", "高密度认知框架、高执行力（High Agency）与商业启发。"),
+        "svpino" => ("Santiago", "一线机器学习工程师，实用 AI / ML 工程教程与避坑。"),
+        "emollick" => ("Ethan Mollick", "沃顿教授，《Co-Intelligence》作者，真实场景 AI 评测。"),
+        "op7418" => ("歸藏 (Guizang)", "AI 设计工具、视觉生成与前沿产品实测长推。"),
+        "trungtphan" => ("Trung Phan", "商业史、科技巨擘趣闻与跨行业深度长推。"),
+        "naval" => ("Naval Ravikant", "AngelList 联合创始人，财富杠杆、判断力与理性思考。"),
+        "julian" => ("Julian Shapiro", "创业写作与消费级增长手册作者。"),
+        "visakanv" => ("Visakan Veerasamy", "互联网沉思者，社交连接、自我剖析与长期写作笔记。"),
+        "thedankoe" => ("Dan Koe", "一人企业、深度聚焦与当代创作者经济思考。"),
+        "rowancheung" => ("Rowan Cheung", "The Rundown AI 创始人，每日全球 AI 动态汇总。"),
+        "balajis" => ("Balaji Srinivasan", "《网络国家》作者，科技演化、密码学与地缘趋势。"),
+        "wes_kao" => ("Wes Kao", "Maven 联合创始人，高质量表达、管理沟通与课程设计。"),
+        "paulg" => ("Paul Graham", "Y Combinator 联合创始人，创业与独立思考随笔。"),
+        "jamesclear" => ("James Clear", "《原子习惯》作者，习惯养成与微习惯行为设计。"),
+        "shaneaparrish" => ("Shane Parrish", "Farnam Street 创始人，清晰思考、决策模型与阅读札记。"),
+        "alexhormozi" => ("Alex Hormozi", "《$100M Offers》作者，商业定价与增长实战。"),
+        "ryanholiday" => ("Ryan Holiday", "当代斯多葛哲学作家，日常反思与历史人物笔记。"),
+        "tferriss" => ("Tim Ferriss", "《每周工作4小时》作者，世界级跨界人物访谈精选。"),
+        "levelsio" => ("Pieter Levels", "独立开发者代表，公开透明分享 AI 产品与营收增长。"),
+        "karpathy" => ("Andrej Karpathy", "Eureka Labs 创始人，大模型第一性原理科普与代码实践。"),
+        "adammgrant" => ("Adam Grant", "沃顿组织心理学教授，《Think Again》作者。"),
+        "founderspodcast" => ("Founders Podcast", "David Senra 精读数百本创业家与历史巨擘传记摘要。"),
+        "robertgreene" => ("Robert Greene", "《权力的48条法则》等畅销书作者，人性与战略洞察。"),
+        "vista8" => ("向阳乔木", "AI 产品深度实测、独立开发与创作方法论。"),
+        _ => return None,
+    })
+}
+
+fn format_readwise_saves(saves: u64) -> String {
+    if saves >= 10_000 {
+        format!("{:.1}万 次 Readwise 收藏", saves as f64 / 10_000.0)
+    } else {
+        format!("{saves} 次 Readwise 收藏")
+    }
+}
+
+pub(crate) fn parse_readwise_leaderboard_html(html: &str, mode: &str) -> Vec<SocialSearchPerson> {
+    static ENTRY_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(
+            r#"(?is)<li[^>]*>\s*<a[^>]+href=["']https?://(?:twitter|x)\.com/@?([A-Za-z0-9_]{1,25})["'][^>]*>[^<]*</a>\s*\((\d+)\s*saves?\)"#,
+        )
+        .unwrap()
+    });
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let kind_label = if mode == "tweets" { "单推榜" } else { "长推榜" };
+    for cap in ENTRY_RE.captures_iter(html) {
+        let Some(handle_m) = cap.get(1) else { continue };
+        let Some(saves_m) = cap.get(2) else { continue };
+        let handle = handle_m.as_str().trim();
+        let low = handle.to_ascii_lowercase();
+        if low.is_empty() || !seen.insert(low.clone()) {
+            continue;
+        }
+        let saves: u64 = saves_m.as_str().parse().unwrap_or(0);
+        let rank = out.len() + 1;
+        let known = known_readwise_x_profile(&low);
+        let name = known.map(|(n, _)| n.to_string()).unwrap_or_else(|| format!("@{handle}"));
+        let bio = known
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_else(|| format!("Readwise 全球高被引 X {kind_label} 第 {rank} 位"));
+        out.push(SocialSearchPerson {
+            id: format!("readwise:{mode}:{handle}"),
+            platform: "x".to_string(),
+            name,
+            handle: format!("@{handle}"),
+            bio,
+            avatar: None,
+            followers: Some(format_readwise_saves(saves)),
+            input_url: format!("https://x.com/{handle}"),
+            category: format!("Readwise #{rank} · {kind_label}"),
+            curated: true,
+            subscribed: false,
+        });
+        if out.len() >= 250 {
+            break;
+        }
+    }
+    out
+}
+
+fn bundled_readwise_leaderboard(mode: &str) -> Vec<SocialSearchPerson> {
+    let entries: &[(&str, u64)] = if mode == "tweets" {
+        &[
+            ("orangebook_", 19077), ("navalismhq", 16556), ("sahilbloom", 15904), ("dickiebush", 14456),
+            ("naval", 13740), ("alexhormozi", 13376), ("jamesclear", 11892), ("david_perell", 11729),
+            ("fortelabs", 11500), ("shaneaparrish", 10866), ("elonmusk", 10293), ("raaveee1", 9803),
+            ("paulg", 9749), ("kapilguptamd", 9568), ("ryanholiday", 9196), ("dotey", 8613),
+            ("thedankoe", 8552), ("drgurner", 8407), ("gregisenberg", 7929), ("rainmaker1973", 7800),
+            ("justinsaas", 7438), ("iammarkmanson", 7089), ("emollick", 6802), ("shreyas", 6786),
+            ("tferriss", 6476), ("adammgrant", 5703), ("levelsio", 5203), ("karpathy", 5018),
+            ("balajis", 4910), ("founderspodcast", 4877), ("robertgreene", 4841),
+        ]
+    } else {
+        &[
+            ("sahilbloom", 23449), ("dickiebush", 14722), ("justinsaas", 8686), ("david_perell", 7843),
+            ("dotey", 7134), ("alexandbooks_", 6906), ("matt_gray_", 6629), ("shreyas", 6506),
+            ("aliabdaal", 6466), ("_alexbrogan", 6065), ("gregisenberg", 6013), ("systemsunday", 5718),
+            ("theholisticpsyc", 5642), ("nicolascole77", 5571), ("blakeaburge", 5527), ("codie_sanchez", 5352),
+            ("brianferoldi", 5241), ("fortelabs", 4814), ("heyeaslo", 4778), ("culturaltutor", 4691),
+            ("fitfounder", 4645), ("prathkum", 4594), ("george__mack", 4519), ("sweatystartup", 4469),
+            ("svpino", 4269), ("emollick", 4252), ("op7418", 4167), ("alexgarcia_atx", 4139),
+            ("aaditsh", 4026), ("makadiaharsh", 4003), ("trungtphan", 3724), ("naval", 3591),
+            ("julian", 3547), ("visakanv", 3390), ("thedankoe", 3300), ("rowancheung", 3200),
+            ("balajis", 3100), ("wes_kao", 3000),
+        ]
+    };
+    let kind_label = if mode == "tweets" { "单推榜" } else { "长推榜" };
+    entries
+        .iter()
+        .enumerate()
+        .map(|(idx, (handle, saves))| {
+            let rank = idx + 1;
+            let known = known_readwise_x_profile(&handle.to_ascii_lowercase());
+            let name = known.map(|(n, _)| n.to_string()).unwrap_or_else(|| format!("@{handle}"));
+            let bio = known
+                .map(|(_, b)| b.to_string())
+                .unwrap_or_else(|| format!("Readwise 全球高被引 X {kind_label} 第 {rank} 位"));
+            SocialSearchPerson {
+                id: format!("readwise:{mode}:{handle}"),
+                platform: "x".to_string(),
+                name,
+                handle: format!("@{handle}"),
+                bio,
+                avatar: None,
+                followers: Some(format_readwise_saves(*saves)),
+                input_url: format!("https://x.com/{handle}"),
+                category: format!("Readwise #{rank} · {kind_label}"),
+                curated: true,
+                subscribed: false,
+            }
+        })
+        .collect()
+}
+
+pub async fn list_readwise_leaderboard(
+    state: &SipState,
+    mode: &str,
+    query: &str,
+    limit: usize,
+    refresh: bool,
+) -> Result<Value> {
+    static CACHE: Lazy<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<SocialSearchPerson>)>>> =
+        Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    let norm_mode = if mode.eq_ignore_ascii_case("tweets") { "tweets" } else { "threads" };
+    let source_url = if norm_mode == "tweets" {
+        "https://readwise.io/twitter_leaderboard"
+    } else {
+        "https://readwise.io/twitter_leaderboard?threads"
+    };
+
+    let cached_valid = if !refresh {
+        CACHE
+            .lock()
+            .ok()
+            .and_then(|map| map.get(norm_mode).cloned())
+            .filter(|(ts, list)| !list.is_empty() && ts.elapsed().as_secs() < 6 * 3600)
+            .map(|(_, list)| list)
+    } else {
+        None
+    };
+
+    let mut catalog = if let Some(hit) = cached_valid {
+        hit
+    } else {
+        let fetched = match state
+            .http
+            .get(source_url)
+            .header("User-Agent", DESKTOP_UA)
+            .timeout(std::time::Duration::from_secs(7))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let html = resp.text().await.unwrap_or_default();
+                parse_readwise_leaderboard_html(&html, norm_mode)
+            }
+            _ => Vec::new(),
+        };
+        let resolved = if fetched.is_empty() {
+            bundled_readwise_leaderboard(norm_mode)
+        } else {
+            fetched
+        };
+        if let Ok(mut map) = CACHE.lock() {
+            map.insert(norm_mode.to_string(), (std::time::Instant::now(), resolved.clone()));
+        }
+        resolved
+    };
+
+    let subscribed_urls: std::collections::HashSet<String> = state
+        .rss_db
+        .lock()
+        .list_personal_feeds()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| f.url.trim().trim_end_matches('/').to_ascii_lowercase())
+        .collect();
+
+    for p in &mut catalog {
+        p.subscribed = subscribed_urls.contains(&p.input_url.to_ascii_lowercase());
+    }
+
+    let catalog_total = catalog.len();
+    let q_low = query.trim().to_lowercase();
+    if !q_low.is_empty() {
+        let terms: Vec<&str> = q_low.split_whitespace().collect();
+        catalog.retain(|p| {
+            let hay = format!("{} {} {} {}", p.name, p.handle, p.bio, p.category).to_lowercase();
+            terms.iter().all(|t| hay.contains(t))
+        });
+    }
+
+    let total = catalog.len();
+    catalog.truncate(limit.clamp(1, 250));
+    Ok(json!({
+        "items": catalog,
+        "total": total,
+        "catalogTotal": catalog_total,
+        "mode": norm_mode,
+        "sourceUrl": source_url,
+    }))
 }
 
 async fn search_weibo_live(state: &SipState, query: &str) -> Vec<SocialSearchPerson> {
@@ -3020,68 +4405,129 @@ async fn search_weibo_live(state: &SipState, query: &str) -> Vec<SocialSearchPer
     out
 }
 
-async fn search_x_live(state: &SipState, query: &str) -> Vec<SocialSearchPerson> {
-    let Some(api_key) = get_secret(state, KEY_TWITTERAPI_KEY) else {
-        return Vec::new();
-    };
-    let url = format!(
-        "https://api.twitterapi.io/twitter/user/search?query={}",
-        urlencoding::encode(query)
-    );
-    let Ok(resp) = state.http.get(&url).header("X-API-Key", api_key).send().await else {
-        return Vec::new();
-    };
-    if !resp.status().is_success() {
-        return Vec::new();
-    }
-    let Ok(v) = resp.json::<Value>().await else {
-        return Vec::new();
-    };
-    let users = v
-        .get("users")
-        .or_else(|| v.pointer("/data/users"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    users
-        .into_iter()
-        .take(8)
-        .filter_map(|u| {
-            let uname = u.get("userName").or_else(|| u.get("screen_name")).and_then(Value::as_str)?;
-            let name = u.get("name").and_then(Value::as_str).unwrap_or(uname);
-            let bio = u.get("description").and_then(Value::as_str).unwrap_or("").to_string();
-            let avatar = u
-                .get("profilePicture")
-                .or_else(|| u.get("profile_image_url_https"))
-                .and_then(Value::as_str)
-                .map(|s| proxy_if_needed(state, s));
-            let followers = u.get("followers").and_then(Value::as_i64).map(|n| {
-                if n >= 10_000 {
-                    format!("{:.1}万 关注", n as f64 / 10_000.0)
-                } else {
-                    format!("{n} 关注")
+async fn search_x_live(state: &SipState, query: &str) -> (Vec<SocialSearchPerson>, bool) {
+    let mut out: Vec<SocialSearchPerson> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let has_cookie = crate::x_client::has_x_cookie_configured(state);
+    let api_key = get_secret(state, KEY_TWITTERAPI_KEY);
+    let available = has_cookie || api_key.is_some();
+
+    if has_cookie {
+        if let Ok(users) = crate::x_client::search_x_users_via_cookie(state, query).await {
+            for u in users {
+                let low = u.screen_name.to_ascii_lowercase();
+                if !seen.insert(low) {
+                    continue;
                 }
-            });
-            Some(SocialSearchPerson {
-                id: format!("x:{uname}"),
-                platform: "x".to_string(),
-                name: name.to_string(),
-                handle: format!("@{uname}"),
-                bio,
-                avatar,
-                followers,
-                input_url: format!("https://x.com/{uname}"),
-                category: "X 搜索".to_string(),
-                curated: false,
-                subscribed: false,
-            })
-        })
-        .collect()
+                let followers = u.followers.map(|n| {
+                    if n >= 10_000 {
+                        format!("{:.1}万 关注", n as f64 / 10_000.0)
+                    } else {
+                        format!("{n} 关注")
+                    }
+                });
+                out.push(SocialSearchPerson {
+                    id: format!("x:{}", u.screen_name),
+                    platform: "x".to_string(),
+                    name: u.name,
+                    handle: format!("@{}", u.screen_name),
+                    bio: u.bio,
+                    avatar: u.avatar.map(|s| proxy_if_needed(state, &s)),
+                    followers,
+                    input_url: format!("https://x.com/{}", u.screen_name),
+                    category: if u.verified {
+                        "X 认证".to_string()
+                    } else {
+                        "X 搜索".to_string()
+                    },
+                    curated: false,
+                    subscribed: false,
+                });
+            }
+        }
+    }
+
+    if out.len() < 6 {
+        if let Some(key) = api_key {
+            let url = format!(
+                "https://api.twitterapi.io/twitter/user/search?query={}",
+                urlencoding::encode(query)
+            );
+            if let Ok(resp) = state.http.get(&url).header("X-API-Key", key).send().await {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        let users = v
+                            .get("users")
+                            .or_else(|| v.pointer("/data/users"))
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        for u in users.into_iter().take(8) {
+                            let Some(uname) = u.get("userName").or_else(|| u.get("screen_name")).and_then(Value::as_str) else {
+                                continue;
+                            };
+                            if !seen.insert(uname.to_ascii_lowercase()) {
+                                continue;
+                            }
+                            let name = u.get("name").and_then(Value::as_str).unwrap_or(uname);
+                            let bio = u.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+                            let avatar = u
+                                .get("profilePicture")
+                                .or_else(|| u.get("profile_image_url_https"))
+                                .and_then(Value::as_str)
+                                .map(|s| proxy_if_needed(state, s));
+                            let followers = u.get("followers").and_then(Value::as_i64).map(|n| {
+                                if n >= 10_000 {
+                                    format!("{:.1}万 关注", n as f64 / 10_000.0)
+                                } else {
+                                    format!("{n} 关注")
+                                }
+                            });
+                            out.push(SocialSearchPerson {
+                                id: format!("x:{uname}"),
+                                platform: "x".to_string(),
+                                name: name.to_string(),
+                                handle: format!("@{uname}"),
+                                bio,
+                                avatar,
+                                followers,
+                                input_url: format!("https://x.com/{uname}"),
+                                category: "X 搜索".to_string(),
+                                curated: false,
+                                subscribed: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (out, available)
+}
+
+pub(crate) fn bluesky_actor_matches_query(query: &str, name: &str, handle: &str, bio: &str) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let has_cjk = trimmed.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    if !has_cjk || trimmed.chars().count() < 2 {
+        return true;
+    }
+    let hay = format!("{name} {handle} {bio}").to_lowercase();
+    let q_low = trimmed.to_lowercase();
+    let terms: Vec<&str> = q_low.split_whitespace().collect();
+    if terms.len() > 1 {
+        terms.iter().all(|t| hay.contains(t))
+    } else {
+        hay.contains(&q_low)
+    }
 }
 
 async fn search_bluesky_live(state: &SipState, query: &str) -> Vec<SocialSearchPerson> {
     let url = format!(
-        "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActors?q={}&limit=6",
+        "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActors?q={}&limit=8",
         urlencoding::encode(query)
     );
     let Ok(resp) = state.http.get(&url).send().await else {
@@ -3104,6 +4550,9 @@ async fn search_bluesky_live(state: &SipState, query: &str) -> Vec<SocialSearchP
                 .filter(|s| !s.is_empty())
                 .unwrap_or(handle);
             let bio = a.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+            if !bluesky_actor_matches_query(query, name, handle, &bio) {
+                return None;
+            }
             let avatar = a.get("avatar").and_then(Value::as_str).map(String::from);
             Some(SocialSearchPerson {
                 id: format!("bsky:{handle}"),
@@ -3171,8 +4620,8 @@ pub async fn search_people(
         }
     }
 
-    // 2. Concurrent live search across Weibo, X (if key configured), and Bluesky
-    let (wb_hits, x_hits, bsky_hits) = tokio::join!(
+    // 2. Concurrent live search across X (Cookie typeahead / twitterapi.io), Weibo, and Bluesky
+    let (wb_hits, (x_hits, x_live_available), bsky_hits) = tokio::join!(
         async {
             if match_pf("weibo") {
                 search_weibo_live(state, q).await
@@ -3184,7 +4633,7 @@ pub async fn search_people(
             if match_pf("x") {
                 search_x_live(state, q).await
             } else {
-                Vec::new()
+                (Vec::new(), true)
             }
         },
         async {
@@ -3196,7 +4645,7 @@ pub async fn search_people(
         }
     );
 
-    for mut p in wb_hits.into_iter().chain(x_hits).chain(bsky_hits) {
+    for mut p in x_hits.into_iter().chain(wb_hits).chain(bsky_hits) {
         let key = p.input_url.to_ascii_lowercase();
         if seen.insert(key.clone()) {
             p.subscribed = subscribed_urls.contains(&key);
@@ -3252,7 +4701,7 @@ pub async fn search_people(
     }
 
     results.truncate(30);
-    Ok(json!({ "results": results, "curatedOnly": false }))
+    Ok(json!({ "results": results, "curatedOnly": false, "xLiveAvailable": x_live_available }))
 }
 
 pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<Value> {
@@ -3307,11 +4756,129 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
             }))
         }
         "jike" => {
+            if let Some(raw) = get_secret(state, KEY_JIKE_COOKIE) {
+                let mut auth = parse_jike_auth(&raw);
+                if auth.access_token.is_some() {
+                    let mut profile_res = fetch_jike_api_profile(state, &auth, None).await;
+                    if profile_res == Err(401) {
+                        if let Some(rt) = auth.refresh_token.as_deref() {
+                            if let Some((new_tok, new_rt)) =
+                                refresh_jike_token(state, rt, auth.device_id.as_deref()).await
+                            {
+                                auth.access_token = Some(new_tok);
+                                auth.refresh_token = new_rt;
+                                profile_res = fetch_jike_api_profile(state, &auth, None).await;
+                            }
+                        }
+                    }
+                    match profile_res {
+                        Ok(my_user) => {
+                            let my_name = my_user
+                                .get("screenName")
+                                .or_else(|| my_user.get("nickname"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("已登录");
+                            let (name, _, _, arts) = fetch_jike_user(
+                                state,
+                                "test:jike",
+                                "82D23B32-CF36-4C59-AD6F-D05E3552CBF3",
+                            )
+                            .await?;
+                            return Ok(json!({
+                                "ok": true,
+                                "ms": started.elapsed().as_millis() as i64,
+                                "message": format!("即刻登录态有效（{my_name}），已读取「{name}」最新 {} 条", arts.len()),
+                            }));
+                        }
+                        Err(401) => {
+                            return Err(anyhow!("即刻登录态已失效，请点击「重新登录」扫码刷新凭证"));
+                        }
+                        Err(code) => {
+                            return Err(anyhow!("即刻登录校验失败（HTTP {code}），请稍后重试或重新登录"));
+                        }
+                    }
+                }
+            }
             let (name, _, _, arts) = fetch_jike_user(state, "test:jike", "82D23B32-CF36-4C59-AD6F-D05E3552CBF3").await?;
             Ok(json!({
                 "ok": true,
                 "ms": started.elapsed().as_millis() as i64,
-                "message": format!("即刻直连成功（已读取「{name}」最新 {} 条）", arts.len()),
+                "message": format!("即刻公开主页直连成功（已读取「{name}」最新 {} 条）", arts.len()),
+            }))
+        }
+        "zhihu" => {
+            let api = "https://www.zhihu.com/api/v4/members/zhang-jia-wei/answers?include=data[*].question,content,voteup_count,comment_count&limit=5&sort_by=created";
+            let (name, _, _, arts) = fetch_zhihu_items(
+                state,
+                "test:zhihu",
+                api,
+                "zhihu/people/activities/zhang-jia-wei",
+                "zhihu:zhang-jia-wei",
+                "https://www.zhihu.com/people/zhang-jia-wei".to_string(),
+                "知乎".to_string(),
+            )
+            .await?;
+            Ok(json!({
+                "ok": true,
+                "ms": started.elapsed().as_millis() as i64,
+                "message": format!("知乎直连成功（已读取「{name}」最新 {} 条）", arts.len()),
+            }))
+        }
+        "reddit" => {
+            let (_, _, arts) = fetch_social_rss_xml(
+                state,
+                "test:reddit",
+                "https://www.reddit.com/r/LocalLLaMA/.rss?limit=5",
+                "reddit",
+                "r/LocalLLaMA",
+                None,
+            )
+            .await?;
+            Ok(json!({
+                "ok": true,
+                "ms": started.elapsed().as_millis() as i64,
+                "message": format!("Reddit 免登录直连成功（r/LocalLLaMA {} 条）", arts.len()),
+            }))
+        }
+        "github" => {
+            let (_, _, arts) = fetch_social_rss_xml(
+                state,
+                "test:github",
+                "https://github.com/anthropics/claude-code/releases.atom",
+                "github",
+                "anthropics/claude-code",
+                None,
+            )
+            .await?;
+            Ok(json!({
+                "ok": true,
+                "ms": started.elapsed().as_millis() as i64,
+                "message": format!("GitHub Atom 直连成功（{} 条发布记录）", arts.len()),
+            }))
+        }
+        "hn" => {
+            let (name, _, _, arts) = fetch_hackernews(state, "test:hn", "frontpage").await?;
+            Ok(json!({
+                "ok": true,
+                "ms": started.elapsed().as_millis() as i64,
+                "message": format!("Hacker News 直连成功（{name} {} 条）", arts.len()),
+            }))
+        }
+        "v2ex" => {
+            let (title, _, arts) = fetch_social_rss_xml(
+                state,
+                "test:v2ex",
+                "https://www.v2ex.com/feed/create.xml",
+                "v2ex",
+                "v2ex/create",
+                None,
+            )
+            .await?;
+            Ok(json!({
+                "ok": true,
+                "ms": started.elapsed().as_millis() as i64,
+                "message": format!("V2EX 免登录直连成功（{title} {} 条）", arts.len()),
             }))
         }
         "rsshub" => {
@@ -3329,6 +4896,210 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
         }
         _ => Err(anyhow!("未知测试平台：{platform}")),
     }
+}
+
+pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
+    let url = raw_url.trim();
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(anyhow!("仅支持 http/https 链接"));
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow!("无效链接：{e}"))?;
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+
+    let (platform, label) = if host.contains("zhihu.com") {
+        ("zhihu", "知乎")
+    } else if host.contains("xiaohongshu.com") || host.contains("xhslink.com") {
+        ("xiaohongshu", "小红书")
+    } else if host.contains("reddit.com") {
+        ("reddit", "Reddit")
+    } else if host.contains("news.ycombinator.com") {
+        ("hn", "Hacker News")
+    } else if host.contains("github.com") {
+        ("github", "GitHub")
+    } else if host.contains("v2ex.com") {
+        ("v2ex", "V2EX")
+    } else if host.contains("x.com") || host.contains("twitter.com") {
+        ("x", "X")
+    } else if host.contains("weibo.") {
+        ("weibo", "微博")
+    } else if host.contains("okjike.com") {
+        ("jike", "即刻")
+    } else if host.contains("bsky.app") {
+        ("bluesky", "Bluesky")
+    } else {
+        ("rsshub", "网页")
+    };
+
+    let mut req = state
+        .http
+        .get(url)
+        .header("User-Agent", DESKTOP_UA)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+    if host.contains("zhihu.com") {
+        if let Some(c) = get_secret(state, KEY_ZHIHU_COOKIE) {
+            req = req.header("Cookie", c);
+        }
+        req = req.header("Referer", "https://www.zhihu.com/");
+    } else if host.contains("weibo.") {
+        if let Some(c) = get_secret(state, KEY_WEIBO_COOKIE) {
+            req = req.header("Cookie", c);
+        }
+    } else if host.contains("okjike.com") {
+        if let Some(c) = get_secret(state, KEY_JIKE_COOKIE) {
+            let auth = parse_jike_auth(&c);
+            if !auth.raw_cookie.is_empty() {
+                req = req.header("Cookie", auth.raw_cookie);
+            }
+            if let Some(tok) = auth.access_token {
+                req = req.header("x-jike-access-token", tok);
+            }
+        }
+    }
+
+    let resp = req.send().await.map_err(|e| anyhow!("抓取页面失败：{e}"))?;
+    let status = resp.status().as_u16();
+    let final_url = resp.url().to_string();
+    if status == 401 || status == 403 {
+        if platform == "zhihu" {
+            return Err(anyhow!("无法读取该知乎页面（HTTP {status}），请扫码登录知乎后重试。"));
+        }
+        return Err(anyhow!("{label} 返回 HTTP {status}，可在浏览器打开查看"));
+    }
+    let html = resp.text().await.unwrap_or_default();
+
+    static SCRIPT_STYLE_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?is)<(?:script|style|noscript)[^>]*>[\s\S]*?</(?:script|style|noscript)>").unwrap());
+    static OG_TITLE_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?is)<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([^"']+)["']"#).unwrap()
+    });
+    static HTML_TITLE_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r#"(?is)<title[^>]*>([^<]+)</title>"#).unwrap());
+    static OG_DESC_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?is)<meta[^>]+(?:property|name)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']"#).unwrap()
+    });
+    static OG_IMG_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?is)<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']"#).unwrap()
+    });
+    static AUTHOR_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?is)<meta[^>]+(?:name|property)=["']author["'][^>]+content=["']([^"']+)["']"#).unwrap()
+    });
+
+    let title = OG_TITLE_RE
+        .captures(&html)
+        .or_else(|| HTML_TITLE_RE.captures(&html))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| final_url.clone());
+
+    let desc = OG_DESC_RE
+        .captures(&html)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .unwrap_or_default();
+
+    let og_img = OG_IMG_RE
+        .captures(&html)
+        .and_then(|c| c.get(1))
+        .map(|m| proxy_if_needed(state, m.as_str().trim()));
+
+    let author_name = AUTHOR_RE
+        .captures(&html)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| domain_from_url(&final_url));
+
+    let mut imgs: Vec<String> = extract_all_images(&html)
+        .into_iter()
+        .take(6)
+        .map(|u| proxy_if_needed(state, &u))
+        .collect();
+    if let Some(ref og) = og_img {
+        if !og.is_empty() && !imgs.contains(og) {
+            imgs.insert(0, og.clone());
+        }
+    }
+
+    let cleaned_html = SCRIPT_STYLE_RE.replace_all(&html, "");
+    let plain_body = strip_tags_keep_breaks(&cleaned_html);
+    let body_text = if plain_body.chars().count() >= 40 {
+        plain_body
+    } else if !desc.is_empty() {
+        format!("{title}\n\n{desc}")
+    } else {
+        title.clone()
+    };
+    let content_html = plain_social_text_to_html(&body_text);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let meta = SocialPostMeta {
+        platform: platform.to_string(),
+        author: author_name.clone(),
+        handle: domain_from_url(&final_url),
+        avatar: None,
+        images: imgs.clone(),
+        video: None,
+        quoted: None,
+        link_card: None,
+        links: vec![SocialLinkCard {
+            url: final_url.clone(),
+            title: title.clone(),
+            description: desc.chars().take(140).collect(),
+            thumb: og_img.clone(),
+            domain: domain_from_url(&final_url),
+        }],
+        repost_by: None,
+        likes: 0,
+        reposts: 0,
+        replies: 0,
+        is_repost: false,
+    };
+
+    let author_feed_url: Option<String> = resolve_social_target(&final_url).map(|t| t.canonical_url());
+
+    let article = RssArticle {
+        id: format!("clip:{}", sha256_short(&final_url)),
+        source_id: format!("preview-clip:{}", sha256_short(&final_url)),
+        source_name: format!("{label} · {author_name}"),
+        origin: "social".to_string(),
+        title,
+        title_zh: None,
+        summary: if !desc.is_empty() {
+            desc.chars().take(240).collect()
+        } else {
+            body_text.chars().take(240).collect()
+        },
+        link: final_url,
+        image: og_img.or_else(|| imgs.first().cloned()),
+        audio_url: None,
+        video_url: None,
+        published: Some(chrono::Utc::now().to_rfc3339()),
+        published_ts: now_ms,
+        content_html: Some(content_html),
+        rewrite_title: None,
+        rewrite_body: None,
+        translation_md: None,
+        is_read: false,
+        is_bookmarked: false,
+        has_rewrite: false,
+        has_translation: false,
+        local_path: None,
+        labels: vec![label.to_string()],
+        doc_note: None,
+        triage_status: String::new(),
+        reading_minutes: ((body_text.chars().count() / 350).max(1)) as i32,
+        highlight_count: 0,
+        social_meta_json: serde_json::to_string(&meta).ok(),
+    };
+
+    Ok(json!({
+        "article": article,
+        "authorFeedUrl": author_feed_url,
+        "authorName": author_name,
+        "platform": platform,
+    }))
 }
 
 #[cfg(test)]
@@ -3373,6 +5144,50 @@ mod tests {
             resolve_social_target("https://m.okjike.com/users/5582722be4b0cd5b6292a58e").unwrap().platform(),
             "jike"
         );
+        assert_eq!(
+            resolve_social_target("https://www.zhihu.com/people/zhang-jia-wei"),
+            Some(SocialTarget::ZhihuPeople { token: "zhang-jia-wei".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://zhuanlan.zhihu.com/c_123456"),
+            Some(SocialTarget::ZhihuColumn { id: "c_123456".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://www.reddit.com/r/LocalLLaMA"),
+            Some(SocialTarget::RedditSub { sub: "LocalLLaMA".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://github.com/anthropics/claude-code"),
+            Some(SocialTarget::GitHubRepo { owner: "anthropics".into(), repo: "claude-code".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://news.ycombinator.com/show"),
+            Some(SocialTarget::HackerNews { kind: "show".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://www.v2ex.com/go/create"),
+            Some(SocialTarget::V2ex { target: "create".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://oneusefulthing.substack.com"),
+            Some(SocialTarget::Substack { host: "oneusefulthing.substack.com".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://www.xiaohongshu.com/user/profile/5f1234"),
+            Some(SocialTarget::XiaohongshuUser { id: "5f1234".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://www.threads.net/@zuck"),
+            Some(SocialTarget::ThreadsUser { handle: "zuck".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://space.bilibili.com/946974"),
+            Some(SocialTarget::BilibiliUser { uid: "946974".into() })
+        );
+        assert_eq!(
+            resolve_social_target("@simon@fedi.simonwillison.net").unwrap().platform(),
+            "mastodon"
+        );
     }
 
     #[test]
@@ -3382,6 +5197,10 @@ mod tests {
         assert!(picks.iter().any(|p| p.platform == "weibo" && p.name == "雷军"));
         assert!(picks.iter().any(|p| p.platform == "bluesky"));
         assert!(picks.iter().any(|p| p.platform == "jike"));
+        assert!(picks.iter().any(|p| p.platform == "zhihu"));
+        assert!(picks.iter().any(|p| p.platform == "reddit"));
+        assert!(picks.iter().any(|p| p.platform == "github"));
+        assert!(picks.iter().any(|p| p.platform == "hn"));
     }
 
     #[test]
@@ -3535,5 +5354,81 @@ mod tests {
         assert!(!arts[1].content_html.as_deref().unwrap().contains("被转发的长原博正文"));
         let meta1: SocialPostMeta = serde_json::from_str(arts[1].social_meta_json.as_deref().unwrap()).unwrap();
         assert_eq!(meta1.links[0].title, "小米 SU7 介绍");
+    }
+
+    #[test]
+    fn parses_jike_auth_from_cookie_pairs_and_bare_token() {
+        let full = parse_jike_auth(
+            "x-jike-access-token=eyJhbGciOiJIUzI1NiJ9.abc; x-jike-refresh-token=rt_1234567890; x-jike-device-id=dev-42",
+        );
+        assert_eq!(full.access_token.as_deref(), Some("eyJhbGciOiJIUzI1NiJ9.abc"));
+        assert_eq!(full.refresh_token.as_deref(), Some("rt_1234567890"));
+        assert_eq!(full.device_id.as_deref(), Some("dev-42"));
+
+        let bare = parse_jike_auth("eyJhbGciOiJIUzI1NiJ9.baretoken");
+        assert_eq!(bare.access_token.as_deref(), Some("eyJhbGciOiJIUzI1NiJ9.baretoken"));
+        assert_eq!(bare.raw_cookie, "x-jike-access-token=eyJhbGciOiJIUzI1NiJ9.baretoken");
+
+        let empty = parse_jike_auth("   ");
+        assert_eq!(empty.access_token, None);
+        assert!(empty.raw_cookie.is_empty());
+    }
+
+    #[test]
+    fn parses_jike_posts_from_api_payload() {
+        let user = json!({
+            "screenName": "瓦恁",
+            "avatarImage": { "picUrl": "https://cdnv2.ruguoapp.com/av.jpg" }
+        });
+        let posts = vec![json!({
+            "id": "api-post-1",
+            "type": "ORIGINAL_POST",
+            "content": "API 返回的即刻动态",
+            "createdAt": "2026-12-14T08:00:00.000Z",
+            "pictures": [{ "picUrl": "https://cdnv2.ruguoapp.com/pic1.jpg" }],
+            "likeCount": 12,
+            "repostCount": 3,
+            "commentCount": 4
+        })];
+        let (name, av, arts) = parse_jike_posts(|u| format!("/p?u={u}"), "social:jk", "u1", &user, &posts);
+        assert_eq!(name, "瓦恁");
+        assert_eq!(av.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/av.jpg"));
+        assert_eq!(arts.len(), 1);
+        assert_eq!(arts[0].id, "social:jike:api-post-1");
+        assert_eq!(arts[0].image.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/pic1.jpg"));
+        let meta: SocialPostMeta = serde_json::from_str(arts[0].social_meta_json.as_deref().unwrap()).unwrap();
+        assert_eq!(meta.likes, 12);
+        assert_eq!(meta.reposts, 3);
+        assert_eq!(meta.replies, 4);
+    }
+
+    #[test]
+    fn bluesky_cjk_filter_rejects_partial_kanji_noise() {
+        assert!(!bluesky_actor_matches_query("玉伯", "玉之けだま", "tama.bsky.social", "ゲーム"));
+        assert!(!bluesky_actor_matches_query("玉伯", "咚伯木", "dong.bsky.social", "人生好可怕"));
+        assert!(bluesky_actor_matches_query("玉伯", "玉伯", "yubo.bsky.social", ""));
+        assert!(bluesky_actor_matches_query("玉伯", "Lifesinger", "yubo.bsky.social", "这里是玉伯"));
+        assert!(bluesky_actor_matches_query("karpathy", "Andrej Karpathy", "karpathy.bsky.social", ""));
+    }
+
+    #[test]
+    fn parses_readwise_leaderboard_html_entries() {
+        let html = r#"
+            <ol>
+                <li><a href="https://twitter.com/@sahilbloom">@sahilbloom</a> (23449 saves)</li>
+                <li><a href="https://x.com/dotey">@dotey</a> (7134 saves)</li>
+                <li><a href="https://twitter.com/@somehandle">@somehandle</a> (1200 saves)</li>
+            </ol>
+        "#;
+        let items = parse_readwise_leaderboard_html(html, "threads");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].handle, "@sahilbloom");
+        assert_eq!(items[0].name, "Sahil Bloom");
+        assert_eq!(items[0].input_url, "https://x.com/sahilbloom");
+        assert_eq!(items[0].followers.as_deref(), Some("2.3万 次 Readwise 收藏"));
+        assert_eq!(items[0].category, "Readwise #1 · 长推榜");
+        assert_eq!(items[1].name, "宝玉");
+        assert_eq!(items[1].followers.as_deref(), Some("7134 次 Readwise 收藏"));
+        assert_eq!(items[2].name, "@somehandle");
     }
 }

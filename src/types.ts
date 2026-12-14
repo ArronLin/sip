@@ -8,13 +8,19 @@
 export type BilingualDisplayMode = "bilingual" | "zh" | "orig";
 export type BilingualOrder = "orig-first" | "zh-first";
 export type BilingualStyle = "subtle" | "tint" | "paper" | "blur";
+export type SipThemeId = "frost-amber" | "pure-ink" | "cloud-indigo" | "bone-seal" | "celadon-rain";
+export type SipColorMode = "system" | "light" | "dark";
 
 export interface QiaomuSource {
   id: string;
   name: string;
+  originalName?: string;
+  customName?: string;
+  groupName?: string;
   category: string;
   siteUrl?: string | null;
   enabled: boolean;
+  subscribed?: boolean;
   divider: string;
 }
 
@@ -37,6 +43,7 @@ export interface SocialVideoMeta {
   url: string;
   poster?: string | null;
   durationSec?: number | null;
+  durationMs?: number | null;
   width?: number | null;
   height?: number | null;
   isGif?: boolean;
@@ -113,6 +120,8 @@ export interface SocialConfigStatus {
   xCookieMask: string;
   jikeCookieConfigured?: boolean;
   jikeCookieMask?: string;
+  zhihuCookieConfigured?: boolean;
+  zhihuCookieMask?: string;
   xCircuitOpen?: boolean;
   xCircuitRemainingSecs?: number;
   xCircuitReason?: string;
@@ -132,6 +141,13 @@ export interface SocialPreviewResult {
   fetchMode?: string;
   notice?: string | null;
   articles: RssArticle[];
+}
+
+export interface ClipSingleUrlResult {
+  article: RssArticle;
+  authorFeedUrl?: string | null;
+  authorName?: string | null;
+  platform?: string | null;
 }
 
 export interface RssArticle {
@@ -261,6 +277,7 @@ export interface ObsidianSource {
   vaultRoot: string;
   recursive: boolean;
   writebackMode: "managed_block" | "readonly";
+  groupName?: string;
   enabled: boolean;
   fileCount: number;
   unreadCount: number;
@@ -517,6 +534,13 @@ export type DiscoverPreviewTarget =
       handle?: string;
       avatar?: string | null;
       bio?: string;
+    }
+  | {
+      kind: "qiaomu";
+      sourceId: string;
+      title: string;
+      divider: string;
+      siteUrl?: string | null;
     };
 
 export interface TaskStatus {
@@ -541,6 +565,7 @@ export interface SipSettings {
   showVocab: boolean;
   showSocial?: boolean;
   showStats?: boolean;
+  showXBookmarks?: boolean;
   socialViewMode?: "split" | "cards";
   rsshubBaseUrl?: string;
   listDensity: "comfortable" | "compact";
@@ -572,6 +597,11 @@ export interface SipSettings {
   showRates?: Record<string,number>;
   readRate?: number|null;
   autoFetchSubtitles?: boolean;
+  themeId?: SipThemeId;
+  colorMode?: SipColorMode;
+  socialSidebarView?: "people" | "platform" | "group";
+  socialOriginalOnly?: boolean;
+  mutedSocialFeedIds?: string[];
 }
 
 export interface ProviderPreset {

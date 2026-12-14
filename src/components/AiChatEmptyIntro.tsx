@@ -172,21 +172,21 @@ export function AiChatEmptyIntro(props: {
       <View class="flex-row items-center gap-3 px-1">
         <SipPixelFriend kind="chat" compact />
         <View class="flex-1 min-w-0 gap-0.5">
-          <Text class="text-[14.5px] font-semibold tracking-tight text-[#181715] dark:text-[#F5F4F0]">
+          <Text class="text-[14.5px] font-semibold tracking-tight text-foreground">
             {title}
           </Text>
-          <Text class="text-[11.5px] leading-[17px] text-[#8E8A84]">{desc}</Text>
+          <Text class="text-[11.5px] leading-[17px] text-muted-foreground">{desc}</Text>
         </View>
       </View>
 
       <If when={Boolean(props.waitNote?.())}>
-        <View class="rounded-xl bg-[#FAF9F7] dark:bg-[#1E1D1A] border border-[#ECEAE5] dark:border-[#2B2926] px-3 py-2">
-          <Text class="text-[11.5px] text-[#75716B] dark:text-[#9E9A93]">{props.waitNote?.()}</Text>
+        <View class="rounded-xl bg-secondary border border-border px-3 py-2">
+          <Text class="text-[11.5px] text-muted-foreground">{props.waitNote?.()}</Text>
         </View>
       </If>
 
       {/* Unified Bordered Prompt List Card (Hairline Dividers, Zero Floating Pill Clutter) */}
-      <View class="rounded-2xl border border-[#E7E4DD] dark:border-[#2A2825] bg-white dark:bg-[#1A1917] overflow-hidden shadow-xs">
+      <View class="rounded-2xl border border-[#E7E4DD] dark:border-[#2A2825] bg-card overflow-hidden shadow-xs">
         <Each of={visible()}>
           {(item, idx) => {
             const isDisabled = () => Boolean(props.disabled?.());
@@ -201,23 +201,23 @@ export function AiChatEmptyIntro(props: {
                   idx() > 0
                     ? isDisabled()
                       ? "flex-row items-center gap-3 px-3.5 py-3 border-t border-[#F0EEE9] dark:border-[#242320] opacity-50"
-                      : "flex-row items-center gap-3 px-3.5 py-3 border-t border-[#F0EEE9] dark:border-[#242320] hover:bg-[#FAF9F6] dark:hover:bg-[#22211E] active:opacity-75"
+                      : "flex-row items-center gap-3 px-3.5 py-3 border-t border-[#F0EEE9] dark:border-[#242320] hover:bg-accent active:opacity-75"
                     : isDisabled()
                       ? "flex-row items-center gap-3 px-3.5 py-3 opacity-50"
-                      : "flex-row items-center gap-3 px-3.5 py-3 hover:bg-[#FAF9F6] dark:hover:bg-[#22211E] active:opacity-75"
+                      : "flex-row items-center gap-3 px-3.5 py-3 hover:bg-accent active:opacity-75"
                 }
               >
                 <View
-                  class="w-7 h-7 rounded-lg bg-[#FAF9F7] dark:bg-[#242320] border border-[#EFECE6] dark:border-[#302E2A] items-center justify-center"
+                  class="w-7 h-7 rounded-lg bg-secondary border border-border items-center justify-center"
                   style={{ flexShrink: 0 }}
                 >
                   <Ico icon={item().icon} size={13} class={SIP_ACCENT.icon} />
                 </View>
                 <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-[12.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                  <Text class="text-[12.5px] font-medium text-foreground">
                     {item().title}
                   </Text>
-                  <Text class="line-clamp-1 text-[11px] text-[#8E8A84]">{item().sub}</Text>
+                  <Text class="line-clamp-1 text-[11px] text-muted-foreground">{item().sub}</Text>
                 </View>
                 <Ico
                   icon={ChevronRight}
@@ -237,12 +237,12 @@ export function AiChatEmptyIntro(props: {
             onPress={() => showAll.update((v) => !v)}
             role="button"
             style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-[#EFECE6] dark:hover:bg-[#22211E] active:opacity-75"
+            class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-accent active:opacity-75"
           >
-            <Text class="text-[11px] text-[#75716B] dark:text-[#96928B]">
+            <Text class="text-[11px] text-muted-foreground">
               {showAll() ? "收起" : `更多 ${all.length - 4} 个提问`}
             </Text>
-            <Ico icon={ChevronDown} size={11} class="text-[#8E8A84]" />
+            <Ico icon={ChevronDown} size={11} class="text-muted-foreground" />
           </View>
         </View>
       </If>
@@ -282,18 +282,18 @@ export function AiQuickPromptMenu(props: {
         style={{ cursor: props.disabled?.() ? "default" : "pointer" }}
         class={
           open()
-            ? "flex-row items-center gap-1 rounded-lg border border-[#DCD8CE] dark:border-[#35332F] bg-white dark:bg-[#232220] px-2 py-1"
-            : "flex-row items-center gap-1 rounded-lg border border-transparent hover:bg-[#ECEAE5] dark:hover:bg-[#22211E] px-2 py-1 active:opacity-75"
+            ? "flex-row items-center gap-1 rounded-lg border border-border bg-card px-2 py-1"
+            : "flex-row items-center gap-1 rounded-lg border border-transparent hover:bg-accent px-2 py-1 active:opacity-75"
         }
       >
-        <Ico icon={Feather} size={11} class="text-[#75716B] dark:text-[#96928B]" />
-        <Text class="text-[11px] text-[#6E6B65] dark:text-[#A5A098]">提问模板</Text>
+        <Ico icon={Feather} size={11} class="text-muted-foreground" />
+        <Text class="text-[11px] text-muted-foreground">提问模板</Text>
       </View>
 
       <If when={open()}>
         <Popup anchor={openAnchor} close={()=>open.set(false)} above>
           <View
-            class="rounded-xl border border-[#E2DFD7] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] overflow-hidden shadow-xl"
+            class="rounded-xl border border-border bg-card overflow-hidden shadow-xl"
             style={{ width: 248 }}
           >
             <Each of={[...list]}>
@@ -307,12 +307,12 @@ export function AiQuickPromptMenu(props: {
                   style={{ cursor: "pointer" }}
                   class={
                     idx() > 0
-                      ? "flex-row items-center gap-2.5 px-3 py-2 border-t border-[#F2F0EC] dark:border-[#262522] hover:bg-[#FAF9F6] dark:hover:bg-[#242320] active:opacity-75"
-                      : "flex-row items-center gap-2.5 px-3 py-2 hover:bg-[#FAF9F6] dark:hover:bg-[#242320] active:opacity-75"
+                      ? "flex-row items-center gap-2.5 px-3 py-2 border-t border-[#F2F0EC] dark:border-[#262522] hover:bg-accent active:opacity-75"
+                      : "flex-row items-center gap-2.5 px-3 py-2 hover:bg-accent active:opacity-75"
                   }
                 >
                   <Ico icon={item().icon} size={12} class={SIP_ACCENT.icon} />
-                  <Text class="flex-1 min-w-0 line-clamp-1 text-[12px] text-[#181715] dark:text-[#F0EDE6]">
+                  <Text class="flex-1 min-w-0 line-clamp-1 text-[12px] text-foreground">
                     {item().title}
                   </Text>
                 </View>

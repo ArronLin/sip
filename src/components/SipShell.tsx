@@ -4,7 +4,9 @@
  * [POS]: Top-level UI shell orchestrating full-height 3-pane layout, Knowledge Studio views, global keymap, and modals
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { createMotion, keymap, openUrl, Text, View } from "nsh";
+import { Clipboard, colorScheme, createMotion, effect, keymap, lifecycle, openUrl, signal, Text, View } from "nsh";
+import { activeThemePalette } from "../utils/tokens";
+import { classifyClipboardUrl, type ClassifiedClipboardUrl } from "../utils/format";
 import { configuringTools } from "../store/selection";
 import { finding,pane } from "../store/study";
 import { playerAction, type PlayerAction } from "../store/playback";
@@ -20,12 +22,15 @@ import {
   escapeDismissTick,
   inspectorTab,
   inspectorVisible,
+  initSavedAppearance,
   lightboxActive,
   lightboxNavTick,
   mediaFullscreen,
   navigateStream,
   onboardingOpen,
   openSettingsPage,
+  openSingleUrlInReader,
+  pendingDiscoverPreview,
   posterDraft,
   searchOpen,
   selectChannel,
@@ -37,6 +42,7 @@ import {
   sipSettings,
   socialLoginPrompt,
   streamWidth,
+  subscribeSmart,
   toastMessage,
   toggleArticleBookmark,
   toggleArticleRead,
@@ -62,9 +68,11 @@ import { useFolderScan } from "./WatchFolders";
 import { useWebDavSync } from "./WebDavSettings";
 import { PosterModal, type PosterOptions } from "./PosterModal";
 import { SettingsView } from "./SettingsView";
+import { SubscriptionActionDialog } from "./FeedGroups";
 import { FeedGroupDialog } from "./SettingsFeedsPanel";
 import { groupDialogOpen } from "./FeedGroups";
 import { LocalFolderDialog, dismissFolderDialog } from "./SettingsObsidianPanel";
+import { PlatformIcon } from "./PlatformIcon";
 import { SelectionTranslation, closeTranslation, translatingSelection } from "./SelectionTools";
 import { WordCard, closeWordCard, wordCardVisible } from "./WordCard";
 import { Sidebar } from "./Sidebar";
@@ -82,8 +90,62 @@ export function SipShell(props: PosterOptions = {}) {
   useWebDavSync();
   if (!booted) {
     booted = true;
+    void initSavedAppearance();
     void bootstrapApp();
   }
+
+  const magicClip = signal<ClassifiedClipboardUrl | null>(null);
+  let lastMagicClipUrl = "";
+  let magicClipTimer: ReturnType<typeof setTimeout> | null = null;
+  let prevLifecycle = lifecycle();
+
+  function showMagicClip(hit: ClassifiedClipboardUrl) {
+    if (magicClipTimer) clearTimeout(magicClipTimer);
+    magicClip.set(hit);
+    magicClipTimer = setTimeout(() => {
+      magicClip.set(null);
+    }, 9000);
+  }
+
+  function routeClipboardHit(hit: ClassifiedClipboardUrl, subscribe = false) {
+    magicClip.set(null);
+    if (hit.kind === "single_post" || hit.kind === "article") {
+      void openSingleUrlInReader(hit.url);
+      return;
+    }
+    if (hit.kind === "media") {
+      if (subscribe) {
+        void subscribeSmart(hit.url, "media");
+      } else {
+        pendingDiscoverPreview.set({ kind: "media", input: hit.url, title: hit.url });
+        void selectChannel({ mode: "discover", label: "探索发现" });
+      }
+      return;
+    }
+    if (subscribe) {
+      void subscribeSmart(hit.url, "social");
+    } else {
+      pendingDiscoverPreview.set({ kind: "social", input: hit.url, title: hit.url });
+      void selectChannel({ mode: "discover", tab: "social", label: "探索发现" });
+    }
+  }
+
+  effect(() => {
+    const state = lifecycle();
+    const becameActive = state === "active" && prevLifecycle !== "active";
+    prevLifecycle = state;
+    if (!becameActive) return;
+    void Clipboard.readText()
+      .then((text) => {
+        const clean = text.trim();
+        if (!clean || clean === lastMagicClipUrl) return;
+        const hit = classifyClipboardUrl(clean);
+        if (!hit) return;
+        lastMagicClipUrl = clean;
+        showMagicClip(hit);
+      })
+      .catch(() => {});
+  });
 
   const fromWalk = isFromWalk;
   const walking = () => activeChannel().mode === "walk";
@@ -95,6 +157,22 @@ export function SipShell(props: PosterOptions = {}) {
   }
   // Global Readwise-style keyboard shortcuts (safely ignored while editing inputs)
   keymap.bind("mod+f",()=>{if(!pane())media("find");},{when:"notEditing"});
+  keymap.bind(
+    "mod+v",
+    () => {
+      if (lightboxActive() || commandOpen() || settingsOpen() || onboardingOpen()) return;
+      void Clipboard.readText()
+        .then((text) => {
+          const hit = classifyClipboardUrl(text);
+          if (hit) {
+            lastMagicClipUrl = hit.url;
+            routeClipboardHit(hit, false);
+          }
+        })
+        .catch(() => {});
+    },
+    { when: "notEditing" }
+  );
   keymap.bind("mod+k", () => commandOpen.update((v) => !v), { when: "always" });
   keymap.bind(
     "mod+,",
@@ -108,6 +186,7 @@ export function SipShell(props: PosterOptions = {}) {
     "escape",
     () => {
       if (configuringTools()) { configuringTools.set(false); return; }
+      if (magicClip()) { magicClip.set(null); return; }
       if (socialLoginPrompt()) { socialLoginPrompt.set(null); return; }
       if (closeTranslation() || closeWordCard() || dismissFolderDialog()) return;
       if (groupDialogOpen()) { groupDialogOpen.set(false); return; }
@@ -345,7 +424,7 @@ export function SipShell(props: PosterOptions = {}) {
   };
 
   return (
-    <View class="flex-1 bg-white dark:bg-[#111110] flex-row overflow-hidden">
+    <View class="flex-1 bg-background flex-row overflow-hidden">
       {/* Left Warm Editorial Navigation Rail + Draggable Splitter (hidden in Cinema Fullscreen) */}
       <If when={sidebarVisible() && !mediaFullscreen()}>
         <Sidebar />
@@ -427,6 +506,7 @@ export function SipShell(props: PosterOptions = {}) {
       <SelectionTranslation />
       <LocalFolderDialog />
       <FeedGroupDialog />
+      <SubscriptionActionDialog />
       <CommandModal />
       <PosterModal renderPoster={props.renderPoster} />
       <CalibreImportModal />
@@ -446,6 +526,81 @@ export function SipShell(props: PosterOptions = {}) {
         }}
       />
 
+      {/* Magic Clipboard Smart Floating Capsule (appears silently when returning to Sip with a supported URL) */}
+      <If when={magicClip()}>
+        {(clip) => {
+          const motion = createMotion({ enter: "fadeInUp", duration: 220 });
+          const isPost = () => clip().kind === "single_post" || clip().kind === "article";
+          return (
+            <View
+              testID="clipboard-magic-capsule"
+              style={[
+                motion.style,
+                {
+                  position: "absolute",
+                  bottom: toastMessage() ? 66 : walking() ? 98 : 20,
+                  right: 20,
+                  maxWidth: 440,
+                },
+              ]}
+              class="rounded-xl border border-border bg-card px-3.5 py-2.5 flex-row items-center gap-2.5 shadow-xl"
+            >
+              <If when={Boolean(clip().platform)}>
+                <PlatformIcon platform={clip().platform!} size={15} variant="badge" />
+              </If>
+              <View class="flex-1 min-w-0">
+                <Text class="text-[12px] font-medium text-foreground line-clamp-1">
+                  {`检测到${clip().label}`}
+                </Text>
+                <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                  {clip().url.replace(/^https?:\/\//, "")}
+                </Text>
+              </View>
+              <If
+                when={isPost()}
+                else={
+                  <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                    <View
+                      onPress={() => routeClipboardHit(clip(), false)}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="rounded-lg border border-border bg-background hover:bg-accent px-2.5 py-1 active:opacity-75"
+                    >
+                      <Text class="text-[11.5px] font-medium text-foreground">预览</Text>
+                    </View>
+                    <View
+                      onPress={() => routeClipboardHit(clip(), true)}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="rounded-lg bg-primary px-2.5 py-1 hover:opacity-90 active:opacity-75"
+                    >
+                      <Text class="text-[11.5px] font-medium text-primary-foreground">+ 订阅</Text>
+                    </View>
+                  </View>
+                }
+              >
+                <View
+                  onPress={() => routeClipboardHit(clip(), false)}
+                  role="button"
+                  style={{ cursor: "pointer", flexShrink: 0 }}
+                  class="rounded-lg bg-primary px-2.5 py-1 hover:opacity-90 active:opacity-75"
+                >
+                  <Text class="text-[11.5px] font-medium text-primary-foreground">立即精读</Text>
+                </View>
+              </If>
+              <View
+                onPress={() => magicClip.set(null)}
+                role="button"
+                style={{ cursor: "pointer", flexShrink: 0 }}
+                class="p-1 rounded-md hover:bg-accent"
+              >
+                <Text class="text-[12px] text-muted-foreground">✕</Text>
+              </View>
+            </View>
+          );
+        }}
+      </If>
+
       {/* Warm Espresso Floating Toast with Smooth Spring Entrance */}
       <If when={toastMessage()}>
         {(toast) => {
@@ -459,15 +614,20 @@ export function SipShell(props: PosterOptions = {}) {
                   bottom: walking() ? 98 : 20,
                   maxWidth: "70%",
                   pointerEvents: toast().action ? "auto" : "none",
-                  backgroundColor: toast().tone === "error" ? "#991B1B" : "#181715",
+                  backgroundColor: toast().tone === "error" ? "#991B1B" : activeThemePalette(colorScheme()).btnBg,
                   borderColor:
                     toast().tone === "error"
                       ? "rgba(248, 113, 113, 0.35)"
-                      : "rgba(255, 255, 255, 0.12)",
+                      : activeThemePalette(colorScheme()).border,
                 },
               ]}
             >
-              <Text class="text-[12px] font-medium text-[#FAF5EC] shrink leading-[18px]">{toast().text}</Text>
+              <Text
+                class="text-[12px] font-medium shrink leading-[18px]"
+                style={{ color: toast().tone === "error" ? "#FFFFFF" : activeThemePalette(colorScheme()).btnFg }}
+              >
+                {toast().text}
+              </Text>
               <If when={Boolean(toast().action)}>
                 <View
                   onPress={() => toast().action?.onPress()}

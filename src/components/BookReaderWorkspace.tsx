@@ -784,8 +784,8 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class="flex-row items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
               >
-                <Ico icon={ArrowLeft} size={14} class="text-[#55524C] dark:text-[#C5C0B6]" />
-                <Text class="text-[12.5px] font-medium text-[#55524C] dark:text-[#C5C0B6]">电子书架</Text>
+                <Ico icon={ArrowLeft} size={14} class="text-muted-foreground" />
+                <Text class="text-[12.5px] font-medium text-muted-foreground">电子书架</Text>
               </View>
               <View
                 onPress={() => sidebarVisible.update((v) => !v)}
@@ -796,7 +796,7 @@ export function BookReaderWorkspace() {
                 <Ico
                   icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
                   size={14}
-                  class="text-[#75716B] dark:text-[#96928B]"
+                  class="text-muted-foreground"
                 />
               </View>
               <Text
@@ -807,7 +807,7 @@ export function BookReaderWorkspace() {
               </Text>
               <If when={Boolean(book()?.format)}>
                 <View class="rounded bg-black/5 dark:bg-white/10 px-1.5 py-0.5">
-                  <Text class="text-[10px] font-semibold uppercase text-[#75716B]">
+                  <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
                     {book()?.format}
                   </Text>
                 </View>
@@ -818,7 +818,7 @@ export function BookReaderWorkspace() {
             <View class="flex-row items-center gap-1.5">
               {/* PDF Independent Zoom Controls (50% - 300%) */}
               <If when={isPdf()}>
-                <View class="flex-row items-center rounded-lg border border-[#E4E0D8] dark:border-[#32302B] bg-black/[0.03] dark:bg-white/[0.05] px-1 h-7">
+                <View class="flex-row items-center rounded-lg border border-border bg-black/[0.03] dark:bg-white/[0.05] px-1 h-7">
                   <View
                     onPress={() => {
                       const next = Math.max(0.5, Number((pdfZoom() - 0.25).toFixed(2)));
@@ -829,7 +829,7 @@ export function BookReaderWorkspace() {
                     style={{ cursor: "pointer" }}
                     class="px-1.5 py-0.5 hover:bg-black/5 rounded"
                   >
-                    <Text class="text-[13px] font-semibold text-[#55524C] dark:text-[#C5C0B6]">−</Text>
+                    <Text class="text-[13px] font-semibold text-muted-foreground">−</Text>
                   </View>
                   <View
                     onPress={() => {
@@ -840,7 +840,7 @@ export function BookReaderWorkspace() {
                     style={{ cursor: "pointer" }}
                     class="px-1.5 py-0.5"
                   >
-                    <Text class="text-[11px] font-medium text-[#55524C] dark:text-[#C5C0B6]">
+                    <Text class="text-[11px] font-medium text-muted-foreground">
                       {Math.round(pdfZoom() * 100)}%
                     </Text>
                   </View>
@@ -854,7 +854,7 @@ export function BookReaderWorkspace() {
                     style={{ cursor: "pointer" }}
                     class="px-1.5 py-0.5 hover:bg-black/5 rounded"
                   >
-                    <Text class="text-[13px] font-semibold text-[#55524C] dark:text-[#C5C0B6]">+</Text>
+                    <Text class="text-[13px] font-semibold text-muted-foreground">+</Text>
                   </View>
                 </View>
               </If>
@@ -870,8 +870,8 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class="flex-row items-center gap-1 rounded-lg px-2 h-7 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
               >
-                <Ico icon={Clock} size={12.5} class="text-[#75716B]" />
-                <Text class="text-[11.5px] font-medium text-[#66625B] dark:text-[#B5B1AA]">
+                <Ico icon={Clock} size={12.5} class="text-muted-foreground" />
+                <Text class="text-[11.5px] font-medium text-muted-foreground">
                   {formatTimer(sessionSeconds())}
                 </Text>
               </View>
@@ -886,7 +886,7 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class="h-7 w-7 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
               >
-                <Ico icon={Search} size={14} class="text-[#55524C] dark:text-[#C5C0B6]" />
+                <Ico icon={Search} size={14} class="text-muted-foreground" />
               </View>
 
               {/* EPUB3 SMIL / Local Audiobook Read-Along */}
@@ -908,7 +908,7 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class={
                   readAlongOpen() || smilAvailable() || bookAudioState()?.attached
-                    ? "h-7 px-2 rounded-lg bg-[#E96F1A]/10 flex-row items-center gap-1 hover:bg-[#E96F1A]/16 active:opacity-75"
+                    ? "h-7 px-2 rounded-lg bg-[#E96F1A]/10 flex-row items-center gap-1 hover:bg-sip-dot/20 active:opacity-75"
                     : "h-7 w-7 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
                 }
               >
@@ -918,11 +918,11 @@ export function BookReaderWorkspace() {
                   class={
                     readAlongOpen() || smilPlaying() || bookAudioState()?.attached
                       ? SIP_ACCENT.text
-                      : "text-[#55524C] dark:text-[#C5C0B6]"
+                      : "text-muted-foreground"
                   }
                 />
                 <If when={smilAvailable() || bookAudioState()?.attached}>
-                  <Text class="text-[11px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">
+                  <Text class="text-[11px] font-semibold text-sip-accent">
                     {smilAvailable() ? "SMIL" : "有声"}
                   </Text>
                 </If>
@@ -949,10 +949,10 @@ export function BookReaderWorkspace() {
                 <Ico
                   icon={Volume2}
                   size={14}
-                  class={ttsOpen() ? SIP_ACCENT.text : "text-[#55524C] dark:text-[#C5C0B6]"}
+                  class={ttsOpen() ? SIP_ACCENT.text : "text-muted-foreground"}
                 />
                 <If when={ttsOpen()}>
-                  <Text class="text-[11px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">朗读中</Text>
+                  <Text class="text-[11px] font-semibold text-sip-accent">朗读中</Text>
                 </If>
               </View>
 
@@ -967,15 +967,15 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class={
                   aaPopoverOpen()
-                    ? "h-7 px-2 rounded-lg bg-[#181715] dark:bg-[#F5F4F0] items-center justify-center"
+                    ? "h-7 px-2 rounded-lg bg-primary items-center justify-center"
                     : "h-7 px-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 items-center justify-center active:opacity-75"
                 }
               >
                 <Text
                   class={
                     aaPopoverOpen()
-                      ? "text-[12.5px] font-semibold text-white dark:text-[#181715]"
-                      : "text-[12.5px] font-semibold text-[#55524C] dark:text-[#C5C0B6]"
+                      ? "text-[12.5px] font-semibold text-primary-foreground"
+                      : "text-[12.5px] font-semibold text-muted-foreground"
                   }
                 >
                   Aa
@@ -992,7 +992,7 @@ export function BookReaderWorkspace() {
                 <Ico
                   icon={inspectorVisible() ? PanelRightClose : PanelRightOpen}
                   size={14}
-                  class="text-[#55524C] dark:text-[#C5C0B6]"
+                  class="text-muted-foreground"
                 />
               </View>
 
@@ -1007,7 +1007,7 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class="h-7 w-7 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
               >
-                <Ico icon={Ellipsis} size={14} class="text-[#55524C] dark:text-[#C5C0B6]" />
+                <Ico icon={Ellipsis} size={14} class="text-muted-foreground" />
               </View>
             </View>
           </View>
@@ -1036,7 +1036,7 @@ export function BookReaderWorkspace() {
         <If when={ttsOpen()}>
           <View
             macos={SIP_BACKDROP.hud}
-            class="px-4 py-2 border-b border-black/[0.06] dark:border-white/[0.08] bg-[#FAF9F6]/88 dark:bg-[#181716]/88 flex-row items-center justify-between gap-3"
+            class="px-4 py-2 border-b border-border bg-sidebar/90 flex-row items-center justify-between gap-3"
           >
             <View class="flex-row items-center gap-2">
               <View ref={ttsVoicePopoverOpenAnchor.ref}
@@ -1049,10 +1049,10 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="flex-row items-center gap-1.5 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] px-2.5 h-8 hover:bg-[#F3F1EC]"
+                class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 h-8 hover:bg-accent"
               >
                 <Ico icon={Headphones} size={12.5} class={SIP_ACCENT.icon} />
-                <Text class="text-[12px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                <Text class="text-[12px] font-medium text-foreground">
                   {ttsEngine() === "edge"
                     ? "Edge · 晓晓"
                     : ttsEngine() === "macos"
@@ -1065,16 +1065,16 @@ export function BookReaderWorkspace() {
                 onPress={() => void playTtsAtIndex(Math.max(0, ttsIndex() - 1))}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="h-8 w-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center hover:bg-[#F3F1EC]"
+                class="h-8 w-8 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent"
               >
-                <Ico icon={ChevronLeft} size={14} class="text-[#35332E] dark:text-[#D4D0C8]" />
+                <Ico icon={ChevronLeft} size={14} class="text-foreground" />
               </View>
 
               <View
                 onPress={toggleTtsPlayPause}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="h-8 px-3 rounded-lg bg-[#181715] dark:bg-[#F5F4F0] flex-row items-center gap-1.5 active:opacity-80"
+                class="h-8 px-3 rounded-lg bg-primary flex-row items-center gap-1.5 active:opacity-80"
               >
                 <If
                   when={ttsState() === "loading"}
@@ -1082,13 +1082,13 @@ export function BookReaderWorkspace() {
                     <Ico
                       icon={ttsState() === "playing" ? Pause : Play}
                       size={13}
-                      class="text-white dark:text-[#181715]"
+                      class="text-primary-foreground"
                     />
                   }
                 >
                   <SipSpinner size={12} color="#FAF5EC" />
                 </If>
-                <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                <Text class="text-[12px] font-medium text-primary-foreground">
                   {ttsState() === "playing" ? "暂停" : ttsState() === "loading" ? "合成中" : "继续"}
                 </Text>
               </View>
@@ -1097,9 +1097,9 @@ export function BookReaderWorkspace() {
                 onPress={() => void playTtsAtIndex(ttsIndex() + 1)}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="h-8 w-8 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center hover:bg-[#F3F1EC]"
+                class="h-8 w-8 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent"
               >
-                <Ico icon={ChevronRight} size={14} class="text-[#35332E] dark:text-[#D4D0C8]" />
+                <Ico icon={ChevronRight} size={14} class="text-foreground" />
               </View>
 
               <View ref={ttsSpeedPopoverOpenAnchor.ref}
@@ -1109,9 +1109,9 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="h-8 px-2.5 rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#22201D] items-center justify-center"
+                class="h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center"
               >
-                <Text class="text-[12px] font-medium text-[#35332E] dark:text-[#D4D0C8]">
+                <Text class="text-[12px] font-medium text-foreground">
                   {ttsRate().toFixed(2).replace(/\.00$/, "")}x
                 </Text>
               </View>
@@ -1123,7 +1123,7 @@ export function BookReaderWorkspace() {
                 <Text class="line-clamp-1 text-[11.5px] text-[#B91C1C]">{ttsError()}</Text>
               </If>
               <If when={!ttsError() && ttsItems()[ttsIndex()]}>
-                <Text class="line-clamp-1 text-[11.5px] text-[#75716B] flex-1 min-w-0">
+                <Text class="line-clamp-1 text-[11.5px] text-muted-foreground flex-1 min-w-0">
                   {ttsItems()[ttsIndex()]?.text}
                 </Text>
               </If>
@@ -1154,7 +1154,7 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class="h-8 w-8 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
               >
-                <Ico icon={X} size={14} class="text-[#75716B]" />
+                <Ico icon={X} size={14} class="text-muted-foreground" />
               </View>
             </View>
           </View>
@@ -1167,7 +1167,7 @@ export function BookReaderWorkspace() {
             else={
               <View class="flex-1 items-center justify-center gap-3">
                 <SipSpinner size={24} />
-                <Text class="text-[13px] text-[#8E8A84]">正在准备书页引擎…</Text>
+                <Text class="text-[13px] text-muted-foreground">正在准备书页引擎…</Text>
               </View>
             }
           >
@@ -1194,21 +1194,21 @@ export function BookReaderWorkspace() {
           <If when={aaPopoverOpen()}>
             <Popup anchor={aaPopoverOpenAnchor} close={()=>aaPopoverOpen.set(false)}>
             <View
-              class="w-[320px] max-h-[82%] rounded-2xl border border-black/[0.09] dark:border-white/[0.11] bg-white dark:bg-[#191817] shadow-2xl overflow-hidden"
+              class="w-[320px] max-h-[82%] rounded-2xl border border-border bg-card shadow-2xl overflow-hidden"
             >
               <Scroll contentStyle={{ padding: 16, gap: 14 }}>
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                  <Text class="text-[13.5px] font-semibold text-foreground">
                     阅读排版与主题
                   </Text>
                   <View onPress={() => aaPopoverOpen.set(false)} role="button" style={{ cursor: "pointer" }}>
-                    <Ico icon={X} size={14} class="text-[#8E8A84]" />
+                    <Ico icon={X} size={14} class="text-muted-foreground" />
                   </View>
                 </View>
 
                 {/* 12 Themes Swatch Grid */}
                 <View class="gap-1.5">
-                  <Text class="text-[11.5px] font-medium text-[#75716B]">12 套阅读纸张主题</Text>
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">12 套阅读纸张主题</Text>
                   <View class="flex-row flex-wrap gap-1.5">
                     {BOOK_THEMES.map((t) => (
                       <View
@@ -1233,7 +1233,7 @@ export function BookReaderWorkspace() {
                 {/* Bundled + Imported Fonts */}
                 <View class="gap-1.5">
                   <View class="flex-row items-center justify-between">
-                    <Text class="text-[11.5px] font-medium text-[#75716B]">阅读字体</Text>
+                    <Text class="text-[11.5px] font-medium text-muted-foreground">阅读字体</Text>
                     <View
                       onPress={() => void importCustomFontViaPicker()}
                       role="button"
@@ -1241,7 +1241,7 @@ export function BookReaderWorkspace() {
                       class="flex-row items-center gap-1"
                     >
                       <Ico icon={Upload} size={11} class={SIP_ACCENT.icon} />
-                      <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">导入字体文件</Text>
+                      <Text class="text-[11px] font-medium text-sip-accent">导入字体文件</Text>
                     </View>
                   </View>
                   <View class="flex-row flex-wrap gap-1.5">
@@ -1252,15 +1252,15 @@ export function BookReaderWorkspace() {
                         style={{ cursor: "pointer" }}
                         class={
                           bookAppearance().fontFamily === f.id
-                            ? "rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-2.5 py-1.5"
-                            : "rounded-lg border border-[#E4E0D8] dark:border-[#302E2A] px-2.5 py-1.5 hover:bg-[#F3F1EC]"
+                            ? "rounded-lg bg-primary px-2.5 py-1.5"
+                            : "rounded-lg border border-border px-2.5 py-1.5 hover:bg-accent"
                         }
                       >
                         <Text
                           class={
                             bookAppearance().fontFamily === f.id
-                              ? "text-[11.5px] font-medium text-white dark:text-[#181715]"
-                              : "text-[11.5px] text-[#35332E] dark:text-[#D4D0C8]"
+                              ? "text-[11.5px] font-medium text-primary-foreground"
+                              : "text-[11.5px] text-foreground"
                           }
                         >
                           {f.label}
@@ -1276,14 +1276,14 @@ export function BookReaderWorkspace() {
                           class={
                             bookAppearance().fontFamily === cf().name
                               ? "rounded-lg bg-[#181715] px-2.5 py-1.5"
-                              : "rounded-lg border border-[#E4E0D8] px-2.5 py-1.5"
+                              : "rounded-lg border border-border px-2.5 py-1.5"
                           }
                         >
                           <Text
                             class={
                               bookAppearance().fontFamily === cf().name
                                 ? "text-[11.5px] font-medium text-white"
-                                : "text-[11.5px] text-[#35332E]"
+                                : "text-[11.5px] text-foreground"
                             }
                           >
                             {cf().name}
@@ -1296,7 +1296,7 @@ export function BookReaderWorkspace() {
 
                 {/* Font Size & Line Height */}
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[12px] text-[#55524C] dark:text-[#B5B1AA]">字号 ({bookAppearance().fontSize}px)</Text>
+                  <Text class="text-[12px] text-muted-foreground">字号 ({bookAppearance().fontSize}px)</Text>
                   <View class="flex-row items-center gap-1.5">
                     <SipButton
                       label="A−"
@@ -1316,7 +1316,7 @@ export function BookReaderWorkspace() {
                 </View>
 
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[12px] text-[#55524C] dark:text-[#B5B1AA]">行距 ({bookAppearance().lineHeight.toFixed(2)})</Text>
+                  <Text class="text-[12px] text-muted-foreground">行距 ({bookAppearance().lineHeight.toFixed(2)})</Text>
                   <View class="flex-row items-center gap-1.5">
                     <SipButton
                       label="紧"
@@ -1341,7 +1341,7 @@ export function BookReaderWorkspace() {
 
                 {/* Read Mode & Columns */}
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[12px] text-[#55524C] dark:text-[#B5B1AA]">翻页与分栏</Text>
+                  <Text class="text-[12px] text-muted-foreground">翻页与分栏</Text>
                   <View class="flex-row gap-1.5">
                     <SipButton
                       label={bookAppearance().readMode === "paginated" ? "翻页 ✓" : "翻页"}
@@ -1366,7 +1366,7 @@ export function BookReaderWorkspace() {
                 </View>
 
                 {/* Extra toggles: Calibre blank paragraph compression & E-ink */}
-                <View class="flex-row flex-wrap gap-2 pt-2 border-t border-[#EFECE7] dark:border-[#2A2825]">
+                <View class="flex-row flex-wrap gap-2 pt-2 border-t border-border">
                   <SipButton
                     label={bookAppearance().compactEpubSpacers ? "压缩 Calibre 空行 ✓" : "压缩 Calibre 空行"}
                     variant="secondary"
@@ -1391,11 +1391,11 @@ export function BookReaderWorkspace() {
           <If when={timerPopoverOpen()}>
             <Popup anchor={timerPopoverOpenAnchor} close={()=>timerPopoverOpen.set(false)}>
             <View
-              class="w-[220px] rounded-xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] p-3.5 gap-2 shadow-xl"
+              class="w-[220px] rounded-xl border border-border bg-card p-3.5 gap-2 shadow-xl"
             >
-              <Text class="text-[12px] font-semibold text-[#181715] dark:text-[#F5F4F0]">阅读计时器</Text>
-              <Text class="text-[12px] text-[#75716B]">本次已读：{formatTimer(sessionSeconds())}</Text>
-              <Text class="text-[12px] text-[#75716B]">
+              <Text class="text-[12px] font-semibold text-foreground">阅读计时器</Text>
+              <Text class="text-[12px] text-muted-foreground">本次已读：{formatTimer(sessionSeconds())}</Text>
+              <Text class="text-[12px] text-muted-foreground">
                 本书累计：{Math.round(((book()?.readingSeconds ?? 0) + sessionSeconds()) / 60)} 分钟
               </Text>
               <SipButton
@@ -1418,7 +1418,7 @@ export function BookReaderWorkspace() {
           <If when={overflowOpen()}>
             <Popup anchor={overflowOpenAnchor} close={()=>overflowOpen.set(false)}>
             <View
-              class="w-[210px] rounded-xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] p-1.5 gap-0.5 shadow-xl"
+              class="w-[210px] rounded-xl border border-border bg-card p-1.5 gap-0.5 shadow-xl"
             >
               <View
                 onPress={() => {
@@ -1428,9 +1428,9 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-[#F3F1EC] dark:hover:bg-[#252421]"
+                class="rounded-lg px-3 py-2 hover:bg-accent"
               >
-                <Text class="text-[12.5px] text-[#181715] dark:text-[#F5F4F0]">
+                <Text class="text-[12.5px] text-foreground">
                   {focusMode() ? "退出专注隐匿 HUD" : "专注阅读模式（点中央唤出 HUD）"}
                 </Text>
               </View>
@@ -1445,9 +1445,9 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-[#F3F1EC] dark:hover:bg-[#252421]"
+                class="rounded-lg px-3 py-2 hover:bg-accent"
               >
-                <Text class="text-[12.5px] text-[#181715] dark:text-[#F5F4F0]">导出本书 Markdown 笔记</Text>
+                <Text class="text-[12.5px] text-foreground">导出本书 Markdown 笔记</Text>
               </View>
               <View
                 onPress={() => {
@@ -1457,9 +1457,9 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-[#F3F1EC] dark:hover:bg-[#252421]"
+                class="rounded-lg px-3 py-2 hover:bg-accent"
               >
-                <Text class="text-[12.5px] text-[#181715] dark:text-[#F5F4F0]">
+                <Text class="text-[12.5px] text-foreground">
                   查找封面和作者…
                 </Text>
               </View>
@@ -1470,9 +1470,9 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-[#F3F1EC] dark:hover:bg-[#252421]"
+                class="rounded-lg px-3 py-2 hover:bg-accent"
               >
-                <Text class="text-[12.5px] text-[#181715] dark:text-[#F5F4F0]">
+                <Text class="text-[12.5px] text-foreground">
                   视听同步 / 关联本地有声书…
                 </Text>
               </View>
@@ -1484,9 +1484,9 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-[#F3F1EC] dark:hover:bg-[#252421]"
+                class="rounded-lg px-3 py-2 hover:bg-accent"
               >
-                <Text class="text-[12.5px] text-[#181715] dark:text-[#F5F4F0]">
+                <Text class="text-[12.5px] text-foreground">
                   Kindle / KOReader 传书与同步…
                 </Text>
               </View>
@@ -1499,9 +1499,9 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-lg px-3 py-2 hover:bg-[#F3F1EC] dark:hover:bg-[#252421]"
+                class="rounded-lg px-3 py-2 hover:bg-accent"
               >
-                <Text class="text-[12.5px] text-[#181715] dark:text-[#F5F4F0]">标记为已读</Text>
+                <Text class="text-[12.5px] text-foreground">标记为已读</Text>
               </View>
             </View>
             </Popup>
@@ -1511,15 +1511,15 @@ export function BookReaderWorkspace() {
           <If when={ttsVoicePopoverOpen()}>
             <Popup anchor={ttsVoicePopoverOpenAnchor} close={()=>ttsVoicePopoverOpen.set(false)}>
             <View
-              class="w-[320px] max-h-[75%] rounded-2xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] shadow-2xl overflow-hidden"
+              class="w-[320px] max-h-[75%] rounded-2xl border border-border bg-card shadow-2xl overflow-hidden"
             >
               <Scroll contentStyle={{ padding: 14, gap: 10 }}>
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[13px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                  <Text class="text-[13px] font-semibold text-foreground">
                     朗读音色（试听不改变当前选择）
                   </Text>
                   <View onPress={() => ttsVoicePopoverOpen.set(false)} role="button" style={{ cursor: "pointer" }}>
-                    <Ico icon={X} size={13} class="text-[#8E8A84]" />
+                    <Ico icon={X} size={13} class="text-muted-foreground" />
                   </View>
                 </View>
                 {(
@@ -1536,7 +1536,7 @@ export function BookReaderWorkspace() {
                   const active = () => ttsEngine() === item.engine && ttsVoice() === item.voice;
                   const key = `${item.engine}:${item.voice}`;
                   return (
-                    <View class="flex-row items-center justify-between gap-2 rounded-lg border border-[#EFECE7] dark:border-[#282623] px-2.5 py-2">
+                    <View class="flex-row items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-2">
                       <View
                         onPress={() => {
                           ttsEngine.set(item.engine);
@@ -1550,8 +1550,8 @@ export function BookReaderWorkspace() {
                         <Text
                           class={
                             active()
-                              ? "text-[12px] font-semibold text-[#AF490C] dark:text-[#FFA45C]"
-                              : "text-[12px] text-[#35332E] dark:text-[#D4D0C8]"
+                              ? "text-[12px] font-semibold text-sip-accent"
+                              : "text-[12px] text-foreground"
                           }
                         >
                           {active() ? "✓ " : ""}
@@ -1568,7 +1568,7 @@ export function BookReaderWorkspace() {
                   );
                 })}
                 <If when={macVoices().length > 0}>
-                  <Text class="text-[11px] font-semibold text-[#8E8A84] mt-1">
+                  <Text class="text-[11px] font-semibold text-muted-foreground mt-1">
                     Mac 离线朗读
                   </Text>
                   <Each of={macVoices().filter((v) => v.lang.startsWith("zh") || v.lang.startsWith("en")).slice(0, 12)}>
@@ -1576,7 +1576,7 @@ export function BookReaderWorkspace() {
                       const active = () => ttsEngine() === "macos" && ttsVoice() === mv().name;
                       const key = `macos:${mv().name}`;
                       return (
-                        <View class="flex-row items-center justify-between gap-2 rounded-lg border border-[#EFECE7] dark:border-[#282623] px-2.5 py-1.5">
+                        <View class="flex-row items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-1.5">
                           <View
                             onPress={() => {
                               ttsEngine.set("macos");
@@ -1587,7 +1587,7 @@ export function BookReaderWorkspace() {
                             style={{ cursor: "pointer" }}
                             class="flex-1 min-w-0"
                           >
-                            <Text class={active() ? "text-[12px] font-semibold text-[#AF490C] dark:text-[#FFA45C]" : "text-[12px] text-[#35332E] dark:text-[#D4D0C8]"}>
+                            <Text class={active() ? "text-[12px] font-semibold text-sip-accent" : "text-[12px] text-foreground"}>
                               {active() ? "✓ " : ""}
                               {mv().name} ({mv().lang})
                             </Text>
@@ -1612,7 +1612,7 @@ export function BookReaderWorkspace() {
           <If when={ttsSpeedPopoverOpen()}>
             <Popup anchor={ttsSpeedPopoverOpenAnchor} close={()=>ttsSpeedPopoverOpen.set(false)}>
             <View
-              class="rounded-xl border border-[#E4E0D8] dark:border-[#302E2A] bg-white dark:bg-[#191817] p-2 flex-row gap-1 shadow-xl"
+              class="rounded-xl border border-border bg-card p-2 flex-row gap-1 shadow-xl"
             >
               {[0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map((r) => (
                 <View
@@ -1626,10 +1626,10 @@ export function BookReaderWorkspace() {
                   class={
                     ttsRate() === r
                       ? "rounded-lg bg-[#181715] px-2.5 py-1"
-                      : "rounded-lg hover:bg-[#F3F1EC] px-2.5 py-1"
+                      : "rounded-lg hover:bg-accent px-2.5 py-1"
                   }
                 >
-                  <Text class={ttsRate() === r ? "text-[11.5px] font-medium text-white" : "text-[11.5px] text-[#35332E]"}>
+                  <Text class={ttsRate() === r ? "text-[11.5px] font-medium text-white" : "text-[11.5px] text-foreground"}>
                     {r}x
                   </Text>
                 </View>
@@ -1655,8 +1655,8 @@ export function BookReaderWorkspace() {
               style={{ cursor: "pointer" }}
               class="flex-row items-center gap-1 rounded-lg px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
             >
-              <Ico icon={ChevronLeft} size={14} class="text-[#55524C] dark:text-[#C5C0B6]" />
-              <Text class="text-[12px] text-[#55524C] dark:text-[#C5C0B6]">上一页</Text>
+              <Ico icon={ChevronLeft} size={14} class="text-muted-foreground" />
+              <Text class="text-[12px] text-muted-foreground">上一页</Text>
             </View>
 
             <View class="flex-row items-center gap-3">
@@ -1667,12 +1667,12 @@ export function BookReaderWorkspace() {
                   style={{ cursor: "pointer" }}
                   class="rounded-md bg-[#E96F1A]/10 px-2 py-0.5 hover:bg-[#E96F1A]/20"
                 >
-                  <Text class="text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                  <Text class="text-[11.5px] font-medium text-sip-accent">
                     ↩ 返回原阅读点（{returnPoint()?.label}）
                   </Text>
                 </View>
               </If>
-              <Text class="text-[12px] text-[#75716B] dark:text-[#96928B]">
+              <Text class="text-[12px] text-muted-foreground">
                 {currentChapter() ? `${currentChapter().slice(0, 24)} · ` : ""}
                 {totalPages() > 0 ? `第 ${currentPage()} / ${totalPages()} 页 · ` : ""}
                 {(currentFraction() * 100).toFixed(1)}%
@@ -1685,8 +1685,8 @@ export function BookReaderWorkspace() {
               style={{ cursor: "pointer" }}
               class="flex-row items-center gap-1 rounded-lg px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
             >
-              <Text class="text-[12px] text-[#55524C] dark:text-[#C5C0B6]">下一页</Text>
-              <Ico icon={ChevronRight} size={14} class="text-[#55524C] dark:text-[#C5C0B6]" />
+              <Text class="text-[12px] text-muted-foreground">下一页</Text>
+              <Ico icon={ChevronRight} size={14} class="text-muted-foreground" />
             </View>
           </View>
         </If>

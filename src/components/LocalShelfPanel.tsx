@@ -110,7 +110,7 @@ export function LocalShelfPanel(p: {
             !selected()
           }
         >
-          <View class="flex-row items-center gap-5 mx-6 pt-4 pb-4 border-b border-black/[0.06] dark:border-white/[0.08]">
+          <View class="flex-row items-center gap-5 mx-6 pt-4 pb-4 border-b border-border">
             <Text class="text-[12px] font-medium text-[#716D67] dark:text-[#BEB9B0]">继续阅读</Text>
             <Each of={heroBooks()}>
               {(b) => (
@@ -140,7 +140,7 @@ export function LocalShelfPanel(p: {
         </If>
         {/* Filter & Format Strip */}
         <View class="flex-row items-center justify-between flex-wrap px-6 py-4 gap-2">
-          <View class="flex-row items-center gap-1 rounded-lg bg-[#F3F1EC] dark:bg-[#1E1D1A] p-0.5">
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
             {(
               [
                 ["all", "全部"],
@@ -163,8 +163,8 @@ export function LocalShelfPanel(p: {
                 <Text
                   class={
                     activeFilter() === key
-                      ? "text-[11.5px] font-medium text-[#181715] dark:text-[#F5F4F0]"
-                      : "text-[11.5px] text-[#75716B] dark:text-[#96928B]"
+                      ? "text-[11.5px] font-medium text-foreground"
+                      : "text-[11.5px] text-muted-foreground"
                   }
                 >
                   {label}
@@ -201,7 +201,7 @@ export function LocalShelfPanel(p: {
                 )
               }
             >
-              <Text class="text-[12px] text-[#55524C] dark:text-[#B5B1AA]">
+              <Text class="text-[12px] text-muted-foreground">
                 {formats.find(([k]) => p.formatFilter() === k)?.[1]}
               </Text>
               <Ico icon={ChevronDown} size={12} class="text-[#817B73]" />
@@ -211,12 +211,12 @@ export function LocalShelfPanel(p: {
               onPress={() => p.viewMode.update((m) => (m === "grid" ? "list" : "grid"))}
               role="button"
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
-              class="ml-1 rounded-md border border-[#E6E4DF] dark:border-[#2C2A27] bg-[#FAF9F7] dark:bg-[#191817] items-center justify-center hover:bg-[#EFECE7] dark:hover:bg-[#242321] active:opacity-75"
+              class="ml-1 rounded-md border border-border bg-secondary items-center justify-center hover:bg-accent active:opacity-75"
             >
               <Ico
                 icon={p.viewMode() === "grid" ? LayoutList : Columns2}
                 size={13.5}
-                class="text-[#55524C] dark:text-[#B5B1AA]"
+                class="text-muted-foreground"
               />
             </View>
           </View>
@@ -270,7 +270,7 @@ export function LocalShelfPanel(p: {
           >
             {(b) => (
               <View
-                class="flex-row items-center gap-2 border-b border-black/[0.06] dark:border-white/[0.08] py-3 hover:bg-black/[0.02] dark:hover:bg-white/[0.04]"
+                class="flex-row items-center gap-2 border-b border-border py-3 hover:bg-black/[0.02] dark:hover:bg-white/[0.04]"
                 onContextMenu={(e) => p.openBookContextMenu(b(), e.pagePosition)}
               >
                 <View

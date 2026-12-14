@@ -9,7 +9,10 @@ use crate::book_db::{
 };
 use crate::rss_db::{HighlightItem, RssDb};
 use crate::state::SipState;
-use crate::webdav_client::{normalize_base_url, normalize_remote_dir, WebDavClient};
+use crate::webdav_client::{
+    detect_cloud_folders, normalize_base_url, normalize_remote_dir, DetectedCloudFolder,
+    LocalSyncClient, SyncTransport, WebDavClient,
+};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,10 +23,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const WEBDAV_CONFIG_KEY: &str = "webdav_config";
 const WEBDAV_PASSWORD_KEY: &str = "webdav_password";
 const WEBDAV_SYNC_MARKS_KEY: &str = "webdav_sync_marks";
-const META_DIR: &str = ".sip";
-const INDEX_PATH: &str = ".sip/index.json";
-const STATE_DIR: &str = ".sip/state";
-const COVERS_DIR: &str = ".sip/covers";
+const META_DIR: &str = "_sip";
+const INDEX_PATH: &str = "_sip/index.json";
+const STATE_DIR: &str = "_sip/state";
+const COVERS_DIR: &str = "_sip/covers";
 const REMOTE_SCAN_INTERVAL_MS: i64 = 15 * 60 * 1000;
 
 static WEBDAV_SYNCING: AtomicBool = AtomicBool::new(false);
@@ -40,11 +43,21 @@ fn default_preset() -> String {
     "nutstore".to_string()
 }
 
+fn default_mode() -> String {
+    "webdav".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default = "default_mode")]
+    pub mode: String, // "folder" | "webdav"
+    #[serde(default)]
+    pub local_folder: String,
+    #[serde(default)]
+    pub local_folder_label: String,
     #[serde(default = "default_preset")]
     pub preset: String,
     #[serde(default)]
@@ -57,6 +70,8 @@ pub struct WebDavConfig {
     pub auto_sync: bool,
     #[serde(default = "default_true")]
     pub on_demand_download: bool,
+    #[serde(default)]
+    pub scan_subfolders: bool,
     #[serde(default)]
     pub last_sync_at: i64,
     #[serde(default)]
@@ -73,12 +88,16 @@ impl Default for WebDavConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            mode: default_mode(),
+            local_folder: String::new(),
+            local_folder_label: String::new(),
             preset: default_preset(),
             url: String::new(),
             remote_dir: default_remote_dir(),
             username: String::new(),
             auto_sync: true,
             on_demand_download: true,
+            scan_subfolders: false,
             last_sync_at: 0,
             last_remote_scan_at: 0,
             last_sync_summary: String::new(),
@@ -96,6 +115,8 @@ pub struct WebDavStatus {
     pub syncing: bool,
     pub cloud_only_count: usize,
     pub synced_count: usize,
+    #[serde(default)]
+    pub detected_folders: Vec<DetectedCloudFolder>,
     pub config: WebDavConfig,
 }
 
@@ -251,16 +272,38 @@ pub fn webdav_get_status(state: &SipState) -> Result<Value> {
         .filter(|b| b.sync_status == "synced" || b.sync_status == "cloud_only")
         .count();
     let has_password = !get_password(state).is_empty();
-    let configured = !cfg.url.trim().is_empty() && !cfg.username.trim().is_empty() && has_password;
+    let configured = if cfg.mode == "folder" {
+        !cfg.local_folder.trim().is_empty()
+    } else {
+        !cfg.url.trim().is_empty() && !cfg.username.trim().is_empty() && has_password
+    };
     let status = WebDavStatus {
         configured,
         has_password,
         syncing: WEBDAV_SYNCING.load(Ordering::SeqCst),
         cloud_only_count,
         synced_count,
+        detected_folders: detect_cloud_folders(),
         config: cfg,
     };
     Ok(serde_json::to_value(status)?)
+}
+
+fn build_transport(cfg: &WebDavConfig, password: &str) -> Result<SyncTransport> {
+    if cfg.mode == "folder" {
+        return Ok(SyncTransport::LocalFolder(LocalSyncClient::new(
+            &cfg.local_folder,
+        )?));
+    }
+    if cfg.url.trim().is_empty() || cfg.username.trim().is_empty() || password.is_empty() {
+        return Err(anyhow!("请先配置同步方式或填写 WebDAV 账号和密码"));
+    }
+    Ok(SyncTransport::WebDav(WebDavClient::new(
+        &cfg.url,
+        &cfg.remote_dir,
+        &cfg.username,
+        password,
+    )?))
 }
 
 pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
@@ -268,11 +311,24 @@ pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
         let db = state.book_db.lock();
         load_config(&db)
     };
+    let prev_mode = cfg.mode.clone();
     let prev_url = cfg.url.clone();
     let prev_dir = cfg.remote_dir.clone();
+    let prev_local = cfg.local_folder.clone();
 
     if let Some(v) = payload.get("enabled").and_then(Value::as_bool) {
         cfg.enabled = v;
+    }
+    if let Some(v) = payload.get("mode").and_then(Value::as_str) {
+        if matches!(v, "folder" | "webdav") {
+            cfg.mode = v.to_string();
+        }
+    }
+    if let Some(v) = payload.get("localFolder").and_then(Value::as_str) {
+        cfg.local_folder = v.trim().to_string();
+    }
+    if let Some(v) = payload.get("localFolderLabel").and_then(Value::as_str) {
+        cfg.local_folder_label = v.trim().to_string();
     }
     if let Some(v) = payload.get("preset").and_then(Value::as_str) {
         if !v.trim().is_empty() {
@@ -299,6 +355,12 @@ pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
     if let Some(v) = payload.get("onDemandDownload").and_then(Value::as_bool) {
         cfg.on_demand_download = v;
     }
+    if let Some(v) = payload.get("scanSubfolders").and_then(Value::as_bool) {
+        if v != cfg.scan_subfolders {
+            cfg.scan_subfolders = v;
+            cfg.last_remote_scan_at = 0;
+        }
+    }
     if let Some(pw) = payload.get("password").and_then(Value::as_str) {
         if !pw.is_empty() {
             state.set_local_api_key(WEBDAV_PASSWORD_KEY, pw)?;
@@ -312,7 +374,11 @@ pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
         state.set_local_api_key(WEBDAV_PASSWORD_KEY, "")?;
     }
 
-    if cfg.url != prev_url || cfg.remote_dir != prev_dir {
+    if cfg.mode != prev_mode
+        || cfg.url != prev_url
+        || cfg.remote_dir != prev_dir
+        || cfg.local_folder != prev_local
+    {
         cfg.last_index_etag.clear();
         cfg.last_remote_scan_at = 0;
         cfg.last_sync_error.clear();
@@ -341,40 +407,59 @@ pub async fn webdav_test_connection(state: &SipState, payload: &Value) -> Result
         let db = state.book_db.lock();
         load_config(&db)
     };
-    let url = payload
-        .get("url")
+    let mode = payload
+        .get("mode")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&saved.url);
-    let remote_dir = payload
-        .get("remoteDir")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&saved.remote_dir);
-    let username = payload
-        .get("username")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&saved.username);
-    let saved_pw = get_password(state);
-    let password = payload
-        .get("password")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&saved_pw);
+        .filter(|s| matches!(*s, "folder" | "webdav"))
+        .unwrap_or(&saved.mode);
 
-    if url.trim().is_empty() {
-        return Err(anyhow!("请先填写网盘地址"));
-    }
-    if username.trim().is_empty() || password.is_empty() {
-        return Err(anyhow!("请填写账号和密码"));
-    }
+    let (transport, display_dir) = if mode == "folder" {
+        let folder = payload
+            .get("localFolder")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&saved.local_folder);
+        let client = LocalSyncClient::new(folder)?;
+        let disp = client.root().to_string_lossy().to_string();
+        (SyncTransport::LocalFolder(client), disp)
+    } else {
+        let url = payload
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&saved.url);
+        let remote_dir = payload
+            .get("remoteDir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&saved.remote_dir);
+        let username = payload
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&saved.username);
+        let saved_pw = get_password(state);
+        let password = payload
+            .get("password")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&saved_pw);
 
-    let client = WebDavClient::new(url, remote_dir, username, password)?;
-    let res = client.test_connection().await?;
+        if url.trim().is_empty() {
+            return Err(anyhow!("请先填写网盘地址"));
+        }
+        if username.trim().is_empty() || password.is_empty() {
+            return Err(anyhow!("请填写账号和密码"));
+        }
+        let client = WebDavClient::new(url, remote_dir, username, password)?;
+        (SyncTransport::WebDav(client), normalize_remote_dir(remote_dir))
+    };
+
+    let res = transport.test_connection().await?;
     let remote_book_count = res
         .entries
         .iter()
@@ -382,12 +467,18 @@ pub async fn webdav_test_connection(state: &SipState, payload: &Value) -> Result
         .count();
 
     let message = if res.root_created {
-        format!("✓ 连接正常 · {}ms · 已新建文件夹 {}", res.latency_ms, normalize_remote_dir(remote_dir))
+        format!("✓ 目录就绪 · 已新建同步文件夹 {display_dir}")
     } else if remote_book_count > 0 {
-        format!(
-            "✓ 连接正常 · {}ms · 发现 {} 本已有电子书",
-            res.latency_ms, remote_book_count
-        )
+        if mode == "folder" {
+            format!("✓ 目录可用 · 发现 {remote_book_count} 本已有电子书")
+        } else {
+            format!(
+                "✓ 连接正常 · {}ms · 发现 {remote_book_count} 本已有电子书",
+                res.latency_ms
+            )
+        }
+    } else if mode == "folder" {
+        "✓ 同步文件夹可用".to_string()
     } else {
         format!("✓ 连接正常 · {}ms", res.latency_ms)
     };
@@ -414,11 +505,7 @@ pub async fn webdav_sync_now(state: &SipState, force_scan: bool) -> Result<Value
         let db = state.book_db.lock();
         (load_config(&db), get_password(state))
     };
-    if cfg.url.trim().is_empty() || cfg.username.trim().is_empty() || password.is_empty() {
-        return Err(anyhow!("请先在设置中配置 WebDAV 地址、账号和应用密码"));
-    }
-
-    let client = WebDavClient::new(&cfg.url, &cfg.remote_dir, &cfg.username, &password)?;
+    let client = build_transport(&cfg, &password)?;
     match run_sync_with_client(state, &client, cfg.clone(), force_scan).await {
         Ok(report) => {
             let status = webdav_get_status(state)?;
@@ -455,16 +542,13 @@ pub async fn ensure_book_downloaded(state: &SipState, book_id: &str) -> Result<B
         let db = state.book_db.lock();
         (load_config(&db), get_password(state))
     };
-    if cfg.url.trim().is_empty() || password.is_empty() {
-        return Err(anyhow!("请先配置 WebDAV 以按需下载该书"));
-    }
-    let client = WebDavClient::new(&cfg.url, &cfg.remote_dir, &cfg.username, &password)?;
+    let client = build_transport(&cfg, &password)?;
     download_book_binary(state, &client, &book).await
 }
 
 async fn download_book_binary(
     state: &SipState,
-    client: &WebDavClient,
+    client: &SyncTransport,
     book: &BookItem,
 ) -> Result<BookItem> {
     let Some((bytes, _)) = client.get_bytes(&book.remote_path).await? else {
@@ -516,9 +600,327 @@ async fn download_book_binary(
         .ok_or_else(|| anyhow!("下载后读取书籍失败"))
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBrowseItem {
+    pub name: String,
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub format: String,
+    pub size: i64,
+    pub in_library: bool,
+    pub local_book_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePickItem {
+    pub rel_path: String,
+    pub name: String,
+    #[serde(default)]
+    pub size: i64,
+}
+
+fn clean_rel_dir(raw: &str) -> String {
+    raw.split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn is_ignored_remote_name(name: &str) -> bool {
+    name.starts_with('.') || name == META_DIR || name == ".sip" || name.starts_with("_sip_tmp_")
+}
+
+async fn discover_remote_entries(
+    client: &SyncTransport,
+    scan_subfolders: bool,
+) -> Result<Vec<crate::webdav_client::WebDavEntry>> {
+    let mut files = Vec::new();
+    let mut queue: std::collections::VecDeque<(String, usize)> = std::collections::VecDeque::new();
+    queue.push_back((String::new(), 0));
+    let mut visited_dirs = 0usize;
+    const MAX_DEPTH: usize = 4;
+    const MAX_DIRS: usize = 60;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        let entries = match client.propfind(&dir, "1").await {
+            Ok(list) => list,
+            Err(_) if depth > 0 => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            if is_ignored_remote_name(&entry.name) {
+                continue;
+            }
+            if entry.is_dir {
+                if scan_subfolders && depth < MAX_DEPTH && visited_dirs < MAX_DIRS {
+                    visited_dirs += 1;
+                    queue.push_back((entry.rel_path, depth + 1));
+                }
+            } else {
+                files.push(entry);
+            }
+        }
+    }
+    Ok(files)
+}
+
+pub async fn webdav_browse_dir(state: &SipState, raw_rel_path: &str) -> Result<Value> {
+    let (cfg, password) = {
+        let db = state.book_db.lock();
+        (load_config(&db), get_password(state))
+    };
+    let transport = build_transport(&cfg, &password)?;
+    let clean_path = clean_rel_dir(raw_rel_path);
+    let entries = match transport.propfind(&clean_path, "1").await {
+        Ok(list) => list,
+        Err(err) if clean_path.is_empty() => {
+            let err_text = format!("{err:#}");
+            if err_text.contains("404") || err_text.contains("409") || err_text.contains("不存在") {
+                let _ = transport.ensure_root_dir().await?;
+                transport.propfind("", "1").await?
+            } else {
+                return Err(err);
+            }
+        }
+        Err(err) => return Err(err),
+    };
+
+    let existing_books = state.book_db.lock().list_books()?;
+    let mut by_remote: HashMap<String, String> = HashMap::new();
+    let mut by_name_size: HashMap<(String, i64), String> = HashMap::new();
+    for b in existing_books {
+        if !b.remote_path.is_empty() {
+            by_remote.insert(b.remote_path.clone(), b.id.clone());
+        }
+        if b.file_size > 0 {
+            by_name_size.insert((b.file_name.clone(), b.file_size), b.id.clone());
+        }
+    }
+
+    let mut items = Vec::new();
+    for entry in entries {
+        if is_ignored_remote_name(&entry.name) {
+            continue;
+        }
+        if entry.is_dir {
+            items.push(RemoteBrowseItem {
+                name: entry.name,
+                rel_path: entry.rel_path,
+                is_dir: true,
+                format: String::new(),
+                size: 0,
+                in_library: false,
+                local_book_id: None,
+            });
+        } else if let Some(fmt) = ext_of(&entry.name).and_then(supported_book_format) {
+            let local_book_id = by_remote
+                .get(&entry.rel_path)
+                .cloned()
+                .or_else(|| by_name_size.get(&(entry.name.clone(), entry.size)).cloned());
+            items.push(RemoteBrowseItem {
+                name: entry.name,
+                rel_path: entry.rel_path,
+                is_dir: false,
+                format: fmt.to_string(),
+                size: entry.size,
+                in_library: local_book_id.is_some(),
+                local_book_id,
+            });
+        }
+    }
+
+    items.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    let parent_path = if clean_path.is_empty() {
+        None
+    } else {
+        Some(
+            clean_path
+                .rsplit_once('/')
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default(),
+        )
+    };
+    let root_label = if cfg.mode == "folder" {
+        if cfg.local_folder_label.is_empty() {
+            "云盘文件夹".to_string()
+        } else {
+            cfg.local_folder_label.clone()
+        }
+    } else {
+        cfg.remote_dir.clone()
+    };
+
+    Ok(json!({
+        "path": clean_path,
+        "parentPath": parent_path,
+        "rootLabel": root_label,
+        "items": items,
+    }))
+}
+
+pub async fn webdav_import_remote_items(
+    state: &SipState,
+    picks: Vec<RemotePickItem>,
+    download_now: bool,
+) -> Result<Value> {
+    let (cfg, password) = {
+        let db = state.book_db.lock();
+        (load_config(&db), get_password(state))
+    };
+    let transport = build_transport(&cfg, &password)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let should_download = download_now || !cfg.on_demand_download;
+    let mut imported: Vec<BookItem> = Vec::new();
+
+    for pick in picks {
+        let rel_path = clean_rel_dir(&pick.rel_path);
+        if rel_path.is_empty() {
+            continue;
+        }
+        let file_name = if pick.name.trim().is_empty() {
+            rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string()
+        } else {
+            pick.name.trim().to_string()
+        };
+        let Some(fmt) = ext_of(&file_name).and_then(supported_book_format) else {
+            continue;
+        };
+
+        let _ = state.book_db.lock().clear_tombstone("book", &rel_path);
+        if let Some(existing) = state.book_db.lock().find_by_remote_path(&rel_path)? {
+            let ready = if should_download && existing.sync_status == "cloud_only" {
+                download_book_binary(state, &transport, &existing).await?
+            } else {
+                existing
+            };
+            imported.push(ready);
+            continue;
+        }
+
+        if should_download {
+            let Some((bytes, _)) = transport.get_bytes(&rel_path).await? else {
+                continue;
+            };
+            let hash = sha256_bytes(&bytes);
+            if let Some(existing) = state.book_db.lock().find_by_hash(&hash)? {
+                state.book_db.lock().update_book_sync_fields(
+                    &existing.id,
+                    "synced",
+                    &rel_path,
+                    None,
+                    None,
+                    None,
+                )?;
+                let refreshed = state
+                    .book_db
+                    .lock()
+                    .get_book(&existing.id)?
+                    .unwrap_or(existing);
+                imported.push(refreshed);
+                continue;
+            }
+            let books_dir = state.book_db.lock().books_dir();
+            std::fs::create_dir_all(&books_dir)?;
+            let target = choose_local_book_path(&books_dir, &file_name, fmt, &hash);
+            std::fs::write(&target, &bytes)?;
+            let book = BookItem {
+                id: format!("book:dav:{}", &hash[..12.min(hash.len())]),
+                file_path: target.to_string_lossy().to_string(),
+                file_name: file_name.clone(),
+                format: fmt.to_string(),
+                file_size: bytes.len() as i64,
+                file_hash: hash,
+                title: file_stem_title(&file_name),
+                author: String::new(),
+                language: String::new(),
+                cover_path: None,
+                status: "unread".to_string(),
+                progress_fraction: 0.0,
+                last_cfi: String::new(),
+                last_page: 1,
+                total_pages: 0,
+                current_chapter: String::new(),
+                reading_seconds: 0,
+                is_starter: false,
+                starter_id: None,
+                linked_only: false,
+                source_tag: "webdav".to_string(),
+                added_at: now,
+                last_read_at: 0,
+                highlight_count: 0,
+                description: String::new(),
+                tags: String::new(),
+                publisher: String::new(),
+                isbn: String::new(),
+                rating: 0.0,
+                audio_path: String::new(),
+                sync_status: "synced".to_string(),
+                remote_path: rel_path,
+                meta_updated_at: now,
+            };
+            state.book_db.lock().upsert_book(&book)?;
+            imported.push(book);
+        } else {
+            let path_hash = sha256_bytes(rel_path.as_bytes());
+            let book = BookItem {
+                id: format!("book:davpath:{}", &path_hash[..12]),
+                file_path: String::new(),
+                file_name: file_name.clone(),
+                format: fmt.to_string(),
+                file_size: pick.size,
+                file_hash: String::new(),
+                title: file_stem_title(&file_name),
+                author: String::new(),
+                language: String::new(),
+                cover_path: None,
+                status: "unread".to_string(),
+                progress_fraction: 0.0,
+                last_cfi: String::new(),
+                last_page: 1,
+                total_pages: 0,
+                current_chapter: String::new(),
+                reading_seconds: 0,
+                is_starter: false,
+                starter_id: None,
+                linked_only: false,
+                source_tag: "webdav".to_string(),
+                added_at: now,
+                last_read_at: 0,
+                highlight_count: 0,
+                description: String::new(),
+                tags: String::new(),
+                publisher: String::new(),
+                isbn: String::new(),
+                rating: 0.0,
+                audio_path: String::new(),
+                sync_status: "cloud_only".to_string(),
+                remote_path: rel_path,
+                meta_updated_at: 0,
+            };
+            state.book_db.lock().upsert_book(&book)?;
+            imported.push(book);
+        }
+    }
+
+    let first_book = imported.first().cloned();
+    Ok(json!({
+        "importedCount": imported.len(),
+        "books": imported,
+        "firstBook": first_book,
+    }))
+}
+
 pub async fn run_sync_with_client(
     state: &SipState,
-    client: &WebDavClient,
+    client: &SyncTransport,
     mut cfg: WebDavConfig,
     force_scan: bool,
 ) -> Result<WebDavSyncReport> {
@@ -972,9 +1374,9 @@ pub async fn run_sync_with_client(
         }
     }
 
-    // 5. Discover manually dropped ebook files sitting in remote root directory
+    // 5. Discover manually dropped ebook files sitting in remote root (and subfolders if enabled)
     if should_scan_remote_root {
-        if let Ok(entries) = client.propfind("", "1").await {
+        if let Ok(entries) = discover_remote_entries(client, cfg.scan_subfolders).await {
             cfg.last_remote_scan_at = now;
             let indexed_paths: HashSet<String> = remote_index
                 .books
@@ -983,7 +1385,7 @@ pub async fn run_sync_with_client(
                 .collect();
 
             for entry in entries {
-                if entry.is_dir || entry.name.starts_with('.') {
+                if entry.is_dir || is_ignored_remote_name(&entry.name) {
                     continue;
                 }
                 let Some(fmt) = ext_of(&entry.name).and_then(supported_book_format) else {
@@ -1278,7 +1680,7 @@ fn read_file_hash(path: Option<&str>) -> Option<String> {
 }
 
 async fn upload_cover_if_present(
-    client: &WebDavClient,
+    client: &SyncTransport,
     book: &BookItem,
 ) -> Result<(String, String)> {
     let Some(ref cp) = book.cover_path else {
@@ -1312,7 +1714,7 @@ async fn upload_cover_if_present(
 
 async fn download_cover(
     state: &SipState,
-    client: &WebDavClient,
+    client: &SyncTransport,
     book_id: &str,
     book_hash: &str,
     ext: &str,

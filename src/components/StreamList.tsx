@@ -1,6 +1,6 @@
 /**
- * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。SocialAvatar 与 extractSocialThumbnail 渲染统一社交头像角标与四级缩略图。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState
- * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页，动态条目以头像角标、4级缩略图与轻文本附件呈现。exports StreamList quiet Readwise-style triage column with 3-button header, self-evident view customization drawer, and conditional filter bar
+ * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。PlatformIcon、SocialAvatar、extractArticleThumbnail 与 extractArticleMediaFlags 渲染统一平台品牌图标、媒体微标与多级缩略图。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState
+ * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页，动态条目以矢量品牌图标、媒体微标、兼容紧凑/舒适模式的缩略图与轻文本附件呈现。exports StreamList quiet Readwise-style triage column with 3-button header, self-evident view customization drawer, and conditional filter bar
  * [POS]: Middle column of SipShell providing calm scannable reading/listening triage with progressive disclosure
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -39,13 +39,15 @@ import {
 } from "../store/appStore";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
+  extractArticleMediaFlags,
+  extractArticleThumbnail,
   extractSocialPlainText,
-  extractSocialThumbnail,
   parseSocialMeta,
   PLATFORM_ORDER,
   platformBadgeMeta,
   stripLegacyQuotedTail,
 } from "../utils/socialMeta";
+import { PlatformIcon } from "./PlatformIcon";
 import { SocialAvatar } from "./SocialAvatar";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
@@ -58,7 +60,9 @@ import {
   Headphones,
   Highlighter,
   Ico,
+  ImageIcon,
   Layers,
+  Link2,
   Play,
   Plus,
   RefreshCw,
@@ -96,12 +100,29 @@ export function StreamList() {
     return PLATFORM_ORDER.filter((p) => present.has(p));
   });
 
+  const platformUnreadMap = computed(() => {
+    const map: Record<string, number> = {};
+    for (const art of articles()) {
+      if (art.isRead) continue;
+      const p = parseSocialMeta(art.socialMetaJson)?.platform;
+      if (p) map[p] = (map[p] ?? 0) + 1;
+    }
+    return map;
+  });
+
   const visibleArticles = computed(() => {
     const list = articles();
     if (!isSocial()) return list;
-    const pf = socialPlatformFilter();
-    if (!pf || pf === "all") return list;
-    return list.filter((a) => parseSocialMeta(a.socialMetaJson)?.platform === pf);
+    const ch = activeChannel();
+    const channelPlat = ch.mode === "social" && !ch.feedId ? ch.platform : undefined;
+    const pf = channelPlat || socialPlatformFilter();
+    const originalOnly = Boolean(sipSettings().socialOriginalOnly);
+    return list.filter((a) => {
+      const m = parseSocialMeta(a.socialMetaJson);
+      if (pf && pf !== "all" && m?.platform !== pf) return false;
+      if (originalOnly && m?.isRepost) return false;
+      return true;
+    });
   });
 
   const showFilterRow = computed(() => {
@@ -139,15 +160,15 @@ export function StreamList() {
         role="button"
         class={
           active()
-            ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2.5 py-0.5"
-            : "rounded-md border border-transparent px-2.5 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+            ? "rounded-md bg-card border border-border px-2.5 py-0.5"
+            : "rounded-md border border-transparent px-2.5 py-0.5 hover:bg-accent"
         }
       >
         <Text
           class={
             active()
-              ? "text-[11px] font-medium text-[#181715] dark:text-[#F5F4F0]"
-              : "text-[11px] text-[#7A7670] dark:text-[#8E8A84]"
+              ? "text-[11px] font-medium text-foreground"
+              : "text-[11px] text-muted-foreground"
           }
         >
           {props.label}
@@ -158,23 +179,23 @@ export function StreamList() {
 
   return (
     <View
-      class="bg-[#F8F7F4] dark:bg-[#161615] flex-col relative"
+      class="bg-sidebar flex-col relative"
       style={{ width: streamWidth(), flexShrink: 0 }}
     >
       {/* Stream Header: Unified 48px baseline + Traffic-Light Safe Inset + Native Header Vibrancy */}
       <View
         macos={SIP_BACKDROP.header}
         desktop={{ windowDrag: true }}
-        class="bg-[#F8F7F4]/88 dark:bg-[#161615]/88 flex-col justify-center"
+        class="bg-sidebar/90 flex-col justify-center"
       >
         <View
-          class="flex-row items-center justify-between gap-2 pr-3 border-b border-black/[0.06] dark:border-white/[0.07]"
+          class="flex-row items-center justify-between gap-2 pr-3 border-b border-border"
           style={{
             height: SIP_LAYOUT.TOP_BAR_H,
             paddingLeft: sidebarVisible() ? 14 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
           }}
         >
-          <Text class="line-clamp-1 text-[14.5px] font-semibold tracking-tight text-[#181715] dark:text-[#F5F4F0] flex-1">
+          <Text class="line-clamp-1 text-[14.5px] font-semibold tracking-tight text-foreground flex-1">
             {activeChannel().label}
           </Text>
           <View class="flex-row items-center gap-0.5">
@@ -184,10 +205,10 @@ export function StreamList() {
                 onPress={() => openDiscoverPage("social")}
                 role="button"
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
-                class="flex-row items-center gap-1 rounded-md bg-[#181715] dark:bg-[#F5F4F0] hover:opacity-90 active:opacity-75 px-2 mr-1"
+                class="flex-row items-center gap-1 rounded-md bg-primary hover:opacity-90 active:opacity-75 px-2 mr-1"
               >
-                <Ico icon={Plus} size={12} class="text-white dark:text-[#181715]" />
-                <Text class="text-[11px] font-medium text-white dark:text-[#181715]">找博主</Text>
+                <Ico icon={Plus} size={12} class="text-primary-foreground" />
+                <Text class="text-[11px] font-medium text-primary-foreground">找博主</Text>
               </View>
               <View
                 testID="social-view-cards-btn"
@@ -196,7 +217,7 @@ export function StreamList() {
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
               >
-                <Ico icon={Layers} size={14} class="text-[#6E6B65] dark:text-[#9C978E]" />
+                <Ico icon={Layers} size={14} class="text-muted-foreground" />
               </View>
             </If>
             <View
@@ -215,7 +236,7 @@ export function StreamList() {
               <Ico
                 icon={searchOpen() ? X : Search}
                 size={14}
-                class="text-[#6E6B65] dark:text-[#9C978E]"
+                class="text-muted-foreground"
               />
             </View>
             <View
@@ -224,7 +245,7 @@ export function StreamList() {
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
             >
-              <Ico icon={RefreshCw} size={14} class="text-[#6E6B65] dark:text-[#9C978E]" />
+              <Ico icon={RefreshCw} size={14} class="text-muted-foreground" />
             </View>
             <View ref={menuOpenAnchor.ref} testID="stream-options"
               onPress={() => menuOpen.update((v) => !v)}
@@ -236,7 +257,7 @@ export function StreamList() {
                   : "items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
               }
             >
-              <Ico icon={Ellipsis} size={14} class="text-[#6E6B65] dark:text-[#9C978E]" />
+              <Ico icon={Ellipsis} size={14} class="text-muted-foreground" />
             </View>
           </View>
         </View>
@@ -245,33 +266,33 @@ export function StreamList() {
         <If when={menuOpen()}>
           <Popup anchor={menuOpenAnchor} close={()=>menuOpen.set(false)}>
             <View
-              class="rounded-xl border border-black/[0.08] dark:border-white/[0.10] bg-white dark:bg-[#1C1B18] p-2.5 gap-2 shadow-lg"
+              class="rounded-xl border border-border bg-card p-2.5 gap-2 shadow-lg"
               style={{ width: 244 }}
             >
               <View class="flex-row items-center justify-between">
-                <Text class="text-[11px] text-[#8A867E]">列表密度</Text>
-                <View class="flex-row items-center gap-1 rounded-md bg-[#F2EFE8] dark:bg-[#25231F] p-0.5">
+                <Text class="text-[11px] text-muted-foreground">列表密度</Text>
+                <View class="flex-row items-center gap-1 rounded-md bg-muted p-0.5">
                   <View
                     onPress={() => void updateSipTypography({ listDensity: "comfortable" })}
                     role="button"
                     class={
                       !isCompact()
-                        ? "rounded bg-white dark:bg-[#171614] px-2 py-0.5"
+                        ? "rounded bg-background px-2 py-0.5"
                         : "rounded px-2 py-0.5"
                     }
                   >
-                    <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">舒适</Text>
+                    <Text class="text-[11px] text-foreground">舒适</Text>
                   </View>
                   <View
                     onPress={() => void updateSipTypography({ listDensity: "compact" })}
                     role="button"
                     class={
                       isCompact()
-                        ? "rounded bg-white dark:bg-[#171614] px-2 py-0.5"
+                        ? "rounded bg-background px-2 py-0.5"
                         : "rounded px-2 py-0.5"
                     }
                   >
-                    <Text class="text-[11px] text-[#1C1B18] dark:text-[#F0EDE6]">紧凑</Text>
+                    <Text class="text-[11px] text-foreground">紧凑</Text>
                   </View>
                 </View>
               </View>
@@ -282,9 +303,9 @@ export function StreamList() {
                     void updateSipTypography({ showThumbnails: !sipSettings().showThumbnails })
                   }
                   role="button"
-                  class="flex-1 flex-row items-center justify-between rounded-md border border-[#E7E5DF] dark:border-[#2E2C28] px-2.5 py-1"
+                  class="flex-1 flex-row items-center justify-between rounded-md border border-border px-2.5 py-1"
                 >
-                  <Text class="text-[11px] text-[#4A4741] dark:text-[#B5B0A6]">封面缩略图</Text>
+                  <Text class="text-[11px] text-muted-foreground">封面缩略图</Text>
                   <If when={sipSettings().showThumbnails}>
                     <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
                   </If>
@@ -294,16 +315,16 @@ export function StreamList() {
                     void updateSipTypography({ showSummary: !sipSettings().showSummary })
                   }
                   role="button"
-                  class="flex-1 flex-row items-center justify-between rounded-md border border-[#E7E5DF] dark:border-[#2E2C28] px-2.5 py-1"
+                  class="flex-1 flex-row items-center justify-between rounded-md border border-border px-2.5 py-1"
                 >
-                  <Text class="text-[11px] text-[#4A4741] dark:text-[#B5B0A6]">文章摘要</Text>
+                  <Text class="text-[11px] text-muted-foreground">文章摘要</Text>
                   <If when={sipSettings().showSummary}>
                     <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
                   </If>
                 </View>
               </View>
 
-              <View class="border-t border-[#ECEAE3] dark:border-[#2A2825] pt-1.5 gap-0.5">
+              <View class="border-t border-border pt-1.5 gap-0.5">
                 <If when={!isMedia() && activeChannel().mode !== "bookmarks"}>
                   <View
                     onPress={() => {
@@ -311,10 +332,10 @@ export function StreamList() {
                       void markCurrentAllRead();
                     }}
                     role="button"
-                    class="flex-row items-center gap-2 rounded-md px-2 py-1.5 active:bg-[#F2EFE8] dark:active:bg-[#25231F]"
+                    class="flex-row items-center gap-2 rounded-md px-2 py-1.5 active:bg-muted"
                   >
-                    <Ico icon={CheckCircle2} size={13} class="text-[#6E6B65]" />
-                    <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">
+                    <Ico icon={CheckCircle2} size={13} class="text-muted-foreground" />
+                    <Text class="text-[12px] text-foreground">
                       将当前 {unreadArticleCount()} 篇未读标为已读
                     </Text>
                   </View>
@@ -325,10 +346,10 @@ export function StreamList() {
                     openDiscoverPage();
                   }}
                   role="button"
-                  class="flex-row items-center gap-2 rounded-md px-2 py-1.5 active:bg-[#F2EFE8] dark:active:bg-[#25231F]"
+                  class="flex-row items-center gap-2 rounded-md px-2 py-1.5 active:bg-muted"
                 >
-                  <Ico icon={Plus} size={13} class="text-[#6E6B65]" />
-                  <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">
+                  <Ico icon={Plus} size={13} class="text-muted-foreground" />
+                  <Text class="text-[12px] text-foreground">
                     添加新订阅源或视频频道
                   </Text>
                 </View>
@@ -339,8 +360,8 @@ export function StreamList() {
 
         {/* 按需展开搜索框 */}
         <If when={searchOpen()}>
-          <View class="px-3.5 py-2 border-b border-black/[0.045] dark:border-white/[0.06] gap-1.5">
-            <View class="flex-row items-center gap-1.5 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#1C1B18] px-2.5 py-1.5">
+          <View class="px-3.5 py-2 border-b border-border gap-1.5">
+            <View class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5">
               <Input
                 value={searchQuery()}
                 placeholder={
@@ -353,7 +374,7 @@ export function StreamList() {
                   searchQuery.set(e.value);
                   if (!isMedia()) void loadCurrentStream(false);
                 }}
-                class="flex-1 text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]"
+                class="flex-1 text-[12px] text-foreground"
               />
             </View>
           </View>
@@ -361,7 +382,7 @@ export function StreamList() {
 
         {/* Conditional Filter Row (hidden during search or inside Bookmarks) */}
         <If when={showFilterRow()}>
-          <View class="flex-row items-center gap-1 px-3.5 py-1.5 border-b border-black/[0.045] dark:border-white/[0.05]">
+          <View class="flex-row items-center gap-1 px-3.5 py-1.5 border-b border-border">
             <FilterPill id="all" label="全部" />
             <FilterPill id="unread" label="未读" />
             <If when={activeChannel().mode === "obsidian"}>
@@ -370,8 +391,35 @@ export function StreamList() {
             <If when={isMedia()} else={<FilterPill id="bookmarked" label="收藏" />}>
               <FilterPill id="transcribed" label="有字幕" />
             </If>
+            <If when={isSocial()}>
+              <View
+                testID="social-original-only-btn"
+                onPress={() =>
+                  void updateSipTypography({
+                    socialOriginalOnly: !sipSettings().socialOriginalOnly,
+                  })
+                }
+                role="button"
+                style={{ cursor: "pointer" }}
+                class={
+                  sipSettings().socialOriginalOnly
+                    ? "rounded-md bg-card border border-border px-2 py-0.5 ml-0.5"
+                    : "rounded-md border border-transparent px-2 py-0.5 hover:bg-accent ml-0.5"
+                }
+              >
+                <Text
+                  class={
+                    sipSettings().socialOriginalOnly
+                      ? "text-[11px] font-medium text-foreground"
+                      : "text-[11px] text-muted-foreground"
+                  }
+                >
+                  仅原创
+                </Text>
+              </View>
+            </If>
             <View class="flex-1" />
-            <Text class="text-[11px] text-[#8A867E]">
+            <Text class="text-[11px] text-muted-foreground">
               {streamLoading()
                 ? "同步中…"
                 : isMedia()
@@ -381,24 +429,25 @@ export function StreamList() {
           </View>
         </If>
         {/* Dynamic Platform Filter Chips in Social Mode (only shows platforms actually subscribed!) */}
-        <If when={(() => { const ch = activeChannel(); return ch.mode === "social" && !ch.feedId && subscribedPlatforms().length >= 2; })()}>
-          <View class="flex-row items-center flex-wrap gap-1 px-3.5 py-1.5 border-b border-black/[0.045] dark:border-white/[0.05]">
+        <If when={(() => { const ch = activeChannel(); return ch.mode === "social" && !ch.feedId && !ch.platform && subscribedPlatforms().length >= 2; })()}>
+          <View class="flex-row items-center flex-wrap gap-1 px-3.5 py-1.5 border-b border-border">
             <View
               role="button"
               style={{ cursor: "pointer" }}
               onPress={() => socialPlatformFilter.set("all")}
               class={
                 socialPlatformFilter() === "all"
-                  ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-0.5"
-                  : "rounded-md border border-transparent px-2 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+                  ? "rounded-md bg-card border border-border px-2 py-0.5"
+                  : "rounded-md border border-transparent px-2 py-0.5 hover:bg-accent"
               }
             >
-              <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">全部平台</Text>
+              <Text class="text-[11px] text-muted-foreground">全部平台</Text>
             </View>
             <Each of={subscribedPlatforms()}>
               {(pid) => {
                 const badge = () => platformBadgeMeta(pid());
                 const on = () => socialPlatformFilter() === pid();
+                const unread = () => platformUnreadMap()[pid()] ?? 0;
                 return (
                   <View
                     role="button"
@@ -406,12 +455,18 @@ export function StreamList() {
                     onPress={() => socialPlatformFilter.set(pid())}
                     class={
                       on()
-                        ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-0.5"
-                        : "rounded-md border border-transparent px-2 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+                        ? "rounded-md bg-card border border-border px-2 py-0.5 flex-row items-center gap-1"
+                        : "rounded-md border border-transparent px-2 py-0.5 hover:bg-accent flex-row items-center gap-1"
                     }
                   >
-                    <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">
-                      {badge().label}
+                    <PlatformIcon
+                      platform={pid()}
+                      size={11}
+                      variant="glyph"
+                      class={on() ? "text-foreground" : "text-muted-foreground"}
+                    />
+                    <Text class="text-[11px] text-muted-foreground">
+                      {unread() > 0 ? `${badge().label} ${unread()}` : badge().label}
                     </Text>
                   </View>
                 );
@@ -421,18 +476,18 @@ export function StreamList() {
         </If>
         {/* X Bookmarks Folder Filter Chips */}
         <If when={activeChannel().mode === "x_bookmarks" && xFolders().length > 0}>
-          <View class="flex-row items-center flex-wrap gap-1 px-3.5 py-1.5 border-b border-black/[0.045] dark:border-white/[0.05]">
+          <View class="flex-row items-center flex-wrap gap-1 px-3.5 py-1.5 border-b border-border">
             <View
               role="button"
               style={{ cursor: "pointer" }}
               onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
               class={
                 activeChannel().mode === "x_bookmarks" && !(activeChannel() as { folder?: string }).folder
-                  ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-0.5"
-                  : "rounded-md border border-transparent px-2 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+                  ? "rounded-md bg-card border border-border px-2 py-0.5"
+                  : "rounded-md border border-transparent px-2 py-0.5 hover:bg-accent"
               }
             >
-              <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">全部文件夹</Text>
+              <Text class="text-[11px] text-muted-foreground">全部文件夹</Text>
             </View>
             <Each of={xFolders().slice(0, 8)}>
               {(f) => {
@@ -452,11 +507,11 @@ export function StreamList() {
                     }
                     class={
                       active()
-                        ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-0.5"
-                        : "rounded-md border border-transparent px-2 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+                        ? "rounded-md bg-card border border-border px-2 py-0.5"
+                        : "rounded-md border border-transparent px-2 py-0.5 hover:bg-accent"
                     }
                   >
-                    <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">
+                    <Text class="text-[11px] text-muted-foreground">
                       {f().name} ({f().count})
                     </Text>
                   </View>
@@ -512,9 +567,9 @@ export function StreamList() {
                           onPress={() => openSettingsPage("x_bookmarks")}
                           role="button"
                           style={{ cursor: "pointer" }}
-                          class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
+                          class="rounded-lg bg-primary hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
                         >
-                          <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                          <Text class="text-[12px] font-medium text-primary-foreground">
                             配置 X 书签同步
                           </Text>
                         </View>
@@ -545,13 +600,14 @@ export function StreamList() {
                       ? item().summary.replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, "$1").replace(/<\/?mark\b[^>]*>/gi, "")
                       : item().summary;
                   };
-                  const thumbInfo = () => {
-                    const m = sMeta();
-                    if (m) return extractSocialThumbnail(item(), m);
-                    return item().image ? { url: item().image!, kind: "image" as const, extraCount: 0 } : null;
-                  };
+                  const thumbInfo = () => extractArticleThumbnail(item(), sMeta());
+                  const mediaFlags = () => extractArticleMediaFlags(item(), sMeta());
                   const linkDomain = () => sMeta()?.linkCard?.domain || sMeta()?.links?.[0]?.domain || "";
-                  const hasVideo = () => Boolean(sMeta()?.video || item().videoUrl);
+                  const durationLabel = () => {
+                    const ms = mediaFlags().videoDurationMs;
+                    if (!ms || ms <= 0) return "";
+                    return formatDuration(Math.round(ms / 1000));
+                  };
                   return (
                     <View class="px-2 py-0.5">
                       <View
@@ -582,8 +638,8 @@ export function StreamList() {
                         role="button"
                         class={
                           selected()
-                            ? "rounded-xl bg-white dark:bg-[#232220] border border-[#E6E4DF] dark:border-[#32302C] px-3"
-                            : "rounded-xl border border-transparent hover:bg-[#F2F1ED] dark:hover:bg-[#1E1D1B] px-3"
+                            ? "rounded-xl bg-card border border-border px-3"
+                            : "rounded-xl border border-transparent hover:bg-accent px-3"
                         }
                         style={{
                           paddingTop: isCompact() ? 8 : 11,
@@ -599,15 +655,15 @@ export function StreamList() {
                                 <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
                                   <If when={!item().isRead}>
                                     <View
-                                      class="rounded-full bg-[#E96F1A] dark:bg-[#FFA45C]"
+                                      class="rounded-full bg-sip-dot"
                                       style={{ width: 5, height: 5, flexShrink: 0 }}
                                     />
                                   </If>
                                   <Text
                                     class={
                                       selected()
-                                        ? "line-clamp-1 text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C] flex-1 min-w-0"
-                                        : "line-clamp-1 text-[11px] font-medium text-[#7E7A74] dark:text-[#96928B] flex-1 min-w-0"
+                                        ? "line-clamp-1 text-[11px] font-medium text-sip-accent flex-1 min-w-0"
+                                        : "line-clamp-1 text-[11px] font-medium text-muted-foreground flex-1 min-w-0"
                                     }
                                   >
                                     {item().sourceName}
@@ -615,8 +671,19 @@ export function StreamList() {
                                 </View>
                               }
                             >
-                              <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                                <If when={!isSingleSocialAuthor()}>
+                              <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                                <If
+                                  when={!isSingleSocialAuthor()}
+                                  else={
+                                    <View testID="stream-single-author-badge">
+                                      <PlatformIcon
+                                        platform={sMeta()!.platform}
+                                        size={15}
+                                        variant="badge"
+                                      />
+                                    </View>
+                                  }
+                                >
                                   <SocialAvatar
                                     avatar={sMeta()!.avatar}
                                     author={sMeta()!.author || item().sourceName}
@@ -629,25 +696,50 @@ export function StreamList() {
                                     }
                                   />
                                 </If>
-                                <Text
-                                  class={
-                                    selected()
-                                      ? "line-clamp-1 text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C] flex-1 min-w-0"
-                                      : "line-clamp-1 text-[11.5px] font-medium text-[#6B6761] dark:text-[#ABA69E] flex-1 min-w-0"
-                                  }
-                                >
-                                  {isSingleSocialAuthor()
-                                    ? `${platformBadgeMeta(sMeta()!.platform).label}${sMeta()!.isRepost ? " · 转发" : ""}`
-                                    : sMeta()!.author || item().sourceName}
-                                </Text>
+                                <If when={!isSingleSocialAuthor() || sMeta()!.isRepost}>
+                                  <Text
+                                    class={
+                                      selected()
+                                        ? "line-clamp-1 text-[11.5px] font-medium text-sip-accent flex-1 min-w-0"
+                                        : "line-clamp-1 text-[11.5px] font-medium text-muted-foreground flex-1 min-w-0"
+                                    }
+                                  >
+                                    {isSingleSocialAuthor()
+                                      ? "转发"
+                                      : sMeta()!.author || item().sourceName}
+                                  </Text>
+                                </If>
                               </View>
                             </If>
                             <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
                               <If when={Boolean(sMeta()) && !item().isRead}>
                                 <View
-                                  class="rounded-full bg-[#E96F1A] dark:bg-[#FFA45C]"
+                                  class="rounded-full bg-sip-dot"
                                   style={{ width: 5, height: 5 }}
                                 />
+                              </If>
+                              <If when={mediaFlags().hasVideo}>
+                                <View class="flex-row items-center gap-0.5">
+                                  <Ico icon={Play} size={9.5} class="text-muted-foreground" />
+                                  <If when={Boolean(durationLabel())}>
+                                    <Text class="text-[10px] text-muted-foreground font-mono">
+                                      {durationLabel()}
+                                    </Text>
+                                  </If>
+                                </View>
+                              </If>
+                              <If when={mediaFlags().imageCount > 0}>
+                                <View class="flex-row items-center gap-0.5">
+                                  <Ico icon={ImageIcon} size={10} class="text-muted-foreground" />
+                                  <If when={mediaFlags().imageCount > 1}>
+                                    <Text class="text-[10px] text-muted-foreground font-mono">
+                                      {`${mediaFlags().imageCount}`}
+                                    </Text>
+                                  </If>
+                                </View>
+                              </If>
+                              <If when={mediaFlags().hasAudio}>
+                                <Ico icon={Headphones} size={10} class="text-muted-foreground" />
                               </If>
                               <If when={item().isBookmarked}>
                                 <Ico
@@ -656,7 +748,7 @@ export function StreamList() {
                                   class={SIP_ACCENT.text}
                                 />
                               </If>
-                              <Text class="text-[11px] text-[#A29E97]">
+                              <Text class="text-[11px] text-muted-foreground">
                                 {formatRelativeTime(item().publishedTs)}
                               </Text>
                             </View>
@@ -664,12 +756,12 @@ export function StreamList() {
 
                           {/* Title + Optional Summary + Crisp Framed Thumbnail */}
                           <View class="flex-row gap-2.5 items-start">
-                            <View class="flex-1 gap-1">
+                            <View class="flex-1 min-w-0 gap-1">
                               <Text
                                 class={
                                   item().isRead && !selected()
-                                    ? "line-clamp-2 text-[13.5px] leading-[19.5px] text-[#6B6862] dark:text-[#9A968F]"
-                                    : "line-clamp-2 text-[13.5px] leading-[19.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]"
+                                    ? "line-clamp-2 text-[13.5px] leading-[19.5px] text-[#6B6862] dark:text-muted-foreground"
+                                    : "line-clamp-2 text-[13.5px] leading-[19.5px] font-semibold text-foreground"
                                 }
                               >
                                 {item().titleZh || translatedTitles()[item().id] || item().title}
@@ -680,7 +772,7 @@ export function StreamList() {
                                   (item().titleZh || translatedTitles()[item().id]) !== item().title
                                 }
                               >
-                                <Text class="line-clamp-1 text-[11px] leading-[15px] text-[#9A968F] dark:text-[#78746E]">
+                                <Text class="line-clamp-1 text-[11px] leading-[15px] text-muted-foreground">
                                   {item().title}
                                 </Text>
                               </If>
@@ -692,22 +784,26 @@ export function StreamList() {
                                   cleanSummary() !== item().title
                                 }
                               >
-                                <Text class="line-clamp-2 text-[12px] leading-[17px] text-[#8E8A84] dark:text-[#7F7B75]">
+                                <Text class="line-clamp-2 text-[12px] leading-[17px] text-muted-foreground">
                                   {cleanSummary()}
                                 </Text>
                               </If>
-                              <If when={Boolean(sMeta()?.quoted) || Boolean(linkDomain()) || (hasVideo() && !thumbInfo())}>
-                                <Text class="line-clamp-1 text-[11px] text-[#9A968F] dark:text-[#78746E] pt-0.5">
-                                  {[
-                                    sMeta()?.quoted
-                                      ? `↳ ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`
-                                      : "",
-                                    linkDomain(),
-                                    hasVideo() && !thumbInfo() ? "▶ 视频" : "",
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                </Text>
+                              <If when={Boolean(sMeta()?.quoted) || Boolean(linkDomain())}>
+                                <View class="flex-row items-center gap-1.5 pt-0.5 min-w-0">
+                                  <If when={Boolean(sMeta()?.quoted)}>
+                                    <Text class="line-clamp-1 text-[11px] text-muted-foreground">
+                                      {`↳ ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`}
+                                    </Text>
+                                  </If>
+                                  <If when={Boolean(linkDomain())}>
+                                    <View class="flex-row items-center gap-0.5 min-w-0">
+                                      <Ico icon={Link2} size={10} class="text-muted-foreground" />
+                                      <Text class="line-clamp-1 text-[11px] text-muted-foreground">
+                                        {linkDomain()}
+                                      </Text>
+                                    </View>
+                                  </If>
+                                </View>
                               </If>
                               <If
                                 when={
@@ -718,9 +814,9 @@ export function StreamList() {
                               >
                                 <View class="flex-row items-center flex-wrap gap-1.5 pt-0.5">
                                   <If when={item().origin === "obsidian"}>
-                                    <View class="flex-row items-center gap-1 rounded bg-[#F1EFEA] dark:bg-[#252420] px-1.5 py-0.5">
-                                      <Ico icon={FolderSync} size={9.5} class="text-[#7E7A74]" />
-                                      <Text class="text-[10px] text-[#6E6B65] dark:text-[#9C978E]">
+                                    <View class="flex-row items-center gap-1 rounded bg-muted px-1.5 py-0.5">
+                                      <Ico icon={FolderSync} size={9.5} class="text-muted-foreground" />
+                                      <Text class="text-[10px] text-muted-foreground">
                                         本地
                                         {(item().readingMinutes ?? 0) > 0
                                           ? ` · ${item().readingMinutes}m`
@@ -729,13 +825,13 @@ export function StreamList() {
                                     </View>
                                   </If>
                                   <If when={(item().highlightCount ?? 0) > 0}>
-                                    <View class="flex-row items-center gap-0.5 rounded bg-[#FEF3C7] dark:bg-[#3A2E14] px-1.5 py-0.5">
+                                    <View class="flex-row items-center gap-0.5 rounded bg-muted px-1.5 py-0.5">
                                       <Ico
                                         icon={Highlighter}
                                         size={9.5}
-                                        class="text-[#B45309] dark:text-[#FBBF24]"
+                                        class="text-muted-foreground"
                                       />
-                                      <Text class="text-[10px] font-medium text-[#B45309] dark:text-[#FBBF24]">
+                                      <Text class="text-[10px] font-medium text-muted-foreground">
                                         {item().highlightCount}
                                       </Text>
                                     </View>
@@ -743,8 +839,8 @@ export function StreamList() {
                                   <If when={item().origin !== "social"}>
                                     <Each of={(item().labels ?? []).slice(0, 3)}>
                                       {(lb) => (
-                                        <View class="rounded bg-[#EFECE5] dark:bg-[#252420] px-1.5 py-0.5">
-                                          <Text class="text-[10px] text-[#6E6B65] dark:text-[#A39E95]">
+                                        <View class="rounded bg-muted px-1.5 py-0.5">
+                                          <Text class="text-[10px] text-muted-foreground">
                                             #{lb()}
                                           </Text>
                                         </View>
@@ -756,44 +852,58 @@ export function StreamList() {
                             </View>
                             <If
                               when={
-                                !isCompact() &&
                                 sipSettings().showThumbnails &&
                                 Boolean(thumbInfo())
                               }
                             >
-                              <View
-                                class="rounded-lg overflow-hidden border border-[#EAE8E3] dark:border-[#2E2D2A] bg-[#F2F1ED] dark:bg-[#232220] relative"
-                                style={{ width: 56, height: 56, flexShrink: 0 }}
-                              >
-                                <Image
-                                  src={thumbInfo()!.url}
-                                  class="object-cover"
-                                  style={{ width: 56, height: 56 }}
-                                />
-                                <If when={thumbInfo()!.kind === "video"}>
+                              {(() => {
+                                const isVisual =
+                                  Boolean(sMeta()) &&
+                                  platformBadgeMeta(sMeta()!.platform).displayHint === "visual";
+                                const thumbSide = isCompact() ? 42 : isVisual ? 64 : 56;
+                                return (
                                   <View
-                                    class="absolute inset-0 items-center justify-center"
-                                    style={{ backgroundColor: "rgba(18, 17, 15, 0.28)" }}
+                                    testID="stream-entry-thumb"
+                                    class="rounded-lg overflow-hidden border border-border bg-muted relative"
+                                    style={{ width: thumbSide, height: thumbSide, flexShrink: 0 }}
                                   >
-                                    <View
-                                      class="rounded-full items-center justify-center"
-                                      style={{ width: 22, height: 22, backgroundColor: "rgba(24, 23, 21, 0.72)" }}
-                                    >
-                                      <Ico icon={Play} size={11} class="text-white" />
-                                    </View>
+                                    <Image
+                                      src={thumbInfo()!.url}
+                                      class="object-cover"
+                                      style={{ width: thumbSide, height: thumbSide }}
+                                    />
+                                    <If when={thumbInfo()!.kind === "video"}>
+                                      <View
+                                        class="absolute inset-0 items-center justify-center"
+                                        style={{ backgroundColor: "rgba(18, 17, 15, 0.28)" }}
+                                      >
+                                        <View
+                                          class="rounded-full items-center justify-center"
+                                          style={{
+                                            width: isCompact() ? 18 : 22,
+                                            height: isCompact() ? 18 : 22,
+                                            backgroundColor: "rgba(24, 23, 21, 0.72)",
+                                          }}
+                                        >
+                                          <Ico icon={Play} size={isCompact() ? 9 : 11} class="text-white" />
+                                        </View>
+                                      </View>
+                                    </If>
+                                    <If when={thumbInfo()!.kind === "image" && thumbInfo()!.extraCount > 0}>
+                                      <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
+                                        <Text class="text-[9px] text-white font-medium">{`+${thumbInfo()!.extraCount}`}</Text>
+                                      </View>
+                                    </If>
+                                    <If when={thumbInfo()!.kind === "quoted"}>
+                                      <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
+                                        <Text class="text-[9px] text-white font-medium">
+                                          {thumbInfo()!.extraCount > 0 ? `↳ +${thumbInfo()!.extraCount}` : "↳"}
+                                        </Text>
+                                      </View>
+                                    </If>
                                   </View>
-                                </If>
-                                <If when={thumbInfo()!.kind === "image" && thumbInfo()!.extraCount > 0}>
-                                  <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
-                                    <Text class="text-[9px] text-white font-medium">{`+${thumbInfo()!.extraCount}`}</Text>
-                                  </View>
-                                </If>
-                                <If when={thumbInfo()!.kind === "quoted"}>
-                                  <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
-                                    <Text class="text-[9px] text-white font-medium">↳</Text>
-                                  </View>
-                                </If>
-                              </View>
+                                );
+                              })()}
                             </If>
                           </View>
                         </View>
@@ -822,9 +932,9 @@ export function StreamList() {
                       onPress={() => openDiscoverPage()}
                       role="button"
                       style={{ cursor: "pointer" }}
-                      class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
+                      class="rounded-lg bg-primary hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
                     >
-                      <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                      <Text class="text-[12px] font-medium text-primary-foreground">
                         探索发现
                       </Text>
                     </View>
@@ -849,8 +959,8 @@ export function StreamList() {
                       role="button"
                       class={
                         selected()
-                          ? "rounded-xl bg-white dark:bg-[#232220] border border-[#E6E4DF] dark:border-[#32302C] px-3"
-                          : "rounded-xl border border-transparent hover:bg-[#F2F1ED] dark:hover:bg-[#1E1D1B] px-3"
+                          ? "rounded-xl bg-card border border-border px-3"
+                          : "rounded-xl border border-transparent hover:bg-accent px-3"
                       }
                       style={{
                         paddingTop: isCompact() ? 8 : 11,
@@ -866,14 +976,14 @@ export function StreamList() {
                               class={
                                 selected()
                                   ? SIP_ACCENT.text
-                                  : "text-[#8E8A84]"
+                                  : "text-muted-foreground"
                               }
                             />
                             <Text
                               class={
                                 selected()
-                                  ? "line-clamp-1 text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C] flex-1"
-                                  : "line-clamp-1 text-[11px] font-medium text-[#7E7A74] dark:text-[#96928B] flex-1"
+                                  ? "line-clamp-1 text-[11px] font-medium text-sip-accent flex-1"
+                                  : "line-clamp-1 text-[11px] font-medium text-muted-foreground flex-1"
                               }
                             >
                               {ep().showTitle || "单集"}
@@ -888,14 +998,14 @@ export function StreamList() {
                               <Text class="text-[11px] text-[#82796D] dark:text-[#C4BFB4]">{upNext().some(e=>e.id===ep().id)?"已排队":"＋待播"}</Text>
                             </View>
                           </If>
-                          <Text class="text-[11px] text-[#A29E97]">
+                          <Text class="text-[11px] text-muted-foreground">
                             {formatRelativeTime(ep().published)}
                           </Text>
                         </View>
 
                         <View class="flex-row gap-2.5 items-start">
-                          <View class="flex-1 gap-1">
-                            <Text class="line-clamp-2 text-[13.5px] leading-[19.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                          <View class="flex-1 min-w-0 gap-1">
+                            <Text class="line-clamp-2 text-[13.5px] leading-[19.5px] font-semibold text-foreground">
                               {translatedTitles()[ep().id] || ep().title}
                             </Text>
                             <If
@@ -904,18 +1014,18 @@ export function StreamList() {
                                 translatedTitles()[ep().id] !== ep().title
                               }
                             >
-                              <Text class="line-clamp-1 text-[11px] leading-[15px] text-[#9A968F] dark:text-[#78746E]">
+                              <Text class="line-clamp-1 text-[11px] leading-[15px] text-muted-foreground">
                                 {ep().title}
                               </Text>
                             </If>
                             <View class="flex-row items-center gap-2">
                               <If when={Boolean(ep().duration)}>
-                                <Text class="text-[11px] font-mono text-[#8E8A84]">
+                                <Text class="text-[11px] font-mono text-muted-foreground">
                                   {formatDuration(ep().duration)}
                                 </Text>
                               </If>
                               <If when={ep().hasTranscript}>
-                                <Ico icon={Subtitles} size={11} class="text-[#7E7A74]" />
+                                <Ico icon={Subtitles} size={11} class="text-muted-foreground" />
                               </If>
                               <If when={ep().deep}>
                                 <Ico
@@ -928,16 +1038,15 @@ export function StreamList() {
                           </View>
                           <If
                             when={
-                              !isCompact() &&
                               sipSettings().showThumbnails &&
                               Boolean(ep().cover)
                             }
                           >
-                            <View class="rounded-lg overflow-hidden border border-[#EAE8E3] dark:border-[#2E2D2A] bg-[#F2F1ED] dark:bg-[#232220]">
+                            <View class="rounded-lg overflow-hidden border border-border bg-muted" style={{ flexShrink: 0 }}>
                               <Image
                                 src={ep().cover!}
                                 class="object-cover"
-                                style={{ width: 62, height: 46 }}
+                                style={{ width: isCompact() ? 48 : 62, height: isCompact() ? 36 : 46 }}
                               />
                             </View>
                           </If>
