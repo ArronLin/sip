@@ -22,7 +22,7 @@ const FONT_SERIF: &[u8] = include_bytes!("../assets/fonts/notoserif.otf");
 const FONT_SANS: &[u8] = include_bytes!("../assets/fonts/notosans.otf");
 const FONT_ZHUQUE: &[u8] = include_bytes!("../assets/fonts/zhuque.woff2");
 
-const MAC_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+const MAC_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
 
 pub struct BookAssetServer {
     pub port: u16,

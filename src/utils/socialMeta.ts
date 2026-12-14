@@ -166,11 +166,69 @@ export function extractSocialThumbnail(
       return { url: fallback, kind: art.videoUrl ? "video" : "image", extraCount: 0 };
     }
   }
+  const htmlImg = extractFirstHtmlImage(art.contentHtml);
+  if (htmlImg) {
+    const resolved = resolveSocialMediaUrl(htmlImg, "image");
+    if (resolved) {
+      return { url: resolved, kind: art.videoUrl ? "video" : "image", extraCount: 0 };
+    }
+  }
   return null;
 }
 
+/** 统一列表缩略图提取（兼容社交动态与普通 RSS/文章 HTML 首图兜底）。 */
+export function extractArticleThumbnail(
+  art: RssArticle,
+  meta: SocialPostMeta | null,
+): SocialThumbInfo | null {
+  if (meta) return extractSocialThumbnail(art, meta);
+  if (art.image) {
+    const resolved = resolveSocialMediaUrl(art.image, "image");
+    if (resolved) {
+      return { url: resolved, kind: art.videoUrl ? "video" : "image", extraCount: 0 };
+    }
+  }
+  const htmlImgs = extractHtmlImageUrls(art.contentHtml);
+  if (htmlImgs.length > 0) {
+    const resolved = resolveSocialMediaUrl(htmlImgs[0], "image");
+    if (resolved) {
+      return { url: resolved, kind: art.videoUrl ? "video" : "image", extraCount: Math.max(0, htmlImgs.length - 1) };
+    }
+  }
+  return null;
+}
+
+/** 提取文章/动态包含的多媒体标记，用于在列表卡片呈现轻量微图标。 */
+export function extractArticleMediaFlags(
+  art: RssArticle,
+  meta: SocialPostMeta | null,
+): ArticleMediaFlags {
+  const htmlImages = meta ? [] : extractHtmlImageUrls(art.contentHtml);
+  const directImages = meta?.images?.length ?? 0;
+  const quotedImages = meta?.quoted?.images?.length ?? 0;
+  const fallbackImgCount = directImages > 0 || quotedImages > 0 ? 0 : htmlImages.length > 0 ? htmlImages.length : art.image ? 1 : 0;
+  const hasDirectVideo = Boolean(meta?.video || art.videoUrl);
+  const hasQuotedVideo = Boolean(meta?.quoted?.video);
+  const hasVideo = hasDirectVideo || hasQuotedVideo;
+  const rawImageCount = Math.max(directImages, quotedImages, fallbackImgCount);
+  // 若本身只是视频的封面图而非独立配图，避免同时标成图片+视频重复噪声；多图或显式图片仍保留。
+  const imageCount = hasVideo && directImages === 0 && quotedImages === 0 ? 0 : rawImageCount;
+  return {
+    imageCount,
+    hasVideo,
+    videoDurationMs:
+      meta?.video?.durationMs ??
+      (meta?.video?.durationSec != null ? meta.video.durationSec * 1000 : null) ??
+      meta?.quoted?.video?.durationMs ??
+      (meta?.quoted?.video?.durationSec != null ? meta.quoted.video.durationSec * 1000 : null),
+    hasAudio: Boolean(art.audioUrl),
+    hasLink: Boolean(meta?.linkCard || (meta?.links?.length ?? 0) > 0),
+    hasQuoted: Boolean(meta?.quoted),
+  };
+}
+
 export const MAC_SAFARI_UA =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
 
 const REFERER_PROXY_HOSTS = [
   "sinaimg.cn",

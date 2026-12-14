@@ -645,7 +645,7 @@ pub async fn enrich_x_bookmark_external_link(state: &SipState, article_id: &str)
     let resp = state
         .http
         .get(&url)
-        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")
+        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15")
         .send()
         .await
         .map_err(|e| anyhow!("拉取外链网页失败：{e}"))?;
