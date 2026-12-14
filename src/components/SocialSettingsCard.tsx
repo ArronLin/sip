@@ -29,15 +29,16 @@ export function SocialSettingsCard() {
   const rsshubUrl = signal(sipSettings().rsshubBaseUrl || "https://rsshub.app");
   const rsshubKey = signal("");
   const weiboCookie = signal("");
+  const jikeCookie = signal("");
   const twitterApiKey = signal("");
   const xAuthToken = signal("");
   const xCt0 = signal("");
   const advancedOpen = signal(false);
-  const loginPlatform = signal<"x" | "weibo" | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | "jike" | null>(null);
   const saving = signal(false);
-  const loggingOut = signal<"" | "x" | "weibo">("");
+  const loggingOut = signal<"" | "x" | "weibo" | "jike">("");
   const resettingCircuit = signal(false);
-  const testingPlatform = signal<"" | "weibo" | "x" | "rsshub">("");
+  const testingPlatform = signal<"" | "weibo" | "x" | "jike" | "bluesky" | "rsshub">("");
   const testResults = signal<Record<string, { ok: boolean; text: string }>>({});
 
   async function loadConfig() {
@@ -59,7 +60,7 @@ export function SocialSettingsCard() {
     if (!next && activeChannel().mode === "social") {
       await selectChannel({ mode: "qiaomu", label: "今日精选" });
     }
-    notify(next ? "已启用「动态」订阅（X / 微博 / RSSHub）" : "已关闭「动态」菜单与入口");
+    notify(next ? "已启用「动态」订阅（X / 微博 / Bluesky / 即刻）" : "已关闭「动态」菜单与入口");
   }
 
   async function savePatch(patch: Parameters<typeof sipApi.saveSocialConfig>[0], label: string) {
@@ -72,6 +73,7 @@ export function SocialSettingsCard() {
         await updateSipTypography({ rsshubBaseUrl: next.rsshubBaseUrl });
       }
       if (patch.weiboCookie !== undefined) weiboCookie.set("");
+      if (patch.jikeCookie !== undefined) jikeCookie.set("");
       if (patch.twitterApiKey !== undefined) twitterApiKey.set("");
       if (patch.xCookie !== undefined) {
         xAuthToken.set("");
@@ -99,13 +101,19 @@ export function SocialSettingsCard() {
     return ct0 ? `auth_token=${raw}; ct0=${ct0}` : raw;
   }
 
-  async function handleLogout(platform: "x" | "weibo") {
+  async function handleLogout(platform: "x" | "weibo" | "jike") {
     if (loggingOut()) return;
     loggingOut.set(platform);
     try {
       const res = await sipApi.logoutSocialCookie(platform);
       cfg.set(res.config);
-      notify(platform === "x" ? "已退出 X 小号并清除登录态" : "已退出微博登录态");
+      notify(
+        platform === "x"
+          ? "已退出 X 小号并清除登录态"
+          : platform === "jike"
+            ? "已退出即刻登录态"
+            : "已退出微博登录态"
+      );
     } catch (e) {
       notify(`退出失败：${String(e)}`, "error");
     } finally {
@@ -127,7 +135,7 @@ export function SocialSettingsCard() {
     }
   }
 
-  async function runTest(platform: "weibo" | "x" | "rsshub") {
+  async function runTest(platform: "weibo" | "x" | "jike" | "bluesky" | "rsshub") {
     if (testingPlatform()) return;
     testingPlatform.set(platform);
     try {
@@ -158,7 +166,7 @@ export function SocialSettingsCard() {
       <View class="flex-row items-center justify-between gap-3">
         <View class="flex-1 gap-0.5">
           <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F2EB]">
-            动态订阅（X / 微博 / Bluesky）
+            动态与社交源（X / 微博 / Bluesky / 即刻）
           </Text>
           <Text class="text-[12px] text-[#7A7670] dark:text-[#9E9A93]">
             开启后可在侧栏与探索发现订阅博主动态，关闭后随时可重新打开。
@@ -352,61 +360,161 @@ export function SocialSettingsCard() {
             </If>
           </View>
 
-          {/* 2. Weibo One-Click Login */}
-          <View class="pt-3 border-t border-black/[0.05] dark:border-white/[0.06] gap-2">
-            <View class="flex-row items-center justify-between gap-3">
-              <View class="flex-1 gap-0.5">
-                <View class="flex-row items-center gap-2">
-                  <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
-                    微博直连
-                  </Text>
-                  <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
-                    {cfg()?.weiboCookieConfigured ? `已登录 ${cfg()?.weiboCookieMask}` : "默认免登录可用"}
+          {/* 2. Platform Connectors: Weibo / Jike / Bluesky */}
+          <View class="pt-3 border-t border-black/[0.05] dark:border-white/[0.06] gap-3">
+            {/* Weibo */}
+            <View class="gap-1.5">
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="flex-1 gap-0.5">
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                      微博直连
+                    </Text>
+                    <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {cfg()?.weiboCookieConfigured ? `已登录 ${cfg()?.weiboCookieMask}` : "默认免登录可用"}
+                    </Text>
+                  </View>
+                  <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                    默认本机直连，遇限流时点右侧扫码登录即可。
                   </Text>
                 </View>
-                <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
-                  默认本机直连，遇限流时点右侧扫码登录即可。
-                </Text>
-              </View>
-              <View class="flex-row items-center gap-1.5">
-                <SipButton
-                  testID="social-weibo-login-btn"
-                  size="xs"
-                  variant="secondary"
-                  label={cfg()?.weiboCookieConfigured ? "重新登录" : "登录微博"}
-                  onPress={() => loginPlatform.set("weibo")}
-                />
-                <If when={Boolean(cfg()?.weiboCookieConfigured)}>
+                <View class="flex-row items-center gap-1.5">
+                  <SipButton
+                    testID="social-weibo-login-btn"
+                    size="xs"
+                    variant="secondary"
+                    label={cfg()?.weiboCookieConfigured ? "重新登录" : "登录微博"}
+                    onPress={() => loginPlatform.set("weibo")}
+                  />
+                  <If when={Boolean(cfg()?.weiboCookieConfigured)}>
+                    <SipButton
+                      size="xs"
+                      variant="ghost"
+                      label="退出"
+                      loadingLabel="退出中…"
+                      loading={() => loggingOut() === "weibo"}
+                      onPress={() => void handleLogout("weibo")}
+                    />
+                  </If>
                   <SipButton
                     size="xs"
-                    variant="ghost"
-                    label="退出"
-                    loadingLabel="退出中…"
-                    loading={() => loggingOut() === "weibo"}
-                    onPress={() => void handleLogout("weibo")}
+                    variant="secondary"
+                    label="测试"
+                    loadingLabel="测试中…"
+                    loading={() => testingPlatform() === "weibo"}
+                    onPress={() => void runTest("weibo")}
                   />
-                </If>
+                </View>
+              </View>
+              <If when={Boolean(testResults().weibo)}>
+                <Text
+                  class={
+                    testResults().weibo?.ok
+                      ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
+                      : "text-[11.5px] text-rose-600 dark:text-rose-400"
+                  }
+                >
+                  {testResults().weibo?.text}
+                </Text>
+              </If>
+            </View>
+
+            {/* Jike */}
+            <View class="gap-1.5 pt-2.5 border-t border-black/[0.04] dark:border-white/[0.05]">
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="flex-1 gap-0.5">
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                      即刻直连
+                    </Text>
+                    <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {cfg()?.jikeCookieConfigured ? `已登录 ${cfg()?.jikeCookieMask}` : "支持公开主页与扫码登录"}
+                    </Text>
+                  </View>
+                  <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                    可直接粘贴即刻用户主页链接订阅，登录后稳定性更高。
+                  </Text>
+                </View>
+                <View class="flex-row items-center gap-1.5">
+                  <SipButton
+                    testID="social-jike-login-btn"
+                    size="xs"
+                    variant="secondary"
+                    label={cfg()?.jikeCookieConfigured ? "重新登录" : "登录即刻"}
+                    onPress={() => loginPlatform.set("jike")}
+                  />
+                  <If when={Boolean(cfg()?.jikeCookieConfigured)}>
+                    <SipButton
+                      size="xs"
+                      variant="ghost"
+                      label="退出"
+                      loadingLabel="退出中…"
+                      loading={() => loggingOut() === "jike"}
+                      onPress={() => void handleLogout("jike")}
+                    />
+                  </If>
+                  <SipButton
+                    size="xs"
+                    variant="secondary"
+                    label="测试"
+                    loadingLabel="测试中…"
+                    loading={() => testingPlatform() === "jike"}
+                    onPress={() => void runTest("jike")}
+                  />
+                </View>
+              </View>
+              <If when={Boolean(testResults().jike)}>
+                <Text
+                  class={
+                    testResults().jike?.ok
+                      ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
+                      : "text-[11.5px] text-rose-600 dark:text-rose-400"
+                  }
+                >
+                  {testResults().jike?.text}
+                </Text>
+              </If>
+            </View>
+
+            {/* Bluesky */}
+            <View class="gap-1.5 pt-2.5 border-t border-black/[0.04] dark:border-white/[0.05]">
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="flex-1 gap-0.5">
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                      Bluesky 开放协议
+                    </Text>
+                    <View class="rounded-md bg-sky-50 dark:bg-sky-950/40 px-1.5 py-0.5">
+                      <Text class="text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
+                        免登录公开直连
+                      </Text>
+                    </View>
+                  </View>
+                  <Text class="text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                    原生支持图片、外链卡片、视频封面与引用原帖展示，无需账号。
+                  </Text>
+                </View>
                 <SipButton
                   size="xs"
                   variant="secondary"
                   label="测试"
                   loadingLabel="测试中…"
-                  loading={() => testingPlatform() === "weibo"}
-                  onPress={() => void runTest("weibo")}
+                  loading={() => testingPlatform() === "bluesky"}
+                  onPress={() => void runTest("bluesky")}
                 />
               </View>
+              <If when={Boolean(testResults().bluesky)}>
+                <Text
+                  class={
+                    testResults().bluesky?.ok
+                      ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
+                      : "text-[11.5px] text-rose-600 dark:text-rose-400"
+                  }
+                >
+                  {testResults().bluesky?.text}
+                </Text>
+              </If>
             </View>
-            <If when={Boolean(testResults().weibo)}>
-              <Text
-                class={
-                  testResults().weibo?.ok
-                    ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
-                    : "text-[11.5px] text-rose-600 dark:text-rose-400"
-                }
-              >
-                {testResults().weibo?.text}
-              </Text>
-            </If>
           </View>
 
           {/* 3. Collapsible Advanced Drawer (Manual Cookie + RSSHub) */}
@@ -495,6 +603,30 @@ export function SocialSettingsCard() {
                       loading={saving}
                       disabled={() => !weiboCookie().trim()}
                       onPress={() => void savePatch({ weiboCookie: weiboCookie() }, "微博 Cookie")}
+                    />
+                  </View>
+                </View>
+
+                {/* Manual Jike Cookie */}
+                <View class="gap-1.5 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                  <Text class="text-[11.5px] font-medium text-[#5C5952] dark:text-[#B5B0A6]">
+                    手动粘贴即刻 Cookie（x-jike-access-token）
+                  </Text>
+                  <View class="flex-row items-center gap-2">
+                    <Input
+                      class={field}
+                      masked
+                      value={jikeCookie()}
+                      placeholder="粘贴含 x-jike-access-token 的 Cookie"
+                      onChange={(e) => jikeCookie.set(e.value)}
+                      onSubmit={() => void savePatch({ jikeCookie: jikeCookie() }, "即刻 Cookie")}
+                    />
+                    <SipButton
+                      size="xs"
+                      label="保存"
+                      loading={saving}
+                      disabled={() => !jikeCookie().trim()}
+                      onPress={() => void savePatch({ jikeCookie: jikeCookie() }, "即刻 Cookie")}
                     />
                   </View>
                 </View>
@@ -612,7 +744,7 @@ export function SocialSettingsCard() {
         onSuccess={(nextCfg) => {
           const p = loginPlatform();
           cfg.set(nextCfg);
-          if (p === "x" || p === "weibo") {
+          if (p === "x" || p === "weibo" || p === "jike") {
             void runTest(p);
           }
         }}

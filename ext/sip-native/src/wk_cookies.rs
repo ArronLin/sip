@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on src/macos_cookies.m C ABI on macOS and serde/serde_json
- * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, and extract_platform_cookie for X (auth_token + ct0) and Weibo (SUB + SUBP)
- * [POS]: Native WebKit cookie bridge in ext/sip-native powering one-click in-app X/Weibo login without DevTools or Keychain prompts
+ * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, and extract_platform_cookie for X (auth_token + ct0), Weibo (SUB + SUBP), and Jike (x-jike-access-token)
+ * [POS]: Native WebKit cookie bridge in ext/sip-native powering one-click in-app X/Weibo/Jike login without DevTools or Keychain prompts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use serde::Deserialize;
@@ -68,6 +68,7 @@ pub fn clear_platform_wk_cookies(platform: &str) -> i32 {
     match platform {
         "x" => ffi::clear_domains("x.com,twitter.com"),
         "weibo" => ffi::clear_domains("weibo.cn,weibo.com,sina.com.cn"),
+        "jike" => ffi::clear_domains("okjike.com,ruguoapp.com"),
         _ => 0,
     }
 }
@@ -121,6 +122,19 @@ pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Opti
             let mut parts = vec![format!("SUB={sub}")];
             for extra in ["SUBP", "SCF", "ALF", "SSOLoginState", "MLOGIN", "XSRF-TOKEN"] {
                 if let Some(val) = pick_cookie(cookies, extra, &["weibo.com", "weibo.cn"]) {
+                    parts.push(format!("{extra}={val}"));
+                }
+            }
+            Some(parts.join("; "))
+        }
+        "jike" => {
+            let tok = pick_cookie(cookies, "x-jike-access-token", &["okjike.com", "ruguoapp.com"])?;
+            if tok.len() < 12 {
+                return None;
+            }
+            let mut parts = vec![format!("x-jike-access-token={tok}")];
+            for extra in ["x-jike-refresh-token", "jike_sess", "sensorsdata2015jssdkcross"] {
+                if let Some(val) = pick_cookie(cookies, extra, &["okjike.com", "ruguoapp.com"]) {
                     parts.push(format!("{extra}={val}"));
                 }
             }

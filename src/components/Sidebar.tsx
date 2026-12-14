@@ -5,7 +5,8 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
-import { computed, effect, locale, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, locale, openUrl, Scroll, signal, Text, View } from "nsh";
+import { sipApi } from "../api/client";
 import { groupDialogOpen, SubscriptionMark } from "./FeedGroups";
 import { showFolderDialog } from "./SettingsObsidianPanel";
 import { Input } from "nsh/base";
@@ -22,7 +23,9 @@ import {
   escapeDismissTick,
   feedFolders,
   highlights,
+  loadCurrentStream,
   mediaShowGroups,
+  notify,
   subscribedShows,
   moveMediaShowToFolder,
   obsidianSources,
@@ -1046,7 +1049,7 @@ export function Sidebar() {
                     class="text-[#8A867E]"
                   />
                   <Text class="text-[13px] leading-[20px] text-[#4A4741] dark:text-[#B5B0A6]">
-                    动态 · X 与微博
+                    动态
                   </Text>
                 </View>
                 <Text class="text-[11px] text-[#8A867E]">{socialFeeds().length || ""}</Text>
@@ -1076,9 +1079,27 @@ export function Sidebar() {
                             [
                               {
                                 label: "立即刷新",
-                                onSelect: () => void selectChannel({ mode: "social", feedId: feed().id, label: feed().title }),
+                                onSelect: () => {
+                                  void sipApi
+                                    .refreshSocial(feed().id)
+                                    .then(() => {
+                                      if (activeChannel().mode === "social") {
+                                        void loadCurrentStream(false);
+                                      }
+                                      notify("动态已刷新");
+                                    })
+                                    .catch((err) => notify(`刷新失败：${String(err)}`, "error"));
+                                },
                               },
-                              { type: "separator" },
+                              ...(feed().siteUrl || feed().url
+                                ? [
+                                    {
+                                      label: "在浏览器打开主页",
+                                      onSelect: () => void openUrl(feed().siteUrl || feed().url),
+                                    },
+                                  ]
+                                : []),
+                              { type: "separator" as const },
                               {
                                 label: "取消订阅",
                                 onSelect: () => void deletePersonalFeedById(feed().id),

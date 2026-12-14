@@ -28,6 +28,8 @@ import {
   selectedEpisodeId,
   sidebarVisible,
   sipSettings,
+  socialFeeds,
+  socialPlatformFilter,
   streamError,
   streamFilter,
   streamLoading,
@@ -36,6 +38,7 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import { formatDuration, formatRelativeTime } from "../utils/format";
+import { extractSocialPlainText, parseSocialMeta, PLATFORM_ORDER, platformBadgeMeta, stripLegacyQuotedTail } from "../utils/socialMeta";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
   Bookmark,
@@ -47,6 +50,7 @@ import {
   Headphones,
   Highlighter,
   Ico,
+  Layers,
   Plus,
   RefreshCw,
   Search,
@@ -72,7 +76,24 @@ export function StreamList() {
   });
 
   const isMedia = computed(() => activeChannel().mode === "media");
+  const isSocial = computed(() => activeChannel().mode === "social");
   const isCompact = computed(() => sipSettings().listDensity === "compact");
+
+  const subscribedPlatforms = computed(() => {
+    const present = new Set<string>();
+    for (const f of socialFeeds()) {
+      if (f.platform) present.add(f.platform.toLowerCase());
+    }
+    return PLATFORM_ORDER.filter((p) => present.has(p));
+  });
+
+  const visibleArticles = computed(() => {
+    const list = articles();
+    if (!isSocial()) return list;
+    const pf = socialPlatformFilter();
+    if (!pf || pf === "all") return list;
+    return list.filter((a) => parseSocialMeta(a.socialMetaJson)?.platform === pf);
+  });
 
   const showFilterRow = computed(() => {
     if (searchOpen()) return false;
@@ -148,6 +169,27 @@ export function StreamList() {
             {activeChannel().label}
           </Text>
           <View class="flex-row items-center gap-0.5">
+            <If when={isSocial()}>
+              <View
+                testID="social-add-btn"
+                onPress={() => openDiscoverPage("social")}
+                role="button"
+                style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
+                class="flex-row items-center gap-1 rounded-md bg-[#181715] dark:bg-[#F5F4F0] hover:opacity-90 active:opacity-75 px-2 mr-1"
+              >
+                <Ico icon={Plus} size={12} class="text-white dark:text-[#181715]" />
+                <Text class="text-[11px] font-medium text-white dark:text-[#181715]">找博主</Text>
+              </View>
+              <View
+                testID="social-view-cards-btn"
+                onPress={() => void updateSipTypography({ socialViewMode: "cards" })}
+                role="button"
+                style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+                class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
+              >
+                <Ico icon={Layers} size={14} class="text-[#6E6B65] dark:text-[#9C978E]" />
+              </View>
+            </If>
             <View
               onPress={() => {
                 menuOpen.set(false);
@@ -325,8 +367,47 @@ export function StreamList() {
                 ? "同步中…"
                 : isMedia()
                   ? `${filteredEpisodes().length} 集`
-                  : `${articles().length} 篇`}
+                  : `${visibleArticles().length} ${isSocial() ? "条" : "篇"}`}
             </Text>
+          </View>
+        </If>
+        {/* Dynamic Platform Filter Chips in Social Mode (only shows platforms actually subscribed!) */}
+        <If when={(() => { const ch = activeChannel(); return ch.mode === "social" && !ch.feedId && subscribedPlatforms().length >= 2; })()}>
+          <View class="flex-row items-center flex-wrap gap-1 px-3.5 py-1.5 border-b border-black/[0.045] dark:border-white/[0.05]">
+            <View
+              role="button"
+              style={{ cursor: "pointer" }}
+              onPress={() => socialPlatformFilter.set("all")}
+              class={
+                socialPlatformFilter() === "all"
+                  ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-0.5"
+                  : "rounded-md border border-transparent px-2 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+              }
+            >
+              <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">全部平台</Text>
+            </View>
+            <Each of={subscribedPlatforms()}>
+              {(pid) => {
+                const badge = () => platformBadgeMeta(pid());
+                const on = () => socialPlatformFilter() === pid();
+                return (
+                  <View
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    onPress={() => socialPlatformFilter.set(pid())}
+                    class={
+                      on()
+                        ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-0.5"
+                        : "rounded-md border border-transparent px-2 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+                    }
+                  >
+                    <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">
+                      {badge().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
           </View>
         </If>
         {/* X Bookmarks Folder Filter Chips */}
@@ -390,7 +471,7 @@ export function StreamList() {
       <If when={isMedia()} else={
         <Scroll class="flex-1" contentClass="py-1.5 pb-10">
             <If
-              when={articles().length > 0}
+              when={visibleArticles().length > 0}
               else={
                 <If
                   when={streamLoading()}
@@ -401,16 +482,20 @@ export function StreamList() {
                       title={
                         activeChannel().mode === "x_bookmarks"
                           ? "尚未同步 X 书签"
-                          : activeChannel().mode === "bookmarks"
-                            ? "收藏夹为空"
-                            : "暂无内容"
+                          : activeChannel().mode === "social"
+                            ? "还没有动态"
+                            : activeChannel().mode === "bookmarks"
+                              ? "收藏夹为空"
+                              : "暂无内容"
                       }
                       hint={
                         activeChannel().mode === "x_bookmarks"
                           ? "连接乔木剪藏扩展、本机 CLI 或 X API v2 自动导入"
-                          : activeChannel().mode === "bookmarks"
-                            ? "阅读时按 S 收藏好文"
-                            : "换个筛选或去「探索发现」订阅"
+                          : activeChannel().mode === "social"
+                            ? "点击右上角「找博主」订阅 X / 微博 / Bluesky / 即刻"
+                            : activeChannel().mode === "bookmarks"
+                              ? "阅读时按 S 收藏好文"
+                              : "换个筛选或去「探索发现」订阅"
                       }
                     >
                       <If when={activeChannel().mode === "x_bookmarks"}>
@@ -432,9 +517,24 @@ export function StreamList() {
                 </If>
               }
             >
-              <Each of={articles()}>
+              <Each of={visibleArticles()}>
                 {(item) => {
                   const selected = () => selectedArticleId() === item().id;
+                  const sMeta = () => parseSocialMeta(item().socialMetaJson);
+                  const badge = () => sMeta() ? platformBadgeMeta(sMeta()!.platform) : null;
+                  const cleanSummary = () => {
+                    const m = sMeta();
+                    if (m) {
+                      return extractSocialPlainText(
+                        stripLegacyQuotedTail(item().summary || item().contentHtml || "", Boolean(m.quoted))
+                      );
+                    }
+                    return item().origin === "obsidian"
+                      ? item().summary.replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, "$1").replace(/<\/?mark\b[^>]*>/gi, "")
+                      : item().summary;
+                  };
+                  const thumbUrl = () => item().image || sMeta()?.images?.[0] || sMeta()?.linkCard?.thumb || null;
+                  const imgCount = () => sMeta()?.images?.length ?? 0;
                   return (
                     <View class="px-2 py-0.5">
                       <View
@@ -483,6 +583,13 @@ export function StreamList() {
                                   style={{ width: 5, height: 5 }}
                                 />
                               </If>
+                              <If when={Boolean(badge())}>
+                                <View class={`rounded px-1.5 py-0.5 ${badge()!.pillClass}`}>
+                                  <Text class={`text-[9.5px] font-medium ${badge()!.textClass}`}>
+                                    {badge()!.label}
+                                  </Text>
+                                </View>
+                              </If>
                               <Text
                                 class={
                                   selected()
@@ -490,7 +597,7 @@ export function StreamList() {
                                     : "line-clamp-1 text-[11px] font-medium text-[#7E7A74] dark:text-[#96928B] flex-1"
                                 }
                               >
-                                {item().sourceName}
+                                {sMeta()?.author || item().sourceName}
                               </Text>
                             </View>
                             <View class="flex-row items-center gap-1.5">
@@ -533,20 +640,28 @@ export function StreamList() {
                                 when={
                                   !isCompact() &&
                                   sipSettings().showSummary &&
-                                  item().summary !== ""
+                                  cleanSummary() !== "" &&
+                                  cleanSummary() !== item().title
                                 }
                               >
                                 <Text class="line-clamp-2 text-[12px] leading-[17px] text-[#8E8A84] dark:text-[#7F7B75]">
-                                  {item().origin === "obsidian"
-                                    ? item().summary.replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, "$1").replace(/<\/?mark\b[^>]*>/gi, "")
-                                    : item().summary}
+                                  {cleanSummary()}
                                 </Text>
+                              </If>
+                              <If when={Boolean(sMeta()?.quoted)}>
+                                <View class="flex-row items-center gap-1 pt-0.5">
+                                  <View class="rounded bg-[#EFECE5] dark:bg-[#252420] px-1.5 py-0.5">
+                                    <Text class="line-clamp-1 text-[10px] text-[#6E6B65] dark:text-[#A39E95]">
+                                      {`↳ 引用 ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`}
+                                    </Text>
+                                  </View>
+                                </View>
                               </If>
                               <If
                                 when={
                                   item().origin === "obsidian" ||
                                   (item().highlightCount ?? 0) > 0 ||
-                                  (item().labels?.length ?? 0) > 0
+                                  (item().origin !== "social" && (item().labels?.length ?? 0) > 0)
                                 }
                               >
                                 <View class="flex-row items-center flex-wrap gap-1.5 pt-0.5">
@@ -573,15 +688,17 @@ export function StreamList() {
                                       </Text>
                                     </View>
                                   </If>
-                                  <Each of={(item().labels ?? []).slice(0, 3)}>
-                                    {(lb) => (
-                                      <View class="rounded bg-[#EFECE5] dark:bg-[#252420] px-1.5 py-0.5">
-                                        <Text class="text-[10px] text-[#6E6B65] dark:text-[#A39E95]">
-                                          #{lb()}
-                                        </Text>
-                                      </View>
-                                    )}
-                                  </Each>
+                                  <If when={item().origin !== "social"}>
+                                    <Each of={(item().labels ?? []).slice(0, 3)}>
+                                      {(lb) => (
+                                        <View class="rounded bg-[#EFECE5] dark:bg-[#252420] px-1.5 py-0.5">
+                                          <Text class="text-[10px] text-[#6E6B65] dark:text-[#A39E95]">
+                                            #{lb()}
+                                          </Text>
+                                        </View>
+                                      )}
+                                    </Each>
+                                  </If>
                                 </View>
                               </If>
                             </View>
@@ -589,15 +706,20 @@ export function StreamList() {
                               when={
                                 !isCompact() &&
                                 sipSettings().showThumbnails &&
-                                Boolean(item().image)
+                                Boolean(thumbUrl())
                               }
                             >
-                              <View class="rounded-lg overflow-hidden border border-[#EAE8E3] dark:border-[#2E2D2A] bg-[#F2F1ED] dark:bg-[#232220]">
+                              <View class="rounded-lg overflow-hidden border border-[#EAE8E3] dark:border-[#2E2D2A] bg-[#F2F1ED] dark:bg-[#232220] relative">
                                 <Image
-                                  src={item().image!}
+                                  src={thumbUrl()!}
                                   class="object-cover"
                                   style={{ width: 52, height: 52 }}
                                 />
+                                <If when={imgCount() > 1}>
+                                  <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
+                                    <Text class="text-[9px] text-white font-medium">{`1/${imgCount()}`}</Text>
+                                  </View>
+                                </If>
                               </View>
                             </If>
                           </View>

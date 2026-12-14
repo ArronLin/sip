@@ -41,18 +41,18 @@ import {
   SettingsTtsSection,
 } from "./SettingsMediaTtsPanel";
 
-const NAV_ITEMS: { id: SettingsSectionId; label: string; icon: string; gapBefore?: boolean }[] = [
-  { id: "reading", label: "阅读与字幕", icon: SlidersHorizontal },
-  { id: "feeds", label: "订阅与分组", icon: Folder },
+const NAV_ITEMS: { id: SettingsSectionId; label: string; icon: string; groupTitle?: string }[] = [
+  { id: "reading", label: "阅读与字幕", icon: SlidersHorizontal, groupTitle: "阅读与体验" },
+  { id: "feeds", label: "订阅与社交源", icon: Folder, groupTitle: "内容源与连接" },
+  { id: "books", label: "书籍与云同步", icon: BookOpen },
   { id: "weread", label: "微信读书", icon: BookMarked },
   { id: "x_bookmarks", label: "X 书签", icon: Bookmark },
-  { id: "mcp", label: "连接 AI 助手（MCP）", icon: Terminal },
-  { id: "books", label: "书籍与同步", icon: BookOpen },
-  { id: "ai", label: "AI 模型与 Agent", icon: Cpu },
+  { id: "ai", label: "AI 模型与 Agent", icon: Cpu, groupTitle: "AI 与语音引擎" },
   { id: "asr", label: "语音识别模型", icon: Mic },
   { id: "tts", label: "朗读与音色", icon: Volume2 },
-  { id: "general", label: "网络与通用", icon: Globe, gapBefore: true },
-  { id: "about", label: "关于与更新", icon: Info, gapBefore: true },
+  { id: "mcp", label: "连接 AI 助手（MCP）", icon: Terminal },
+  { id: "general", label: "网络与通用", icon: Globe, groupTitle: "系统" },
+  { id: "about", label: "关于与更新", icon: Info },
 ];
 
 export function SettingsView() {
@@ -83,18 +83,27 @@ export function SettingsView() {
         </View>
       </View>
 
-      {/* SubCast-Style 2-Column Settings Body: Zero-Jitter Category Rail + Clean White Canvas */}
+      {/* SubCast-Style 2-Column Settings Body: Grouped Progressive Rail + Clean White Canvas */}
       <View class="flex-1 flex-row overflow-hidden">
         {/* Left Category Rail */}
-        <View
-          class="border-r border-[#EFECE7] dark:border-[#232220] bg-[#FAF9F7] dark:bg-[#141413] p-3 gap-0.5"
+        <Scroll
+          class="border-r border-[#EFECE7] dark:border-[#232220] bg-[#FAF9F7] dark:bg-[#141413]"
+          contentClass="p-3 gap-0.5 pb-8"
           style={{ width: 204, flexShrink: 0 }}
         >
           <Each of={NAV_ITEMS}>
             {(item) => {
               const active = () => settingsSection() === item().id;
               return (
-                <View style={{ marginTop: item().gapBefore ? 10 : 0 }}>
+                <View>
+                  <If when={Boolean(item().groupTitle)}>
+                    <Text
+                      class="px-3 pb-1 text-[10.5px] font-semibold tracking-wider text-[#9A968E] dark:text-[#78746C]"
+                      style={{ paddingTop: item().id === "reading" ? 2 : 12 }}
+                    >
+                      {item().groupTitle}
+                    </Text>
+                  </If>
                   <View
                     testID={`settings-nav-${item().id}`}
                     onPress={() => settingsSection.set(item().id)}
@@ -129,7 +138,7 @@ export function SettingsView() {
               );
             }}
           </Each>
-        </View>
+        </Scroll>
 
         {/* Right Scrollable Settings Content */}
         <Scroll class="flex-1 bg-[#FCFBFA] dark:bg-[#111110]" contentClass="px-8 py-6 items-center">

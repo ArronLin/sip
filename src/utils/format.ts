@@ -92,6 +92,8 @@ export function looksLikeLink(input: string): boolean {
     low.startsWith("wb:") ||
     low.startsWith("bsky:") ||
     low.startsWith("bluesky:") ||
+    low.startsWith("jike:") ||
+    low.startsWith("jike://") ||
     s.startsWith("@")
   ) {
     return true;
@@ -110,11 +112,14 @@ export function isLikelySocialUrl(input: string): boolean {
     s.startsWith("wb:") ||
     s.startsWith("bsky:") ||
     s.startsWith("bluesky:") ||
+    s.startsWith("jike:") ||
+    s.startsWith("jike://") ||
     s.includes("x.com/") ||
     s.includes("twitter.com/") ||
     s.includes("weibo.com/") ||
     s.includes("m.weibo.cn/") ||
     s.includes("bsky.app/profile/") ||
+    s.includes("okjike.com/") ||
     s.includes("rsshub.app/") ||
     s.includes("rsshub.")
   );

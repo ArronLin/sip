@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (cleanup, effect, signal, Text, View, WebView, WebViewRef), SipDialog, SipButton, sipApi, appStore (notify), Icons
- * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account) and Weibo with automatic native HttpOnly cookie capture
+ * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account), Weibo, and Jike with automatic native HttpOnly cookie capture
  * [POS]: Shared one-click social login modal invoked by SocialSettingsCard and PreviewDrawer
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,14 +15,15 @@ import { SipDialog } from "./SipDialog";
 const MAC_SAFARI_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
 
-const LOGIN_URL: Record<"x" | "weibo", string> = {
+const LOGIN_URL: Record<"x" | "weibo" | "jike", string> = {
   x: "https://x.com/i/flow/login",
   weibo:
     "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2F",
+  jike: "https://web.okjike.com",
 };
 
 export function SocialLoginDialog(props: {
-  platform: () => "x" | "weibo" | null;
+  platform: () => "x" | "weibo" | "jike" | null;
   onClose: () => void;
   onSuccess: (config: SocialConfigStatus) => void;
 }) {
@@ -46,7 +47,9 @@ export function SocialLoginDialog(props: {
         notify(
           p === "x"
             ? "已登录 X 小号，实时时间线已就绪"
-            : "已登录微博，实时直连已就绪"
+            : p === "jike"
+              ? "已登录即刻，动态直连已就绪"
+              : "已登录微博，实时直连已就绪"
         );
         props.onSuccess(res.config);
         props.onClose();
@@ -89,11 +92,19 @@ export function SocialLoginDialog(props: {
           width={560}
           height={660}
           onClose={props.onClose}
-          title={() => (plat() === "x" ? "登录 X（建议使用只读小号）" : "登录微博")}
+          title={() =>
+            plat() === "x"
+              ? "登录 X（建议使用只读小号）"
+              : plat() === "jike"
+                ? "登录即刻账号"
+                : "登录微博"
+          }
           subtitle={() =>
             plat() === "x"
               ? "凭证仅保存在本机，与浏览器主号隔离；登录成功后自动关闭。"
-              : "支持微博 App 扫码或密码登录，凭证仅保存在本机。"
+              : plat() === "jike"
+                ? "使用即刻 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
+                : "支持微博 App 扫码或密码登录，凭证仅保存在本机。"
           }
           bodyClass="flex-1 flex-col overflow-hidden bg-white dark:bg-[#141311]"
           footerLeft={

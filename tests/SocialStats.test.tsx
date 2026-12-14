@@ -6,22 +6,34 @@
  */
 import { expect, open, test } from "nsh/test";
 
-test("动态卡片流、人物搜索订阅以及设置中可完全开关该菜单与入口", async () => {
+test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订阅与设置开关", async () => {
   using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
   await app.setViewport(1380, 860);
 
-  // 1. 侧栏显示「动态 · X 与微博」，展开后进入「全部动态」看到纸感卡片流
+  // 1. 侧栏显示精简「动态」，展开后进入「全部动态」默认复用三栏精读工作台（含朗读/Aa/折叠引用）
   await app.waitFor("id:sidebar-social-branch");
   await app.press("id:sidebar-social-branch");
   await app.waitFor("id:sidebar-social-all");
   await app.press("id:sidebar-social-all");
-  await app.waitFor("id:social-stream-view");
+  await app.waitFor("id:article-social-masthead");
   await app.waitFor("text:熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。");
+  await app.waitFor("text:朗读");
+  await app.waitFor("text:Aa");
+  await app.waitFor("id:social-quote-card");
+  await app.waitFor("id:social-quote-toggle");
+  await app.press("id:social-quote-toggle");
+  await app.waitFor("text:收起引用");
+  await app.press("id:social-quote-toggle");
 
-  // 2. 探索发现中「X 与微博」支持按人名搜索博主
+  // 2. 支持一键切到「卡片速览」并切回三栏，以及进入发现页按即刻/人名搜博主
+  await app.press("id:social-view-cards-btn");
+  await app.waitFor("id:social-stream-view");
   await app.press("id:social-add-btn");
   await app.waitFor("id:discover-social-tab");
   await app.waitFor("text:雷军");
+  await app.press("text:即刻 >> nth=0");
+  await app.waitFor("text:瓦恁");
+  await app.press("text:全部平台");
   await app.type("id:social-person-search-input", "雷军");
   await app.keyboard.press("enter");
   await app.waitFor("text:uid:1749127163");

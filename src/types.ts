@@ -37,13 +37,35 @@ export interface SocialQuotedPost {
   images: string[];
 }
 
+export interface SocialLinkCard {
+  url: string;
+  title: string;
+  description: string;
+  thumb?: string | null;
+  domain: string;
+}
+
+export interface SocialPlatformSpec {
+  id: string;
+  name: string;
+  shortLabel: string;
+  authKind: "webkit_login" | "public" | "rsshub" | string;
+  loginUrl?: string | null;
+  placeholder: string;
+  connected: boolean;
+  accountMask: string;
+  supportsSearch: boolean;
+}
+
 export interface SocialPostMeta {
-  platform: "x" | "weibo" | "bluesky" | "mastodon" | "rsshub" | string;
+  platform: "x" | "weibo" | "bluesky" | "jike" | "mastodon" | "rsshub" | string;
   author: string;
   handle: string;
   avatar?: string | null;
   images: string[];
   quoted?: SocialQuotedPost | null;
+  linkCard?: SocialLinkCard | null;
+  repostBy?: string | null;
   likes: number;
   reposts: number;
   replies: number;
@@ -52,7 +74,7 @@ export interface SocialPostMeta {
 
 export interface SocialSearchPerson {
   id: string;
-  platform: "x" | "weibo" | "bluesky" | "rsshub" | string;
+  platform: "x" | "weibo" | "bluesky" | "jike" | "rsshub" | string;
   name: string;
   handle: string;
   bio: string;
@@ -73,11 +95,14 @@ export interface SocialConfigStatus {
   twitterApiMask: string;
   xCookieConfigured: boolean;
   xCookieMask: string;
+  jikeCookieConfigured?: boolean;
+  jikeCookieMask?: string;
   xCircuitOpen?: boolean;
   xCircuitRemainingSecs?: number;
   xCircuitReason?: string;
   rsshubKeyConfigured: boolean;
   rsshubKeyMask: string;
+  platforms?: SocialPlatformSpec[];
   presets: { label: string; url: string }[];
 }
 
@@ -500,6 +525,7 @@ export interface SipSettings {
   showVocab: boolean;
   showSocial?: boolean;
   showStats?: boolean;
+  socialViewMode?: "split" | "cards";
   rsshubBaseUrl?: string;
   listDensity: "comfortable" | "compact";
   showThumbnails: boolean;
@@ -655,15 +681,28 @@ export interface BookItem {
 }
 
 export type WebDavPresetId = "nutstore" | "nextcloud" | "synology" | "alist" | "custom";
+export type BookSyncMode = "folder" | "webdav";
+
+export interface DetectedCloudFolder {
+  id: string;
+  label: string;
+  path: string;
+  exists: boolean;
+  bookCount: number;
+}
 
 export interface WebDavConfig {
   enabled: boolean;
+  mode: BookSyncMode | string;
+  localFolder: string;
+  localFolderLabel: string;
   preset: WebDavPresetId | string;
   url: string;
   remoteDir: string;
   username: string;
   autoSync: boolean;
   onDemandDownload: boolean;
+  scanSubfolders?: boolean;
   lastSyncAt: number;
   lastRemoteScanAt: number;
   lastSyncSummary: string;
@@ -677,6 +716,7 @@ export interface WebDavStatus {
   syncing: boolean;
   cloudOnlyCount: number;
   syncedCount: number;
+  detectedFolders: DetectedCloudFolder[];
   config: WebDavConfig;
 }
 
@@ -698,6 +738,23 @@ export interface WebDavTestResponse {
   rootCreated: boolean;
   remoteBookCount: number;
   message: string;
+}
+
+export interface RemoteBrowseItem {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  format: string;
+  size: number;
+  inLibrary: boolean;
+  localBookId?: string | null;
+}
+
+export interface RemoteBrowseResponse {
+  path: string;
+  parentPath?: string | null;
+  rootLabel: string;
+  items: RemoteBrowseItem[];
 }
 
 export interface BookTocItem {

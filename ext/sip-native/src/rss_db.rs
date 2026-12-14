@@ -141,6 +141,7 @@ fn default_sidebar_width() -> i32 { 226 }
 fn default_stream_width() -> i32 { 320 }
 fn default_media_panel_width() -> i32 { 420 }
 fn default_inspector_width() -> i32 { 330 }
+fn default_social_view_mode() -> String { "split".to_string() }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +167,8 @@ pub struct SipSettings {
     pub show_social: bool,
     #[serde(default = "default_true")]
     pub show_stats: bool,
+    #[serde(default = "default_social_view_mode")]
+    pub social_view_mode: String,
     #[serde(default = "default_rsshub_base")]
     pub rsshub_base_url: String,
     // Customizable Stream List Display
@@ -238,6 +241,7 @@ impl Default for SipSettings {
             show_vocab: true,
             show_social: true,
             show_stats: true,
+            social_view_mode: default_social_view_mode(),
             rsshub_base_url: default_rsshub_base(),
             list_density: default_list_density(),
             show_thumbnails: true,

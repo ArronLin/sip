@@ -30,14 +30,14 @@ src/transcript_history.rs: 保存字幕来源选择、时间映射和手动偏�
 src/transcription.rs: 约束单集任务并发。按阶段上报进度与剩余时间。转发停止和分段暂停。
 src/media.rs: 返回字幕版本和离线路径。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled).
 src/book_db.rs: 新增 WebDAV 同步字段、同步墓碑表与释放本地缓存。Local SQLite persistence (`sip-books.db`) for Bookshelf items (including rich metadata & attached audio paths), reading progress/timer, named bookmarks, per-book AI chat sessions & drafts, 20 custom quick prompts, appearance/watch-folder preferences KV, and 6 bundled public-domain starter EPUB seeding with deletion guard.
-src/webdav_client.rs: 纯 Rust RFC 4918 WebDAV 客户端，支持 PROPFIND/MKCOL/PUT/GET/HEAD/DELETE、并发限流与坚果云 429 退避。
-src/book_webdav.rs: 书籍 WebDAV 双向同步引擎，合并原件、封面、进度、书签、划线、伴读对话与草稿，支持按需下载和网盘目录新书发现。
+src/webdav_client.rs: 统一同步传输层（SyncTransport），封装纯 Rust RFC 4918 WebDAV 客户端（含并发限流与坚果云 429 退避）、零配置本机云盘文件夹驱动（LocalSyncClient 原子写入）与 macOS 云盘目录自动探测（iCloud/坚果云本地盘/OneDrive/Dropbox）。
+src/book_webdav.rs: 书籍云同步双向引擎（同时支持本机云盘文件夹与 WebDAV 且数据格式 100% 互通），合并原件、封面、进度、书签、划线、伴读对话与草稿，支持按需下载、可选递归子文件夹扫描、云端目录浏览挑书导入与单书指纹跳读优化。
 src/webdav_tests.rs: 本机 Mock WebDAV 服务集成测试，覆盖双端无冲突合并、按需下载、网盘新书发现、墓碑删除与 1 请求 ETag 快路径。
 src/book_meta.rs: 查找作者和封面。按目录检查新书，以文件指纹和内容去重。
 src/book_read_along.rs: Local audiobook attachment (`mp3`/`m4b`/`m4a`/`wav`/`ogg`/`flac`) and companion `.srt`/`.vtt`/`.lrc` timestamp cue parser backing Read-Along sync.
 src/kindle_sync.rs: Bidirectional Kindle/KOReader synchronization engine parsing KOReader `.sdr/metadata.*.lua` and bilingual Kindle `My Clippings.txt` via SSH, USB, or local file with highlight deduplication and KOReader progress pushback.
 assets/sip-joka.js: 内嵌 Joka 渲染器和授权声明。由 book-engine/build-joka.mjs 生成。
-src/book_server.rs: /joka/ 为海报提供本机页面、脚本和标志。/fonts/ 提供离线字体。/hackerbooks/{id} 读取内置缩略图。Zero-CORS Tokio HTTP/1.1 loopback asset server (`127.0.0.1:0` + random session token) serving embedded offline Foliate/PDF.js/TextBook engine, bundled/custom fonts, cover images, HTTP Range-streamed book & audiobook files, and root-allowlisted `/vault-asset` local Obsidian images.
+src/book_server.rs: /joka/ 为海报提供本机页面、脚本和标志。/fonts/ 提供离线字体。/hackerbooks/{id} 读取内置缩略图。Zero-CORS Tokio HTTP/1.1 loopback asset server (`127.0.0.1:0` + random session token) serving embedded offline Foliate/PDF.js/TextBook engine, bundled/custom fonts, cover images, HTTP Range-streamed book & audiobook files, allowlisted `/img-proxy` (weibo/x/wechat/bluesky/jike), and root-allowlisted `/vault-asset` local Obsidian images.
 src/book_ai.rs: translateOnly 区分短选文翻译与查词。Book AI Companion streaming Q&A, local smart note-title extraction, Google Translate + AI context-aware lookup/translation, AnkiConnect (`127.0.0.1:8765`) live sync, and Obsidian-compatible `type: reading-note` Markdown exporter.
 src/book_discovery.rs: Three-source book discovery client for personal Hacker Books lists, Project Gutenberg OPDS search & EPUB import, and Qiaomu Ebook Library (`ebook-mcp.qiaomu.ai`) with 0600 refresh token & SHA-256 verification.
 src/book_tools.rs: Local book/cover/font importers (copy & link modes), native read-only `rusqlite` Calibre `metadata.db` searcher/importer, wireless Kindle delivery (KOReader & Native with USB pairing & offline EPUB→AZW3 conversion), and macOS native `say` + unified TTS synthesis.
@@ -55,9 +55,9 @@ src/cohere_worker.rs: 加载 transcribe.cpp。切分语音，把词时间换算�
 assets/transcribe-macos-arm64/: 内置 Apple 芯片运行库和许可声明。权重按需下载。
 
 src/study.rs: 复用 SubCast 的字幕轨、章节、自动校准、离线下载和片段识别。按版本写入单句校订，按播放时间提取原声。
-src/social.rs: 解析 X、微博、Bluesky 与 RSSHub 路由。支持微博免 RSSHub 直连、TwitterAPI.io/X 小号 Cookie/自建 RSSHub/公开镜像分级拉取、一键登录 Cookie 捕获/登出与人物搜索订阅。
+src/social.rs: 可扩展平台连接器注册表（`SocialPlatformSpec`：X / 微博 / Bluesky / 即刻 / RSSHub），纯化正文信封（quote 与 linkCard 分离存储于 `social_meta_json`）、Bluesky 4 种 embed 与 `@jpeg` 图片修复、即刻 SSR + RSSHub 直连、一键登录 Cookie 捕获/登出与人物搜索订阅。
 src/x_client.rs: X Cookie 直连 GraphQL 引擎（UserByScreenName、UserTweets、Bookmarks、DeleteBookmark），内置动态 queryId 自愈与四道防风控护栏（15 分钟单源冷却、串行慢速抖动、rest_id 缓存、429/401/403 熔断 60 分钟）。
-src/wk_cookies.rs: 封装 macOS 原生 WKHTTPCookieStore 读取与清理，自动提取 X `auth_token`/`ct0` 与微博 `SUB` 等 HttpOnly 登录态。
+src/wk_cookies.rs: 封装 macOS 原生 WKHTTPCookieStore 读取与清理，自动提取 X `auth_token`/`ct0`、微博 `SUB` 与即刻 `x-jike-access-token` 登录态。
 src/macos_cookies.m: macOS Objective-C WebKit 桥接，主队列安全读取与清除 WKWebsiteDataStore.defaultDataStore Cookie。
 src/stats.rs: 聚合播客视频、电子书、微信读书、文章、动态、金句与生词数据。记录跨模态学习心跳并生成 AI 学习画像。
 

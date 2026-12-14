@@ -34,6 +34,7 @@ import type {
   SocialSearchPerson,
 } from "../types";
 import { isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
+import { platformBadgeMeta } from "../utils/socialMeta";
 import {
   Check,
   Download,
@@ -116,7 +117,7 @@ export function DiscoverView() {
   const rssSearchResults = signal<DiscoveryItem[]>([]);
   const socialSearchResults = signal<SocialSearchPerson[]>([]);
   const socialBrowseQuery = signal("");
-  const socialPlatform = signal<"all" | "x" | "weibo" | "bluesky">("all");
+  const socialPlatform = signal<"all" | "x" | "weibo" | "bluesky" | "jike">("all");
   const socialBrowseItems = signal<SocialSearchPerson[]>([]);
   const socialBrowseLoading = signal(false);
 
@@ -170,7 +171,7 @@ export function DiscoverView() {
   }
 
   let socialSearchSeq = 0;
-  async function loadSocialDirectory(q: string, platform: "all" | "x" | "weibo" | "bluesky") {
+  async function loadSocialDirectory(q: string, platform: "all" | "x" | "weibo" | "bluesky" | "jike") {
     const seq = ++socialSearchSeq;
     socialBrowseLoading.set(true);
     try {
@@ -675,18 +676,11 @@ export function DiscoverView() {
     );
   }
 
-  /** Social Person Search & Curated Card (X / Weibo / Bluesky) */
+  /** Social Person Search & Curated Card (X / Weibo / Bluesky / Jike) */
   function SocialPersonCard(props: { p: SocialSearchPerson }) {
     const done = () => isRssSubscribed(props.p.inputUrl);
     const busy = () => busyKey() === props.p.inputUrl;
-    const badge = () =>
-      props.p.platform === "weibo"
-        ? "微博"
-        : props.p.platform === "bluesky"
-          ? "Bluesky"
-          : props.p.platform === "x"
-            ? "X"
-            : "RSSHub";
+    const badge = () => platformBadgeMeta(props.p.platform);
     const openPreview = () =>
       previewTarget.set({
         kind: "social",
@@ -729,9 +723,9 @@ export function DiscoverView() {
               <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
                 {props.p.name}
               </Text>
-              <View class="rounded bg-[#F6F3EE] dark:bg-[#262420] px-1.5 py-0.5">
-                <Text class="text-[10px] font-medium text-[#75716B] dark:text-[#B5B0A6]">
-                  {badge()}
+              <View class={`rounded px-1.5 py-0.5 ${badge().pillClass}`}>
+                <Text class={`text-[10px] font-medium ${badge().textClass}`}>
+                  {badge().label}
                 </Text>
               </View>
             </View>
@@ -849,7 +843,7 @@ export function DiscoverView() {
                       value={query()}
                       placeholder={
                         sipSettings().showSocial !== false
-                          ? "搜索节目、博客、X/微博博主，或粘贴链接 / rsshub://"
+                          ? "搜索节目、博客、X/微博/即刻博主，或粘贴链接 / rsshub://"
                           : "搜索节目、博客，或粘贴订阅链接"
                       }
                       onChange={(e) => query.set(e.value)}
@@ -919,7 +913,7 @@ export function DiscoverView() {
                     <TabChip id="books" label="发现图书" />
                     <TabChip id="media" label="视频与播客" />
                     <If when={sipSettings().showSocial !== false}>
-                      <TabChip id="social" label="X 与微博" />
+                      <TabChip id="social" label="社交动态" />
                     </If>
                     <TabChip
                       id="qiaomu"
@@ -1371,10 +1365,10 @@ export function DiscoverView() {
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-col gap-0.5">
                         <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
-                          搜索并订阅 X / 微博 / Bluesky 博主
+                          搜索并订阅 X / 微博 / Bluesky / 即刻 博主
                         </Text>
                         <Text class="text-[12px] text-[#7A7670] dark:text-[#9E9A93]">
-                          支持输入人名或 @账号名实时搜索（如 雷军、和菜头、Karpathy、@vista8），也可直接粘贴主页链接或 rsshub:// 路由
+                          支持输入人名或 @账号名实时搜索（如 雷军、宝玉、Karpathy、瓦恁），也可直接粘贴主页链接或 rsshub:// 路由
                         </Text>
                       </View>
                       <SipButton
@@ -1420,6 +1414,7 @@ export function DiscoverView() {
                           { id: "x" as const, label: "X (Twitter)" },
                           { id: "weibo" as const, label: "微博（免 RSSHub 直连）" },
                           { id: "bluesky" as const, label: "Bluesky（免登录免费）" },
+                          { id: "jike" as const, label: "即刻" },
                         ]}
                       >
                         {(opt) => {

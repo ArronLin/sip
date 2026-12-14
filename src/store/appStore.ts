@@ -330,6 +330,7 @@ export const translatedTitles = signal<Record<string, string>>({});
 export const streamLoading = signal(false);
 export const streamError = signal<string | null>(null);
 export const streamFilter = signal<"all" | "unread" | "bookmarked" | "transcribed" | "highlighted">("all");
+export const socialPlatformFilter = signal<string>("all");
 export const searchQuery = signal("");
 
 // ── Active Reader / Media Detail State ────────────────────────────────────────
@@ -763,6 +764,7 @@ export async function selectChannel(next: ChannelSelection) {
   }
   activeChannel.set(next);
   streamFilter.set("all");
+  socialPlatformFilter.set("all");
   searchQuery.set("");
   streamError.set(null);
   if (next.mode === "highlights") {
@@ -971,6 +973,13 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
+      if (
+        sipSettings().socialViewMode !== "cards" &&
+        res.articles.length > 0 &&
+        (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
+      ) {
+        void openArticle(res.articles[0].id);
+      }
     } else if (ch.mode === "obsidian") {
       if (remoteRefresh) {
         const resScan = await sipApi.scanObsidianSource(ch.sourceId);
@@ -1021,6 +1030,13 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
+      if (
+        sipSettings().socialViewMode !== "cards" &&
+        res.articles.length > 0 &&
+        (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
+      ) {
+        void openArticle(res.articles[0].id);
+      }
       if (!selectedArticleId() && res.articles.length > 0) {
         void openArticle(res.articles[0].id);
       }

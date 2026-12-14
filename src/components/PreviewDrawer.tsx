@@ -26,6 +26,7 @@ import type {
   RssArticle,
 } from "../types";
 import { formatDuration, formatRelativeTime } from "../utils/format";
+import { extractSocialPlainText, parseSocialMeta, stripLegacyQuotedTail } from "../utils/socialMeta";
 import {
   ArrowLeft,
   Check,
@@ -614,38 +615,75 @@ export function PreviewDrawer(props: {
                       style={{ cursor: "pointer" }}
                       class="flex-1 flex-row items-center justify-between gap-3 overflow-hidden active:opacity-80"
                     >
-                      <View class="flex-1 flex-col gap-0.5 overflow-hidden">
-                        <Text class="line-clamp-2 text-[14px] font-medium text-[#1F1B17] dark:text-[#F5F2EB]">
-                          {art().titleZh || translatedTitles()[art().id] || art().title}
-                        </Text>
-                        <If
-                          when={
-                            Boolean(art().titleZh || translatedTitles()[art().id]) &&
-                            (art().titleZh || translatedTitles()[art().id]) !== art().title
-                          }
-                        >
-                          <Text class="line-clamp-1 text-[11px] text-[#9A968F] dark:text-[#78746E]">
-                            {art().title}
-                          </Text>
-                        </If>
-                        <If when={art().summary && art().summary !== art().title}>
-                          <Text class="line-clamp-2 text-[12px] leading-relaxed text-[#6E6B65] dark:text-[#9C978E]">
-                            {art().summary}
-                          </Text>
-                        </If>
-                        <View class="flex-row items-center gap-2.5 pt-0.5">
-                          <If when={art().publishedTs > 0}>
-                            <Text class="text-[11px] text-[#8A867E]">
-                              {formatRelativeTime(art().publishedTs)}
-                            </Text>
-                          </If>
-                          <If when={Boolean(art().audioUrl)}>
-                            <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
-                              含音频
-                            </Text>
-                          </If>
-                        </View>
-                      </View>
+                      {(() => {
+                        const sMeta = parseSocialMeta(art().socialMetaJson);
+                        const thumb = art().image || sMeta?.images?.[0] || sMeta?.linkCard?.thumb || "";
+                        const cleanSummary = sMeta
+                          ? extractSocialPlainText(stripLegacyQuotedTail(art().summary || art().contentHtml || "", Boolean(sMeta.quoted)))
+                          : art().summary;
+                        return (
+                          <View class="flex-1 flex-row items-center gap-3 overflow-hidden">
+                            <If when={Boolean(thumb)}>
+                              <View
+                                class="rounded-xl overflow-hidden border border-[#E6E3DC] dark:border-[#2E2D2A] bg-[#F3F1EC] dark:bg-[#232220]"
+                                style={{ width: 56, height: 56, flexShrink: 0 }}
+                              >
+                                <Image
+                                  src={thumb}
+                                  class="w-full h-full object-cover"
+                                  style={{ width: 56, height: 56 }}
+                                />
+                              </View>
+                            </If>
+                            <View class="flex-1 flex-col gap-0.5 overflow-hidden">
+                              <Text class="line-clamp-2 text-[14px] font-medium text-[#1F1B17] dark:text-[#F5F2EB]">
+                                {art().titleZh || translatedTitles()[art().id] || art().title}
+                              </Text>
+                              <If
+                                when={
+                                  Boolean(art().titleZh || translatedTitles()[art().id]) &&
+                                  (art().titleZh || translatedTitles()[art().id]) !== art().title
+                                }
+                              >
+                                <Text class="line-clamp-1 text-[11px] text-[#9A968F] dark:text-[#78746E]">
+                                  {art().title}
+                                </Text>
+                              </If>
+                              <If when={cleanSummary && cleanSummary !== art().title}>
+                                <Text class="line-clamp-2 text-[12px] leading-relaxed text-[#6E6B65] dark:text-[#9C978E]">
+                                  {cleanSummary}
+                                </Text>
+                              </If>
+                              <View class="flex-row items-center gap-2 pt-0.5">
+                                <If when={art().publishedTs > 0}>
+                                  <Text class="text-[11px] text-[#8A867E]">
+                                    {formatRelativeTime(art().publishedTs)}
+                                  </Text>
+                                </If>
+                                <If when={Boolean(sMeta?.images && sMeta.images.length > 1)}>
+                                  <View class="rounded bg-[#F3EFE8] dark:bg-[#262420] px-1.5 py-0.5">
+                                    <Text class="text-[10px] text-[#7A7670] dark:text-[#B5B0A6]">
+                                      {`${sMeta!.images.length} 图`}
+                                    </Text>
+                                  </View>
+                                </If>
+                                <If when={Boolean(sMeta?.quoted)}>
+                                  <View class="rounded bg-[#F6F4EE] dark:bg-[#252420] px-1.5 py-0.5">
+                                    <Text class="text-[10px] text-[#7A7670] dark:text-[#B5B0A6]">
+                                      {`↳ 引用 ${sMeta!.quoted!.author || sMeta!.quoted!.handle}`}
+                                    </Text>
+                                  </View>
+                                </If>
+                                <If when={Boolean(art().audioUrl)}>
+                                  <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                    含音频
+                                  </Text>
+                                </If>
+                              </View>
+                            </View>
+                          </View>
+                        );
+                      })()}
                       <View
                         class="flex-row items-center gap-1 rounded-lg border border-[#E6E4DF] dark:border-[#32302C] bg-[#FAF9F7] dark:bg-[#252421] px-2.5 py-1.5"
                         style={{ flexShrink: 0 }}

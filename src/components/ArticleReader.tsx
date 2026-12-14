@@ -11,6 +11,7 @@ import {
   Clipboard,
   computed,
   effect,
+  Image,
   openUrl,
   Overlay,
   Scroll,
@@ -49,6 +50,7 @@ import {
   inspectorTab,
   inspectorVisible,
   inspectorWidth,
+  lightboxActive,
   notify,
   openPosterForQuote,
   openSettingsPage,
@@ -69,6 +71,7 @@ import {
 } from "../store/appStore";
 import { FONT_OPTIONS, resolveFontFamily } from "../utils/fonts";
 import { formatDuration, formatRelativeTime } from "../utils/format";
+import { parseSocialMeta, platformBadgeMeta, prepareSocialArticleView } from "../utils/socialMeta";
 import { ReadingType } from "./ReadingType";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
@@ -173,6 +176,8 @@ export function ArticleReader() {
   const enrichingXLink = signal(false);
   const offlineArchiveUrl = signal<string | null>(null);
   const ambientConnections = signal<AmbientConnection[]>([]);
+  const expandedQuoteId = signal<string | null>(null);
+  const lightboxImage = signal<string | null>(null);
   let pillHovered = false;
   let dismissTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -198,6 +203,10 @@ export function ArticleReader() {
       typoOpen.set(false);
       moreOpen.set(false);
       inspectorAaOpen.set(false);
+      if (lightboxImage()) {
+        lightboxImage.set(null);
+        lightboxActive.set(false);
+      }
       if (selectedText()) dismissSelection();
     }
   });
@@ -237,6 +246,9 @@ export function ArticleReader() {
     labelInput.set("");
     offlineArchiveUrl.set(null);
     ambientConnections.set([]);
+    expandedQuoteId.set(null);
+    lightboxImage.set(null);
+    lightboxActive.set(false);
     if (art?.id) {
       const targetId = art.id;
       void sipApi
@@ -285,8 +297,13 @@ export function ArticleReader() {
         ? art.rewriteBody
         : articleVersion() === "translation" && art.translationMd
           ? art.translationMd
-          : art.contentHtml || art.summary;
-    const plain = `${displayTitle()}。${raw.replace(/<[^>]+>/g, " ").replace(/[#*_>`]/g, " ").replace(/\s+/g, " ").trim()}`.slice(
+          : isSocialArticle()
+            ? socialPrepared()?.plainBody || art.summary
+            : art.contentHtml || art.summary;
+    const prefix = isSocialArticle()
+      ? (socialPrepared()?.hasDistinctHeadline ? `${displayTitle()}。` : "")
+      : `${displayTitle()}。`;
+    const plain = `${prefix}${raw.replace(/<[^>]+>/g, " ").replace(/[#*_>`]/g, " ").replace(/\s+/g, " ").trim()}`.slice(
       0,
       900
     );
@@ -396,6 +413,17 @@ export function ArticleReader() {
     return highlights().filter((h) => h.sourceId === art.id);
   });
 
+  const socialMeta = computed(() => parseSocialMeta(activeArticle()?.socialMetaJson));
+  const isSocialArticle = computed(
+    () => activeArticle()?.origin === "social" || Boolean(socialMeta())
+  );
+  const socialPrepared = computed(() => {
+    const art = activeArticle();
+    if (!art || !isSocialArticle()) return null;
+    const resolvedTitle = art.titleZh || translatedTitles()[art.id] || art.title;
+    return prepareSocialArticleView(art, socialMeta(), resolvedTitle);
+  });
+
   // Reactive TextViewDocument with persistent colored in-article highlights injected
   const highlightedDoc = computed(() => {
     const art = activeArticle();
@@ -406,6 +434,9 @@ export function ArticleReader() {
       baseDoc = TextView.parse(art.rewriteBody);
     } else if (ver === "translation" && art.translationMd) {
       const raw = art.translationMd;
+      baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
+    } else if (isSocialArticle() && socialPrepared()) {
+      const raw = socialPrepared()!.bodyForTextView;
       baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
     } else {
       const raw =
@@ -1098,43 +1129,130 @@ export function ArticleReader() {
           >
             {(art) => (
               <View class="w-full gap-7" style={{ maxWidth: sipSettings().maxWidth }}>
-                {/* Editorial Masthead */}
-                <View class="gap-3.5 pb-6 border-b border-[#EFECE7] dark:border-[#232220]">
-                  <View class="flex-row flex-wrap items-center gap-2">
-                    <Text class="text-[12px] font-semibold tracking-wide text-[#AF490C] dark:text-[#FFA45C]">
-                      {art().sourceName}
-                    </Text>
-                    <Text class="text-[12px] text-[#C8C4BC]">·</Text>
-                    <Text class="text-[12px] text-[#8E8A84]">
-                      {formatRelativeTime(art().publishedTs)}
-                    </Text>
-                    <If when={articleLoading()}>
-                      <Text class="text-[12px] text-[#8E8A84]">正在加载全文…</Text>
-                    </If>
-                  </View>
+                {/* Masthead: Social Author Card for social posts vs Editorial Masthead for long-form articles */}
+                <If
+                  when={isSocialArticle() && Boolean(socialMeta())}
+                  else={
+                    <View class="gap-3.5 pb-6 border-b border-[#EFECE7] dark:border-[#232220]">
+                      <View class="flex-row flex-wrap items-center gap-2">
+                        <Text class="text-[12px] font-semibold tracking-wide text-[#AF490C] dark:text-[#FFA45C]">
+                          {art().sourceName}
+                        </Text>
+                        <Text class="text-[12px] text-[#C8C4BC]">·</Text>
+                        <Text class="text-[12px] text-[#8E8A84]">
+                          {formatRelativeTime(art().publishedTs)}
+                        </Text>
+                        <If when={articleLoading()}>
+                          <Text class="text-[12px] text-[#8E8A84]">正在加载全文…</Text>
+                        </If>
+                      </View>
 
-                  <Text
-                    class={
-                      sipSettings().fontFamily === "PingFang SC"
-                        ? "text-[26px] leading-[37px] font-semibold tracking-tight text-[#181715] dark:text-[#F5F4F0]"
-                        : "text-[28px] leading-[40px] tracking-tight text-[#181715] dark:text-[#F5F4F0]"
-                    }
-                    style={{ fontFamily: activeFontFamily() }}
-                  >
-                    {displayTitle()}
-                  </Text>
+                      <Text
+                        class={
+                          sipSettings().fontFamily === "PingFang SC"
+                            ? "text-[26px] leading-[37px] font-semibold tracking-tight text-[#181715] dark:text-[#F5F4F0]"
+                            : "text-[28px] leading-[40px] tracking-tight text-[#181715] dark:text-[#F5F4F0]"
+                        }
+                        style={{ fontFamily: activeFontFamily() }}
+                      >
+                        {displayTitle()}
+                      </Text>
 
-                  <If
-                    when={
-                      Boolean(art().title) &&
-                      art().title.trim() !== displayTitle().trim()
-                    }
-                  >
-                    <Text class="text-[13.5px] leading-snug text-[#8E8A84] dark:text-[#8A8680]">
-                      {art().title}
-                    </Text>
-                  </If>
-                </View>
+                      <If
+                        when={
+                          Boolean(art().title) &&
+                          art().title.trim() !== displayTitle().trim()
+                        }
+                      >
+                        <Text class="text-[13.5px] leading-snug text-[#8E8A84] dark:text-[#8A8680]">
+                          {art().title}
+                        </Text>
+                      </If>
+                    </View>
+                  }
+                >
+                  {(() => {
+                    const m = socialMeta()!;
+                    const badge = platformBadgeMeta(m.platform);
+                    const prep = socialPrepared();
+                    return (
+                      <View
+                        testID="article-social-masthead"
+                        class="gap-4 pb-5 border-b border-[#EFECE7] dark:border-[#232220]"
+                      >
+                        <If when={m.isRepost}>
+                          <Text class="text-[11.5px] text-[#8E8A84]">
+                            {m.repostBy ? `↻ ${m.repostBy} 转发` : "↻ 转发动态"}
+                          </Text>
+                        </If>
+                        <View class="flex-row items-center justify-between gap-3">
+                          <View class="flex-row items-center gap-3 flex-1 min-w-0">
+                            <If
+                              when={Boolean(m.avatar)}
+                              else={
+                                <View class="w-10 h-10 rounded-full bg-[#F3EFE8] dark:bg-[#262420] items-center justify-center border border-black/[0.06] dark:border-white/[0.08]">
+                                  <Text class="text-[14px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">
+                                    {(m.author || "动").slice(0, 1).toUpperCase()}
+                                  </Text>
+                                </View>
+                              }
+                            >
+                              <Image
+                                src={m.avatar!}
+                                class="rounded-full bg-[#F3EFE8] border border-black/[0.06]"
+                                style={{ width: 40, height: 40 }}
+                              />
+                            </If>
+                            <View class="flex-1 min-w-0 gap-0.5">
+                              <View class="flex-row items-center gap-2">
+                                <Text class="line-clamp-1 text-[15px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                                  {m.author}
+                                </Text>
+                                <View class={`rounded-md px-1.5 py-0.5 ${badge.pillClass}`}>
+                                  <Text class={`text-[10.5px] font-medium ${badge.textClass}`}>
+                                    {badge.label}
+                                  </Text>
+                                </View>
+                              </View>
+                              <View class="flex-row items-center gap-1.5">
+                                <If when={Boolean(m.handle)}>
+                                  <Text class="line-clamp-1 text-[12px] text-[#8E8A84]">
+                                    {m.handle}
+                                  </Text>
+                                </If>
+                                <If when={art().publishedTs > 0}>
+                                  <Text class="text-[12px] text-[#9A968F]">
+                                    {m.handle ? `· ${formatRelativeTime(art().publishedTs)}` : formatRelativeTime(art().publishedTs)}
+                                  </Text>
+                                </If>
+                              </View>
+                            </View>
+                          </View>
+                          <If when={Boolean(art().link)}>
+                            <View
+                              onPress={() => void openUrl(art().link)}
+                              role="button"
+                              style={{ cursor: "pointer", flexShrink: 0 }}
+                              class="flex-row items-center gap-1 rounded-lg border border-[#E6E4DF] dark:border-[#302E2B] bg-white dark:bg-[#1E1D1B] hover:bg-[#F4F3EF] active:opacity-75 px-2.5 py-1.5"
+                            >
+                              <Ico icon={ExternalLink} size={11.5} class="text-[#6E6B65] dark:text-[#9E9A93]" />
+                              <Text class="text-[11.5px] text-[#55524C] dark:text-[#C5C0B6]">查看原帖</Text>
+                            </View>
+                          </If>
+                        </View>
+
+                        <If when={Boolean(prep?.hasDistinctHeadline && prep.headline)}>
+                          <Text
+                            class="text-[22px] leading-[32px] font-semibold tracking-tight text-[#181715] dark:text-[#F5F4F0]"
+                            style={{ fontFamily: activeFontFamily() }}
+                          >
+                            {prep!.headline}
+                          </Text>
+                        </If>
+                      </View>
+                    );
+                  })()}
+                </If>
 
                 {/* Inline Podcast Audio Bar */}
                 <If when={Boolean(art().audioUrl)}>
@@ -1279,6 +1397,171 @@ export function ArticleReader() {
                   }
                 >
                   <SipArticleSkeleton />
+                </If>
+
+                {/* Social Media Gallery, Link Card & Collapsible Quoted Post (Zero left vertical bars!) */}
+                <If when={isSocialArticle() && Boolean(socialMeta())}>
+                  {(() => {
+                    const m = socialMeta()!;
+                    const q = m.quoted;
+                    const lc = m.linkCard;
+                    const qLong = Boolean(q && (q.text.length > 120 || q.images.length > 0));
+                    const qExpanded = expandedQuoteId() === art().id;
+                    return (
+                      <View class="gap-4">
+                        {/* Image Gallery with Click-to-Zoom Lightbox */}
+                        <If when={sipSettings().showImages && m.images.length > 0}>
+                          <View class="flex-row flex-wrap gap-2.5">
+                            <Each of={m.images.slice(0, 9)}>
+                              {(imgUrl) => {
+                                const single = () => m.images.length === 1;
+                                const twoOrFour = () => m.images.length === 2 || m.images.length === 4;
+                                return (
+                                  <View
+                                    onPress={() => {
+                                      lightboxImage.set(imgUrl());
+                                      lightboxActive.set(true);
+                                    }}
+                                    role="button"
+                                    style={{
+                                      cursor: "pointer",
+                                      width: single() ? "100%" : twoOrFour() ? "48.8%" : "31.8%",
+                                      height: single() ? 360 : twoOrFour() ? 200 : 152,
+                                    }}
+                                    class="rounded-2xl overflow-hidden border border-black/[0.06] dark:border-white/[0.08] bg-[#F3F1ED] dark:bg-[#22211E]"
+                                  >
+                                    <Image
+                                      src={imgUrl()}
+                                      class="w-full h-full object-cover"
+                                      style={{ width: "100%", height: "100%" }}
+                                    />
+                                  </View>
+                                );
+                              }}
+                            </Each>
+                          </View>
+                        </If>
+
+                        {/* External Link Card */}
+                        <If when={Boolean(lc)}>
+                          <View
+                            onPress={() => void openUrl(lc!.url)}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="flex-row items-center gap-3.5 rounded-2xl border border-[#E6E3DC] dark:border-[#2B2925] bg-[#F8F7F3] dark:bg-[#191816] p-3.5 hover:bg-[#F3F1EB] dark:hover:bg-[#22211D]"
+                          >
+                            <If when={Boolean(lc!.thumb)}>
+                              <Image
+                                src={lc!.thumb!}
+                                class="rounded-xl object-cover bg-[#ECEAE4]"
+                                style={{ width: 64, height: 64, flexShrink: 0 }}
+                              />
+                            </If>
+                            <View class="flex-1 min-w-0 gap-1">
+                              <View class="flex-row items-center gap-1.5">
+                                <Ico icon={Link2} size={11} class="text-[#8E8A84]" />
+                                <Text class="text-[11px] text-[#8E8A84]">{lc!.domain || "外链"}</Text>
+                              </View>
+                              <Text class="line-clamp-2 text-[14px] font-medium text-[#181715] dark:text-[#F5F4F0]">
+                                {lc!.title}
+                              </Text>
+                              <If when={Boolean(lc!.description)}>
+                                <Text class="line-clamp-2 text-[12px] text-[#6E6B65] dark:text-[#9E9A93]">
+                                  {lc!.description}
+                                </Text>
+                              </If>
+                            </View>
+                          </View>
+                        </If>
+
+                        {/* Collapsible Quoted Post Attachment (Zero left vertical accent bar!) */}
+                        <If when={Boolean(q)}>
+                          <View
+                            testID="social-quote-card"
+                            class="rounded-2xl border border-[#E8E4DC] dark:border-[#2C2A26] bg-[#F6F4EE] dark:bg-[#1A1916] p-4 gap-2.5"
+                          >
+                            <View class="flex-row items-center justify-between gap-2">
+                              <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                                <View class="rounded bg-[#EAE6DC] dark:bg-[#2B2924] px-1.5 py-0.5">
+                                  <Text class="text-[10px] font-medium text-[#6B6760] dark:text-[#B5B0A6]">
+                                    引用原帖
+                                  </Text>
+                                </View>
+                                <Text class="line-clamp-1 text-[12.5px] font-semibold text-[#2E2C28] dark:text-[#EAE5DC]">
+                                  {q!.author}
+                                </Text>
+                                <If when={Boolean(q!.handle)}>
+                                  <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84]">
+                                    {q!.handle}
+                                  </Text>
+                                </If>
+                              </View>
+                              <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                                <If when={qLong}>
+                                  <View
+                                    testID="social-quote-toggle"
+                                    onPress={() =>
+                                      expandedQuoteId.set(qExpanded ? null : art().id)
+                                    }
+                                    role="button"
+                                    style={{ cursor: "pointer" }}
+                                    class="rounded-md bg-white/80 dark:bg-[#252420] border border-[#E2DDD3] dark:border-[#34312C] px-2 py-0.5 hover:opacity-85 active:opacity-75"
+                                  >
+                                    <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                      {qExpanded ? "收起引用" : `展开引用原帖（${q!.text.length} 字）`}
+                                    </Text>
+                                  </View>
+                                </If>
+                                <If when={Boolean(q!.url)}>
+                                  <View
+                                    onPress={() => void openUrl(q!.url!)}
+                                    role="button"
+                                    style={{ cursor: "pointer" }}
+                                    class="flex-row items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                                  >
+                                    <Text class="text-[11px] text-[#7A7670] dark:text-[#A39E95]">原帖</Text>
+                                    <Ico icon={ExternalLink} size={10} class="text-[#7A7670] dark:text-[#A39E95]" />
+                                  </View>
+                                </If>
+                              </View>
+                            </View>
+
+                            <If when={Boolean(q!.text)}>
+                              <Text
+                                class={
+                                  qLong && !qExpanded
+                                    ? "line-clamp-3 text-[13.5px] leading-[21px] text-[#57534D] dark:text-[#B5B0A6]"
+                                    : "text-[13.5px] leading-[22px] text-[#45423D] dark:text-[#CEC9C0]"
+                                }
+                              >
+                                {q!.text}
+                              </Text>
+                            </If>
+
+                            <If when={(!qLong || qExpanded) && q!.images.length > 0}>
+                              <View class="flex-row flex-wrap gap-2 pt-1">
+                                <Each of={q!.images.slice(0, 4)}>
+                                  {(qImg) => (
+                                    <View
+                                      onPress={() => {
+                                        lightboxImage.set(qImg());
+                                        lightboxActive.set(true);
+                                      }}
+                                      role="button"
+                                      style={{ cursor: "pointer", width: q!.images.length === 1 ? 260 : 140, height: 140 }}
+                                      class="rounded-xl overflow-hidden border border-black/[0.06] dark:border-white/[0.08]"
+                                    >
+                                      <Image src={qImg()} class="w-full h-full object-cover" style={{ width: "100%", height: "100%" }} />
+                                    </View>
+                                  )}
+                                </Each>
+                              </View>
+                            </If>
+                          </View>
+                        </If>
+                      </View>
+                    );
+                  })()}
                 </If>
 
                 {/* Readwise-Style End-of-Article Flow Bar */}
@@ -2093,6 +2376,28 @@ export function ArticleReader() {
             </If>
           </View>
         </If>
+
+      {/* Fullscreen Image Lightbox */}
+      <If when={lightboxImage()}>
+        {(src) => (
+          <Overlay>
+            <View
+              onPress={() => {
+                lightboxImage.set(null);
+                lightboxActive.set(false);
+              }}
+              class="w-full h-full items-center justify-center p-10"
+              style={{ backgroundColor: "rgba(15, 14, 13, 0.86)" }}
+            >
+              <Image
+                src={src()}
+                class="rounded-xl"
+                style={{ maxWidth: 960, maxHeight: 720 }}
+              />
+            </View>
+          </Overlay>
+        )}
+      </If>
     </View>
   );
 }

@@ -33,6 +33,7 @@ import {
   sidebarCollapsed,
   sidebarVisible,
   sidebarWidth,
+  sipSettings,
   streamWidth,
   toastMessage,
   toggleArticleBookmark,
@@ -46,6 +47,7 @@ import { BookMetaScraperModal } from "./BookMetaScraperModal";
 import { BookReaderWorkspace } from "./BookReaderWorkspace";
 import { BookshelfView } from "./BookshelfView";
 import { CalibreImportModal, KindleSendModal } from "./CalibreKindleModals";
+import { WebDavBrowserModal } from "./WebDavBrowserModal";
 import { CommandModal } from "./CommandModal";
 import { DiscoverView } from "./DiscoverView";
 import { ForYouView } from "./ForYouView";
@@ -240,7 +242,7 @@ export function SipShell(props: PosterOptions = {}) {
       m === "recommend" ||
       m === "walk" || fromWalk() ||
       m === "stats" ||
-      m === "social" ||
+      (m === "social" && sipSettings().socialViewMode === "cards") ||
       m === "highlights" ||
       m === "vocab" ||
       m === "settings" ||
@@ -336,6 +338,7 @@ export function SipShell(props: PosterOptions = {}) {
       <PosterModal renderPoster={props.renderPoster} />
       <CalibreImportModal />
       <KindleSendModal />
+      <WebDavBrowserModal />
       <BookMetaScraperModal />
       <XBookmarkDeleteDialog />
       <OnboardingOverlay />

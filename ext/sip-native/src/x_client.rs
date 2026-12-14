@@ -1,11 +1,13 @@
 /**
- * [INPUT]: depends on state::SipState, rss_db::RssArticle, social::{KEY_X_COOKIE, SocialPostMeta, SocialQuotedPost}, x_bookmarks::{XBookmarkInput, XExternalUrl, XMediaItem, XMetrics, XQuotedTweet}, reqwest, regex, serde_json, chrono, tokio
+ * [INPUT]: depends on state::SipState, rss_db::RssArticle, social::{clean_social_text, plain_social_text_to_html, KEY_X_COOKIE, SocialPostMeta, SocialQuotedPost}, x_bookmarks::{XBookmarkInput, XExternalUrl, XMediaItem, XMetrics, XQuotedTweet}, reqwest, regex, serde_json, chrono, tokio
  * [OUTPUT]: exports X Cookie direct GraphQL client (UserByScreenName, UserTweets, Bookmarks, DeleteBookmark), self-healing queryId discovery, and 4-layer account safety guardrails (per-handle cooldown, serial jitter pacing, 429/401/403 circuit breaker)
  * [POS]: Dedicated X authenticated timeline & bookmarks engine in ext/sip-native isolating GraphQL protocol and anti-rate-limit protections
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::rss_db::RssArticle;
-use crate::social::{SocialPostMeta, SocialQuotedPost, KEY_X_COOKIE};
+use crate::social::{
+    clean_social_text, plain_social_text_to_html, SocialPostMeta, SocialQuotedPost, KEY_X_COOKIE,
+};
 use crate::state::SipState;
 use crate::x_bookmarks::{XBookmarkInput, XExternalUrl, XMediaItem, XMetrics, XQuotedTweet};
 use anyhow::{anyhow, Result};
@@ -757,6 +759,7 @@ pub fn parse_graphql_user_tweets(
                 })
             });
 
+        let clean_text = clean_social_text(&text, !images.is_empty() || quoted.is_some());
         let meta = SocialPostMeta {
             platform: "x".to_string(),
             author: if is_repost {
@@ -768,32 +771,41 @@ pub fn parse_graphql_user_tweets(
             avatar: av.or_else(|| avatar.clone()),
             images: images.clone(),
             quoted: quoted.clone(),
+            link_card: None,
+            repost_by: if is_repost {
+                Some(fallback_name.to_string())
+            } else {
+                None
+            },
             likes: legacy.get("favorite_count").and_then(Value::as_i64).unwrap_or(0),
             reposts: legacy.get("retweet_count").and_then(Value::as_i64).unwrap_or(0),
             replies: legacy.get("reply_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost,
         };
 
-        let mut body = text.clone();
-        if let Some(ref q) = quoted {
-            body.push_str(&format!("\n\n> 引用 {} ({})：\n> {}", q.author, q.handle, q.text));
-        }
+        let summary_text = if !clean_text.is_empty() {
+            clean_text.chars().take(280).collect()
+        } else if let Some(ref q) = quoted {
+            format!("引用 {}：{}", q.author, q.text.chars().take(180).collect::<String>())
+        } else {
+            String::new()
+        };
 
         out.push(RssArticle {
             id: format!("social:x:{tid}"),
             source_id: feed_id.to_string(),
             source_name: display_name.clone(),
             origin: "social".to_string(),
-            title: make_post_title(&text, &name),
+            title: make_post_title(&clean_text, &name),
             title_zh: None,
-            summary: text.chars().take(280).collect(),
+            summary: summary_text,
             link,
             image: images.first().cloned(),
             audio_url: None,
             video_url: None,
             published: Some(created_raw.to_string()),
             published_ts: ts,
-            content_html: Some(body),
+            content_html: Some(plain_social_text_to_html(&clean_text)),
             rewrite_title: None,
             rewrite_body: None,
             translation_md: None,
@@ -1404,7 +1416,7 @@ mod tests {
         assert_eq!(name, "向阳乔木");
         assert_eq!(arts.len(), 2);
         assert_eq!(arts[0].id, "social:x:2002");
-        assert_eq!(arts[0].content_html.as_deref(), Some("最新发布的完整长推文内容，不会被截断。"));
+        assert_eq!(arts[0].content_html.as_deref(), Some("<p>最新发布的完整长推文内容，不会被截断。</p>"));
         assert_eq!(arts[1].id, "social:x:1001");
     }
 

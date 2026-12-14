@@ -14,9 +14,9 @@ import {
   lightboxActive,
   loadCurrentStream,
   notify,
+  openArticle,
   openDiscoverPage,
   openPosterForQuote,
-  openPreviewArticle,
   openSettingsPage,
   saveHighlight,
   selectChannel,
@@ -26,19 +26,29 @@ import {
   streamFilter,
   streamLoading,
   toggleArticleBookmark,
+  updateSipTypography,
 } from "../store/appStore";
 import type { RssArticle, SocialPostMeta } from "../types";
 import { resolveFontFamily } from "../utils/fonts";
 import { formatRelativeTime } from "../utils/format";
+import {
+  extractSocialPlainText,
+  parseSocialMeta,
+  PLATFORM_ORDER,
+  platformBadgeMeta,
+  stripLegacyQuotedTail,
+} from "../utils/socialMeta";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
   Bookmark,
   BookOpen,
+  Columns2,
   ExternalLink,
   Highlighter,
   Ico,
   ImageIcon,
   Languages,
+  Link2,
   MessageCircle,
   Plus,
   RefreshCw,
@@ -50,53 +60,23 @@ import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipPixelFriend } from "./SipPixelFriend";
 
-function parseMeta(art: RssArticle): SocialPostMeta {
-  if (art.socialMetaJson) {
-    try {
-      const parsed = JSON.parse(art.socialMetaJson) as Partial<SocialPostMeta>;
-      return {
-        platform: parsed.platform || "rsshub",
-        author: parsed.author || art.sourceName,
-        handle: parsed.handle || "",
-        avatar: parsed.avatar ?? null,
-        images: Array.isArray(parsed.images) ? parsed.images : [],
-        quoted: parsed.quoted ?? null,
-        likes: parsed.likes ?? 0,
-        reposts: parsed.reposts ?? 0,
-        replies: parsed.replies ?? 0,
-        isRepost: Boolean(parsed.isRepost),
-      };
-    } catch {
-      // Fallback below
+function resolveMetaOrFallback(art: RssArticle): SocialPostMeta {
+  return (
+    parseSocialMeta(art.socialMetaJson) ?? {
+      platform: "rsshub",
+      author: art.sourceName,
+      handle: "",
+      avatar: null,
+      images: art.image ? [art.image] : [],
+      quoted: null,
+      linkCard: null,
+      repostBy: null,
+      likes: 0,
+      reposts: 0,
+      replies: 0,
+      isRepost: false,
     }
-  }
-  return {
-    platform: "rsshub",
-    author: art.sourceName,
-    handle: "",
-    avatar: null,
-    images: art.image ? [art.image] : [],
-    quoted: null,
-    likes: 0,
-    reposts: 0,
-    replies: 0,
-    isRepost: false,
-  };
-}
-
-function platformLabel(p: string): string {
-  switch (p) {
-    case "x":
-      return "X";
-    case "weibo":
-      return "微博";
-    case "bluesky":
-      return "Bluesky";
-    case "mastodon":
-      return "Mastodon";
-    default:
-      return "RSSHub";
-  }
+  );
 }
 
 export function SocialStreamView() {
@@ -105,6 +85,8 @@ export function SocialStreamView() {
   const refreshing = signal(false);
   const translatingId = signal<string | null>(null);
   const translatedMap = signal<Record<string, string>>({});
+  const expandedBodyIds = signal<Record<string, boolean>>({});
+  const expandedQuoteIds = signal<Record<string, boolean>>({});
   const lightboxUrl = signal<string | null>(null);
   let lastEsc = escapeDismissTick();
 
@@ -127,6 +109,14 @@ export function SocialStreamView() {
     return null;
   });
 
+  const subscribedPlatforms = computed(() => {
+    const present = new Set<string>();
+    for (const f of socialFeeds()) {
+      if (f.platform) present.add(f.platform.toLowerCase());
+    }
+    return PLATFORM_ORDER.filter((p) => present.has(p));
+  });
+
   const filteredPosts = computed(() => {
     const pf = platformFilter();
     const q = localQuery().trim().toLowerCase();
@@ -134,7 +124,7 @@ export function SocialStreamView() {
     return articles().filter((art) => {
       if (f === "bookmarked" && !art.isBookmarked) return false;
       if (f === "unread" && art.isRead) return false;
-      const meta = parseMeta(art);
+      const meta = resolveMetaOrFallback(art);
       if (pf !== "all" && meta.platform !== pf) return false;
       if (q) {
         const hay = `${art.sourceName} ${meta.handle} ${art.title} ${art.summary} ${art.contentHtml ?? ""}`.toLowerCase();
@@ -169,7 +159,7 @@ export function SocialStreamView() {
       });
       return;
     }
-    const text = (art.contentHtml || art.summary || art.title).trim();
+    const text = extractSocialPlainText(stripLegacyQuotedTail(art.contentHtml || art.summary || art.title, true));
     if (!text) return;
     translatingId.set(art.id);
     try {
@@ -188,12 +178,12 @@ export function SocialStreamView() {
   }
 
   async function handleQuotePost(art: RssArticle, meta: SocialPostMeta) {
-    const body = (art.contentHtml || art.summary || art.title).trim();
+    const body = extractSocialPlainText(stripLegacyQuotedTail(art.contentHtml || art.summary || art.title, Boolean(meta.quoted)));
     const zh = translatedMap()[art.id] || "";
     await saveHighlight({
       sourceKind: "article",
       sourceId: art.id,
-      sourceTitle: `${meta.author}（${platformLabel(meta.platform)}）`,
+      sourceTitle: `${meta.author}（${platformBadgeMeta(meta.platform).label}）`,
       sourceAuthor: meta.handle || meta.author,
       sourceUrl: art.link,
       quoteOrig: body.slice(0, 600),
@@ -202,26 +192,21 @@ export function SocialStreamView() {
   }
 
   function handlePosterPost(art: RssArticle, meta: SocialPostMeta) {
-    const body = (art.contentHtml || art.summary || art.title).trim();
+    const body = extractSocialPlainText(stripLegacyQuotedTail(art.contentHtml || art.summary || art.title, Boolean(meta.quoted)));
     const zh = translatedMap()[art.id] || "";
     openPosterForQuote({
       quoteOrig: body.slice(0, 420),
       quoteZh: zh.slice(0, 420),
-      showTitle: `${platformLabel(meta.platform)} · ${meta.author}`,
+      showTitle: `${platformBadgeMeta(meta.platform).label} · ${meta.author}`,
       episodeTitle: meta.handle || formatRelativeTime(art.publishedTs),
       timeLabel: formatRelativeTime(art.publishedTs),
       shareUrl: art.link,
     });
   }
 
-  function handleOpenInReader(art: RssArticle) {
-    const feed = activeFeed();
-    void openPreviewArticle(
-      art,
-      filteredPosts(),
-      feed?.title || art.sourceName || "动态精读",
-      feed?.url || art.link
-    );
+  async function handleOpenInReader(art: RssArticle) {
+    await updateSipTypography({ socialViewMode: "split" });
+    await openArticle(art.id);
   }
 
   function openLightbox(url: string) {
@@ -249,6 +234,14 @@ export function SocialStreamView() {
         </View>
 
         <View class="flex-row items-center gap-2">
+          <SipButton
+            testID="social-view-split-btn"
+            label="分栏精读"
+            icon={Columns2}
+            size="sm"
+            variant="secondary"
+            onPress={() => void updateSipTypography({ socialViewMode: "split" })}
+          />
           <SipButton
             testID="social-refresh-btn"
             label="刷新"
@@ -281,20 +274,34 @@ export function SocialStreamView() {
       {/* Filter & Quick Search Strip */}
       <View class="flex-row flex-wrap items-center justify-between gap-2.5 px-6 py-2.5 border-b border-black/[0.05] dark:border-white/[0.06] bg-white/70 dark:bg-[#141312]">
         <View class="flex-row flex-wrap items-center gap-1.5">
-          <If when={!activeFeed()}>
-            <Each
-              of={[
-                { id: "all", label: "全部平台" },
-                { id: "x", label: "X" },
-                { id: "weibo", label: "微博" },
-                { id: "bluesky", label: "Bluesky" },
-              ]}
+          <If when={!activeFeed() && subscribedPlatforms().length >= 2}>
+            <View
+              onPress={() => platformFilter.set("all")}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class={
+                platformFilter() === "all"
+                  ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-2.5 py-1"
+                  : "rounded-full border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] hover:bg-[#F4F3EF] px-2.5 py-1"
+              }
             >
+              <Text
+                class={
+                  platformFilter() === "all"
+                    ? "text-[11.5px] font-medium text-white dark:text-[#181715]"
+                    : "text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]"
+                }
+              >
+                全部平台
+              </Text>
+            </View>
+            <Each of={subscribedPlatforms()}>
               {(p) => {
-                const on = () => platformFilter() === p().id;
+                const on = () => platformFilter() === p();
+                const badge = () => platformBadgeMeta(p());
                 return (
                   <View
-                    onPress={() => platformFilter.set(p().id)}
+                    onPress={() => platformFilter.set(p())}
                     role="button"
                     style={{ cursor: "pointer" }}
                     class={
@@ -310,7 +317,7 @@ export function SocialStreamView() {
                           : "text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]"
                       }
                     >
-                      {p().label}
+                      {badge().label}
                     </Text>
                   </View>
                 );
@@ -413,9 +420,18 @@ export function SocialStreamView() {
             >
               <Each of={filteredPosts()}>
                 {(art) => {
-                  const meta = () => parseMeta(art());
+                  const meta = () => resolveMetaOrFallback(art());
+                  const badge = () => platformBadgeMeta(meta().platform);
                   const bodyText = () =>
-                    (art().contentHtml || art().summary || art().title).trim();
+                    extractSocialPlainText(
+                      stripLegacyQuotedTail(
+                        art().contentHtml || art().summary || art().title,
+                        Boolean(meta().quoted)
+                      )
+                    );
+                  const isLongBody = () => bodyText().length > 220;
+                  const bodyExpanded = () => Boolean(expandedBodyIds()[art().id]);
+                  const quoteExpanded = () => Boolean(expandedQuoteIds()[art().id]);
                   const zhText = () => translatedMap()[art().id] || "";
                   return (
                     <View
@@ -456,9 +472,9 @@ export function SocialStreamView() {
                               <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
                                 {meta().author}
                               </Text>
-                              <View class="rounded-md bg-[#F6F3EE] dark:bg-[#262420] px-1.5 py-0.5">
-                                <Text class="text-[10px] font-medium text-[#7A7670] dark:text-[#B5B0A6]">
-                                  {platformLabel(meta().platform)}
+                              <View class={`rounded-md px-1.5 py-0.5 ${badge().pillClass}`}>
+                                <Text class={`text-[10px] font-medium ${badge().textClass}`}>
+                                  {badge().label}
                                 </Text>
                               </View>
                             </View>
@@ -478,13 +494,33 @@ export function SocialStreamView() {
                         </View>
                       </View>
 
-                      {/* Main Micro-Post Copy */}
-                      <Text
-                        class="text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
-                        style={{ fontFamily: activeFontFamily() }}
-                      >
-                        {bodyText()}
-                      </Text>
+                      {/* Main Micro-Post Copy (Auto-collapsed to 5 lines on long posts) */}
+                      <View class="gap-1.5">
+                        <Text
+                          class={
+                            isLongBody() && !bodyExpanded()
+                              ? "line-clamp-5 text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
+                              : "text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
+                          }
+                          style={{ fontFamily: activeFontFamily() }}
+                        >
+                          {bodyText()}
+                        </Text>
+                        <If when={isLongBody()}>
+                          <View
+                            onPress={() =>
+                              expandedBodyIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
+                            }
+                            role="button"
+                            style={{ cursor: "pointer", alignSelf: "flex-start" }}
+                            class="rounded-md px-2 py-0.5 bg-[#F5F3EE] dark:bg-[#23221E] hover:opacity-85 active:opacity-75"
+                          >
+                            <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                              {bodyExpanded() ? "收起长文" : "展开全文"}
+                            </Text>
+                          </View>
+                        </If>
+                      </View>
 
                       {/* Inline Bilingual Translation Card (Zero left vertical bar!) */}
                       <If when={zhText() !== ""}>
@@ -501,16 +537,73 @@ export function SocialStreamView() {
                         </View>
                       </If>
 
-                      {/* Quoted / Reposted Soft Surface Card (No left vertical bar!) */}
+                      {/* External Link Preview Card */}
+                      <If when={Boolean(meta().linkCard)}>
+                        <View
+                          onPress={() => void openUrl(meta().linkCard!.url)}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="flex-row items-center gap-3 rounded-xl border border-[#ECE8DF] dark:border-[#2E2C28] bg-[#FAF9F6] dark:bg-[#1D1C19] p-3 hover:bg-[#F3F1EB] dark:hover:bg-[#24231F]"
+                        >
+                          <If when={Boolean(meta().linkCard!.thumb)}>
+                            <Image
+                              src={meta().linkCard!.thumb!}
+                              class="rounded-lg object-cover bg-[#ECEAE4]"
+                              style={{ width: 56, height: 56, flexShrink: 0 }}
+                            />
+                          </If>
+                          <View class="flex-1 min-w-0 gap-0.5">
+                            <View class="flex-row items-center gap-1">
+                              <Ico icon={Link2} size={10} class="text-[#8E8A84]" />
+                              <Text class="text-[10.5px] text-[#8E8A84]">
+                                {meta().linkCard!.domain || "外链"}
+                              </Text>
+                            </View>
+                            <Text class="line-clamp-1 text-[13px] font-medium text-[#1F1D1A] dark:text-[#F0EDE6]">
+                              {meta().linkCard!.title}
+                            </Text>
+                            <If when={Boolean(meta().linkCard!.description)}>
+                              <Text class="line-clamp-1 text-[11.5px] text-[#7A7670] dark:text-[#9E9A93]">
+                                {meta().linkCard!.description}
+                              </Text>
+                            </If>
+                          </View>
+                        </View>
+                      </If>
+
+                      {/* Quoted / Reposted Soft Surface Card (Auto-collapsed to 2 lines, zero left vertical bar!) */}
                       <If when={Boolean(meta().quoted)}>
                         <View class="rounded-xl bg-[#F7F5F0] dark:bg-[#21201D] border border-[#ECE8DF] dark:border-[#2E2C28] p-3.5 gap-1.5">
-                          <View class="flex-row items-center gap-1.5">
-                            <Text class="text-[12px] font-semibold text-[#3C3934] dark:text-[#DDD8CE]">
-                              {meta().quoted!.author}
-                            </Text>
-                            <Text class="text-[11px] text-[#8E8A84]">{meta().quoted!.handle}</Text>
+                          <View class="flex-row items-center justify-between gap-2">
+                            <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                              <Text class="text-[11px] text-[#8E8A84]">引用</Text>
+                              <Text class="text-[12px] font-semibold text-[#3C3934] dark:text-[#DDD8CE]">
+                                {meta().quoted!.author}
+                              </Text>
+                              <Text class="line-clamp-1 text-[11px] text-[#8E8A84]">{meta().quoted!.handle}</Text>
+                            </View>
+                            <If when={meta().quoted!.text.length > 100}>
+                              <View
+                                onPress={() =>
+                                  expandedQuoteIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
+                                }
+                                role="button"
+                                style={{ cursor: "pointer" }}
+                                class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                              >
+                                <Text class="text-[10.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                                  {quoteExpanded() ? "收起" : "展开"}
+                                </Text>
+                              </View>
+                            </If>
                           </View>
-                          <Text class="text-[13px] leading-[21px] text-[#55524C] dark:text-[#B8B4AD]">
+                          <Text
+                            class={
+                              meta().quoted!.text.length > 100 && !quoteExpanded()
+                                ? "line-clamp-2 text-[13px] leading-[21px] text-[#55524C] dark:text-[#B8B4AD]"
+                                : "text-[13px] leading-[21px] text-[#55524C] dark:text-[#B8B4AD]"
+                            }
+                          >
                             {meta().quoted!.text}
                           </Text>
                         </View>
@@ -614,13 +707,13 @@ export function SocialStreamView() {
 
                         <View class="flex-row items-center gap-1">
                           <View
-                            onPress={() => handleOpenInReader(art())}
+                            onPress={() => void handleOpenInReader(art())}
                             role="button"
                             style={{ cursor: "pointer" }}
                             class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
                           >
                             <Ico icon={BookOpen} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />
-                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">精读</Text>
+                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">精读与朗读</Text>
                           </View>
                           <If when={Boolean(art().link)}>
                             <View

@@ -60,7 +60,8 @@ const socialPost: RssArticle = {
   summary: "熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。",
   link: "https://x.com/vista8/status/1001",
   publishedTs: Date.now() - 3600_000,
-  contentHtml: "熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。",
+  contentHtml: "<p>熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。</p>",
+  image: "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:demo/bafkreidemo@jpeg",
   isRead: false,
   isBookmarked: false,
   hasRewrite: false,
@@ -70,8 +71,16 @@ const socialPost: RssArticle = {
     author: "向阳乔木",
     handle: "@vista8",
     avatar: null,
-    images: [],
-    quoted: null,
+    images: ["https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:demo/bafkreidemo@jpeg"],
+    quoted: {
+      author: "Dario Amodei",
+      handle: "@AnthropicAI",
+      text: "This is a deliberately long English quoted post discussing the future of alignment, safety benchmarks, compute scaling, and thoughtful product craftsmanship across multi-modal learning systems so it triggers auto-collapse.",
+      url: "https://x.com/AnthropicAI/status/999",
+      images: [],
+    },
+    linkCard: null,
+    repostBy: null,
     likes: 128,
     reposts: 24,
     replies: 12,
@@ -219,7 +228,7 @@ sipApi.previewRss = async (url, title) => ({
   siteUrl: "https://mp.weixin.qq.com",
   articles: previewArticles,
 });
-sipApi.searchSocialPeople = async (q) => ({
+sipApi.searchSocialPeople = async (q, platform = "all") => ({
   curatedOnly: !q,
   results: [
     {
@@ -248,7 +257,24 @@ sipApi.searchSocialPeople = async (q) => ({
       curated: true,
       subscribed: false,
     },
-  ].filter((p) => !q || `${p.name} ${p.handle} ${p.bio}`.toLowerCase().includes(q.toLowerCase())),
+    {
+      id: "pick:jike:82D23B32",
+      platform: "jike",
+      name: "瓦恁",
+      handle: "jike:82D23B32",
+      bio: "即刻 CEO，产品设计与创业思考",
+      avatar: null,
+      followers: null,
+      inputUrl: "https://web.okjike.com/u/82D23B32-CF36-4C59-AD6F-D05E3552CBF3",
+      category: "产品与思考",
+      curated: true,
+      subscribed: false,
+    },
+  ].filter(
+    (p) =>
+      (!platform || platform === "all" || p.platform === platform) &&
+      (!q || `${p.name} ${p.handle} ${p.bio}`.toLowerCase().includes(q.toLowerCase()))
+  ),
 });
 let socialCfgState = {
   showSocial: true,
@@ -259,6 +285,8 @@ let socialCfgState = {
   twitterApiMask: "",
   xCookieConfigured: true,
   xCookieMask: "abcd••••9876",
+  jikeCookieConfigured: false,
+  jikeCookieMask: "",
   xCircuitOpen: true,
   xCircuitRemainingSecs: 2400,
   xCircuitReason: "X 触发限流（HTTP 429），已自动熔断暂停 60 分钟保护小号",
@@ -302,6 +330,12 @@ sipApi.captureSocialCookie = async (platform) => {
       xCircuitRemainingSecs: 0,
       xCircuitReason: "",
     };
+  } else if (platform === "jike") {
+    socialCfgState = {
+      ...socialCfgState,
+      jikeCookieConfigured: true,
+      jikeCookieMask: "jk12••••8899",
+    };
   } else {
     socialCfgState = {
       ...socialCfgState,
@@ -320,6 +354,12 @@ sipApi.logoutSocialCookie = async (platform) => {
       xCircuitOpen: false,
       xCircuitRemainingSecs: 0,
       xCircuitReason: "",
+    };
+  } else if (platform === "jike") {
+    socialCfgState = {
+      ...socialCfgState,
+      jikeCookieConfigured: false,
+      jikeCookieMask: "",
     };
   } else {
     socialCfgState = {

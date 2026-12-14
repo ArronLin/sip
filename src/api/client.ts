@@ -18,6 +18,7 @@ import type {
   BookMetadataCandidate,
   BookQuickPrompt,
   BookServerInfo,
+  RemoteBrowseResponse,
   WebDavStatus,
   WebDavSyncReport,
   WebDavTestResponse,
@@ -795,6 +796,9 @@ export const sipApi = {
 
   saveWebDavConfig: (payload: {
     enabled?: boolean;
+    mode?: "folder" | "webdav";
+    localFolder?: string;
+    localFolderLabel?: string;
     preset?: string;
     url?: string;
     remoteDir?: string;
@@ -803,11 +807,14 @@ export const sipApi = {
     clearPassword?: boolean;
     autoSync?: boolean;
     onDemandDownload?: boolean;
+    scanSubfolders?: boolean;
   }) => rpc<WebDavStatus>("/books/webdav/save", payload),
 
   disconnectWebDav: () => rpc<WebDavStatus>("/books/webdav/disconnect"),
 
   testWebDav: (payload?: {
+    mode?: "folder" | "webdav";
+    localFolder?: string;
     url?: string;
     remoteDir?: string;
     username?: string;
@@ -821,6 +828,18 @@ export const sipApi = {
 
   releaseLocalBookFile: (id: string) =>
     rpc<{ book: BookItem }>("/books/webdav/release-local", { id }),
+
+  browseWebDavDir: (relPath = "") =>
+    rpc<RemoteBrowseResponse>("/books/webdav/browse", { relPath }),
+
+  importWebDavRemoteItems: (
+    items: { relPath: string; name: string; size?: number }[],
+    downloadNow = false
+  ) =>
+    rpc<{ importedCount: number; books: BookItem[]; firstBook?: BookItem | null }>(
+      "/books/webdav/import-remote",
+      { items, downloadNow }
+    ),
 
   attachBookAudio: (bookId: string, audioPath: string) =>
     rpc<BookAudioState>("/books/audio/attach", { bookId, audioPath }),
@@ -1053,7 +1072,7 @@ export const sipApi = {
   fetchArticleFulltext: (url: string, id?: string) =>
     rpc<{ contentHtml: string }>("/rss/article-fulltext", { url, id }),
 
-  // ── Social Subscriptions (X / Weibo / Bluesky / RSSHub) ───────────────────
+  // ── Social Subscriptions (X / Weibo / Bluesky / Jike / RSSHub) ────────────
   getSocialConfig: () => rpc<SocialConfigStatus>("/social/config"),
 
   saveSocialConfig: (patch: {
@@ -1062,21 +1081,22 @@ export const sipApi = {
     weiboCookie?: string;
     twitterApiKey?: string;
     xCookie?: string;
+    jikeCookie?: string;
     rsshubKey?: string;
   }) => rpc<SocialConfigStatus>("/social/config/save", patch),
 
   resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
 
-  captureSocialCookie: (platform: "x" | "weibo") =>
+  captureSocialCookie: (platform: "x" | "weibo" | "jike") =>
     rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", { platform }),
 
-  logoutSocialCookie: (platform: "x" | "weibo") =>
+  logoutSocialCookie: (platform: "x" | "weibo" | "jike") =>
     rpc<{ ok: boolean; clearedCookies: number; config: SocialConfigStatus }>(
       "/social/logout-cookie",
       { platform }
     ),
 
-  testSocialConnection: (platform: "weibo" | "x" | "rsshub") =>
+  testSocialConnection: (platform: "weibo" | "x" | "jike" | "bluesky" | "rsshub") =>
     rpc<{ ok: boolean; ms: number; message: string; fetchMode?: string; notice?: string | null }>(
       "/social/test",
       { platform }

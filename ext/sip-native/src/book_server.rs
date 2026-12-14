@@ -138,6 +138,9 @@ fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
     if host.ends_with("bsky.app") || host.ends_with("bsky.network") {
         return Some("https://bsky.app/");
     }
+    if host.ends_with("ruguoapp.com") || host.ends_with("okjike.com") {
+        return Some("https://web.okjike.com/");
+    }
     None
 }
 
