@@ -20,17 +20,24 @@ import {
   bookAppearance,
   books,
   calibreModalOpen,
+  downloadWebDavBookNow,
   importBooksViaPicker,
   importLocalBookFolder,
   importDroppedBookUris,
   kindleModalBookId,
   metaScraperBookId,
   openBookReader,
+  releaseLocalBookCache,
   reloadBooks,
+  reloadWebDavStatus,
   reloadWeReadStatus,
   removeBookFromLibrary,
+  syncWebDavNow,
   updateBookAppearance,
   updateBookStatusOrMeta,
+  webDavModalOpen,
+  webDavStatus,
+  webDavSyncing,
   weReadBooks,
   weReadStatus,
 } from "../store/bookStore";
@@ -41,6 +48,7 @@ import {
   BookMarked,
   Check,
   ChevronDown,
+  Cloud,
   Compass,
   FolderOpen,
   FolderSync,
@@ -52,7 +60,10 @@ import {
   X,
 } from "./Icons";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
+import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
+import { SipDialog } from "./SipDialog";
+import { WebDavSettings } from "./WebDavSettings";
 import { WeReadShelfPanel } from "./WeReadShelfPanel";
 
 import { DiscoverBooksPanel } from "./DiscoverBooksPanel";
@@ -122,6 +133,12 @@ function ShelfContent(props: { onDiscover: () => void }) {
   if (!weReadStatus()) {
     void reloadWeReadStatus();
   }
+  if (!webDavStatus()) {
+    void reloadWebDavStatus();
+  }
+  const hasWebDav = computed(
+    () => Boolean(webDavStatus()?.configured && webDavStatus()?.config.enabled)
+  );
   const hasWeReadShelf = computed(
     () => Boolean(weReadStatus()?.configured) || weReadBooks().length > 0
   );
@@ -226,10 +243,31 @@ function ShelfContent(props: { onDiscover: () => void }) {
         label: "Kindle / KOReader 传书与同步…",
         onSelect: () => kindleModalBookId.set(book.id),
       },
-      {
-        label: "在 Finder 中显示原件",
-        onSelect: () => void sipApi.openSystemPath(book.filePath),
-      },
+      ...(book.syncStatus === "cloud_only"
+        ? [
+            {
+              label: "从 WebDAV 下载到本地",
+              onSelect: () => void downloadWebDavBookNow(book),
+            },
+          ]
+        : [
+            ...(book.remotePath && !book.isStarter
+              ? [
+                  {
+                    label: "释放本地缓存（保留云端）",
+                    onSelect: () => void releaseLocalBookCache(book),
+                  },
+                ]
+              : []),
+            ...(book.filePath
+              ? [
+                  {
+                    label: "在 Finder 中显示原件",
+                    onSelect: () => void sipApi.openSystemPath(book.filePath),
+                  },
+                ]
+              : []),
+          ]),
       { type: "separator" },
       {
         label: "从书架移除…",
@@ -326,6 +364,44 @@ function ShelfContent(props: { onDiscover: () => void }) {
         </View>
 
         <View class="flex-row items-center gap-1.5">
+          {/* Minimal WebDAV Cloud Sync Button (only visible once configured & enabled) */}
+          <If when={hasWebDav()}>
+            <View
+              testID="bookshelf-webdav-sync-btn"
+              onPress={() => {
+                if (webDavStatus()?.config.lastSyncError) {
+                  webDavModalOpen.set(true);
+                } else {
+                  void syncWebDavNow(true);
+                }
+              }}
+              onContextMenu={() => webDavModalOpen.set(true)}
+              role="button"
+              style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+              class="items-center justify-center rounded-md relative hover:bg-[#F4F3F0] dark:hover:bg-[#1E1D1B] active:opacity-75"
+            >
+              <If
+                when={webDavSyncing()}
+                else={
+                  <Ico
+                    icon={Cloud}
+                    size={14}
+                    class={
+                      webDavStatus()?.config.lastSyncError
+                        ? "text-[#C44234] dark:text-[#F08074]"
+                        : "text-[#6B6761] dark:text-[#9E9A93]"
+                    }
+                  />
+                }
+              >
+                <SipSpinner size={13} color="#E96F1A" />
+              </If>
+              <If when={Boolean(webDavStatus()?.config.lastSyncError) && !webDavSyncing()}>
+                <View class="w-1.5 h-1.5 rounded-full bg-[#C44234] absolute top-1 right-1" />
+              </If>
+            </View>
+          </If>
+
           {/* Collapsible Search Control */}
           <If
             when={searchOpen() || Boolean(query().trim())}
@@ -462,7 +538,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
                 try {
                   const res = await sipApi.scanWatchFolder();
                   if (!res.configured) {
-                    notify("请先在「书籍与设备」添加文件夹");
+                    notify("请先在「书籍与同步」添加文件夹");
                   } else {
                     await reloadBooks();
                     notify(
@@ -503,6 +579,21 @@ function ShelfContent(props: { onDiscover: () => void }) {
             >
               <Ico icon={Compass} size={13.5} class="text-[#6B6761] dark:text-[#9E9A93]" />
               <Text class="text-[12px] text-[#181715] dark:text-[#F5F4F0]">发现免费经典图书</Text>
+            </View>
+            <View
+              testID="shelf-webdav-menu"
+              onPress={() => {
+                importMenuOpen.set(false);
+                webDavModalOpen.set(true);
+              }}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-black/[0.045] dark:hover:bg-white/[0.07] active:opacity-75"
+            >
+              <Ico icon={Cloud} size={13.5} class="text-[#6B6761] dark:text-[#9E9A93]" />
+              <Text class="text-[12px] text-[#181715] dark:text-[#F5F4F0]">
+                {hasWebDav() ? "云同步设置（WebDAV）…" : "开启云同步（WebDAV）…"}
+              </Text>
             </View>
             <View
               onPress={() => {
@@ -571,6 +662,29 @@ function ShelfContent(props: { onDiscover: () => void }) {
             <Ico icon={X} size={14} class="text-[#75716B]" />
           </View>
         </View>
+      </If>
+
+      <If when={webDavModalOpen()}>
+        <SipDialog
+          testID="webdav-modal"
+          size="lg"
+          title="云同步（WebDAV）"
+          onClose={() => webDavModalOpen.set(false)}
+          closeDisabled={webDavSyncing}
+          footerRight={
+            <SipButton
+              testID="webdav-modal-close"
+              label="完成"
+              variant="secondary"
+              disabled={webDavSyncing}
+              onPress={() => webDavModalOpen.set(false)}
+            />
+          }
+        >
+          <Scroll style={{ maxHeight: 540 }} contentClass="p-5">
+            <WebDavSettings inDialog />
+          </Scroll>
+        </SipDialog>
       </If>
 
       <If when={options()}>

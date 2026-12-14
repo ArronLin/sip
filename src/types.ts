@@ -29,7 +29,7 @@ export interface RssArticle {
   id: string;
   sourceId: string;
   sourceName: string;
-  origin: "qiaomu" | "personal" | "obsidian";
+  origin: "qiaomu" | "personal" | "obsidian" | "x_bookmark";
   title: string;
   titleZh?: string | null;
   summary: string;
@@ -528,7 +528,7 @@ export interface UnifiedSettings {
   subcastDataDir?: string;
 }
 
-export type SettingsSectionId = "reading" | "feeds" | "weread" | "mcp" | "books" | "ai" | "asr" | "tts" | "general" | "about";
+export type SettingsSectionId = "reading" | "feeds" | "weread" | "x_bookmarks" | "mcp" | "books" | "ai" | "asr" | "tts" | "general" | "about";
 
 export interface BookServerInfo {
   baseUrl: string;
@@ -567,6 +567,55 @@ export interface BookItem {
   isbn?: string;
   rating?: number;
   audioPath?: string;
+  syncStatus?: "" | "local" | "synced" | "cloud_only";
+  remotePath?: string;
+  metaUpdatedAt?: number;
+}
+
+export type WebDavPresetId = "nutstore" | "nextcloud" | "synology" | "alist" | "custom";
+
+export interface WebDavConfig {
+  enabled: boolean;
+  preset: WebDavPresetId | string;
+  url: string;
+  remoteDir: string;
+  username: string;
+  autoSync: boolean;
+  onDemandDownload: boolean;
+  lastSyncAt: number;
+  lastRemoteScanAt: number;
+  lastSyncSummary: string;
+  lastSyncError: string;
+  lastIndexEtag: string;
+}
+
+export interface WebDavStatus {
+  configured: boolean;
+  hasPassword: boolean;
+  syncing: boolean;
+  cloudOnlyCount: number;
+  syncedCount: number;
+  config: WebDavConfig;
+}
+
+export interface WebDavSyncReport {
+  upToDate: boolean;
+  uploadedBooks: number;
+  downloadedBooks: number;
+  cloudAdded: number;
+  discoveredRemote: number;
+  updatedStates: number;
+  deletedBooks: number;
+  syncedAt: number;
+  summary: string;
+}
+
+export interface WebDavTestResponse {
+  ok: boolean;
+  latencyMs: number;
+  rootCreated: boolean;
+  remoteBookCount: number;
+  message: string;
 }
 
 export interface BookTocItem {
@@ -818,6 +867,72 @@ export interface RecommendFeedPayload {
   cycled?: boolean;
 }
 
+export interface XSyncAccount {
+  accountHandle: string;
+  displayName: string;
+  lastSyncedAt: number;
+  lastSource: string;
+  totalSynced: number;
+  lastError?: string | null;
+}
+
+export interface XTombstone {
+  tweetId: string;
+  accountHandle: string;
+  authorHandle: string;
+  titlePreview: string;
+  url: string;
+  deletedAt: number;
+}
+
+export interface XPendingUnbookmark {
+  tweetId: string;
+  accountHandle: string;
+  authorHandle: string;
+  titlePreview: string;
+  queuedAt: number;
+  attempts: number;
+  lastError?: string | null;
+}
+
+export interface XSyncSettings {
+  autoArchiveLinks: boolean;
+  allowRemoteUnbookmark: boolean;
+  apiAutoSync: boolean;
+  apiSyncIntervalMin: number;
+  apiClientId: string;
+  apiUserId: string;
+  apiUsername: string;
+}
+
+export interface XLocalCliStatus {
+  bird?: string | null;
+  xurl?: string | null;
+  tweethoarder?: string | null;
+  twitterCli?: string | null;
+  installCommands?: Record<string, string>;
+}
+
+export interface XBookmarksStatus {
+  ok: boolean;
+  total: number;
+  unread: number;
+  tombstoneCount: number;
+  accounts: XSyncAccount[];
+  folders: { name: string; count: number }[];
+  pendingUnbookmarks: XPendingUnbookmark[];
+  settings: XSyncSettings;
+  clis: XLocalCliStatus;
+  apiConnected: boolean;
+  oauthRedirectUri: string;
+  localBridge: {
+    url: string;
+    port: number;
+    token: string;
+    ingestUrl: string;
+  };
+}
+
 export type ChannelSelection =
   | { mode: "discover"; tab?: string; label: string }
   | { mode: "walk"; label: string }
@@ -825,6 +940,7 @@ export type ChannelSelection =
   | { mode: "qiaomu"; fromWalk?: boolean; divider?: string; sourceId?: string; label: string }
   | { mode: "personal"; groupName?: string; feedId?: string; label: string }
   | { mode: "obsidian"; sourceId?: string; label: string }
+  | { mode: "x_bookmarks"; folder?: string; label: string }
   | { mode: "bookmarks"; label: string }
   | { mode: "books"; filter?: "all" | "reading" | "unread" | "finished" | "highlighted"; label: string }
   | { mode: "book-reader"; bookId: string; targetCfi?: string; targetPage?: number; label: string }

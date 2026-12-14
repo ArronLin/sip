@@ -29,12 +29,16 @@ import {
   openBookReader,
   openBookshelf,
   reloadBooks,
+  syncWebDavNow,
+  webDavModalOpen,
+  webDavStatus,
 } from "../store/bookStore";
 import {
   ArrowLeftRight,
   BookMarked,
   BookOpen,
   Bookmark,
+  Cloud,
   CommandIcon,
   Compass,
   Copy,
@@ -113,6 +117,29 @@ export function CommandModal() {
         run: () => openBookshelf("all"),
       },
       {
+        id: "act-webdav-sync",
+        label: "云同步书籍（WebDAV · 坚果云 / NAS / Alist）",
+        group: "快捷操作",
+        icon: Cloud,
+        run: () => {
+          if (webDavStatus()?.configured) {
+            void syncWebDavNow(true);
+          } else {
+            openSettingsPage("books");
+          }
+        },
+      },
+      {
+        id: "act-webdav-config",
+        label: "设置 WebDAV 书籍云同步",
+        group: "快捷操作",
+        icon: Cloud,
+        run: () => {
+          openBookshelf("all");
+          webDavModalOpen.set(true);
+        },
+      },
+      {
         id: "act-kindle-sync",
         label: "Kindle / KOReader 无线传书与双向进度批注同步",
         group: "快捷操作",
@@ -127,7 +154,7 @@ export function CommandModal() {
         run: () => {
           void sipApi.scanWatchFolder().then(async (res) => {
             if (!res.configured) {
-              notify("请先在「书籍与设备」添加文件夹");
+              notify("请先在「书籍与同步」添加文件夹");
             } else {
               await reloadBooks();
               notify(`已导入 ${res.imported} 本，补全 ${res.scraped} 本书的信息`);

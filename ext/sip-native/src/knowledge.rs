@@ -121,6 +121,11 @@ pub fn add_highlight(state: &SipState, payload: &Value) -> Result<Value> {
         external_id,
     };
     state.rss_db.lock().insert_highlight(&item)?;
+    if item.source_kind == "book" {
+        let db = state.book_db.lock();
+        let _ = db.clear_tombstone("highlight", &item.id);
+        db.mark_sync_dirty();
+    }
     if !item.source_id.is_empty() {
         let _ = crate::obsidian_source::writeback_article_to_obsidian(state, &item.source_id);
     }
@@ -128,13 +133,12 @@ pub fn add_highlight(state: &SipState, payload: &Value) -> Result<Value> {
 }
 
 pub fn update_highlight_note(state: &SipState, id: &str, note: &str) -> Result<Value> {
-    let source_id = state
-        .rss_db
-        .lock()
-        .get_highlight(id)?
-        .map(|h| h.source_id)
-        .unwrap_or_default();
+    let existing = state.rss_db.lock().get_highlight(id)?;
+    let source_id = existing.as_ref().map(|h| h.source_id.clone()).unwrap_or_default();
     state.rss_db.lock().update_highlight_note(id, note.trim())?;
+    if existing.as_ref().is_some_and(|h| h.source_kind == "book") {
+        state.book_db.lock().mark_sync_dirty();
+    }
     if !source_id.is_empty() {
         let _ = crate::obsidian_source::writeback_article_to_obsidian(state, &source_id);
     }
@@ -142,13 +146,29 @@ pub fn update_highlight_note(state: &SipState, id: &str, note: &str) -> Result<V
 }
 
 pub fn delete_highlight(state: &SipState, id: &str) -> Result<Value> {
-    let source_id = state
-        .rss_db
-        .lock()
-        .get_highlight(id)?
-        .map(|h| h.source_id)
-        .unwrap_or_default();
+    let existing = state.rss_db.lock().get_highlight(id)?;
+    let source_id = existing.as_ref().map(|h| h.source_id.clone()).unwrap_or_default();
     state.rss_db.lock().delete_highlight(id)?;
+    if let Some(ref hl) = existing {
+        if hl.source_kind == "book" {
+            let db = state.book_db.lock();
+            let book_hash = db
+                .get_book(&hl.source_id)
+                .ok()
+                .flatten()
+                .map(|b| b.file_hash)
+                .unwrap_or_default();
+            if !book_hash.is_empty() {
+                let _ = db.record_tombstone(
+                    "highlight",
+                    id,
+                    &book_hash,
+                    chrono::Utc::now().timestamp_millis(),
+                );
+            }
+            db.mark_sync_dirty();
+        }
+    }
     if !source_id.is_empty() {
         let _ = crate::obsidian_source::writeback_article_to_obsidian(state, &source_id);
     }

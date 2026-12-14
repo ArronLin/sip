@@ -375,14 +375,15 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
           <UnderlineTab id="chat" label="问答" icon={MessageSquare} />
         </View>
 
-        <View class="flex-row items-center gap-1">
+        <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
           <View ref={aaOpenAnchor.ref}
             onPress={() => aaOpen.update((v) => !v)}
             role="button"
+            style={{ cursor: "pointer" }}
             class={
               aaOpen()
                 ? "rounded-md bg-[#EAE7DF] dark:bg-[#262420] px-2 py-1"
-                : "rounded-md px-2 py-1 active:bg-[#EFECE5] dark:active:bg-[#22201C]"
+                : "rounded-md px-2 py-1 hover:bg-[#EFECE5] dark:hover:bg-[#22201C] active:opacity-75"
             }
           >
             <Text class="text-[12px] font-semibold text-[#4A4741] dark:text-[#C5C0B6]">Aa</Text>
@@ -390,7 +391,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
           <View
             onPress={props.onCollapse}
             role="button"
-            class="p-1.5 rounded-md active:bg-[#EFECE5] dark:active:bg-[#22201C]"
+            style={{ cursor: "pointer" }}
+            class="p-1.5 rounded-md hover:bg-[#EFECE5] dark:hover:bg-[#22201C] active:opacity-75"
           >
             <Ico icon={PanelRightClose} size={15} class="text-[#7A766E] dark:text-[#9C978E]" />
           </View>

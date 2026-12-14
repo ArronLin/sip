@@ -18,6 +18,9 @@ import type {
   BookMetadataCandidate,
   BookQuickPrompt,
   BookServerInfo,
+  WebDavStatus,
+  WebDavSyncReport,
+  WebDavTestResponse,
   BrainSearchHit,
   CalibreBookItem,
   ChatTurn,
@@ -55,6 +58,9 @@ import type {
   VocabWord,
   WeReadPopularItem,
   WeReadStatus,
+  XBookmarksStatus,
+  XSyncSettings,
+  XTombstone,
 } from "../types";
 
 async function rpc<T>(route: string, body: Record<string, unknown> = {}): Promise<T> {
@@ -82,6 +88,7 @@ export const sipApi = {
       obsidianSources?: ObsidianSource[];
       allLabels?: string[];
       vaultRevision?: number;
+      xBookmarkCount?: number;
     }>("/bootstrap"),
 
   tasks: () => rpc<{ tasks: TaskStatus[] }>("/tasks"),
@@ -779,6 +786,37 @@ export const sipApi = {
       books: BookItem[];
     }>("/books/watch/scan", { folder }),
 
+  getWebDavStatus: () => rpc<WebDavStatus>("/books/webdav/status"),
+
+  saveWebDavConfig: (payload: {
+    enabled?: boolean;
+    preset?: string;
+    url?: string;
+    remoteDir?: string;
+    username?: string;
+    password?: string;
+    clearPassword?: boolean;
+    autoSync?: boolean;
+    onDemandDownload?: boolean;
+  }) => rpc<WebDavStatus>("/books/webdav/save", payload),
+
+  disconnectWebDav: () => rpc<WebDavStatus>("/books/webdav/disconnect"),
+
+  testWebDav: (payload?: {
+    url?: string;
+    remoteDir?: string;
+    username?: string;
+    password?: string;
+  }) => rpc<WebDavTestResponse>("/books/webdav/test", payload ?? {}),
+
+  syncWebDav: (forceScan = false) =>
+    rpc<{ report: WebDavSyncReport; status: WebDavStatus }>("/books/webdav/sync", { forceScan }),
+
+  downloadWebDavBook: (id: string) => rpc<{ book: BookItem }>("/books/webdav/download", { id }),
+
+  releaseLocalBookFile: (id: string) =>
+    rpc<{ book: BookItem }>("/books/webdav/release-local", { id }),
+
   attachBookAudio: (bookId: string, audioPath: string) =>
     rpc<BookAudioState>("/books/audio/attach", { bookId, audioPath }),
 
@@ -937,4 +975,83 @@ export const sipApi = {
 
   selfTestMcp: () =>
     rpc<{ ok: boolean; toolsCount: number; status: McpStatusPayload }>("/mcp/self-test"),
+
+  // ── X (Twitter) Bookmarks Multi-Source Sync & Bidirectional Delete ────────
+  getXStatus: () => rpc<XBookmarksStatus>("/x/status"),
+
+  saveXSettings: (patch: Partial<XSyncSettings>) =>
+    rpc<{ ok: boolean; settings: XSyncSettings }>("/x/settings/save", patch as Record<string, unknown>),
+
+  listXFolders: () => rpc<{ folders: { name: string; count: number }[] }>("/x/folders"),
+
+  listXTombstones: (limit = 200) =>
+    rpc<{ tombstones: XTombstone[] }>("/x/tombstones", { limit }),
+
+  restoreXTombstone: (tweetId: string) =>
+    rpc<{ ok: boolean }>("/x/tombstone/restore", { tweetId }),
+
+  cancelXPendingUnbookmark: (tweetId: string) =>
+    rpc<{ ok: boolean }>("/x/pending-unbookmark/cancel", { tweetId }),
+
+  deleteXBookmark: (id: string, alsoUnbookmarkRemote: boolean) =>
+    rpc<{ ok: boolean; tweetId: string; remoteStatus: string; message: string }>("/x/delete", {
+      id,
+      alsoUnbookmarkRemote,
+    }),
+
+  syncXViaCli: (opts: { tool?: "auto" | "bird" | "xurl" | "twitter-cli"; limit?: number; folderId?: string } = {}) =>
+    rpc<{
+      ok: boolean;
+      cli: string;
+      fetched: number;
+      imported: number;
+      updated: number;
+      skippedTombstone: number;
+      total: number;
+    }>("/x/sync/cli", opts),
+
+  installXCli: (tool: "bird" | "xurl" | "twitter-cli") =>
+    rpc<{
+      ok: boolean;
+      tool: string;
+      command: string;
+      binPath?: string | null;
+      output?: string;
+    }>("/x/cli/install", { tool }),
+
+  importXJson: (opts: { filePath?: string; jsonText?: string }) =>
+    rpc<{
+      ok: boolean;
+      parsed: number;
+      imported: number;
+      updated: number;
+      skippedTombstone: number;
+      total: number;
+    }>("/x/import/json", opts),
+
+  startXOauth: (clientId: string) =>
+    rpc<{ ok: boolean; authUrl: string; redirectUri: string }>("/x/oauth/start", { clientId }),
+
+  getXOauthStatus: () =>
+    rpc<{ status: string; message: string; username: string }>("/x/oauth/status"),
+
+  disconnectXOauth: () => rpc<{ ok: boolean }>("/x/oauth/disconnect"),
+
+  syncXViaApi: (maxPages = 2) =>
+    rpc<{
+      ok: boolean;
+      fetched: number;
+      imported: number;
+      updated: number;
+      skippedTombstone: number;
+      total: number;
+    }>("/x/sync/api", { maxPages }),
+
+  enrichXBookmarkLink: (id: string) =>
+    rpc<{
+      ok: boolean;
+      url: string;
+      pageTitle: string;
+      article?: RssArticle | null;
+    }>("/x/enrich-link", { id }),
 };

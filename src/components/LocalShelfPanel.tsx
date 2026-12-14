@@ -286,7 +286,7 @@ export function LocalShelfPanel(p: {
                     </Text>
                     <Text class="line-clamp-1 text-[11.5px] text-[#817C75] dark:text-[#B9B4AC]">
                       {b().author || "未知作者"} · {b().format.toUpperCase()} · {formatFileSize(b().fileSize)}
-                      {b().linkedOnly ? " · 链接引用" : ""}
+                      {b().syncStatus === "cloud_only" ? " · 云端" : b().linkedOnly ? " · 链接引用" : ""}
                     </Text>
                   </View>
                   <Text class="text-[11px] text-[#827D76]">{shelfProgress(b())}</Text>

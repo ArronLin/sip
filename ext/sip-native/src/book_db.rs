@@ -87,6 +87,12 @@ pub struct BookItem {
     pub rating: f64,
     #[serde(default)]
     pub audio_path: String,
+    #[serde(default)]
+    pub sync_status: String,
+    #[serde(default)]
+    pub remote_path: String,
+    #[serde(default)]
+    pub meta_updated_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -371,6 +377,15 @@ impl BookDb {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS book_sync_tombstones (
+                entity_kind TEXT NOT NULL,
+                entity_key TEXT NOT NULL,
+                book_hash TEXT NOT NULL DEFAULT '',
+                deleted_at INTEGER NOT NULL,
+                PRIMARY KEY (entity_kind, entity_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_tombstones_book ON book_sync_tombstones(entity_kind, book_hash);
             ",
         )?;
 
@@ -391,6 +406,9 @@ impl BookDb {
             "ALTER TABLE books ADD COLUMN isbn TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE books ADD COLUMN rating REAL NOT NULL DEFAULT 0.0",
             "ALTER TABLE books ADD COLUMN audio_path TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE books ADD COLUMN sync_status TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE books ADD COLUMN remote_path TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE books ADD COLUMN meta_updated_at INTEGER NOT NULL DEFAULT 0",
         ];
         for sql in migrations {
             let _ = self.conn.execute(sql, []);
@@ -583,6 +601,9 @@ impl BookDb {
             isbn: r.get::<_, String>(26).unwrap_or_default(),
             rating: r.get::<_, f64>(27).unwrap_or(0.0),
             audio_path: r.get::<_, String>(28).unwrap_or_default(),
+            sync_status: r.get::<_, String>(29).unwrap_or_default(),
+            remote_path: r.get::<_, String>(30).unwrap_or_default(),
+            meta_updated_at: r.get::<_, i64>(31).unwrap_or(0),
         })
     }
 
@@ -593,7 +614,8 @@ impl BookDb {
                     progress_fraction, last_cfi, last_page, total_pages, current_chapter,
                     reading_seconds, is_starter, starter_id, linked_only, source_tag,
                     added_at, last_read_at,
-                    description, tags, publisher, isbn, rating, audio_path
+                    description, tags, publisher, isbn, rating, audio_path,
+                    sync_status, remote_path, meta_updated_at
              FROM books
              ORDER BY CASE WHEN last_read_at > 0 THEN 0 ELSE 1 END, last_read_at DESC, added_at DESC",
         )?;
@@ -612,7 +634,8 @@ impl BookDb {
                         progress_fraction, last_cfi, last_page, total_pages, current_chapter,
                         reading_seconds, is_starter, starter_id, linked_only, source_tag,
                         added_at, last_read_at,
-                        description, tags, publisher, isbn, rating, audio_path
+                        description, tags, publisher, isbn, rating, audio_path,
+                        sync_status, remote_path, meta_updated_at
                  FROM books WHERE id = ?1",
                 params![id],
                 Self::row_to_book,
@@ -632,7 +655,8 @@ impl BookDb {
                         progress_fraction, last_cfi, last_page, total_pages, current_chapter,
                         reading_seconds, is_starter, starter_id, linked_only, source_tag,
                         added_at, last_read_at,
-                        description, tags, publisher, isbn, rating, audio_path
+                        description, tags, publisher, isbn, rating, audio_path,
+                        sync_status, remote_path, meta_updated_at
                  FROM books WHERE file_hash = ?1 LIMIT 1",
                 params![hash],
                 Self::row_to_book,
@@ -641,7 +665,32 @@ impl BookDb {
             .map_err(Into::into)
     }
 
+    pub fn find_by_remote_path(&self, remote_path: &str) -> Result<Option<BookItem>> {
+        let clean = remote_path.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT id, file_path, file_name, format, file_size, file_hash,
+                        title, author, language, cover_path, status,
+                        progress_fraction, last_cfi, last_page, total_pages, current_chapter,
+                        reading_seconds, is_starter, starter_id, linked_only, source_tag,
+                        added_at, last_read_at,
+                        description, tags, publisher, isbn, rating, audio_path,
+                        sync_status, remote_path, meta_updated_at
+                 FROM books WHERE remote_path = ?1 LIMIT 1",
+                params![clean],
+                Self::row_to_book,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn upsert_book(&self, book: &BookItem) -> Result<()> {
+        if !book.file_hash.is_empty() {
+            let _ = self.clear_tombstone("book", &book.file_hash);
+        }
         self.conn.execute(
             "INSERT INTO books (
                 id, file_path, file_name, format, file_size, file_hash,
@@ -649,14 +698,16 @@ impl BookDb {
                 progress_fraction, last_cfi, last_page, total_pages, current_chapter,
                 reading_seconds, is_starter, starter_id, linked_only, source_tag,
                 added_at, last_read_at,
-                description, tags, publisher, isbn, rating, audio_path
+                description, tags, publisher, isbn, rating, audio_path,
+                sync_status, remote_path, meta_updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10, ?11,
                 ?12, ?13, ?14, ?15, ?16,
                 ?17, ?18, ?19, ?20, ?21,
                 ?22, ?23,
-                ?24, ?25, ?26, ?27, ?28, ?29
+                ?24, ?25, ?26, ?27, ?28, ?29,
+                ?30, ?31, ?32
             ) ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 author = excluded.author,
@@ -668,7 +719,10 @@ impl BookDb {
                 publisher = CASE WHEN excluded.publisher != '' THEN excluded.publisher ELSE books.publisher END,
                 isbn = CASE WHEN excluded.isbn != '' THEN excluded.isbn ELSE books.isbn END,
                 rating = CASE WHEN excluded.rating > 0 THEN excluded.rating ELSE books.rating END,
-                audio_path = CASE WHEN excluded.audio_path != '' THEN excluded.audio_path ELSE books.audio_path END",
+                audio_path = CASE WHEN excluded.audio_path != '' THEN excluded.audio_path ELSE books.audio_path END,
+                sync_status = CASE WHEN excluded.sync_status != '' THEN excluded.sync_status ELSE books.sync_status END,
+                remote_path = CASE WHEN excluded.remote_path != '' THEN excluded.remote_path ELSE books.remote_path END,
+                meta_updated_at = MAX(books.meta_updated_at, excluded.meta_updated_at)",
             params![
                 book.id,
                 book.file_path,
@@ -699,8 +753,12 @@ impl BookDb {
                 book.isbn,
                 book.rating,
                 book.audio_path,
+                book.sync_status,
+                book.remote_path,
+                book.meta_updated_at,
             ],
         )?;
+        self.mark_sync_dirty();
         Ok(())
     }
 
@@ -736,6 +794,7 @@ impl BookDb {
              WHERE id = ?1",
             params![id, cfi, clamped, page, total_pages, chapter, add_seconds, auto_status, now],
         )?;
+        self.mark_sync_dirty();
         Ok(())
     }
 
@@ -772,6 +831,12 @@ impl BookDb {
                 params![id, cp.trim()],
             )?;
         }
+        let now = chrono::Utc::now().timestamp_millis();
+        let _ = self.conn.execute(
+            "UPDATE books SET meta_updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        );
+        self.mark_sync_dirty();
         Ok(())
     }
 
@@ -814,6 +879,12 @@ impl BookDb {
                 params![id, r.clamp(0.0, 10.0)],
             )?;
         }
+        let now = chrono::Utc::now().timestamp_millis();
+        let _ = self.conn.execute(
+            "UPDATE books SET meta_updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        );
+        self.mark_sync_dirty();
         Ok(())
     }
 
@@ -855,11 +926,28 @@ impl BookDb {
     }
 
     pub fn delete_book(&self, id: &str, delete_file: bool) -> Result<()> {
+        self.delete_book_internal(id, delete_file, true)
+    }
+
+    pub fn delete_book_from_sync(&self, id: &str) -> Result<()> {
+        self.delete_book_internal(id, true, false)
+    }
+
+    fn delete_book_internal(&self, id: &str, delete_file: bool, record_tombstone: bool) -> Result<()> {
         let Some(book) = self.get_book(id)? else {
             return Ok(());
         };
         if let Some(ref sid) = book.starter_id {
             let _ = self.mark_starter_removed(sid);
+        }
+        if record_tombstone && !book.is_starter {
+            let now = chrono::Utc::now().timestamp_millis();
+            if !book.file_hash.is_empty() {
+                let _ = self.record_tombstone("book", &book.file_hash, &book.file_hash, now);
+            } else if !book.remote_path.is_empty() {
+                let _ = self.record_tombstone("book", &book.remote_path, "", now);
+            }
+            self.mark_sync_dirty();
         }
         self.conn.execute("DELETE FROM books WHERE id = ?1", params![id])?;
         self.conn
@@ -869,7 +957,7 @@ impl BookDb {
         self.conn
             .execute("DELETE FROM book_drafts WHERE book_id = ?1", params![id])?;
 
-        if delete_file && !book.linked_only {
+        if delete_file && !book.linked_only && !book.file_path.is_empty() {
             let p = Path::new(&book.file_path);
             if p.starts_with(&self.default_books_dir) || p.starts_with(self.books_dir()) {
                 let _ = std::fs::remove_file(p);
@@ -909,14 +997,35 @@ impl BookDb {
 
     pub fn add_bookmark(&self, bm: &BookBookmark) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO book_bookmarks (id, book_id, label, cfi, page, fraction, chapter, created_at)
+            "INSERT OR REPLACE INTO book_bookmarks (id, book_id, label, cfi, page, fraction, chapter, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![bm.id, bm.book_id, bm.label, bm.cfi, bm.page, bm.fraction, bm.chapter, bm.created_at],
         )?;
+        let _ = self.clear_tombstone("bookmark", &bm.id);
+        self.mark_sync_dirty();
         Ok(())
     }
 
     pub fn delete_bookmark(&self, id: &str) -> Result<()> {
+        let book_hash: String = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(b.file_hash, '') FROM book_bookmarks m JOIN books b ON b.id = m.book_id WHERE m.id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        self.conn
+            .execute("DELETE FROM book_bookmarks WHERE id = ?1", params![id])?;
+        if !book_hash.is_empty() {
+            let _ = self.record_tombstone("bookmark", id, &book_hash, chrono::Utc::now().timestamp_millis());
+        }
+        self.mark_sync_dirty();
+        Ok(())
+    }
+
+    pub fn delete_bookmark_from_sync(&self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM book_bookmarks WHERE id = ?1", params![id])?;
         Ok(())
@@ -953,6 +1062,8 @@ impl BookDb {
              ON CONFLICT(id) DO UPDATE SET title = excluded.title, turns_json = excluded.turns_json, updated_at = excluded.updated_at",
             params![session.id, session.book_id, session.title, raw, session.updated_at],
         )?;
+        let _ = self.clear_tombstone("chat", &session.id);
+        self.mark_sync_dirty();
         Ok(())
     }
 
@@ -961,23 +1072,48 @@ impl BookDb {
         if clean.is_empty() {
             return Err(anyhow!("标题不能为空"));
         }
+        let now = chrono::Utc::now().timestamp_millis();
         self.conn
-            .execute("UPDATE book_chats SET title = ?2 WHERE id = ?1", params![id, clean])?;
+            .execute("UPDATE book_chats SET title = ?2, updated_at = ?3 WHERE id = ?1", params![id, clean, now])?;
+        self.mark_sync_dirty();
         Ok(())
     }
 
     pub fn delete_chat(&self, id: &str) -> Result<()> {
+        let book_hash: String = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(b.file_hash, '') FROM book_chats c JOIN books b ON b.id = c.book_id WHERE c.id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
+        self.conn
+            .execute("DELETE FROM book_chats WHERE id = ?1", params![id])?;
+        if !book_hash.is_empty() {
+            let _ = self.record_tombstone("chat", id, &book_hash, chrono::Utc::now().timestamp_millis());
+        }
+        self.mark_sync_dirty();
+        Ok(())
+    }
+
+    pub fn delete_chat_from_sync(&self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM book_chats WHERE id = ?1", params![id])?;
         Ok(())
     }
 
     pub fn get_draft(&self, book_id: &str) -> String {
+        self.get_draft_with_ts(book_id).0
+    }
+
+    pub fn get_draft_with_ts(&self, book_id: &str) -> (String, i64) {
         self.conn
             .query_row(
-                "SELECT draft_text FROM book_drafts WHERE book_id = ?1",
+                "SELECT draft_text, updated_at FROM book_drafts WHERE book_id = ?1",
                 params![book_id],
-                |r| r.get::<_, String>(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
             )
             .optional()
             .ok()
@@ -986,8 +1122,11 @@ impl BookDb {
     }
 
     pub fn save_draft(&self, book_id: &str, draft: &str) -> Result<()> {
+        self.save_draft_with_ts(book_id, draft, chrono::Utc::now().timestamp_millis())
+    }
+
+    pub fn save_draft_with_ts(&self, book_id: &str, draft: &str, updated_at: i64) -> Result<()> {
         let trimmed: String = draft.chars().take(20_000).collect();
-        let now = chrono::Utc::now().timestamp_millis();
         if trimmed.trim().is_empty() {
             self.conn
                 .execute("DELETE FROM book_drafts WHERE book_id = ?1", params![book_id])?;
@@ -995,7 +1134,7 @@ impl BookDb {
             self.conn.execute(
                 "INSERT INTO book_drafts (book_id, draft_text, updated_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(book_id) DO UPDATE SET draft_text = excluded.draft_text, updated_at = excluded.updated_at",
-                params![book_id, trimmed, now],
+                params![book_id, trimmed, updated_at],
             )?;
             // Cap to 30 most recent book drafts (matching qiaomu-reader contract)
             self.conn.execute(
@@ -1005,7 +1144,149 @@ impl BookDb {
                 [],
             )?;
         }
+        self.mark_sync_dirty();
         Ok(())
+    }
+
+    // ── WebDAV Sync Helpers & Tombstones ─────────────────────────────────────
+    pub fn mark_sync_dirty(&self) {
+        let now = chrono::Utc::now().timestamp_millis().to_string();
+        let _ = self.set_kv("webdav_dirty_at", &now);
+    }
+
+    pub fn sync_dirty_at(&self) -> i64 {
+        self.get_kv("webdav_dirty_at")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn clear_sync_dirty(&self) {
+        let _ = self.set_kv("webdav_dirty_at", "0");
+    }
+
+    pub fn record_tombstone(&self, kind: &str, key: &str, book_hash: &str, deleted_at: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO book_sync_tombstones (entity_kind, entity_key, book_hash, deleted_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(entity_kind, entity_key) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at), book_hash = excluded.book_hash",
+            params![kind, key, book_hash, deleted_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_tombstone(&self, kind: &str, key: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM book_sync_tombstones WHERE entity_kind = ?1 AND entity_key = ?2",
+            params![kind, key],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_tombstones(&self, kind: &str, book_hash: Option<&str>) -> Result<std::collections::HashMap<String, i64>> {
+        let mut map = std::collections::HashMap::new();
+        if let Some(bh) = book_hash {
+            let mut stmt = self.conn.prepare(
+                "SELECT entity_key, deleted_at FROM book_sync_tombstones WHERE entity_kind = ?1 AND book_hash = ?2",
+            )?;
+            for row in stmt.query_map(params![kind, bh], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+                if let Ok((k, ts)) = row {
+                    map.insert(k, ts);
+                }
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT entity_key, deleted_at FROM book_sync_tombstones WHERE entity_kind = ?1",
+            )?;
+            for row in stmt.query_map(params![kind], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+                if let Ok((k, ts)) = row {
+                    map.insert(k, ts);
+                }
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn update_book_sync_fields(
+        &self,
+        id: &str,
+        sync_status: &str,
+        remote_path: &str,
+        file_path: Option<&str>,
+        file_hash: Option<&str>,
+        file_size: Option<i64>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET sync_status = ?2, remote_path = ?3 WHERE id = ?1",
+            params![id, sync_status, remote_path],
+        )?;
+        if let Some(fp) = file_path {
+            self.conn.execute("UPDATE books SET file_path = ?2 WHERE id = ?1", params![id, fp])?;
+        }
+        if let Some(fh) = file_hash {
+            self.conn.execute("UPDATE books SET file_hash = ?2 WHERE id = ?1", params![id, fh])?;
+        }
+        if let Some(fs) = file_size {
+            self.conn.execute("UPDATE books SET file_size = ?2 WHERE id = ?1", params![id, fs])?;
+        }
+        Ok(())
+    }
+
+    pub fn apply_synced_book_state(&self, book: &BookItem) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books
+             SET title = ?2, author = ?3, language = ?4, cover_path = COALESCE(?5, cover_path),
+                 status = ?6, progress_fraction = ?7, last_cfi = ?8, last_page = ?9,
+                 total_pages = ?10, current_chapter = ?11, reading_seconds = ?12,
+                 last_read_at = ?13, description = ?14, tags = ?15, publisher = ?16,
+                 isbn = ?17, rating = ?18, sync_status = ?19, remote_path = ?20, meta_updated_at = ?21
+             WHERE id = ?1",
+            params![
+                book.id,
+                book.title,
+                book.author,
+                book.language,
+                book.cover_path,
+                book.status,
+                book.progress_fraction,
+                book.last_cfi,
+                book.last_page,
+                book.total_pages,
+                book.current_chapter,
+                book.reading_seconds,
+                book.last_read_at,
+                book.description,
+                book.tags,
+                book.publisher,
+                book.isbn,
+                book.rating,
+                book.sync_status,
+                book.remote_path,
+                book.meta_updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn release_local_book_file(&self, id: &str) -> Result<BookItem> {
+        let Some(mut book) = self.get_book(id)? else {
+            return Err(anyhow!("书籍不存在：{id}"));
+        };
+        if book.is_starter {
+            return Err(anyhow!("示例书无需释放本地缓存"));
+        }
+        if book.remote_path.trim().is_empty() {
+            return Err(anyhow!("该书尚未同步到 WebDAV，请先同步后再释放本地文件"));
+        }
+        if !book.linked_only && !book.file_path.is_empty() {
+            let p = Path::new(&book.file_path);
+            if p.starts_with(&self.default_books_dir) || p.starts_with(self.books_dir()) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        book.file_path = String::new();
+        book.sync_status = "cloud_only".to_string();
+        self.update_book_sync_fields(&book.id, "cloud_only", &book.remote_path, Some(""), None, None)?;
+        Ok(book)
     }
 
     pub fn get_quick_prompts(&self) -> Vec<BookQuickPrompt> {

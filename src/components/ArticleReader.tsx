@@ -1,5 +1,5 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
  * [OUTPUT]: 用收藏夹保存文章。 exports ArticleReader with Readwise-style header, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -26,6 +26,7 @@ import { SIP_ACCENT } from "../utils/tokens";
 import { Input, TextView } from "nsh/base";
 import { sipApi } from "../api/client";
 import type { AmbientConnection } from "../types";
+import { xDeleteDialogTarget } from "../store/xBookmarks";
 import {
   activeArticle,
   archiveAndAdvance,
@@ -43,6 +44,8 @@ import {
   escapeDismissTick,
   hasAiReady,
   highlights,
+  INSPECTOR_DEFAULT_WIDTH,
+  INSPECTOR_MIN_WIDTH,
   inspectorTab,
   inspectorVisible,
   inspectorWidth,
@@ -90,6 +93,7 @@ import {
   Ico,
   ImageIcon,
   Layers,
+  Link2,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -110,6 +114,7 @@ import { SipPixelFriend } from "./SipPixelFriend";
 import { SipArticleSkeleton, SipLiveEq, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { Splitter } from "./Splitter";
+import { isFromWalk, WalkReturn } from "./WalkView";
 
 const articleContextMenu = () => [
   ...tools.filter(id=>id!=="read"&&prefs[id].enabled()).map(id=>({id,label:names[id]})),
@@ -136,6 +141,7 @@ export function ArticleReader() {
   const savingDocNote = signal(false);
   const labelInput = signal("");
   const archivingOffline = signal(false);
+  const enrichingXLink = signal(false);
   const offlineArchiveUrl = signal<string | null>(null);
   const ambientConnections = signal<AmbientConnection[]>([]);
   let pillHovered = false;
@@ -463,7 +469,7 @@ export function ArticleReader() {
       <View
         onPress={() => inspectorTab.set(props.id)}
         role="button"
-        style={{ cursor: "pointer" }}
+        style={{ cursor: "pointer", flexShrink: 0 }}
         class={
           active()
             ? "flex-row items-center gap-1 rounded-md bg-white dark:bg-[#232220] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-1"
@@ -638,14 +644,17 @@ export function ArticleReader() {
         {/* Unified 48px Article Header with 28px baseline-locked controls */}
         <View
           desktop={{ windowDrag: true }}
-          class="flex-row items-center justify-between px-4 border-b border-black/[0.06] dark:border-white/[0.07] bg-white dark:bg-[#111110]"
-          style={{ height: SIP_LAYOUT.TOP_BAR_H }}
+          class="flex-row items-center justify-between gap-2 pr-4 border-b border-black/[0.06] dark:border-white/[0.07] bg-white dark:bg-[#111110]"
+          style={{
+            height: SIP_LAYOUT.TOP_BAR_H,
+            paddingLeft: isFromWalk() && !sidebarVisible() ? SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT : 16,
+          }}
         >
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row items-center gap-2 min-w-0">
           <View
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
-            style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+            style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H, flexShrink: 0 }}
             class="items-center justify-center rounded-md hover:bg-[#F4F3F0] dark:hover:bg-[#1E1D1B] active:opacity-75"
           >
             <Ico
@@ -654,6 +663,10 @@ export function ArticleReader() {
               class="text-[#75716B] dark:text-[#96928B]"
             />
           </View>
+
+          <If when={isFromWalk()}>
+            <WalkReturn />
+          </If>
 
           {/* Conditional Version Switcher: only rendered when >= 2 versions actually exist */}
           <If when={hasMultipleVersions()}>
@@ -747,6 +760,19 @@ export function ArticleReader() {
                   }
                 />
               </View>
+
+              {/* X Bookmark Dedicated Quick Delete / Unbookmark Button */}
+              <If when={art().origin === "x_bookmark"}>
+                <View
+                  testID="x-bookmark-delete-btn"
+                  onPress={() => xDeleteDialogTarget.set(art())}
+                  role="button"
+                  style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+                  class="items-center justify-center rounded-md hover:bg-[#F4F3F0] dark:hover:bg-[#1E1D1B] active:opacity-75"
+                >
+                  <Ico icon={Trash2} size={14} class="text-[#6B6761] dark:text-[#9E9A93]" />
+                </View>
+              </If>
 
               {/* Control 3: Overflow More Menu (Archive / Read / Copy / Open URL) */}
               <View ref={moreOpenAnchor.ref}
@@ -888,6 +914,50 @@ export function ArticleReader() {
                     : "永久离线归档（防死链）"}
               </Text>
             </View>
+            <If when={activeArticle()?.origin === "x_bookmark"}>
+              <View
+                onPress={async () => {
+                  const art = activeArticle();
+                  if (!art || enrichingXLink()) return;
+                  enrichingXLink.set(true);
+                  try {
+                    const res = await sipApi.enrichXBookmarkLink(art.id);
+                    if (res.article) {
+                      activeArticle.set(res.article);
+                    }
+                    moreOpen.set(false);
+                    notify(`已抓取关联外链全文并离线归档：${res.pageTitle}`);
+                  } catch (e) {
+                    notify(`外链抓取失败：${String(e)}`, "error");
+                  } finally {
+                    enrichingXLink.set(false);
+                  }
+                }}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-[#F4F2EC] dark:hover:bg-[#24231F] active:opacity-75"
+              >
+                <Ico icon={Link2} size={13} class="text-[#6E6B65]" />
+                <Text class="text-[12px] text-[#1C1B18] dark:text-[#F0EDE6]">
+                  {enrichingXLink() ? "正在抓取外链全文…" : "抓取关联外链全文并归档"}
+                </Text>
+              </View>
+              <View
+                onPress={() => {
+                  const art = activeArticle();
+                  moreOpen.set(false);
+                  if (art) xDeleteDialogTarget.set(art);
+                }}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-[#F4F2EC] dark:hover:bg-[#24231F] active:opacity-75"
+              >
+                <Ico icon={Trash2} size={13} class="text-[#DC2626]" />
+                <Text class="text-[12px] text-[#DC2626] dark:text-[#F87171]">
+                  移除 / 取消 X 书签…
+                </Text>
+              </View>
+            </If>
             <If when={Boolean(activeArticle()?.link)}>
               <View
                 onPress={() => {
@@ -1156,33 +1226,33 @@ export function ArticleReader() {
         </If>
       </View>
 
-      {/* RIGHT COLUMN: Full-Height Independent 2-Tab Inspector (AI 对话 | 摘录笔记) with its OWN Aa & Collapse */}
+      {/* RIGHT COLUMN: Full-Height Independent 3-Tab Inspector (AI 对话 | 卡片 | 笔记) with its OWN Aa & Collapse */}
       <If when={inspectorVisible() && Boolean(activeArticle())}>
         <Splitter
           testID="splitter-inspector"
-          value={inspectorWidth}
-          min={260}
+          value={() => Math.max(INSPECTOR_MIN_WIDTH, inspectorWidth())}
+          min={INSPECTOR_MIN_WIDTH}
           max={520}
-          defaultValue={330}
+          defaultValue={INSPECTOR_DEFAULT_WIDTH}
           edge="left"
-          onChange={(w) => inspectorWidth.set(w)}
-          onCommit={(w) => void updateSipTypography({ inspectorWidth: w })}
+          onChange={(w) => inspectorWidth.set(Math.max(INSPECTOR_MIN_WIDTH, w))}
+          onCommit={(w) => void updateSipTypography({ inspectorWidth: Math.max(INSPECTOR_MIN_WIDTH, w) })}
         />
         <View
           class="bg-[#F7F6F3] dark:bg-[#131210] flex-col relative overflow-hidden"
-          style={{ width: inspectorWidth(), flexShrink: 0 }}
+          style={{ width: Math.max(INSPECTOR_MIN_WIDTH, inspectorWidth()), flexShrink: 0 }}
         >
           <View
             desktop={{ windowDrag: true }}
-            class="flex-row items-center justify-between px-3 border-b border-black/[0.06] dark:border-white/[0.07]"
+            class="flex-row items-center justify-between gap-2 px-3 border-b border-black/[0.06] dark:border-white/[0.07]"
             style={{ height: SIP_LAYOUT.TOP_BAR_H }}
           >
-            <View class="flex-row items-center gap-1">
+            <View class="flex-row items-center gap-1 flex-1 min-w-0 overflow-hidden">
               <InspectorTabBtn id="ai" label="AI 对话" icon={Feather} />
               <InspectorTabBtn id="cards" label="卡片" icon={Layers} />
               <InspectorTabBtn id="notes" label="笔记" icon={Highlighter} />
             </View>
-            <View class="flex-row items-center gap-0.5">
+            <View class="flex-row items-center gap-0.5" style={{ flexShrink: 0 }}>
               <View ref={inspectorAaOpenAnchor.ref}
                 onPress={() => inspectorAaOpen.update((v) => !v)}
                 role="button"

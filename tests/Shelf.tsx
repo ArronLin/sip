@@ -10,7 +10,7 @@ import { BookshelfView } from "../src/components/BookshelfView";
 import { books, weReadStatus } from "../src/store/bookStore";
 import { posterDraft } from "../src/store/appStore";
 import { sipApi } from "../src/api/client";
-import type { BookItem, WeReadStatus, HighlightItem } from "../src/types";
+import type { BookItem, WeReadStatus, HighlightItem, WebDavStatus } from "../src/types";
 
 const seen = new Set<string>();
 const stats = signal("");
@@ -61,6 +61,8 @@ books.set(
         highlightCount: 2,
         format: "epub",
         fileSize: 100000,
+        syncStatus: i === 1 ? "cloud_only" : "local",
+        remotePath: i === 1 ? "cloud1.epub" : "",
       }) as BookItem,
   ),
 );
@@ -112,6 +114,82 @@ sipApi.fetchWeReadPopular = async (bookId, uid) => ({
   })),
 });
 sipApi.fetchWeReadChapters = async () => ({ chapters: [{ chapterUid: 139, title: "第 1 章" }] });
+let mockWebDav: WebDavStatus = {
+  configured: false,
+  hasPassword: false,
+  syncing: false,
+  cloudOnlyCount: 1,
+  syncedCount: 1,
+  config: {
+    enabled: false,
+    preset: "nutstore",
+    url: "",
+    remoteDir: "/SipBooks",
+    username: "",
+    autoSync: true,
+    onDemandDownload: true,
+    lastSyncAt: 0,
+    lastRemoteScanAt: 0,
+    lastSyncSummary: "",
+    lastSyncError: "",
+    lastIndexEtag: "",
+  },
+};
+sipApi.getWebDavStatus = async () => mockWebDav;
+sipApi.testWebDav = async () => ({
+  ok: true,
+  latencyMs: 42,
+  rootCreated: false,
+  remoteBookCount: 3,
+  message: "✓ 连接正常 · 42ms · 发现 3 本已有电子书",
+});
+sipApi.disconnectWebDav = async () => {
+  mockWebDav = {
+    ...mockWebDav,
+    configured: false,
+    hasPassword: false,
+    config: { ...mockWebDav.config, enabled: false, url: "", username: "" },
+  };
+  return mockWebDav;
+};
+sipApi.saveWebDavConfig = async (payload) => {
+  mockWebDav = {
+    ...mockWebDav,
+    configured: Boolean(payload.url ?? mockWebDav.config.url) && Boolean(payload.username ?? mockWebDav.config.username),
+    hasPassword: mockWebDav.hasPassword || Boolean(payload.password),
+    config: {
+      ...mockWebDav.config,
+      enabled: payload.enabled ?? mockWebDav.config.enabled,
+      preset: payload.preset ?? mockWebDav.config.preset,
+      url: payload.url ?? mockWebDav.config.url,
+      remoteDir: payload.remoteDir ?? mockWebDav.config.remoteDir,
+      username: payload.username ?? mockWebDav.config.username,
+      autoSync: payload.autoSync ?? mockWebDav.config.autoSync,
+      onDemandDownload: payload.onDemandDownload ?? mockWebDav.config.onDemandDownload,
+    },
+  };
+  return mockWebDav;
+};
+sipApi.syncWebDav = async () => {
+  mockWebDav = {
+    ...mockWebDav,
+    config: { ...mockWebDav.config, lastSyncAt: Date.now(), lastSyncSummary: "已是最新", lastSyncError: "" },
+  };
+  return {
+    report: {
+      upToDate: true,
+      uploadedBooks: 0,
+      downloadedBooks: 0,
+      cloudAdded: 0,
+      discoveredRemote: 0,
+      updatedStates: 0,
+      deletedBooks: 0,
+      syncedAt: Date.now(),
+      summary: "已是最新",
+    },
+    status: mockWebDav,
+  };
+};
 mount(() => (
   <Window id="main" title="Sip" defaultSize={{ width: 1150, height: 800 }}>
     <BookshelfView />

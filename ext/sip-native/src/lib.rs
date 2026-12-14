@@ -12,6 +12,7 @@ mod book_meta;
 mod book_read_along;
 mod book_server;
 mod book_tools;
+mod book_webdav;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod cohere_worker;
 mod cohere;
@@ -41,7 +42,10 @@ mod weread_policy;
 mod state;
 mod walk_translation;
 mod web_archive;
+mod webdav_client;
 mod weread_sync;
+mod x_bookmarks;
+mod x_sync_sources;
 
 use nsh_core::prelude::*;
 

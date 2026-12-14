@@ -14,6 +14,7 @@ import type { SettingsSectionId } from "../types";
 import {
   BookMarked,
   BookOpen,
+  Bookmark,
   Cpu,
   Folder,
   Globe,
@@ -33,6 +34,7 @@ import { SettingsFeedsSection } from "./SettingsFeedsPanel";
 import { SettingsObsidianSection } from "./SettingsObsidianPanel";
 import { SettingsBrainMcpSection } from "./SettingsBrainMcpPanel";
 import { WeReadSettings } from "./WeReadSettings";
+import { XBookmarksSettings } from "./XBookmarksSettings";
 import {
   SettingsAsrSection,
   SettingsReadingSection,
@@ -43,8 +45,9 @@ const NAV_ITEMS: { id: SettingsSectionId; label: string; icon: string; gapBefore
   { id: "reading", label: "阅读与字幕", icon: SlidersHorizontal },
   { id: "feeds", label: "订阅与分组", icon: Folder },
   { id: "weread", label: "微信读书", icon: BookMarked },
+  { id: "x_bookmarks", label: "X 书签", icon: Bookmark },
   { id: "mcp", label: "连接 AI 助手（MCP）", icon: Terminal },
-  { id: "books", label: "书籍与设备", icon: BookOpen },
+  { id: "books", label: "书籍与同步", icon: BookOpen },
   { id: "ai", label: "AI 模型与 Agent", icon: Cpu },
   { id: "asr", label: "语音识别模型", icon: Mic },
   { id: "tts", label: "朗读与音色", icon: Volume2 },
@@ -140,6 +143,9 @@ export function SettingsView() {
             </If>
             <If when={settingsSection() === "weread"}>
               <WeReadSettings />
+            </If>
+            <If when={settingsSection() === "x_bookmarks"}>
+              <XBookmarksSettings />
             </If>
             <If when={settingsSection() === "mcp"}>
               <SettingsBrainMcpSection />

@@ -8,7 +8,7 @@ import { mount } from "nsh";
 import { Window } from "nsh/desktop";
 import { sipApi } from "../src/api/client";
 import { SipShell } from "../src/components/SipShell";
-import { activeChannel } from "../src/store/appStore";
+import { activeChannel, sipSettings } from "../src/store/appStore";
 import { weReadStatus } from "../src/store/bookStore";
 import type {
   WeReadStatus,
@@ -21,6 +21,12 @@ import type {
 } from "../src/types";
 
 activeChannel.set({ mode: "walk", label: "随机漫步" });
+let settings = { sip: { ...sipSettings(), mediaLayout: "side" }, subcast: {}, providers: [] } as unknown as UnifiedSettings;
+sipApi.getSettings = async () => settings;
+sipApi.saveSettings = async (patch) => {
+  settings = { ...settings, ...patch, sip: { ...settings.sip, ...(patch.sip ?? {}) } } as UnifiedSettings;
+  return settings;
+};
 sipApi.bootstrap = async () => ({
   qiaomuSources: [],
   personalFeeds: [],
@@ -35,7 +41,7 @@ sipApi.bootstrap = async () => ({
       newCount: 1,
     },
   ],
-  settings: {subcast:{},providers:[]} as unknown as UnifiedSettings,
+  settings,
 });
 sipApi.tasks = async () => ({ tasks: [] });
 sipApi.detectAgents = async () => ({ agents: [] });

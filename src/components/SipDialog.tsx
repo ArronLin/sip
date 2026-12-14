@@ -1,0 +1,241 @@
+/**
+ * [INPUT]: nsh (Text, View) 与 nsh/base (Dialog)、Icons (Ico, X)
+ * [OUTPUT]: SipDialog、SipDialogCloseButton、SipDialogFooter 与 SipDialogSize
+ * [POS]: 全局统一弹窗容器。收敛遮罩点击关闭、Esc 退出、顶部图标关闭和底栏左辅右主动作层级。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { Text, View, type ViewStyle } from "nsh";
+import { Dialog } from "nsh/base";
+import type { JSX } from "nsh/jsx-runtime";
+import { Ico, X } from "./Icons";
+
+export type SipDialogSize = "sm" | "md" | "lg" | "xl";
+
+const SIZE_WIDTH: Record<SipDialogSize, number> = {
+  sm: 420,
+  md: 488,
+  lg: 560,
+  xl: 670,
+};
+
+const BACKDROP_TONE = {
+  light: "rgba(20,19,17,0.24)",
+  default: "rgba(20,19,17,0.30)",
+  dark: "rgba(18,17,15,0.42)",
+} as const;
+
+export interface SipDialogCloseButtonProps {
+  onPress: () => void;
+  disabled?: () => boolean;
+  testID?: string;
+  accessibilityLabel?: string;
+}
+
+export function SipDialogCloseButton(props: SipDialogCloseButtonProps) {
+  const isDisabled = () => Boolean(props.disabled?.());
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={props.accessibilityLabel ?? "关闭"}
+      onPress={() => {
+        if (isDisabled()) return;
+        props.onPress();
+      }}
+      class={`w-7 h-7 rounded-lg items-center justify-center ${
+        isDisabled()
+          ? "opacity-40"
+          : "hover:bg-black/[0.06] dark:hover:bg-white/[0.10] active:opacity-65"
+      }`}
+      style={{
+        flexShrink: 0,
+        cursor: isDisabled() ? "not-allowed" : "pointer",
+      }}
+    >
+      <Ico
+        icon={X}
+        size={15}
+        strokeWidth={1.85}
+        class="text-[#78726A] dark:text-[#A39E95]"
+      />
+    </View>
+  );
+}
+
+export interface SipDialogFooterProps {
+  left?: JSX.Element;
+  right?: JSX.Element;
+  class?: string;
+}
+
+export function SipDialogFooter(props: SipDialogFooterProps) {
+  return (
+    <View
+      class={`px-5 py-3.5 flex-row flex-wrap items-center gap-2 border-t border-black/[0.07] dark:border-white/[0.09] bg-[#FAF9F7]/80 dark:bg-[#191816]/80 ${props.class ?? ""}`}
+    >
+      <If when={Boolean(props.left)}>
+        <View class="flex-row flex-wrap items-center gap-1.5">{props.left}</View>
+      </If>
+      <View class="flex-1" />
+      <If when={Boolean(props.right)}>
+        <View class="flex-row flex-wrap items-center gap-2">{props.right}</View>
+      </If>
+    </View>
+  );
+}
+
+export interface SipDialogProps {
+  open?: boolean;
+  onClose: () => void;
+  title?: string | (() => string);
+  subtitle?: string | (() => string);
+  titleIcon?: string;
+  titleLeading?: JSX.Element;
+  headerExtra?: JSX.Element;
+  headerDivider?: boolean;
+  showClose?: boolean;
+  dismissOnBackdrop?: boolean | (() => boolean);
+  dismissOnEscape?: boolean | (() => boolean);
+  closeDisabled?: () => boolean;
+  size?: SipDialogSize;
+  width?: number;
+  height?: number;
+  maxWidth?: ViewStyle["maxWidth"];
+  maxHeight?: ViewStyle["maxHeight"];
+  backdropTone?: keyof typeof BACKDROP_TONE;
+  bodyClass?: string;
+  raw?: boolean;
+  footerLeft?: JSX.Element;
+  footerRight?: JSX.Element;
+  testID?: string;
+  closeTestID?: string;
+  backdropTestID?: string;
+  closeLabel?: string;
+  role?: "dialog" | "alertdialog";
+  children?: JSX.Element;
+}
+
+function resolveBool(val: boolean | (() => boolean) | undefined, fallback: boolean): boolean {
+  if (val === undefined) return fallback;
+  return typeof val === "function" ? val() : val;
+}
+
+export function SipDialog(props: SipDialogProps) {
+  const isLocked = () => Boolean(props.closeDisabled?.());
+  const canBackdropClose = () => !isLocked() && resolveBool(props.dismissOnBackdrop, true);
+  const canEscapeClose = () => !isLocked() && resolveBool(props.dismissOnEscape, true);
+  const resolvedTitle = () =>
+    typeof props.title === "function" ? props.title() : (props.title ?? "");
+  const resolvedSubtitle = () =>
+    typeof props.subtitle === "function" ? props.subtitle() : (props.subtitle ?? "");
+  const hasHeader = () =>
+    !props.raw &&
+    Boolean(props.title !== undefined || props.titleLeading || props.headerExtra);
+  const hasFooter = () => !props.raw && Boolean(props.footerLeft || props.footerRight);
+  const cardWidth = () => props.width ?? SIZE_WIDTH[props.size ?? "md"];
+  const backdropId = () =>
+    props.backdropTestID ?? (props.testID ? `${props.testID}-backdrop` : undefined);
+  const closeLabel = () => props.closeLabel ?? "关闭";
+
+  return (
+    <Dialog
+      open={props.open ?? true}
+      role={props.role ?? "dialog"}
+      accessibilityLabel={resolvedTitle() || closeLabel()}
+      closeOnBackdropPress={false}
+      closeOnEscape={canEscapeClose()}
+      onOpenChange={(e) => {
+        if (!e.open && canEscapeClose()) props.onClose();
+      }}
+      animation="fade"
+      backdropStyle={{ backgroundColor: BACKDROP_TONE[props.backdropTone ?? "default"] }}
+      class="flex-1 items-center justify-center p-4"
+    >
+      <View
+        testID={backdropId()}
+        role="button"
+        accessibilityLabel={closeLabel()}
+        class="absolute inset-0"
+        onPress={() => {
+          if (canBackdropClose()) props.onClose();
+        }}
+      />
+      <View
+        testID={props.testID}
+        onPress={() => {}}
+        style={{
+          width: cardWidth(),
+          maxWidth: props.maxWidth ?? "92%",
+          maxHeight: props.maxHeight ?? "90%",
+          ...(props.height ? { height: props.height } : {}),
+        }}
+        class="bg-white dark:bg-[#1E1D1B] border border-black/[0.08] dark:border-white/[0.12] rounded-2xl shadow-2xl overflow-hidden"
+      >
+        <If when={hasHeader()}>
+          <View
+            class={`px-5 py-3.5 flex-row items-center gap-2.5 ${
+              props.headerDivider !== false
+                ? "border-b border-black/[0.06] dark:border-white/[0.08]"
+                : ""
+            }`}
+          >
+            <If when={Boolean(props.titleLeading)}>{props.titleLeading}</If>
+            <If when={!props.titleLeading && Boolean(props.titleIcon)}>
+              <Ico
+                icon={props.titleIcon!}
+                size={15}
+                class="text-[#6F6A62] dark:text-[#ADA89F]"
+              />
+            </If>
+            <View class="flex-1 min-w-0">
+              <If when={Boolean(resolvedTitle())}>
+                <Text class="text-[15px] font-semibold leading-[20px] line-clamp-1 text-[#1E1C19] dark:text-[#F4F1EC]">
+                  {resolvedTitle()}
+                </Text>
+              </If>
+              <If when={Boolean(resolvedSubtitle())}>
+                <Text class="text-[11.5px] leading-[16px] line-clamp-1 text-[#7D776F] dark:text-[#A39E95] mt-0.5">
+                  {resolvedSubtitle()}
+                </Text>
+              </If>
+            </View>
+            <If when={Boolean(props.headerExtra)}>
+              <View class="flex-row items-center gap-1.5">{props.headerExtra}</View>
+            </If>
+            <If when={props.showClose !== false}>
+              <If when={Boolean(props.headerExtra)}>
+                <View class="w-px h-3.5 bg-black/[0.09] dark:bg-white/[0.12]" />
+              </If>
+              <SipDialogCloseButton
+                testID={props.closeTestID}
+                accessibilityLabel={closeLabel()}
+                disabled={isLocked}
+                onPress={props.onClose}
+              />
+            </If>
+          </View>
+        </If>
+
+        <If
+          when={Boolean(props.raw)}
+          else={
+            <View
+              class={
+                props.bodyClass ??
+                (props.height ? "flex-1 min-h-0 px-5 py-4 gap-3.5" : "px-5 py-4 gap-3.5")
+              }
+            >
+              {props.children}
+            </View>
+          }
+        >
+          {props.children}
+        </If>
+
+        <If when={hasFooter()}>
+          <SipDialogFooter left={props.footerLeft} right={props.footerRight} />
+        </If>
+      </View>
+    </Dialog>
+  );
+}

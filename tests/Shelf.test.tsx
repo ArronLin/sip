@@ -153,3 +153,30 @@ test("微信读书在书架内暂停、隐藏和恢复，不丢失当前书摘",
   await app.press("id:wr-close");
   await app.waitFor("id:shelf-open-weread:wr0");
 });
+
+test("WebDAV 未配置时不打扰顶栏，配置同步后显示状态图标与云端书角标", async () => {
+  using app = await open("./Shelf.tsx", { platform: "macos" });
+  await app.setViewport(1150, 800);
+  await app.waitFor("id:shelf-open-local0");
+  expect(app.shows("id:bookshelf-webdav-sync-btn")).toBe(false);
+  expect(app.shows("id:shelf-cloud-badge-local1")).toBe(true);
+
+  await app.press("id:bookshelf-import-more-btn");
+  await app.waitFor("id:shelf-webdav-menu");
+  await app.press("id:shelf-webdav-menu");
+  await app.waitFor("id:webdav-settings");
+
+  await app.press("id:webdav-preset-nutstore");
+  await app.type("id:webdav-user-input", "reader@example.com");
+  await app.type("id:webdav-pass-input", "app-token-123");
+  await app.press("id:webdav-test-btn");
+  await app.waitFor("text:✓ 连接正常 · 42ms · 发现 3 本已有电子书");
+
+  await app.press("id:webdav-save-btn");
+  await app.waitFor("text:✓ 同步完成：已是最新");
+  // 保存后自动收起表单，仅保留简洁状态卡片与「修改配置」
+  await app.waitFor("id:webdav-edit-toggle");
+  expect(app.shows("id:webdav-url-input")).toBe(false);
+  await app.press("id:webdav-modal-close");
+  await app.waitFor("id:bookshelf-webdav-sync-btn");
+});

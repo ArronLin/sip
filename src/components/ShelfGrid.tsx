@@ -7,6 +7,7 @@
 import { computed, Image, List, signal, Text, View } from "nsh";
 import { bookCoverSrc, weReadStitchedLocalIds } from "../store/bookStore";
 import type { BookItem, WeReadBook } from "../types";
+import { Cloud, Ico } from "./Icons";
 import { shelfLayout } from "./shelfLayout";
 
 export type ShelfBook = BookItem | WeReadBook;
@@ -70,6 +71,15 @@ export function ShelfCover(p: { book: ShelfBook; width: number }) {
           style={{ width: p.width, height: height() }}
           class="object-cover"
         />
+      </If>
+      <If when={!("bookId" in p.book) && p.book.syncStatus === "cloud_only" && p.width >= 44}>
+        <View
+          testID={`shelf-cloud-badge-${shelfId(p.book)}`}
+          class="absolute bottom-1.5 right-1.5 rounded-full bg-black/55 items-center justify-center"
+          style={{ width: 20, height: 20 }}
+        >
+          <Ico icon={Cloud} size={11} class="text-white" />
+        </View>
       </If>
       <View class="absolute inset-0 border border-black/[0.09] rounded" />
     </View>

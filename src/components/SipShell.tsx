@@ -40,7 +40,7 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import { walk } from "../store/walk";
-import { WalkView, WalkReturn } from "./WalkView";
+import { isFromWalk, WalkView } from "./WalkView";
 import { ArticleReader } from "./ArticleReader";
 import { BookMetaScraperModal } from "./BookMetaScraperModal";
 import { BookReaderWorkspace } from "./BookReaderWorkspace";
@@ -52,7 +52,9 @@ import { ForYouView } from "./ForYouView";
 import { HighlightsView } from "./HighlightsView";
 import { MediaWorkspace } from "./MediaWorkspace";
 import { OnboardingOverlay } from "./OnboardingOverlay";
+import { XBookmarkDeleteDialog } from "./XBookmarkDeleteDialog";
 import { useFolderScan } from "./WatchFolders";
+import { useWebDavSync } from "./WebDavSettings";
 import { PosterModal, type PosterOptions } from "./PosterModal";
 import { SettingsView } from "./SettingsView";
 import { FeedGroupDialog } from "./SettingsFeedsPanel";
@@ -69,15 +71,13 @@ let booted = false;
 
 export function SipShell(props: PosterOptions = {}) {
   useFolderScan();
+  useWebDavSync();
   if (!booted) {
     booted = true;
     void bootstrapApp();
   }
 
-  const fromWalk = () => {
-    const ch = activeChannel();
-    return "fromWalk" in ch && !!ch.fromWalk;
-  };
+  const fromWalk = isFromWalk;
   const walking = () => activeChannel().mode === "walk";
   function media(action:PlayerAction){
     if(activeChannel().mode!=="media")return false;
@@ -293,12 +293,9 @@ export function SipShell(props: PosterOptions = {}) {
         </If>
         <If when={walking()}><WalkView /></If>
         <If when={fromWalk()}>
-          <View class="flex-1 min-w-0">
-            <If when={!mediaFullscreen()}><WalkReturn /></If>
-            <If when={activeChannel().mode === "media"} else={<ArticleReader />}>
-              <MediaWorkspace />
-            </If>
-          </View>
+          <If when={activeChannel().mode === "media"} else={<ArticleReader />}>
+            <MediaWorkspace />
+          </If>
         </If>
         <If when={activeChannel().mode === "recommend"}>
           <ForYouView />
@@ -330,6 +327,7 @@ export function SipShell(props: PosterOptions = {}) {
       <CalibreImportModal />
       <KindleSendModal />
       <BookMetaScraperModal />
+      <XBookmarkDeleteDialog />
       <OnboardingOverlay />
 
       {/* Warm Espresso Floating Toast with Smooth Spring Entrance */}

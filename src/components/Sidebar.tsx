@@ -49,6 +49,7 @@ import {
   readingBooks,
   restoreStarterLibrary,
 } from "../store/bookStore";
+import { xBookmarkCount } from "../store/xBookmarks";
 import {
   BookOpen,
   Bookmark,
@@ -406,6 +407,11 @@ export function Sidebar() {
                 active={() => activeChannel().mode === "bookmarks"}
                 onPress={() => void selectChannel({ mode: "bookmarks", label: "收藏夹" })}
               />
+              <RailIconBtn
+                icon={MessageCircle}
+                active={() => activeChannel().mode === "x_bookmarks"}
+                onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
+              />
 
               <If when={sipSettings().showVocab}>
                 <RailIconBtn
@@ -600,6 +606,22 @@ export function Sidebar() {
               icon={Bookmark}
               active={() => activeChannel().mode === "bookmarks"}
               onPress={() => void selectChannel({ mode: "bookmarks", label: "收藏夹" })}
+            />
+            <NavRow
+              label="X 书签"
+              icon={MessageCircle}
+              badge={() => (xBookmarkCount() > 0 ? String(xBookmarkCount()) : "")}
+              active={() => activeChannel().mode === "x_bookmarks"}
+              onContextMenu={(e) => {
+                const items: MenuItem[] = [
+                  {
+                    label: "X 书签同步设置…",
+                    onSelect: () => openSettingsPage("x_bookmarks"),
+                  },
+                ];
+                void Menu.popup(items, e.pagePosition);
+              }}
+              onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
             />
               <If when={sipSettings().showVocab}>
                 <NavRow

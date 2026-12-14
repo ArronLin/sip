@@ -1,12 +1,13 @@
 /**
- * [INPUT]: study 的时间转换与文本导出、appStore 的当前单集、sipApi.study 的原生操作。
+ * [INPUT]: study 的时间转换与文本导出、appStore 的当前单集、sipApi.study 的原生操作、SipDialog 弹窗容器。
  * [OUTPUT]: StudyDialog 提供章节、校准、字幕来源、校订、导出和播放队列。
  * [POS]: MediaWorkspace 只挂载一个对话框。每次写入都核对单集和版本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {Clipboard,computed,signal,Scroll,Text,View,cleanup} from "nsh";
-import {Dialog,Input} from "nsh/base";
+import {Input} from "nsh/base";
 import {SipButton as Button} from "./SipButton";
+import {SipDialog} from "./SipDialog";
 import {activeEpisodeDetail,episodes,selectedEpisodeId,notify,mediaAiJob} from "../store/appStore";
 import {sipApi} from "../api/client";
 import {pane,editLine,playhead,playbackTime,upNext,enqueue,sleepUntil,stamps,missing,serialize,type Chapter,type OutputFormat,type Display} from "../store/study";
@@ -86,14 +87,16 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
       message(failed().length?"还有 "+failed().length+" 句未译":"译文已补齐");
     });
   }
-  return <Dialog open={true} animation="fade" onOpenChange={e=>{if(!e.open)close();}}
-    class="flex-1 items-center justify-center" backdropStyle={{backgroundColor:"rgba(18,17,15,0.33)"}}>
-    <View testID="study-dialog" style={{width:540,maxWidth:"94%",maxHeight:"90%",height:464}}
-      class="bg-white dark:bg-[#1C1B19] rounded-2xl p-5 gap-3 shadow-2xl">
-      <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-[15px] font-semibold line-clamp-1 dark:text-white">{d().episode.title}</Text>
-        <Button label="关闭" size="xs" variant="ghost" testID="study-close" onPress={close}/>
-      </View>
+  return <SipDialog
+    width={548}
+    height={476}
+    maxWidth="94%"
+    testID="study-dialog"
+    closeTestID="study-close"
+    title={()=>d().episode.title}
+    closeDisabled={disabled}
+    onClose={close}
+  >
       <View class={row}>
         <Each of={["章节","字幕","校准","校订","导出","播放"] as const}>{tab=>
           <Button size="sm" testID={"study-"+tab()} label={tab} disabled={disabled}
@@ -196,6 +199,5 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
         </If>
       </Scroll>
       <If when={disabled()||!!status()}><Text class={error()?"text-[12px] text-[#B33D24]":hint}>{status()||"正在"+busy()+"…"}</Text></If>
-    </View>
-  </Dialog>
+  </SipDialog>;
 }

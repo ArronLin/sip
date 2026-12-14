@@ -13,6 +13,7 @@ import type {
   BookQuickPrompt,
   BookServerInfo,
   HighlightItem,
+  WebDavStatus,
   WeReadBook,
   WeReadStatus,
 } from "../types";
@@ -82,6 +83,9 @@ export const activeBookLoading = signal(false);
 export const calibreModalOpen = signal(false);
 export const kindleModalBookId = signal<string | null>(null);
 export const metaScraperBookId = signal<string | null>(null);
+export const webDavStatus = signal<WebDavStatus | null>(null);
+export const webDavSyncing = signal(false);
+export const webDavModalOpen = signal(false);
 export const coverCacheBust = signal(1);
 
 export const readingBooks = computed(() =>
@@ -142,6 +146,96 @@ export async function reloadWeReadStatus() {
   }
 }
 
+export async function reloadWebDavStatus() {
+  try {
+    const st = await sipApi.getWebDavStatus();
+    webDavStatus.set(st);
+    return st;
+  } catch {
+    return null;
+  }
+}
+
+let webDavAutoTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function scheduleWebDavAutoSync(delayMs = 5000) {
+  const st = webDavStatus();
+  if (!st?.configured || !st.config.enabled || !st.config.autoSync) return;
+  if (webDavAutoTimer) clearTimeout(webDavAutoTimer);
+  webDavAutoTimer = setTimeout(() => {
+    webDavAutoTimer = null;
+    void syncWebDavNow(false);
+  }, delayMs);
+}
+
+export async function syncWebDavNow(manual = true) {
+  if (webDavSyncing()) return null;
+  const st = webDavStatus() ?? (await reloadWebDavStatus());
+  if (!st?.configured) {
+    if (manual) {
+      webDavModalOpen.set(true);
+    }
+    return null;
+  }
+  if (!manual && (!st.config.enabled || !st.config.autoSync)) return null;
+  webDavSyncing.set(true);
+  try {
+    const res = await sipApi.syncWebDav(manual);
+    webDavStatus.set(res.status);
+    const changed =
+      !res.report.upToDate &&
+      (res.report.uploadedBooks > 0 ||
+        res.report.downloadedBooks > 0 ||
+        res.report.cloudAdded > 0 ||
+        res.report.updatedStates > 0 ||
+        res.report.deletedBooks > 0);
+    if (changed) {
+      await reloadBooks();
+      void loadHighlights();
+      coverCacheBust.update((v) => v + 1);
+    }
+    if (manual) {
+      notify(`WebDAV 同步完成：${res.report.summary}`);
+    } else if (res.report.cloudAdded > 0 || res.report.downloadedBooks > 0) {
+      notify(`WebDAV 已同步：${res.report.summary}`);
+    }
+    return res.report;
+  } catch (e) {
+    void reloadWebDavStatus();
+    if (manual) {
+      notify(`WebDAV 同步失败：${String(e)}`, "error");
+    }
+    return null;
+  } finally {
+    webDavSyncing.set(false);
+  }
+}
+
+export async function downloadWebDavBookNow(book: BookItem) {
+  try {
+    notify(`正在从 WebDAV 下载《${book.title}》…`);
+    const res = await sipApi.downloadWebDavBook(book.id);
+    await reloadBooks();
+    void reloadWebDavStatus();
+    notify(`已下载到本地：《${res.book.title}》`);
+    return res.book;
+  } catch (e) {
+    notify(`下载失败：${String(e)}`, "error");
+    return null;
+  }
+}
+
+export async function releaseLocalBookCache(book: BookItem) {
+  try {
+    await sipApi.releaseLocalBookFile(book.id);
+    await reloadBooks();
+    void reloadWebDavStatus();
+    notify(`已释放《${book.title}》本地文件，保留云端副本`);
+  } catch (e) {
+    notify(`释放失败：${String(e)}`, "error");
+  }
+}
+
 export async function reloadBooks() {
   booksLoading.set(true);
   try {
@@ -149,6 +243,7 @@ export async function reloadBooks() {
     books.set(res.books);
     if (res.bookServer) bookServer.set(res.bookServer);
     void reloadWeReadStatus();
+    void reloadWebDavStatus();
   } catch (e) {
     notify(`加载书架失败：${String(e)}`, "error");
   } finally {
@@ -173,6 +268,9 @@ export async function openBookReader(
   opts?: { targetCfi?: string; targetPage?: number }
 ) {
   const existing = books().find((b) => b.id === bookId);
+  if (existing?.syncStatus === "cloud_only") {
+    notify(`正在从 WebDAV 下载《${existing.title}》…`);
+  }
   activeChannel.set({
     mode: "book-reader",
     bookId,
@@ -183,6 +281,9 @@ export async function openBookReader(
   activeBookLoading.set(true);
   try {
     const detail = await sipApi.getBookDetail(bookId);
+    if (existing?.syncStatus === "cloud_only") {
+      void reloadBooks();
+    }
     // 让首次加载直接定位。此时画布尚未就绪，发送跳转消息会丢失。
     const target=opts?.targetCfi||opts?.targetPage;
     activeBookDetail.set(target?{...detail,book:{...detail.book,
@@ -286,6 +387,7 @@ export async function importDroppedBookUris(uris: string[]): Promise<{
   }
   if (added > 0) {
     await reloadBooks();
+    scheduleWebDavAutoSync();
     notify(
       added === 1 && firstBook
         ? `已加入 Sip 本地书架：《${firstBook.title}》`
@@ -340,6 +442,7 @@ export async function importBooksViaPicker(): Promise<number> {
     }
     if (added > 0) {
       await reloadBooks();
+      scheduleWebDavAutoSync();
       notify(`已成功导入 ${added} 本书到 Sip 本地书架`);
     }
     return added;
@@ -395,6 +498,7 @@ export async function updateBookStatusOrMeta(
       if (det && det.book.id === id) {
         activeBookDetail.set({ ...det, book: { ...det.book, ...res.book } });
       }
+      scheduleWebDavAutoSync();
     }
   } catch (e) {
     notify(`更新书目信息失败：${String(e)}`, "error");
@@ -409,6 +513,7 @@ export async function removeBookFromLibrary(id: string, deleteFile = false) {
       activeBookDetail.set(null);
       openBookshelf("all");
     }
+    scheduleWebDavAutoSync();
     notify(deleteFile ? "已从书架移除并清理本地副本" : "已从书架移除");
   } catch (e) {
     notify(`移除失败：${String(e)}`, "error");

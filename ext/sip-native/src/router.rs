@@ -5,9 +5,9 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::{
-    ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools, cards,
-    discovery, kindle_sync, knowledge, mcp_server, media,
-    obsidian_source, recommender, rss_api, state::SipState, web_archive, weread_sync,
+    ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools,
+    book_webdav, cards, discovery, kindle_sync, knowledge, mcp_server, media, obsidian_source,
+    recommender, rss_api, state::SipState, web_archive, weread_sync, x_bookmarks, x_sync_sources,
 };
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -40,6 +40,13 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             }
             let book_appearance = state.book_db.lock().get_appearance();
             let book_prompts = state.book_db.lock().get_quick_prompts();
+            let _ = x_bookmarks::ensure_x_tables(&state);
+            let x_bookmark_count: i64 = state
+                .rss_db
+                .lock()
+                .conn()
+                .query_row("SELECT COUNT(*) FROM x_bookmarks_meta", [], |r| r.get(0))
+                .unwrap_or(0);
             json!({
                 "qiaomuSources": sources,
                 "personalFeeds": personal_feeds,
@@ -58,6 +65,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 "obsidianSources": obsidian_sources,
                 "allLabels": all_labels,
                 "vaultRevision": obsidian_source::current_vault_revision(),
+                "xBookmarkCount": x_bookmark_count,
             })
         }
         "/media/study" => state.rt.block_on(crate::study::action(&state,&payload))?,
@@ -1127,14 +1135,24 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("缺少 book id"))?;
-            let book = state
+            let mut book = state
                 .book_db
                 .lock()
                 .get_book(id)?
                 .ok_or_else(|| anyhow!("书籍不存在：{id}"))?;
-            let bookmarks = state.book_db.lock().list_bookmarks(id)?;
-            let chats = state.book_db.lock().list_chats(id)?;
-            let draft = state.book_db.lock().get_draft(id);
+            if book.sync_status == "cloud_only"
+                || (!book.remote_path.is_empty()
+                    && (book.file_path.trim().is_empty()
+                        || !std::path::Path::new(&book.file_path).is_file()))
+            {
+                book = state
+                    .rt
+                    .block_on(book_webdav::ensure_book_downloaded(&state, &book.id))?;
+            }
+            let effective_id = book.id.clone();
+            let bookmarks = state.book_db.lock().list_bookmarks(&effective_id)?;
+            let chats = state.book_db.lock().list_chats(&effective_id)?;
+            let draft = state.book_db.lock().get_draft(&effective_id);
             let prompts = state.book_db.lock().get_quick_prompts();
             let appearance = state.book_db.lock().get_appearance();
             let audio_state = book_read_along::get_book_audio_state(&state, &book.id)
@@ -1232,6 +1250,33 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/books/watch/scan" => {
             let folder = payload.get("folder").and_then(Value::as_str);
             state.rt.block_on(book_meta::scan_watch_folder(&state, folder))?
+        }
+        "/books/webdav/status" => book_webdav::webdav_get_status(&state)?,
+        "/books/webdav/save" => book_webdav::webdav_save_config(&state, &payload)?,
+        "/books/webdav/disconnect" => book_webdav::webdav_disconnect(&state)?,
+        "/books/webdav/test" => state.rt.block_on(book_webdav::webdav_test_connection(&state, &payload))?,
+        "/books/webdav/sync" => {
+            let force_scan = payload
+                .get("forceScan")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state.rt.block_on(book_webdav::webdav_sync_now(&state, force_scan))?
+        }
+        "/books/webdav/download" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 book id"))?;
+            let book = state.rt.block_on(book_webdav::ensure_book_downloaded(&state, id))?;
+            json!({ "book": book })
+        }
+        "/books/webdav/release-local" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 book id"))?;
+            let book = state.book_db.lock().release_local_book_file(id)?;
+            json!({ "book": book })
         }
         "/books/audio/attach" => {
             let book_id = payload
@@ -1475,6 +1520,110 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let value = payload.get("value").and_then(Value::as_f64).unwrap_or(1.0);
             let meta_text = payload.get("metaText").and_then(Value::as_str).unwrap_or("");
             recommender::record_event(&state, item_id, item_kind, source_id, event_type, value, meta_text)?
+        }
+
+        // ── X (Twitter) Bookmarks Sync, Tombstones, CLI & OAuth 2.0 PKCE ─────
+        "/x/status" => x_bookmarks::get_x_bookmarks_status(&state)?,
+        "/x/settings/save" => {
+            let saved = x_bookmarks::save_x_sync_settings(&state, &payload)?;
+            json!({ "ok": true, "settings": saved })
+        }
+        "/x/folders" => json!({ "folders": x_bookmarks::list_x_folders(&state)? }),
+        "/x/tombstones" => {
+            let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(200);
+            json!({ "tombstones": x_bookmarks::list_tombstones(&state, limit)? })
+        }
+        "/x/tombstone/restore" => {
+            let tid = payload
+                .get("tweetId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 tweetId"))?;
+            x_bookmarks::restore_tombstone(&state, tid)?;
+            json!({ "ok": true })
+        }
+        "/x/pending-unbookmark/cancel" => {
+            let tid = payload
+                .get("tweetId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 tweetId"))?;
+            x_bookmarks::cancel_pending_unbookmark(&state, tid)?;
+            json!({ "ok": true })
+        }
+        "/x/delete" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少书签 id"))?;
+            let also_remote = payload
+                .get("alsoUnbookmarkRemote")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state
+                .rt
+                .block_on(x_sync_sources::delete_and_maybe_unbookmark(&state, id, also_remote))?
+        }
+        "/x/sync/cli" => {
+            let tool = payload.get("tool").and_then(Value::as_str).unwrap_or("auto");
+            let limit = payload.get("limit").and_then(Value::as_u64).map(|v| v as usize);
+            let folder_id = payload.get("folderId").and_then(Value::as_str);
+            x_sync_sources::sync_via_local_cli(&state, tool, limit, folder_id)?
+        }
+        "/x/cli/install" => {
+            let tool = payload
+                .get("tool")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少待安装的 CLI 名称"))?;
+            x_sync_sources::install_local_x_cli(tool)?
+        }
+        "/x/import/json" => {
+            if let Some(json_text) = payload.get("jsonText").and_then(Value::as_str) {
+                let raw: Value = serde_json::from_str(json_text)
+                    .map_err(|e| anyhow!("JSON 解析失败：{e}"))?;
+                let items = x_bookmarks::parse_bookmarks_json(&raw, "json_import");
+                if items.is_empty() {
+                    return Err(anyhow!(
+                        "未在 JSON 中识别出可导入的 X 书签（支持 Clipper / bird / xurl / twitter-web-exporter / xarchive / qiaomu-x-helper 格式）"
+                    ));
+                }
+                let mut res = x_bookmarks::ingest_bookmarks(&state, &items, "json_import", None)?;
+                if let Some(obj) = res.as_object_mut() {
+                    obj.insert("parsed".into(), json!(items.len()));
+                }
+                res
+            } else {
+                let file_path = payload
+                    .get("filePath")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("缺少 JSON 文件路径或内容"))?;
+                x_sync_sources::import_bookmarks_from_json_file(&state, file_path)?
+            }
+        }
+        "/x/oauth/start" => {
+            let client_id = payload
+                .get("clientId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            x_sync_sources::start_x_oauth_pkce(std::sync::Arc::clone(&state), client_id)?
+        }
+        "/x/oauth/status" => x_sync_sources::get_oauth_flow_status(),
+        "/x/oauth/disconnect" => {
+            x_sync_sources::disconnect_x_oauth(&state)?;
+            json!({ "ok": true })
+        }
+        "/x/sync/api" => {
+            let max_pages = payload.get("maxPages").and_then(Value::as_u64).unwrap_or(2) as usize;
+            state
+                .rt
+                .block_on(x_sync_sources::sync_via_x_api_v2(&state, max_pages))?
+        }
+        "/x/enrich-link" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少书签 id"))?;
+            state
+                .rt
+                .block_on(x_sync_sources::enrich_x_bookmark_external_link(&state, id))?
         }
 
         _ => return Err(anyhow!("未知接口路由：{route}")),

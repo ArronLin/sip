@@ -558,6 +558,9 @@ pub fn import_downloaded_book(
         isbn: String::new(),
         rating: 0.0,
         audio_path: String::new(),
+        sync_status: "local".to_string(),
+        remote_path: String::new(),
+        meta_updated_at: now,
     };
     db.upsert_book(&book)?;
     Ok(book)

@@ -1,11 +1,11 @@
 /**
- * [INPUT]: FeedGroups 编辑分组。appStore 提供订阅。sipApi 提供刷新及 OPML。
+ * [INPUT]: FeedGroups 编辑分组。appStore 提供订阅。sipApi 提供刷新及 OPML。SipDialog 提供统一弹窗壳。
  * [OUTPUT]: SettingsFeedsSection 管理订阅。FeedGroupDialog 从侧栏打开。
  * [POS]: 两个入口共用列表和移组菜单。仅设置页提供导入与退订。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Clipboard, computed, List, signal, Text, View } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Input } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { sipApi } from "../api/client";
 import {
@@ -14,6 +14,7 @@ import {
 } from "../store/appStore";
 import { ChevronDown, Plus } from "./Icons";
 import { SipButton } from "./SipButton";
+import { SipDialog } from "./SipDialog";
 import { FeedGroups, groupDialogOpen, groupTitle, groupHint, inputClass, SubscriptionMark } from "./FeedGroups";
 
 const panel="gap-3 rounded-xl p-5 border border-black/[0.08] dark:border-white/[0.09] bg-white dark:bg-[#1C1B19]";
@@ -131,20 +132,22 @@ export function FeedGroupDialog(){
   const moving=signal(false);
   return <If when={groupDialogOpen()}>{()=>{
     moving.set(false);
-    return <Dialog open={true} onOpenChange={e=>{if(!e.open)groupDialogOpen.set(false);}} animation="fade"
-      backdropStyle={{backgroundColor:"rgba(18,17,15,0.32)"}} class="flex-1 items-center justify-center">
-      <View class="absolute inset-0" role="button" accessibilityLabel="关闭分组" onPress={()=>groupDialogOpen.set(false)}/>
-      <View onPress={()=>{}} testID="feed-groups-dialog" class={panel+" rounded-2xl gap-4"} style={{width:548,maxWidth:"94%"}}>
-        <View class="flex-row items-center justify-between">
-          <View class="flex-row items-center gap-1">
-            <SipButton label="管理分组" size="sm" variant={()=>moving()?"ghost":"primary"} onPress={()=>moving.set(false)}/>
-            <SipButton testID="group-move" label="移动订阅" size="sm" variant={()=>moving()?"primary":"ghost"} onPress={()=>moving.set(true)}/>
-          </View>
-          <SipButton label="完成" size="sm" variant="ghost" testID="group-done" onPress={()=>groupDialogOpen.set(false)}/>
+    return <SipDialog
+      width={548}
+      maxWidth="94%"
+      testID="feed-groups-dialog"
+      closeTestID="group-done"
+      closeLabel="关闭分组"
+      onClose={()=>groupDialogOpen.set(false)}
+      titleLeading={
+        <View class="flex-row items-center gap-1">
+          <SipButton label="管理分组" size="sm" variant={()=>moving()?"ghost":"primary"} onPress={()=>moving.set(false)}/>
+          <SipButton testID="group-move" label="移动订阅" size="sm" variant={()=>moving()?"primary":"ghost"} onPress={()=>moving.set(true)}/>
         </View>
-        <If when={moving()} else={<FeedGroups/>}><SubscriptionList compact/></If>
-      </View>
-    </Dialog>;
+      }
+    >
+      <If when={moving()} else={<FeedGroups/>}><SubscriptionList compact/></If>
+    </SipDialog>;
   }}</If>;
 }
 

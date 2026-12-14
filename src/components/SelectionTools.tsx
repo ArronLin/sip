@@ -1,18 +1,21 @@
 /**
- * [INPUT]: selection 提供工具位置和出处。WordCard 查词。appStore 保存金句。
+ * [INPUT]: selection 提供工具位置和出处。WordCard 查词。appStore 保存金句。SipDialog 提供统一弹窗壳。
  * [OUTPUT]: SelectionBar、SelectionTranslation 和 SelectionSettings。
  * [POS]: 各阅读器只提供选文与专用动作。工具栏与更多菜单共用一份操作表。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {Clipboard,cleanup,computed,effect,Scroll,signal,Text,View} from "nsh";
-import {Dialog,Input} from "nsh/base";
+import {Input} from "nsh/base";
 import {sipApi} from "../api/client";
 import {highlights,notify,openPosterForQuote,saveHighlight,vocabBook} from "../store/appStore";
 import {configuringTools,names,prefs,resetTools,tools,wordSource,type Passage,type Place,type Tool} from "../store/selection";
 import {englishTerm,openWordCard} from "./WordCard";
 import {SipButton} from "./SipButton";
+import {SipDialog} from "./SipDialog";
+import {SipSpinner} from "./SipArt";
+import {SIP_ACCENT} from "../utils/tokens";
 import {HIGHLIGHT_PALETTE} from "../utils/textHighlights";
-import {BookOpen,Bookmark,Copy,Ellipsis,Feather,Highlighter,Ico,ImageIcon,Languages,PenLine,Settings,Volume2} from "./Icons";
+import {BookOpen,Bookmark,Copy,Ellipsis,Feather,Highlighter,Ico,ImageIcon,Languages,PenLine,RefreshCw,Settings,Volume2} from "./Icons";
 
 const ink="text-[#322F2B] dark:text-[#F1EDE7]";
 const accent="text-[#AC4708] dark:text-[#FFAA68]";
@@ -20,16 +23,17 @@ const muted="text-[12px] leading-[19px] text-[#756F68] dark:text-[#B6B0A7]";
 const surface="bg-white dark:bg-[#232220] border border-black/[0.09] dark:border-white/[0.13]";
 const hover="rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.09] active:opacity-65";
 const icons={color:Highlighter,translate:Languages,quote:Bookmark,lookup:BookOpen,note:PenLine,ask:Feather,poster:ImageIcon,read:Volume2,copy:Copy};
-const backdrop={backgroundColor:"rgba(20,19,17,0.25)"};
 const places:Place[]=["bar","more","off"];
 const position={bar:"常用",more:"更多",off:"隐藏"};
 
-export function SelectionSettings(){
-  return <View class="gap-2">
-    <View class="flex-row items-center">
-      <Text class={"flex-1 text-[15px] font-semibold "+ink}>选文工具栏</Text>
-      <SipButton label="恢复默认" size="xs" variant="ghost" testID="tools-reset" onPress={resetTools}/>
-    </View>
+export function SelectionSettings(props:{embedded?:boolean}={}){
+  return <View class="gap-2.5">
+    <If when={!props.embedded}>
+      <View class="flex-row items-center">
+        <Text class={"flex-1 text-[15px] font-semibold "+ink}>选文工具栏</Text>
+        <SipButton label="恢复默认" size="xs" variant="ghost" testID="tools-reset" onPress={resetTools}/>
+      </View>
+    </If>
     <Text class={muted}>常用工具直接显示，其他工具收进「…」。各页面只显示可用的操作。</Text>
     <Each of={tools}>{id=>
       <View class="flex-row items-center gap-2">
@@ -197,8 +201,31 @@ export function SelectionBar(p:Actions&{prefix:string;canLookup:boolean;inline?:
   </View>;
 }
 
+function HeaderSegment<T extends string>(p:{
+  options:{id:T;label:string}[];
+  value:()=>T;
+  onSelect:(v:T)=>void;
+  prefix:string;
+}){
+  return <View class="flex-row items-center rounded-lg p-0.5 bg-[#F3F1ED] dark:bg-[#2B2926]">
+    <Each of={p.options}>{opt=>{
+      const active=()=>p.value()===opt().id;
+      return <View role="button" testID={`${p.prefix}-${opt().id}`} style={{cursor:"pointer"}}
+        class={`rounded-md px-2 py-0.5 ${active()?"bg-white dark:bg-[#46433E] shadow-xs":"hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-70"}`}
+        onPress={()=>{if(!active())p.onSelect(opt().id);}}>
+        <Text class={`text-[11.5px] leading-[16px] ${active()?"font-medium text-[#211E1A] dark:text-[#F4F1EC]":"text-[#767068] dark:text-[#A9A39A]"}`}>
+          {opt().label}
+        </Text>
+      </View>;
+    }}</Each>
+  </View>;
+}
+
 export function SelectionTranslation(){
-  const adding=signal(false);
+  const adding=signal(false),savingQuote=signal(false),savingNote=signal(false),copied=signal(false);
+  let copyTimer:ReturnType<typeof setTimeout>|undefined;
+  cleanup(()=>{if(copyTimer)clearTimeout(copyTimer);});
+  const resetCopied=()=>{if(copyTimer){clearTimeout(copyTimer);copyTimer=undefined;}copied.set(false);};
   const known=(word:string)=>!!vocabBook()?.words.some(w=>w.word.toLowerCase()===word.toLowerCase());
   async function add(p:Passage,word:string){
     if(!word||!translation()||adding()||known(word))return;
@@ -212,74 +239,156 @@ export function SelectionTranslation(){
   }
   return <>
     <If when={configuringTools()}>
-      <Dialog open={true} backdropStyle={backdrop} class="flex-1 items-center justify-center" animation="fade"
-        onOpenChange={e=>{if(!e.open)configuringTools.set(false);}}>
-        <View class={surface+" rounded-2xl p-5 gap-3 shadow-xl"} style={{width:420,maxWidth:"94%",maxHeight:"92%"}}>
-          <Scroll style={{height:396}}><SelectionSettings/></Scroll>
-          <View class="flex-row justify-end"><SipButton label="完成" testID="tools-done" variant="primary" onPress={()=>configuringTools.set(false)}/></View>
-        </View>
-      </Dialog>
+      <SipDialog
+        size="sm"
+        title="选文工具栏"
+        titleIcon={Settings}
+        testID="tools-dialog"
+        closeTestID="tools-close"
+        onClose={()=>configuringTools.set(false)}
+        footerLeft={<SipButton label="恢复默认" size="sm" variant="ghost" testID="tools-reset" onPress={resetTools}/>}
+        footerRight={<SipButton label="完成" size="sm" testID="tools-done" variant="primary" onPress={()=>configuringTools.set(false)}/>}
+      >
+        <Scroll style={{height:356}}><SelectionSettings embedded/></Scroll>
+      </SipDialog>
     </If>
     <If when={current()}>{snapshot=>{
       const raw=()=>snapshot().quote.quoteOrig;
       const word=()=>englishTerm(raw());
       const single=()=>word()&&!word().includes(" ")&&target()==="zh-CN"&&!!translation();
-      return <Dialog open={true} onOpenChange={e=>{if(!e.open)closeTranslation();}} animation="fade"
-        backdropStyle={backdrop} class="flex-1 items-center justify-center">
-        <View testID="selection-translation" style={{width:486,maxWidth:"92%",maxHeight:"90%"}}
-          class={surface+" rounded-2xl shadow-xl p-5 gap-3"}>
-          <View class="flex-row gap-1 items-center">
-            <Text class={"flex-1 text-[15px] font-semibold "+ink}>选文翻译</Text>
-            <SipButton size="xs" variant="ghost" label={()=>engine()==="google"?"换 AI":"换 Google"} onPress={()=>{
-              engine.set(engine()==="google"?"ai":"google");void translate(snapshot());
-            }}/>
-            <SipButton size="xs" variant="ghost" label={()=>target()==="zh-CN"?"译成英文":"译成中文"} onPress={()=>{
-              target.set(target()==="zh-CN"?"en":"zh-CN");void translate(snapshot());
-            }}/>
-            <SipButton testID="translation-close" size="xs" label="关闭" variant="ghost" onPress={closeTranslation}/>
-          </View>
-          <Scroll style={{height:Math.min(260,56+Math.ceil((raw().length+translation().length)/30)*23)}}>
-            <View selectable class="gap-3">
-              <Text class="text-[14px] leading-[22px] text-[#706B65] dark:text-[#ADA9A2]">{raw()}</Text>
-              <Text class={"text-[17px] leading-[27px] "+ink}>
-                {pending()?"正在翻译…":translation()||"暂时无法翻译，请重试。"}
-              </Text>
-            </View>
-          </Scroll>
-          <Text class={muted+" line-clamp-2"}>{[snapshot().quote.sourceAuthor,snapshot().quote.sourceTitle,snapshot().quote.timeLabel].filter(Boolean).join(" · ")}</Text>
-          <View class="flex-row flex-wrap items-center gap-2 border-t border-black/[0.08] dark:border-white/10 pt-3">
+      const sourceLine=()=>[snapshot().quote.sourceAuthor,snapshot().quote.sourceTitle,snapshot().quote.timeLabel].filter(Boolean).join(" · ");
+      const close=()=>{resetCopied();closeTranslation();};
+      return <SipDialog
+        size="md"
+        title="选文翻译"
+        titleIcon={Languages}
+        testID="selection-translation"
+        closeTestID="translation-close"
+        backdropTestID="translation-backdrop"
+        backdropTone="light"
+        onClose={close}
+        headerExtra={
+          <>
+            <HeaderSegment
+              prefix="translation-engine"
+              options={[{id:"google",label:"Google"},{id:"ai",label:"AI"}]}
+              value={engine}
+              onSelect={v=>{resetCopied();engine.set(v);void translate(snapshot());}}
+            />
+            <HeaderSegment
+              prefix="translation-target"
+              options={[{id:"zh-CN",label:"中"},{id:"en",label:"英"}]}
+              value={target}
+              onSelect={v=>{resetCopied();target.set(v);void translate(snapshot());}}
+            />
+          </>
+        }
+        footerLeft={
+          <>
+            <If when={!pending()&&(!translation()||prefs.copy.enabled())}>
+              <SipButton
+                size="sm"
+                variant="ghost"
+                testID="translation-copy"
+                icon={translation()?Copy:RefreshCw}
+                label={()=>translation()?"复制译文":"重试"}
+                done={copied}
+                doneLabel="已复制"
+                onPress={async()=>{
+                  if(!translation())return translate(snapshot());
+                  try{
+                    await Clipboard.write({text:translation()});
+                    resetCopied();copied.set(true);
+                    copyTimer=setTimeout(()=>copied.set(false),1600);
+                    notify("已复制译文");
+                  }catch{notify("无法复制译文","error");}
+                }}
+              />
+            </If>
+            <If when={snapshot().quote.sourceKind==="book"&&prefs.note.enabled()&&!!translation()}>
+              <SipButton
+                size="sm"
+                variant="ghost"
+                icon={PenLine}
+                label="存笔记"
+                loading={savingNote}
+                loadingLabel="保存中…"
+                onPress={async()=>{
+                  const p=snapshot();
+                  savingNote.set(true);
+                  try{if(await collect(p,"note","amber",translation())&&current()===p)close();}
+                  finally{savingNote.set(false);}
+                }}
+              />
+            </If>
+          </>
+        }
+        footerRight={
+          <>
             <If when={prefs.lookup.enabled() && /[a-zA-Z]/.test(raw())}>
-              <SipButton testID="translation-vocab" variant="accent" label={()=>single()?known(word())?"已加入生词本":"加入生词本":"选词收藏"}
-                disabled={()=>adding()||pending()||!!single()&&known(word())} onPress={()=>{
+              <SipButton
+                size="sm"
+                testID="translation-vocab"
+                icon={BookOpen}
+                variant={()=>prefs.quote.enabled()?"secondary":"primary"}
+                label={()=>single()?"加入生词本":"选词收藏"}
+                loading={adding}
+                loadingLabel="加入中…"
+                done={()=>Boolean(single()&&known(word()))}
+                doneLabel="已加入生词本"
+                disabled={()=>pending()||Boolean(single()&&known(word()))}
+                onPress={()=>{
                   const p=snapshot();
                   if(single())return add(p,word());
                   const src=wordSource(p,target()==="zh-CN"?translation():undefined);
                   const selected=raw();
-                  closeTranslation();openWordCard({...src,choices:selected});
-                }}/>
+                  close();openWordCard({...src,choices:selected});
+                }}
+              />
             </If>
             <If when={prefs.quote.enabled()}>
-              <SipButton label="收金句" testID="translation-quote" disabled={pending} onPress={async()=>{
-                const p=snapshot();
-                if(await collect({...p,quote:{...p.quote,quoteZh:target()==="zh-CN"?translation():p.quote.quoteZh}},"quote")&&current()===p)closeTranslation();
-              }}/>
+              <SipButton
+                size="sm"
+                variant="primary"
+                icon={Bookmark}
+                label="收金句"
+                testID="translation-quote"
+                loading={savingQuote}
+                loadingLabel="收藏中…"
+                disabled={pending}
+                onPress={async()=>{
+                  const p=snapshot();
+                  savingQuote.set(true);
+                  try{
+                    if(await collect({...p,quote:{...p.quote,quoteZh:target()==="zh-CN"?translation():p.quote.quoteZh}},"quote")&&current()===p)close();
+                  }finally{savingQuote.set(false);}
+                }}
+              />
             </If>
-            <If when={snapshot().quote.sourceKind==="book"&&prefs.note.enabled()&&!!translation()}>
-              <SipButton label="存笔记" onPress={async()=>{
-                const p=snapshot();
-                if(await collect(p,"note","amber",translation())&&current()===p)closeTranslation();
-              }}/>
-            </If>
-            <If when={!pending()&&(!translation()||prefs.copy.enabled())}>
-              <SipButton label={()=>translation()?"复制译文":"重试"} variant="ghost" onPress={async()=>{
-                if(!translation())return translate(snapshot());
-                try{await Clipboard.write({text:translation()});notify("已复制译文");}
-                catch{notify("无法复制译文","error");}
-              }}/>
+          </>
+        }
+      >
+        <Scroll style={{height:Math.min(264,74+Math.ceil((raw().length+translation().length)/28)*24)}}>
+          <View selectable class="gap-3">
+            <View class="rounded-xl bg-[#F7F6F3] dark:bg-[#272522] px-3.5 py-2.5">
+              <Text class="text-[13.5px] leading-[21px] text-[#6B665F] dark:text-[#AAA49B]">{raw()}</Text>
+            </View>
+            <If when={pending()} else={
+              <Text class={"text-[16.5px] leading-[27px] px-0.5 "+(translation()?ink:"text-[14px] text-[#847E76] dark:text-[#9E988E]")}>
+                {translation()||"暂时无法翻译，可切换引擎或点击重试。"}
+              </Text>
+            }>
+              <View class="flex-row items-center gap-2 px-0.5 py-1">
+                <SipSpinner size={14} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.22)"/>
+                <Text class="text-[14px] text-[#7D776F] dark:text-[#A39E95]">正在翻译…</Text>
+              </View>
             </If>
           </View>
-        </View>
-      </Dialog>;
+        </Scroll>
+        <If when={Boolean(sourceLine())}>
+          <Text class="text-[11.5px] leading-[17px] text-[#857F77] dark:text-[#9E988E] line-clamp-2">{sourceLine()}</Text>
+        </If>
+      </SipDialog>;
     }}</If>
   </>;
 }

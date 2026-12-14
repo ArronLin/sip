@@ -7,8 +7,9 @@
 import {enqueue,upNext} from "../store/study";
 import { Popup, popupAnchor } from "./Popup";
 import { SIP_ACCENT } from "../utils/tokens";
-import { computed, effect, Image, List, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Image, List, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { Menu, type MenuItem } from "nsh/desktop";
 import {
   activeChannel,
   articles,
@@ -19,8 +20,10 @@ import {
   openArticle,
   openDiscoverPage,
   openEpisode, loadOlderEpisodes, moreEpisodes, pagingEpisodes,
+  openSettingsPage,
   searchOpen,
   searchQuery,
+  selectChannel,
   selectedArticleId,
   selectedEpisodeId,
   sidebarVisible,
@@ -53,6 +56,7 @@ import {
 } from "./Icons";
 import { SipListSkeleton } from "./SipArt";
 import { SipEmptyState } from "./SipEmptyState";
+import { xDeleteDialogTarget, xFolders } from "../store/xBookmarks";
 
 export function StreamList() {
   const menuOpenAnchor = popupAnchor();
@@ -325,6 +329,52 @@ export function StreamList() {
             </Text>
           </View>
         </If>
+        {/* X Bookmarks Folder Filter Chips */}
+        <If when={activeChannel().mode === "x_bookmarks" && xFolders().length > 0}>
+          <View class="flex-row items-center flex-wrap gap-1 px-3.5 py-1.5 border-b border-black/[0.045] dark:border-white/[0.05]">
+            <View
+              role="button"
+              style={{ cursor: "pointer" }}
+              onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
+              class={
+                activeChannel().mode === "x_bookmarks" && !(activeChannel() as { folder?: string }).folder
+                  ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-0.5"
+                  : "rounded-md border border-transparent px-2 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+              }
+            >
+              <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">全部文件夹</Text>
+            </View>
+            <Each of={xFolders().slice(0, 8)}>
+              {(f) => {
+                const active = () =>
+                  activeChannel().mode === "x_bookmarks" &&
+                  (activeChannel() as { folder?: string }).folder === f().name;
+                return (
+                  <View
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    onPress={() =>
+                      void selectChannel({
+                        mode: "x_bookmarks",
+                        folder: f().name,
+                        label: `X 书签 · ${f().name}`,
+                      })
+                    }
+                    class={
+                      active()
+                        ? "rounded-md bg-white dark:bg-[#252421] border border-[#E6E4DF] dark:border-[#32302C] px-2 py-0.5"
+                        : "rounded-md border border-transparent px-2 py-0.5 hover:bg-[#EFECE7] dark:hover:bg-[#21201D]"
+                    }
+                  >
+                    <Text class="text-[11px] text-[#55524C] dark:text-[#C5C0B6]">
+                      {f().name} ({f().count})
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </If>
       </View>
 
       {/* Error Strip */}
@@ -348,9 +398,34 @@ export function StreamList() {
                     <SipEmptyState
                       compact
                       kind={activeChannel().mode === "bookmarks" ? "bookmarks" : "inbox"}
-                      title={activeChannel().mode === "bookmarks" ? "收藏夹为空" : "暂无内容"}
-                      hint={activeChannel().mode === "bookmarks" ? "阅读时按 S 收藏好文" : "换个筛选或去「探索发现」订阅"}
-                    />
+                      title={
+                        activeChannel().mode === "x_bookmarks"
+                          ? "尚未同步 X 书签"
+                          : activeChannel().mode === "bookmarks"
+                            ? "收藏夹为空"
+                            : "暂无内容"
+                      }
+                      hint={
+                        activeChannel().mode === "x_bookmarks"
+                          ? "连接乔木剪藏扩展、本机 CLI 或 X API v2 自动导入"
+                          : activeChannel().mode === "bookmarks"
+                            ? "阅读时按 S 收藏好文"
+                            : "换个筛选或去「探索发现」订阅"
+                      }
+                    >
+                      <If when={activeChannel().mode === "x_bookmarks"}>
+                        <View
+                          onPress={() => openSettingsPage("x_bookmarks")}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
+                        >
+                          <Text class="text-[12px] font-medium text-white dark:text-[#181715]">
+                            配置 X 书签同步
+                          </Text>
+                        </View>
+                      </If>
+                    </SipEmptyState>
                   }
                 >
                   <SipListSkeleton rows={6} />
@@ -364,6 +439,29 @@ export function StreamList() {
                     <View class="px-2 py-0.5">
                       <View
                         onPress={() => void openArticle(item().id)}
+                        onContextMenu={(e) => {
+                          if (item().origin !== "x_bookmark") return;
+                          const art = item();
+                          const items: MenuItem[] = [
+                            {
+                              label: "在 X 查看原帖",
+                              onSelect: () => {
+                                if (art.link) void openUrl(art.link);
+                              },
+                            },
+                            { type: "separator" },
+                            {
+                              label: "移除 / 取消 X 书签…",
+                              onSelect: () => xDeleteDialogTarget.set(art),
+                            },
+                            { type: "separator" },
+                            {
+                              label: "X 书签同步设置…",
+                              onSelect: () => openSettingsPage("x_bookmarks"),
+                            },
+                          ];
+                          void Menu.popup(items, e.pagePosition);
+                        }}
                         role="button"
                         class={
                           selected()

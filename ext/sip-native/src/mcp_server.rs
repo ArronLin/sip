@@ -1,7 +1,7 @@
 /**
- * [INPUT]: depends on tokio::net::TcpListener, tokio::io, serde_json, state::SipState, ambient_brain, knowledge
- * [OUTPUT]: exports embedded local MCP (Model Context Protocol 2025-03-26 JSON-RPC 2.0 Streamable HTTP) server on 127.0.0.1:41937 exposing 5 cross-modal knowledge tools for Claude Code / Codex / Antigravity / Cursor
- * [POS]: Local AI Agent brain gateway turning Sip's SQLite library into a zero-latency MCP knowledge server
+ * [INPUT]: depends on tokio::net::TcpListener, tokio::io, serde_json, state::SipState, ambient_brain, knowledge, x_bookmarks, x_sync_sources
+ * [OUTPUT]: exports embedded local MCP (Model Context Protocol 2025-03-26 JSON-RPC 2.0 Streamable HTTP) server on 127.0.0.1:41937 exposing 5 knowledge tools plus Bearer-authenticated local X Bookmarks sync endpoints (`/api/x-bookmarks/`) for Qiaomu Clipper
+ * [POS]: Local AI Agent brain gateway and Clipper/CLI ingestion HTTP server turning Sip's SQLite library into a zero-latency hub
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::state::SipState;
@@ -308,6 +308,51 @@ pub fn get_mcp_status_payload(state: &SipState) -> Value {
     })
 }
 
+fn allowed_cors_origin(origin: &str) -> &str {
+    let clean = origin.trim();
+    if clean.starts_with("chrome-extension://")
+        || clean.starts_with("moz-extension://")
+        || clean.starts_with("safari-web-extension://")
+        || clean.starts_with("http://127.0.0.1")
+        || clean.starts_with("http://localhost")
+    {
+        clean
+    } else {
+        "http://127.0.0.1"
+    }
+}
+
+fn query_param(target: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    target
+        .split_once('?')
+        .and_then(|(_, q)| {
+            q.split('&')
+                .find_map(|p| p.strip_prefix(&prefix))
+                .map(|v| {
+                    urlencoding::decode(v)
+                        .map(|s| s.into_owned())
+                        .unwrap_or_else(|_| v.to_string())
+                })
+        })
+}
+
+async fn write_json_response(
+    stream: &mut TcpStream,
+    status: &str,
+    cors_origin: &str,
+    payload: &Value,
+) -> Result<()> {
+    let out = serde_json::to_string(payload)?;
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+        out.len()
+    );
+    stream.write_all(resp.as_bytes()).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
 async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_token: &str) -> Result<()> {
     let mut buf = Vec::with_capacity(8192);
     let mut chunk = [0u8; 4096];
@@ -334,7 +379,7 @@ async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_t
             }
         }
         if let Some(he) = header_end {
-            if buf.len() >= he + content_len || buf.len() > 2 * 1024 * 1024 {
+            if buf.len() >= he + content_len || buf.len() > 8 * 1024 * 1024 {
                 break;
             }
         }
@@ -349,51 +394,55 @@ async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_t
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("GET");
     let target = parts.next().unwrap_or("/");
-
-    if method == "OPTIONS" {
-        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: http://127.0.0.1\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nConnection: close\r\n\r\n";
-        stream.write_all(resp.as_bytes()).await?;
-        return Ok(());
-    }
+    let path_only = target.split('?').next().unwrap_or("/");
 
     let mut auth_header = "";
+    let mut req_origin = "";
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("authorization") {
                 auth_header = v.trim();
+            } else if k.eq_ignore_ascii_case("origin") {
+                req_origin = v.trim();
             }
         }
     }
-    let expected_auth = format!("Bearer {expected_token}");
-    let query_tok = target
-        .split_once('?')
-        .and_then(|(_, q)| {
-            q.split('&')
-                .find_map(|p| p.strip_prefix("token="))
-        })
-        .unwrap_or("");
+    let cors_origin = allowed_cors_origin(req_origin);
 
-    if target.starts_with("/health") {
-        let body = r#"{"ok":true,"server":"sip-mcp"}"#;
+    if method == "OPTIONS" {
         let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Max-Age: 600\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(resp.as_bytes()).await?;
+        return Ok(());
+    }
+
+    let expected_auth = format!("Bearer {expected_token}");
+    let query_tok = query_param(target, "token").unwrap_or_default();
+
+    if path_only == "/health" {
+        write_json_response(
+            &mut stream,
+            "200 OK",
+            cors_origin,
+            &json!({ "ok": true, "server": "sip-mcp" }),
+        )
+        .await?;
         return Ok(());
     }
 
     if auth_header != expected_auth && query_tok != expected_token {
-        let body = r#"{"error":"Unauthorized: missing or invalid Bearer token"}"#;
-        let resp = format!(
-            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(resp.as_bytes()).await?;
+        write_json_response(
+            &mut stream,
+            "401 Unauthorized",
+            cors_origin,
+            &json!({ "error": "Unauthorized: missing or invalid Bearer token" }),
+        )
+        .await?;
         return Ok(());
     }
 
-    if method == "POST" && target.starts_with("/mcp") {
+    if method == "POST" && path_only == "/mcp" {
         let body_bytes = &buf[he..buf.len().min(he + content_len)];
         let reply = match serde_json::from_slice::<Value>(body_bytes) {
             Ok(req_val) => handle_mcp_jsonrpc(&state, &req_val),
@@ -403,13 +452,99 @@ async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_t
                 "error": { "code": -32700, "message": format!("Parse error: {e}") }
             }),
         };
-        let out = serde_json::to_string(&reply)?;
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
-            out.len()
-        );
-        stream.write_all(resp.as_bytes()).await?;
-        stream.flush().await?;
+        write_json_response(&mut stream, "200 OK", cors_origin, &reply).await?;
+        return Ok(());
+    }
+
+    // ── Local X Bookmarks Sync Gateway (for Qiaomu Clipper / local scripts) ──
+    if method == "GET" && path_only == "/api/x-bookmarks/handshake" {
+        let reply = match crate::x_bookmarks::get_extension_sync_state(&state, None) {
+            Ok(st) => json!({
+                "ok": true,
+                "app": "Sip",
+                "protocolVersion": 1,
+                "total": st["total"],
+                "pendingUnbookmarksCount": st["pendingUnbookmarks"].as_array().map(|a| a.len()).unwrap_or(0),
+                "allowRemoteUnbookmark": st["allowRemoteUnbookmark"],
+            }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        };
+        write_json_response(&mut stream, "200 OK", cors_origin, &reply).await?;
+        return Ok(());
+    }
+
+    if method == "GET" && path_only == "/api/x-bookmarks/state" {
+        let account = query_param(target, "account");
+        let reply = match crate::x_bookmarks::get_extension_sync_state(&state, account.as_deref()) {
+            Ok(v) => v,
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        };
+        write_json_response(&mut stream, "200 OK", cors_origin, &reply).await?;
+        return Ok(());
+    }
+
+    if method == "POST" && path_only == "/api/x-bookmarks/ingest" {
+        let body_bytes = &buf[he..buf.len().min(he + content_len)];
+        let parsed = serde_json::from_slice::<Value>(body_bytes);
+        let reply = match parsed {
+            Ok(v) => {
+                let source = v
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("clipper");
+                let account = v
+                    .get("account")
+                    .or_else(|| v.get("accountHandle"))
+                    .and_then(Value::as_str);
+                let items = crate::x_bookmarks::parse_bookmarks_json(&v, source);
+                let auto_archive = crate::x_bookmarks::load_x_sync_settings(&state).auto_archive_links;
+                let new_ids: Vec<String> = if auto_archive {
+                    items
+                        .iter()
+                        .take(5)
+                        .map(|it| crate::x_bookmarks::article_id_for_tweet(&it.tweet_id))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                match crate::x_bookmarks::ingest_bookmarks(&state, &items, source, account) {
+                    Ok(res) => {
+                        if auto_archive && !new_ids.is_empty() {
+                            let st_bg = Arc::clone(&state);
+                            tokio::spawn(async move {
+                                for aid in new_ids {
+                                    let _ = crate::x_sync_sources::enrich_x_bookmark_external_link(&st_bg, &aid).await;
+                                }
+                            });
+                        }
+                        res
+                    }
+                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                }
+            }
+            Err(e) => json!({ "ok": false, "error": format!("JSON 解析失败：{e}") }),
+        };
+        write_json_response(&mut stream, "200 OK", cors_origin, &reply).await?;
+        return Ok(());
+    }
+
+    if method == "POST" && path_only == "/api/x-bookmarks/unbookmark-ack" {
+        let body_bytes = &buf[he..buf.len().min(he + content_len)];
+        let reply = match serde_json::from_slice::<Value>(body_bytes) {
+            Ok(v) => {
+                let results = v
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                match crate::x_bookmarks::ack_pending_unbookmarks(&state, &results) {
+                    Ok(r) => r,
+                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                }
+            }
+            Err(e) => json!({ "ok": false, "error": format!("JSON 解析失败：{e}") }),
+        };
+        write_json_response(&mut stream, "200 OK", cors_origin, &reply).await?;
         return Ok(());
     }
 

@@ -6,6 +6,7 @@
  */
 import { SIP_ACCENT } from "../utils/tokens";
 import { WatchFolders } from "./WatchFolders";
+import { WebDavSettings } from "./WebDavSettings";
 import { signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -44,6 +45,8 @@ export function SettingsBooksSection() {
 
   return (
     <View class="gap-5">
+      <WebDavSettings />
+      <WatchFolders/>
       {/* Storage & Import Strategy */}
       <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-4">
         <View class="flex-row items-center gap-2">
@@ -132,7 +135,6 @@ export function SettingsBooksSection() {
         </View>
       </View>
 
-      <WatchFolders/>
       {/* Selection Translation & Lookup Defaults */}
       <View class="rounded-2xl border border-[#E7E5DF] dark:border-[#262420] bg-white dark:bg-[#1A1917] p-5 gap-3.5">
         <View class="flex-row items-center gap-2">

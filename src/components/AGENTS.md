@@ -8,12 +8,13 @@ SipPixelFriend.tsx: NSH Canvas 按原比例显示图集局部。评分成功后�
 SipEmptyState.tsx: 组合像素书友、业务标题、说明和操作。窄栏图案宽 64 pt。
 SipAiCraftStage.tsx: Shared 60fps AI crafting theater (bespoke Canvas animations, 4-step live pipeline checklist, asymptotic progress bar, and clickable rotating reading aphorisms) for Cards, Deep Read, and Guide processing.
 SipButton.tsx: Shared 5-state interactive button primitive enforcing pointer cursor, hover/active press feedback, 60fps SipSpinner loading lock, and inline confirmation state with zero layout jitter.
+SipDialog.tsx: 统一弹窗容器。导出 SipDialog、SipDialogCloseButton、SipDialogFooter 与尺寸档位；内置遮罩点击关闭、Esc 退出、顶部图标关闭和底栏左辅右主动作层级。
 Splitter.tsx: Reusable PanResponder-driven vertical column splitter supporting reactive max bounds, col-resize cursor, and double-click width reset.
 Sidebar.tsx: 书房显示电子书架、收藏夹、金句和生词本。订阅紧跟书房。频道与播客顶部进入全部音视频。订阅行共用头像。 按界面语言切换朱雀仿宋「细品」与圆体 Sip。探索发现位于漫步旁。电子书架入口不显示数量。底部只留设置。订阅区显示本地文件夹名与未读数。右键可重命名、刷新或取消订阅。加号进入发现。
 StreamList.tsx: 非当前单集支持加入或移出待播队列。 音视频列表按需渲染，滚到底部继续加载。 菜单由 Popup 绘制。文章与节目列表、筛选和搜索。本地文件夹可筛选有划线的文章。
-ArticleReader.tsx: 等信息流加载完再显示选文提示。显示 RSS 与本地 Markdown。右键菜单和浮条共享工具设置。选文记录原文链接、版本与位置。
-SelectionTools.tsx: SelectionBar 渲染常用工具、更多菜单、颜色和笔记。SelectionSettings 编辑位置。SelectionTranslation 收藏译文或选词。
-WordCard.tsx: 限定候选词范围。保留完整原句。词典发音与原声共用一个播放器槽。原声支持循环。 遮罩吸收外部点击。PronounceButton 提供系统发音，切换时停止。 LookupSentence 把例句中的英文词映射到原文位置。接收选词与出处。查询 SubCast 词典。确认后保存到同一生词本。书籍可直接发送到 Anki。
+ArticleReader.tsx: 等信息流加载完再显示选文提示。显示 RSS 与本地 Markdown。右键菜单和浮条共享工具设置。选文记录原文链接、版本与位置。漫步返回按钮内嵌顶栏，右侧伴读栏最小宽 310pt 并保护右内边距。
+SelectionTools.tsx: SelectionBar 渲染常用工具、更多菜单、颜色和笔记。SelectionSettings 编辑位置。SelectionTranslation 使用 SipDialog 呈现分段引擎/语种切换、译文复制与收藏。
+WordCard.tsx: 使用 SipDialog。限定候选词范围。保留完整原句。词典发音与原声共用一个播放器槽。原声支持循环。PronounceButton 提供系统发音，切换时停止。 LookupSentence 把例句中的英文词映射到原文位置。接收选词与出处。查询 SubCast 词典。确认后保存到同一生词本。书籍可直接发送到 Anki。
 BookshelfView.tsx: 顶栏以书源标签区分双书架、本地导入与拖放。书架内的发现页保留原书架，支持返回和 Esc。
 LocalShelfPanel.tsx: 本地续读与筛选。空状态通过宿主打开书架内的发现页。在虚拟网格和列表间切换。
 ShelfGrid.tsx: NSH List 按列复用书格。ShelfCover 解析封面和缺图版式。
@@ -28,12 +29,12 @@ BookReaderWorkspace.tsx: 在画布就绪后加载目标位置。将书页选区�
 BookReadAlongBar.tsx: Modular Read-Along synchronization bar supporting native EPUB3 Media Overlays (SMIL word/sentence highlight, prev/next, speed) and local audiobook attachment with SRT/VTT/LRC cue preview and proportional page sync.
 BookMetaScraperModal.tsx: 使用原生 Dialog。Multi-source metadata enrichment modal querying Douban, Google Books, and Open Library concurrently to apply high-res covers, author, publisher, ISBN, description, and tags.
 BookReaderInspector.tsx: Resizable 4-tab book reading companion (AI 伴读 with full Markdown TextView rendering + live streaming caret + 20 custom quick prompts + `/` slash menu + per-book chats/drafts & save-as-note | 目录·书签·全书搜索 | 本书笔记 with Markdown TextView + Obsidian MD 导出 | 读书知识卡片).
-WalkView.tsx: 收藏词与例句支持点查。查词保留自测状态。单条漫步、分类、回看与原文查词。WalkTab 统一选项尺寸。英文标题和摘要支持原文、中文和对照。
+WalkView.tsx: 收藏词与例句支持点查。查词保留自测状态。单条漫步、分类、回看与原文查词。WalkTab 统一选项尺寸。WalkReturn 内嵌阅读器顶栏。英文标题和摘要支持原文、中文和对照。
 ForYouView.tsx: Cross-media "为你推荐" (For You) studio feed uniting RSS articles, SubCast episodes, and local ebooks with local privacy-first scoring transparency, learned topic chips, explainable reason pills, media filters, and More-Like / Not-Interested feedback loop.
 hackerBooks.ts: 共享离线书目请求和首屏排序。搜索、主题和清单按窗口筛选。
 DiscoverBooksPanel.tsx: 本地封面由 bookServer 提供。书目下展开详情。 Three-source book discovery panel shared by BookshelfView and DiscoverView uniting Hacker Books (rankings, local recommendations, want/read lists, HN reviews), Project Gutenberg OPDS search/download + external catalogs, and opt-in Qiaomu Ebook Library (ebook-mcp.qiaomu.ai).
 CalibreKindleModals.tsx: 导入和推送各用原生 Dialog。Global desktop power-tool modals for native Rust Calibre `metadata.db` import and Kindle/KOReader wireless delivery + bidirectional progress & annotation sync (SSH `.sdr`, USB, and `My Clippings.txt`).
-SettingsBooksPanel.tsx: Standalone Settings › 书籍与设备 panel managing copy/link storage mode, custom library folder, Library Dock watch-folder auto-ingestion, 6 starter books restore, custom fonts, translation defaults, AnkiConnect sync, Calibre, and Kindle/KOReader sync.
+SettingsBooksPanel.tsx: Standalone Settings › 书籍与同步 panel with WebDAV cloud sync at top, WatchFolders auto-ingestion, copy/link storage mode, custom library folder, 6 starter books restore, custom fonts, translation defaults, AnkiConnect sync, Calibre, and Kindle/KOReader sync.
 TranscriptionControls.tsx: 首次和重新识别共用引擎与语言选择。按任务阶段提供暂停、继续和停止。
 MediaTranscriptBody.tsx: 整句与选段共用浮条。保存校准前后的时间。原生列表按可见区加载。字幕时间码跳转，正文点词或选段。手动翻阅暂停跟随。 有快照时允许交换两版字幕。接入首次识别与重新识别。已有字幕保留到任务成功。每期可单独选择已安装的本机模型或已配置的服务。 显示选段。改用整句时恢复原译文。保留时间。Reusable synced bilingual transcript list with on-demand ASR engine picker, contextual Chinese translation prompt, and focused-line quote/poster/copy actions.
 MediaCompanionPanel.tsx: 选文标明精读、导读或问答。精读、导读和回答中的时间先查字幕，再换算到播放时间。 精读生成完成后可进入 DeepReader。 SubCast-style .ep-right companion panel with 5 clean underline tabs (字幕 / 精读 / 卡片 / 导读 / 问答), per-tab context-aware Aa typography popover (font/size/line-height/paragraph/tracking/paper/reset), inline proximity stage progress bars, clickable AI ConnectCard, and magazine-grade Chinese typography.
@@ -63,6 +64,7 @@ SettingsModal.tsx: Legacy settings modal retained for compatibility (superseded 
 SipShell.tsx: 节目页用 ⌘F 搜索字幕。Esc 先关精听弹窗和搜索。 弹窗优先于播放器快捷键。漫步视频进入全屏时保留原视图。提示不加装饰圆点。 直接进入阅读，测试窗口可注入海报渲染器。挂载词卡、工具设置与译文。弹窗关闭后漫步页响应空格换条，阅读器可返回。提示避开翻阅按钮。Borderless desktop workspace shell wiring global Readwise keymap bindings (including Cmd+K and Cmd+, for Settings), Knowledge Studio views, OnboardingOverlay, modals, and toasts.
 
 WatchFolders.tsx: 浏览并选择多个目录。SipShell 启动定时检查，手动扫描共用去重逻辑。
+WebDavSettings.tsx: 书籍 WebDAV 云同步配置卡片与后台静默同步钩子（useWebDavSync），在设置与书架弹窗复用，已配置时默认收起表单只呈摘要，支持坚果云/Nextcloud/群晖/Alist 预设、连接测试、断开连接、立即同步与按需下载开关。
 ArtControls.tsx: 卡片与海报共用字体、比例等控件。设置复用开关。
 
 FeedGroups.tsx: 等头像加载成功后再隐藏首字。侧栏弹窗和设置页共用分组编辑器。按已建索引统计成员。订阅图标缺失时显示首字。
@@ -72,5 +74,9 @@ PlaybackControls.tsx: 拖动预览进度，松开定位。节目和朗读共用�
 DeepReader.tsx: 复用书籍语音引擎。按句跟读、点选、暂停、预取下一句。会话内记住位置。
 
 StudyDialog.tsx: 章节、字幕轨、补译、校准、校订、导出、下载和队列共用一个弹窗。修改带上字幕版本。
+
+XBookmarkDeleteDialog.tsx: 基于 SipDialog 的自定义双选删除弹窗（仅从 Sip 移除并记墓碑 vs 同步取消 X 端书签）。
+
+XBookmarksSettings.tsx: 设置 › X 书签多源同步面板（乔木剪藏扩展配对、本机 CLI 同步、JSON 导入、官方 X API v2 OAuth 2.0 PKCE、待取消队列与忽略恢复）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

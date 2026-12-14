@@ -28,7 +28,10 @@ src/reading_cache.rs: 按账号和书籍隔离资料、目录与热门划线。�
 src/transcript_history.rs: 保存字幕来源选择、时间映射和手动偏移。 字幕覆盖前保存每集上一版。事务交换字幕、译文、导读与精读。随单集删除快照。
 src/transcription.rs: 约束单集任务并发。按阶段上报进度与剩余时间。转发停止和分段暂停。
 src/media.rs: 返回字幕版本和离线路径。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled).
-src/book_db.rs: Local SQLite persistence (`sip-books.db`) for Bookshelf items (including rich metadata & attached audio paths), reading progress/timer, named bookmarks, per-book AI chat sessions & drafts, 20 custom quick prompts, appearance/watch-folder preferences KV, and 6 bundled public-domain starter EPUB seeding with deletion guard.
+src/book_db.rs: 新增 WebDAV 同步字段、同步墓碑表与释放本地缓存。Local SQLite persistence (`sip-books.db`) for Bookshelf items (including rich metadata & attached audio paths), reading progress/timer, named bookmarks, per-book AI chat sessions & drafts, 20 custom quick prompts, appearance/watch-folder preferences KV, and 6 bundled public-domain starter EPUB seeding with deletion guard.
+src/webdav_client.rs: 纯 Rust RFC 4918 WebDAV 客户端，支持 PROPFIND/MKCOL/PUT/GET/HEAD/DELETE、并发限流与坚果云 429 退避。
+src/book_webdav.rs: 书籍 WebDAV 双向同步引擎，合并原件、封面、进度、书签、划线、伴读对话与草稿，支持按需下载和网盘目录新书发现。
+src/webdav_tests.rs: 本机 Mock WebDAV 服务集成测试，覆盖双端无冲突合并、按需下载、网盘新书发现、墓碑删除与 1 请求 ETag 快路径。
 src/book_meta.rs: 查找作者和封面。按目录检查新书，以文件指纹和内容去重。
 src/book_read_along.rs: Local audiobook attachment (`mp3`/`m4b`/`m4a`/`wav`/`ogg`/`flac`) and companion `.srt`/`.vtt`/`.lrc` timestamp cue parser backing Read-Along sync.
 src/kindle_sync.rs: Bidirectional Kindle/KOReader synchronization engine parsing KOReader `.sdr/metadata.*.lua` and bilingual Kindle `My Clippings.txt` via SSH, USB, or local file with highlight deduplication and KOReader progress pushback.
@@ -51,5 +54,9 @@ src/cohere_worker.rs: 加载 transcribe.cpp。切分语音，把词时间换算�
 assets/transcribe-macos-arm64/: 内置 Apple 芯片运行库和许可声明。权重按需下载。
 
 src/study.rs: 复用 SubCast 的字幕轨、章节、自动校准、离线下载和片段识别。按版本写入单句校订，按播放时间提取原声。
+
+src/x_bookmarks.rs: X 书签 SQLite 持久化（元数据、墓碑防复活、待取消队列、多账号状态）、多格式 JSON 标准化解析与推文/X Article 富文本渲染。
+
+src/x_sync_sources.rs: 多源 X 书签同步引擎（本机 bird/xurl/twitter-cli 探测与执行、官方 X API v2 OAuth 2.0 PKCE 本机回调、JSON 文件导入、外链正文抓取离线归档与双向取消书签）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
