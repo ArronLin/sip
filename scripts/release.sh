@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# [INPUT]: depends on nsh 0.9+, gh CLI (logged in as joeseesun), python3, and signing keys in ~/.config/sip-release-keys/
-# [OUTPUT]: builds signed NSH OTA hot-update packages (.nshpkg) or full macOS releases (.tar.gz + zstd binary diff patches + signed DMG installer), writes signed latest.json + latest.json.sig, and publishes to GitHub Releases (joeseesun/sip)
+# [INPUT]: depends on nsh 0.9+, gh CLI (logged in as joeseesun), python3, signing keys in ~/.config/sip-release-keys/, and macOS codesign / notarytool profile
+# [OUTPUT]: builds signed NSH OTA hot-update packages (.nshpkg) or full notarized macOS releases (.tar.gz + zstd binary diff patches + notarized DMG installer), writes signed latest.json + latest.json.sig, and publishes to GitHub Releases (joeseesun/sip)
 # [POS]: One-command dual-track incremental release pipeline in scripts/
 # [PROTOCOL]: Update this header on change, then check GEMINI.md
 set -euo pipefail
@@ -108,6 +108,22 @@ SIGN_ID="${SIP_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_ID" ]]; then
   SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)"
 fi
+NOTARY_PROFILE="${NOTARY_PROFILE:-notary}"
+SIP_SKIP_NOTARIZE="${SIP_SKIP_NOTARIZE:-0}"
+
+notarize() {
+  # Capture output first to avoid SIGPIPE exit 141 under pipefail when grep exits early.
+  local out sub_id
+  out=$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1) || true
+  printf '%s\n' "$out" >&2
+  if ! grep -q "status: Accepted" <<<"$out"; then
+    sub_id=$(printf '%s\n' "$out" | awk '/id:/ {print $2; exit}')
+    if [[ -n "$sub_id" ]]; then
+      xcrun notarytool log "$sub_id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+    fi
+    return 1
+  fi
+}
 
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 PKG_FILE="$OUT_DIR/ai.qiaomu.sip-${NEW_BUILD}.nshpkg"
@@ -139,6 +155,26 @@ if [[ "$MODE" == "app" ]]; then
     echo "    ↳ 未检测到 Developer ID 证书，使用 Ad-hoc 签名"
   fi
   nsh package --target macos "${PKG_SIGN_ARGS[@]}" --app-version "$NEW_VER" --build "$NEW_BUILD"
+
+  DO_NOTARIZE="0"
+  if [[ -n "$SIGN_ID" && "$SIP_SKIP_NOTARIZE" != "1" ]] && xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    DO_NOTARIZE="1"
+    APP_BUNDLE="$ROOT_DIR/.nsh/out/Sip.app"
+    echo "    ↳ 校验签名并提交 Apple 公证 Sip.app (profile=$NOTARY_PROFILE)..."
+    codesign --verify --deep --strict "$APP_BUNDLE"
+    APP_ZIP="$(mktemp -d)/Sip.zip"
+    ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
+    notarize "$APP_ZIP"
+    rm -rf "$(dirname "$APP_ZIP")"
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$APP_BUNDLE"
+    spctl -a -t exec -vv "$APP_BUNDLE" 2>&1
+    # Re-create update tarball AFTER stapling so OTA/delta recipients get a stapled app bundle
+    COPYFILE_DISABLE=1 tar -czf "$ROOT_DIR/.nsh/out/Sip-${NEW_VER}-macos-aarch64.tar.gz" -C "$ROOT_DIR/.nsh/out" Sip.app
+  elif [[ -n "$SIGN_ID" && "$SIP_SKIP_NOTARIZE" != "1" ]]; then
+    echo "    ↳ 未检测到 notarytool profile ($NOTARY_PROFILE)，跳过 Apple 公证"
+  fi
+
   for arch_file in "$ROOT_DIR"/.nsh/out/Sip-"${NEW_VER}"-macos-*.tar.gz "$ROOT_DIR"/.nsh/out/Sip-"${NEW_VER}"-macos-*.zip; do
     if [[ -f "$arch_file" ]]; then
       cp "$arch_file" "$OUT_DIR/"
@@ -157,6 +193,13 @@ if [[ "$MODE" == "app" ]]; then
     rm -rf "$DMG_STAGE"
     if [[ -n "$SIGN_ID" ]]; then
       codesign --force --sign "$SIGN_ID" --timestamp "$DMG_VER_FILE"
+    fi
+    if [[ "$DO_NOTARIZE" == "1" ]]; then
+      echo "    ↳ 提交 Apple 公证 DMG 并装订..."
+      notarize "$DMG_VER_FILE"
+      xcrun stapler staple "$DMG_VER_FILE"
+      xcrun stapler validate "$DMG_VER_FILE"
+      spctl -a -t open --context context:primary-signature -v "$DMG_VER_FILE" 2>&1
     fi
     cp "$DMG_VER_FILE" "$DMG_LATEST_FILE"
   fi
@@ -207,11 +250,16 @@ if ! gh repo view "$REPO" >/dev/null 2>&1; then
   gh repo create "$REPO" --public --description "Sip · 细品 — Native AI Information Learning Client (Releases & OTA Updates)"
 fi
 
-UPLOAD_FILES=()
+UPLOAD_ASSETS=()
+UPLOAD_MANIFESTS=()
 for f in "$OUT_DIR"/*; do
   base="$(basename "$f")"
   [[ "$base" == "CHANGES.md" || "$base" == "RELEASE_NOTES.md" ]] && continue
-  UPLOAD_FILES+=("$f")
+  if [[ "$base" == "latest.json" || "$base" == "latest.json.sig" ]]; then
+    UPLOAD_MANIFESTS+=("$f")
+  else
+    UPLOAD_ASSETS+=("$f")
+  fi
 done
 
 if [[ -n "$(git status --porcelain nsh.json 2>/dev/null || true)" ]]; then
@@ -222,7 +270,7 @@ if [[ -n "$(git status --porcelain nsh.json 2>/dev/null || true)" ]]; then
 fi
 
 echo "==> 上传到 GitHub Release: $REPO ($TAG)..."
-gh release create "$TAG" "${UPLOAD_FILES[@]}" \
+gh release create "$TAG" "${UPLOAD_ASSETS[@]}" "${UPLOAD_MANIFESTS[@]}" \
   --repo "$REPO" \
   --title "Sip · 细品 ${TAG}" \
   --notes-file "$RELEASE_BODY_FILE"
