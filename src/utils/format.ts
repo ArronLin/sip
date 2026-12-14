@@ -85,6 +85,13 @@ export function looksLikeLink(input: string): boolean {
     low.startsWith("feed://") ||
     low.startsWith("podcast://") ||
     low.startsWith("itpc://") ||
+    low.startsWith("rsshub://") ||
+    low.startsWith("x:") ||
+    low.startsWith("twitter:") ||
+    low.startsWith("weibo:") ||
+    low.startsWith("wb:") ||
+    low.startsWith("bsky:") ||
+    low.startsWith("bluesky:") ||
     s.startsWith("@")
   ) {
     return true;
@@ -93,16 +100,49 @@ export function looksLikeLink(input: string): boolean {
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(s);
 }
 
+export function isLikelySocialUrl(input: string): boolean {
+  const s = input.trim().toLowerCase();
+  return (
+    s.startsWith("rsshub://") ||
+    s.startsWith("x:") ||
+    s.startsWith("twitter:") ||
+    s.startsWith("weibo:") ||
+    s.startsWith("wb:") ||
+    s.startsWith("bsky:") ||
+    s.startsWith("bluesky:") ||
+    s.includes("x.com/") ||
+    s.includes("twitter.com/") ||
+    s.includes("weibo.com/") ||
+    s.includes("m.weibo.cn/") ||
+    s.includes("bsky.app/profile/") ||
+    s.includes("rsshub.app/") ||
+    s.includes("rsshub.")
+  );
+}
+
 export function isLikelyMediaUrl(input: string): boolean {
   const s = input.trim().toLowerCase();
+  if (isLikelySocialUrl(s)) return false;
   return (
     s.includes("youtube.com") ||
     s.includes("youtu.be") ||
     s.includes("podcasts.apple.com") ||
     s.includes("xiaoyuzhoufm.com") ||
+    s.includes("xyzfm.space") ||
     s.includes("feeds.megaphone.fm") ||
     s.includes("anchor.fm") ||
     s.includes("fireside.fm") ||
-    s.startsWith("@")
+    s.includes("transistor.fm") ||
+    s.includes("buzzsprout.com") ||
+    s.includes("simplecast.com") ||
+    s.includes("libsyn.com") ||
+    s.includes("podbean.com") ||
+    s.includes("ximalaya.com") ||
+    s.includes("typlog.com") ||
+    s.includes("firstory.me") ||
+    s.includes("acast.com") ||
+    s.includes("castbox.fm") ||
+    s.includes("omnycontent.com") ||
+    s.includes("audioboom.com")
   );
 }

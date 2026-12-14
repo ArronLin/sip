@@ -50,6 +50,11 @@ import type {
   RemoteModelInfo,
   RssArticle,
   RssPreviewResult,
+  SocialConfigStatus,
+  SocialPreviewResult,
+  SocialSearchPerson,
+  StatsOverviewPayload,
+  StatsRange,
   TaskStatus,
   Transcript,
   UnifiedSettings,
@@ -976,7 +981,7 @@ export const sipApi = {
   selfTestMcp: () =>
     rpc<{ ok: boolean; toolsCount: number; status: McpStatusPayload }>("/mcp/self-test"),
 
-  // ── X (Twitter) Bookmarks Multi-Source Sync & Bidirectional Delete ────────
+  // ── X (Twitter) Bookmarks Sync, Native GraphQL & Bidirectional Delete ─────
   getXStatus: () => rpc<XBookmarksStatus>("/x/status"),
 
   saveXSettings: (patch: Partial<XSyncSettings>) =>
@@ -999,25 +1004,15 @@ export const sipApi = {
       alsoUnbookmarkRemote,
     }),
 
-  syncXViaCli: (opts: { tool?: "auto" | "bird" | "xurl" | "twitter-cli"; limit?: number; folderId?: string } = {}) =>
+  syncXViaNative: (maxPages = 2) =>
     rpc<{
       ok: boolean;
-      cli: string;
       fetched: number;
       imported: number;
       updated: number;
       skippedTombstone: number;
       total: number;
-    }>("/x/sync/cli", opts),
-
-  installXCli: (tool: "bird" | "xurl" | "twitter-cli") =>
-    rpc<{
-      ok: boolean;
-      tool: string;
-      command: string;
-      binPath?: string | null;
-      output?: string;
-    }>("/x/cli/install", { tool }),
+    }>("/x/sync/native", { maxPages }),
 
   importXJson: (opts: { filePath?: string; jsonText?: string }) =>
     rpc<{
@@ -1054,4 +1049,73 @@ export const sipApi = {
       pageTitle: string;
       article?: RssArticle | null;
     }>("/x/enrich-link", { id }),
+
+  fetchArticleFulltext: (url: string, id?: string) =>
+    rpc<{ contentHtml: string }>("/rss/article-fulltext", { url, id }),
+
+  // ── Social Subscriptions (X / Weibo / Bluesky / RSSHub) ───────────────────
+  getSocialConfig: () => rpc<SocialConfigStatus>("/social/config"),
+
+  saveSocialConfig: (patch: {
+    showSocial?: boolean;
+    rsshubBaseUrl?: string;
+    weiboCookie?: string;
+    twitterApiKey?: string;
+    xCookie?: string;
+    rsshubKey?: string;
+  }) => rpc<SocialConfigStatus>("/social/config/save", patch),
+
+  resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
+
+  captureSocialCookie: (platform: "x" | "weibo") =>
+    rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", { platform }),
+
+  logoutSocialCookie: (platform: "x" | "weibo") =>
+    rpc<{ ok: boolean; clearedCookies: number; config: SocialConfigStatus }>(
+      "/social/logout-cookie",
+      { platform }
+    ),
+
+  testSocialConnection: (platform: "weibo" | "x" | "rsshub") =>
+    rpc<{ ok: boolean; ms: number; message: string; fetchMode?: string; notice?: string | null }>(
+      "/social/test",
+      { platform }
+    ),
+
+  searchSocialPeople: (query: string, platform = "all") =>
+    rpc<{ results: SocialSearchPerson[]; curatedOnly: boolean }>("/social/search", {
+      query,
+      platform,
+    }),
+
+  previewSocial: (input: string, title?: string) =>
+    rpc<SocialPreviewResult>("/social/preview", { input, title }),
+
+  subscribeSocial: (input: string, title?: string, group?: string) =>
+    rpc<{ feed: PersonalFeed; count: number; personalFeeds: PersonalFeed[] }>("/social/subscribe", {
+      input,
+      title,
+      group,
+    }),
+
+  refreshSocial: (feedId?: string) =>
+    rpc<{ count?: number; feeds?: number; items?: number }>("/social/refresh", { feedId }),
+
+  // ── Cross-Modal Learning Stats & Analytics ────────────────────────────────
+  recordLearningHeartbeat: (opts: {
+    modality: "media" | "book" | "article" | "social" | "vocab";
+    itemId: string;
+    sourceId?: string;
+    sourceTitle?: string;
+    itemTitle?: string;
+    seconds: number;
+    foreign?: boolean;
+    translated?: boolean;
+  }) => rpc<{ ok: boolean }>("/stats/heartbeat", opts),
+
+  getStatsOverview: (range: StatsRange = "month") =>
+    rpc<StatsOverviewPayload>("/stats/overview", { range }),
+
+  generateStatsPortrait: (range: StatsRange, streamKey?: string) =>
+    rpc<{ text: string; model: string }>("/stats/portrait", { range, streamKey }),
 };

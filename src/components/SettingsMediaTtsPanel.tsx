@@ -11,8 +11,10 @@ import { AudioPlayer, cleanup, computed, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
+  activeChannel,
   activeTasks,
   notify,
+  selectChannel,
   sipSettings,
   unifiedSettings,
   updateSipTypography,
@@ -245,6 +247,30 @@ export function SettingsReadingSection() {
             label="显示「生词本」"
             checked={() => s().showVocab}
             onToggle={() => void updateSipTypography({ showVocab: !s().showVocab })}
+          />
+          <ToggleChip
+            testID="toggle-show-stats"
+            label="显示「学习统计」"
+            checked={() => s().showStats !== false}
+            onToggle={() => {
+              const next = !(s().showStats !== false);
+              void updateSipTypography({ showStats: next });
+              if (!next && activeChannel().mode === "stats") {
+                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+              }
+            }}
+          />
+          <ToggleChip
+            testID="toggle-show-social"
+            label="启用「动态」（X / 微博 / RSSHub）"
+            checked={() => s().showSocial !== false}
+            onToggle={() => {
+              const next = !(s().showSocial !== false);
+              void updateSipTypography({ showSocial: next });
+              if (!next && activeChannel().mode === "social") {
+                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+              }
+            }}
           />
           <ToggleChip
             label="列表显示缩略图"

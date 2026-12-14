@@ -3,6 +3,7 @@
 
 Member list
 Cargo.toml: libloading 加载本机引擎。tempfile 隔离临时目录。 Native nshm crate manifest linking nsh-core 0.9.0, subcast-core, SQLite, HTTP, XML, notify FSEvents watcher, and Tokio runtime.
+build.rs: 在 macOS 编译链接 src/macos_cookies.m 与系统 WebKit/Foundation 框架，支持原生读取 WKHTTPCookieStore。
 assets/hackerbooks.bin: 由打包脚本生成，不提交。公开版含六条示例。完整快照另含书评与 WebP 封面。
 assets/starter-books/covers/catalog.json: 记录六张封面的来源、许可与哈希。
 src/hackerbooks.rs: 按键读取内置书目。与发现页、推荐池和封面服务共用一份索引。
@@ -54,9 +55,14 @@ src/cohere_worker.rs: 加载 transcribe.cpp。切分语音，把词时间换算�
 assets/transcribe-macos-arm64/: 内置 Apple 芯片运行库和许可声明。权重按需下载。
 
 src/study.rs: 复用 SubCast 的字幕轨、章节、自动校准、离线下载和片段识别。按版本写入单句校订，按播放时间提取原声。
+src/social.rs: 解析 X、微博、Bluesky 与 RSSHub 路由。支持微博免 RSSHub 直连、TwitterAPI.io/X 小号 Cookie/自建 RSSHub/公开镜像分级拉取、一键登录 Cookie 捕获/登出与人物搜索订阅。
+src/x_client.rs: X Cookie 直连 GraphQL 引擎（UserByScreenName、UserTweets、Bookmarks、DeleteBookmark），内置动态 queryId 自愈与四道防风控护栏（15 分钟单源冷却、串行慢速抖动、rest_id 缓存、429/401/403 熔断 60 分钟）。
+src/wk_cookies.rs: 封装 macOS 原生 WKHTTPCookieStore 读取与清理，自动提取 X `auth_token`/`ct0` 与微博 `SUB` 等 HttpOnly 登录态。
+src/macos_cookies.m: macOS Objective-C WebKit 桥接，主队列安全读取与清除 WKWebsiteDataStore.defaultDataStore Cookie。
+src/stats.rs: 聚合播客视频、电子书、微信读书、文章、动态、金句与生词数据。记录跨模态学习心跳并生成 AI 学习画像。
 
 src/x_bookmarks.rs: X 书签 SQLite 持久化（元数据、墓碑防复活、待取消队列、多账号状态）、多格式 JSON 标准化解析与推文/X Article 富文本渲染。
 
-src/x_sync_sources.rs: 多源 X 书签同步引擎（本机 bird/xurl/twitter-cli 探测与执行、官方 X API v2 OAuth 2.0 PKCE 本机回调、JSON 文件导入、外链正文抓取离线归档与双向取消书签）。
+src/x_sync_sources.rs: 零外部 CLI 依赖的 X 书签同步引擎（Sip 原生 X GraphQL 书签拉取与取消收藏、官方 X API v2 OAuth 2.0 PKCE 本机回调、JSON 文件导入、外链正文抓取离线归档）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

@@ -122,11 +122,6 @@ impl SipState {
                     &data_dir.join("sip-books.db"),
                     &data_dir,
                 )?));
-                let book_server = BookAssetServer::start(&rt, Arc::clone(&book_db))?;
-                // Reuse SubCast's default data directory so existing subscriptions,
-                // downloaded ASR models, and transcripts work seamlessly without Keychain prompts.
-                let subcast = Arc::new(CoreCtx::open(None)?);
-                crate::transcript_history::install(&subcast.db.lock())?;
                 let http = reqwest::Client::builder()
                     .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Sip/0.1 Chrome/131.0.0.0 Safari/537.36")
                     .http1_only()
@@ -138,6 +133,11 @@ impl SipState {
                     .gzip(true)
                     .no_brotli()
                     .build()?;
+                let book_server = BookAssetServer::start(&rt, Arc::clone(&book_db), http.clone())?;
+                // Reuse SubCast's default data directory so existing subscriptions,
+                // downloaded ASR models, and transcripts work seamlessly without Keychain prompts.
+                let subcast = Arc::new(CoreCtx::open(None)?);
+                crate::transcript_history::install(&subcast.db.lock())?;
                 let arc = Arc::new(SipState {
                     rt,
                     rss_db: Mutex::new(rss_db),

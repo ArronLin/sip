@@ -81,7 +81,7 @@ export function XBookmarkDeleteDialog() {
               • 仅从 Sip 移除：写入本机忽略列表，保留 X 原书签，后续增量同步不会再次导入（可在「设置 → X 书签」中恢复）。
             </Text>
             <Text class="text-[11.5px] leading-[18px] text-[#6E6B65] dark:text-[#9E9A93]">
-              • 同时取消 X 书签：若已配置 X API v2 或本机 CLI（xurl / bird）将立即执行；否则自动入队，下次在 Chrome 打开 X 时由乔木剪藏代为取消。
+              • 同时取消 X 书签：若已登录 X 账号或配置 X API v2 将立即同步取消；否则自动入队，下次在 Chrome 打开 X 时由乔木剪藏代为取消。
             </Text>
           </View>
         </View>

@@ -500,6 +500,7 @@ mod tests {
             triage_status: "inbox".into(),
             reading_minutes: 4,
             highlight_count: 2,
+            social_meta_json: None,
         }
     }
 

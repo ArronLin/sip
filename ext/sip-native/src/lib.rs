@@ -38,13 +38,17 @@ mod recommender;
 mod router;
 mod rss_api;
 mod rss_db;
+mod social;
+mod stats;
 mod weread_policy;
 mod state;
 mod walk_translation;
 mod web_archive;
 mod webdav_client;
 mod weread_sync;
+mod wk_cookies;
 mod x_bookmarks;
+mod x_client;
 mod x_sync_sources;
 
 use nsh_core::prelude::*;

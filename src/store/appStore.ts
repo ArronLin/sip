@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on signal/computed from "nsh", sipApi from ../api/client, types from ../types
- * [OUTPUT]: 保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [OUTPUT]: 管理单篇预览会话、社交动态源、跨模态阅读心跳。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,6 +10,7 @@ import { sipApi } from "../api/client";
 import type {
   ChannelSelection,
   ChatTurn,
+  DiscoverPreviewTarget,
   EpisodeDetail,
   HighlightItem,
   LocalAgentInfo,
@@ -26,7 +27,7 @@ import type {
   UnifiedSettings,
   VocabBookResponse,
 } from "../types";
-import { isLikelyMediaUrl, looksLikeLink } from "../utils/format";
+import { isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
 import { hydrateBooksFromBootstrap } from "./bookStore";
 import {
   refreshXStatus,
@@ -46,6 +47,9 @@ const DEFAULT_SIP_SETTINGS: SipSettings = {
   showImages: true,
   showHighlights: true,
   showVocab: true,
+  showSocial: true,
+  showStats: true,
+  rsshubBaseUrl: "https://rsshub.app",
   listDensity: "comfortable",
   showThumbnails: true,
   showSummary: true,
@@ -133,6 +137,12 @@ export const activeChatModel = signal<string>("");
 // ── Collections & Catalogs ────────────────────────────────────────────────────
 export const qiaomuSources = signal<QiaomuSource[]>([]);
 export const personalFeeds = signal<PersonalFeed[]>([]);
+export const rssPersonalFeeds = computed(() =>
+  personalFeeds().filter((f) => f.feedKind !== "social")
+);
+export const socialFeeds = computed(() =>
+  personalFeeds().filter((f) => f.feedKind === "social")
+);
 export const feedFolders = signal<string[]>([]);
 export const mediaShowGroups = signal<Record<string, string>>({});
 export const mediaShows = signal<MediaShow[]>([]);
@@ -144,7 +154,7 @@ export const groupIndex = computed(() => {
     return groups.get(key)!;
   };
   const showGroups = mediaShowGroups();
-  for (const feed of personalFeeds()) bucket(feed.groupName?.trim() || "").feeds.push(feed);
+  for (const feed of rssPersonalFeeds()) bucket(feed.groupName?.trim() || "").feeds.push(feed);
   for (const show of subscribedShows()) bucket(showGroups[show.id]?.trim() || "").shows.push(show);
   return groups;
 });
@@ -563,16 +573,78 @@ export function openSettingsPage(section: SettingsSectionId = "ai") {
   void selectChannel({ mode: "settings", section, label: "设置" });
 }
 
+export interface PreviewSessionState {
+  kind: "media" | "rss" | "social";
+  title: string;
+  url: string;
+  target?: DiscoverPreviewTarget;
+  articles?: RssArticle[];
+}
+
+export const previewSession = signal<PreviewSessionState | null>(null);
+export const pendingDiscoverPreview = signal<DiscoverPreviewTarget | null>(null);
+
 export function openDiscoverPage(tab?: string) {
+  previewSession.set(null);
   void selectChannel({ mode: "discover", tab, label: "探索发现" });
 }
 
+export function returnFromPreview() {
+  const sess = previewSession();
+  previewSession.set(null);
+  if (sess?.target) {
+    pendingDiscoverPreview.set(sess.target);
+  }
+  void selectChannel({ mode: "discover", label: "探索发现" });
+}
+
 /** Opens a previewed media episode directly in MediaWorkspace without requiring a subscription first. */
-export async function openPreviewEpisode(ep: MediaEpisode, showTitle?: string) {
-  activeChannel.set({ mode: "media", label: showTitle || ep.showTitle || "试听单集" });
-  episodes.set([ep]);
-  ensureBilingualTitles([{ id: ep.id, text: ep.title }]);
+export async function openPreviewEpisode(
+  ep: MediaEpisode,
+  showTitle?: string,
+  allEpisodes?: MediaEpisode[],
+  target?: DiscoverPreviewTarget
+) {
+  const list = allEpisodes && allEpisodes.length > 0 ? allEpisodes : [ep];
+  const label = showTitle || ep.showTitle || "试听单集";
+  previewSession.set({
+    kind: "media",
+    title: label,
+    url: target?.kind === "media" ? target.input : ep.link || "",
+    target,
+  });
+  moreEpisodes.set(false);
+  pagingEpisodes.set(false);
+  activeChannel.set({ mode: "media", label });
+  episodes.set(list);
+  ensureBilingualTitles(list.map((e) => ({ id: e.id, text: e.title })));
   await openEpisode(ep.id);
+}
+
+/** Opens a previewed RSS / WeChat / Social article directly in ArticleReader without subscribing first. */
+export async function openPreviewArticle(
+  art: RssArticle,
+  allArticles: RssArticle[],
+  feedTitle: string,
+  feedUrl: string,
+  target?: DiscoverPreviewTarget
+) {
+  const list = allArticles.length > 0 ? allArticles : [art];
+  previewSession.set({
+    kind: target?.kind === "social" ? "social" : "rss",
+    title: feedTitle,
+    url: feedUrl,
+    target,
+    articles: list,
+  });
+  streamError.set(null);
+  streamLoading.set(false);
+  activeChannel.set({ mode: "personal", label: feedTitle });
+  articles.set(list);
+  ensureBilingualTitles(
+    list.filter((a) => !a.titleZh).map((a) => ({ id: a.id, text: a.title }))
+  );
+  await openArticle(art.id);
 }
 
 export async function loadHighlights(kind?: string, query?: string) {
@@ -675,11 +747,13 @@ export async function downloadGuideModel() {
 
 export async function selectChannel(next: ChannelSelection) {
   const current = activeChannel();
+  previewSession.set(null);
   if (
     next.mode === "obsidian" ||
     current.mode === "obsidian" ||
     next.mode === "x_bookmarks" ||
-    current.mode === "x_bookmarks"
+    current.mode === "x_bookmarks" ||
+    current.mode === "social"
   ) {
     flushActiveReadTracker();
     selectedArticleId.set(null);
@@ -703,6 +777,7 @@ export async function selectChannel(next: ChannelSelection) {
     next.mode === "discover" ||
     next.mode === "recommend" ||
     next.mode === "walk" ||
+    next.mode === "stats" ||
     next.mode === "books" ||
     next.mode === "book-reader"
   ) {
@@ -838,10 +913,17 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         await syncQiaomuCurrent(true);
         return;
       }
-      if (!selectedArticleId() && res.articles.length > 0) {
+      if (
+        res.articles.length > 0 &&
+        (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
+      ) {
         void openArticle(res.articles[0].id);
       }
     } else if (ch.mode === "personal") {
+      if (previewSession() && !remoteRefresh) {
+        streamLoading.set(false);
+        return;
+      }
       if (remoteRefresh) {
         await sipApi.refreshPersonal(ch.feedId);
         const boot = await sipApi.bootstrap();
@@ -862,9 +944,33 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
-      if (!selectedArticleId() && res.articles.length > 0) {
+      if (
+        res.articles.length > 0 &&
+        (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
+      ) {
         void openArticle(res.articles[0].id);
       }
+    } else if (ch.mode === "social") {
+      if (remoteRefresh) {
+        await sipApi.refreshSocial(ch.feedId);
+        const boot = await sipApi.bootstrap();
+        personalFeeds.set(boot.personalFeeds);
+      }
+      const res = await sipApi.listArticles({
+        origin: "social",
+        sourceId: ch.feedId,
+        onlyUnread: streamFilter() === "unread",
+        onlyBookmarked: streamFilter() === "bookmarked",
+        query: searchQuery(),
+        limit: 120,
+      });
+      if (activeChannel() !== ch) return;
+      articles.set(res.articles);
+      ensureBilingualTitles(
+        res.articles
+          .filter((a) => !a.titleZh)
+          .map((a) => ({ id: a.id, text: a.title }))
+      );
     } else if (ch.mode === "obsidian") {
       if (remoteRefresh) {
         const resScan = await sipApi.scanObsidianSource(ch.sourceId);
@@ -889,11 +995,11 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         if (st?.apiConnected) {
           const r = await sipApi.syncXViaApi(2);
           notify(`X API 同步完成：新增 ${r.imported} 条，更新 ${r.updated} 条`);
-        } else if (st?.clis.bird || st?.clis.xurl || st?.clis.twitterCli) {
-          const r = await sipApi.syncXViaCli({ tool: "auto" });
-          notify(`${r.cli} 同步完成：新增 ${r.imported} 条，更新 ${r.updated} 条`);
+        } else if (st?.nativeXConnected) {
+          const r = await sipApi.syncXViaNative(2);
+          notify(`X 书签同步完成：新增 ${r.imported} 条，更新 ${r.updated} 条`);
         } else {
-          notify("已刷新本地 X 书签（在浏览器打开 X 时乔木剪藏将自动增量推送）");
+          notify("已刷新本地 X 书签（可在设置中一键登录 X 账号或通过乔木剪藏同步）");
         }
         await refreshXStatus(false);
       } else {
@@ -1018,11 +1124,13 @@ export async function archiveAndAdvance() {
 
 const articleChatMemory = new Map<string, ChatTurn[]>();
 
-// Track dwell time & quick-skip signals purely locally for "为你推荐"
+// Track dwell time & quick-skip signals purely locally for "为你推荐" & "学习统计"
 let activeReadTracker: {
   itemId: string;
   sourceId: string;
+  sourceTitle: string;
   title: string;
+  modality: "article" | "social";
   startedAt: number;
 } | null = null;
 
@@ -1031,6 +1139,18 @@ function flushActiveReadTracker() {
   const elapsedSec = Math.round((Date.now() - activeReadTracker.startedAt) / 1000);
   const prev = activeReadTracker;
   activeReadTracker = null;
+  if (elapsedSec >= 8) {
+    void sipApi
+      .recordLearningHeartbeat({
+        modality: prev.modality,
+        itemId: prev.itemId,
+        sourceId: prev.sourceId,
+        sourceTitle: prev.sourceTitle,
+        itemTitle: prev.title,
+        seconds: Math.min(120, elapsedSec),
+      })
+      .catch(() => {});
+  }
   if (elapsedSec >= 15) {
     void sipApi
       .recordBehaviorEvent({
@@ -1068,13 +1188,53 @@ export async function openArticle(id: string) {
   }
   selectedArticleId.set(id);
   articleChat.set(articleChatMemory.get(id) ?? []);
+  // Check in-memory preview articles first so unsubscribed RSS/WeChat/Social preview items open smoothly
+  const previewHit = previewSession()?.articles?.find((a) => a.id === id);
+  if (previewHit) {
+    activeReadTracker = {
+      itemId: previewHit.id,
+      sourceId: previewHit.sourceId,
+      sourceTitle: previewHit.sourceName,
+      title: previewHit.titleZh || previewHit.title,
+      modality: previewHit.origin === "social" ? "social" : "article",
+      startedAt: Date.now(),
+    };
+    activeArticle.set({ ...previewHit, isRead: true });
+    articleVersion.set("original");
+    articleLoading.set(false);
+    // Lazily enrich short RSS/WeChat excerpts from the original article URL
+    if ((previewHit.contentHtml?.length ?? 0) < 260 && previewHit.link && previewHit.origin !== "social") {
+      articleLoading.set(true);
+      try {
+        const res = await sipApi.fetchArticleFulltext(previewHit.link);
+        if (selectedArticleId() === id && res.contentHtml) {
+          const enriched = { ...previewHit, contentHtml: res.contentHtml, isRead: true };
+          activeArticle.set(enriched);
+          previewSession.update((s) =>
+            s?.articles
+              ? { ...s, articles: s.articles.map((x) => (x.id === id ? enriched : x)) }
+              : s
+          );
+          articles.update((list) => list.map((x) => (x.id === id ? enriched : x)));
+        }
+      } catch {
+        // Keep the RSS excerpt gracefully
+      } finally {
+        if (selectedArticleId() === id) articleLoading.set(false);
+      }
+    }
+    return;
+  }
+
   // Instant 0ms optimistic masthead switch so the reader never looks stuck on the previous article
   const stub = articles().find((a) => a.id === id);
   if (stub) {
     activeReadTracker = {
       itemId: stub.id,
       sourceId: stub.sourceId,
+      sourceTitle: stub.sourceName,
       title: stub.rewriteTitle || stub.titleZh || stub.title,
+      modality: stub.origin === "social" ? "social" : "article",
       startedAt: Date.now(),
     };
     activeArticle.set({ ...stub, isRead: true });
@@ -1098,11 +1258,30 @@ export async function openArticle(id: string) {
       activeReadTracker = {
         itemId: article.id,
         sourceId: article.sourceId,
+        sourceTitle: article.sourceName,
         title: article.rewriteTitle || article.titleZh || article.title,
+        modality: article.origin === "social" ? "social" : "article",
         startedAt: Date.now(),
       };
     }
     activeArticle.set(article);
+    // If a personal RSS/WeChat article still only has a tiny excerpt, fetch readable fulltext in background
+    if (
+      article.origin === "personal" &&
+      (article.contentHtml?.length ?? 0) < 260 &&
+      article.link.startsWith("http")
+    ) {
+      void sipApi
+        .fetchArticleFulltext(article.link, article.id)
+        .then((res) => {
+          if (selectedArticleId() === article.id && res.contentHtml) {
+            activeArticle.update((cur) =>
+              cur && cur.id === article.id ? { ...cur, contentHtml: res.contentHtml } : cur
+            );
+          }
+        })
+        .catch(() => {});
+    }
     const persistedChat = Array.isArray(chat) ? chat : [];
     articleChatMemory.set(id, persistedChat);
     articleChat.set(persistedChat);
@@ -1407,7 +1586,7 @@ export async function openEpisode(id: string) {
 
 export async function subscribeSmart(
   input: string,
-  preferredKind?: "rss" | "media",
+  preferredKind?: "rss" | "media" | "social",
   group?: string,
   navigateAfter = true
 ) {
@@ -1415,6 +1594,17 @@ export async function subscribeSmart(
   if (!trimmed) return;
   if (!looksLikeLink(trimmed)) {
     throw new Error(`「${trimmed}」是搜索词而非链接，请直接在发现页搜索并预览节目`);
+  }
+  const asSocial =
+    preferredKind === "social" || (!preferredKind && isLikelySocialUrl(trimmed));
+  if (asSocial) {
+    const res = await sipApi.subscribeSocial(trimmed, undefined, group);
+    personalFeeds.set(res.personalFeeds);
+    if (navigateAfter) {
+      await selectChannel({ mode: "social", feedId: res.feed.id, label: res.feed.title });
+    }
+    notify(`已订阅动态：${res.feed.title}（拉取 ${res.count} 条）`);
+    return;
   }
   const asMedia = preferredKind === "media" || (!preferredKind && isLikelyMediaUrl(trimmed));
   if (asMedia) {
@@ -1444,13 +1634,16 @@ export async function subscribeSmart(
 
 export async function deletePersonalFeedById(id: string) {
   try {
+    const wasSocial = personalFeeds().find((f) => f.id === id)?.feedKind === "social";
     const res = await sipApi.deletePersonalFeed(id);
     personalFeeds.set(res.personalFeeds);
     const ch = activeChannel();
     if (ch.mode === "personal" && ch.feedId === id) {
       await selectChannel({ mode: "personal", label: "全部个人订阅" });
+    } else if (ch.mode === "social" && ch.feedId === id) {
+      await selectChannel({ mode: "social", label: "全部动态" });
     }
-    notify("已取消 RSS 订阅（收藏文章已保留）");
+    notify(wasSocial ? "已取消动态订阅（收藏动态已保留）" : "已取消 RSS 订阅（收藏文章已保留）");
   } catch (e) {
     notify(`删除失败：${String(e)}`, "error");
   }

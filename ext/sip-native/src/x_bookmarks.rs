@@ -787,6 +787,7 @@ pub fn ingest_bookmarks(
             triage_status: "inbox".to_string(),
             reading_minutes,
             highlight_count: 0,
+            social_meta_json: None,
         });
 
         labels_to_apply.push((article_id.clone(), labels, reading_minutes));
@@ -1211,12 +1212,32 @@ pub fn get_x_bookmarks_status(state: &SipState) -> Result<Value> {
     ensure_x_tables(state)?;
     let settings = load_x_sync_settings(state);
     let mcp = crate::mcp_server::get_mcp_info();
-    let clis = crate::x_sync_sources::detect_local_x_clis();
     let has_api_token = state
         .local_keys
         .lock()
         .get("x_oauth_access_token")
         .is_some_and(|s| !s.trim().is_empty());
+    let raw_x_cookie = state
+        .local_keys
+        .lock()
+        .get(crate::social::KEY_X_COOKIE)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let native_x_connected = raw_x_cookie.is_some();
+    let native_x_mask = raw_x_cookie
+        .map(|v| {
+            let chars: Vec<char> = v.chars().collect();
+            if chars.len() <= 8 {
+                "*".repeat(chars.len())
+            } else {
+                let head: String = chars[..4].iter().collect();
+                let tail: String = chars[chars.len() - 4..].iter().collect();
+                format!("{head}••••{tail}")
+            }
+        })
+        .unwrap_or_default();
+    let (native_circuit_open, native_circuit_rem, native_circuit_reason) =
+        crate::x_client::circuit_status();
 
     let db = state.rss_db.lock();
     let total: i64 = db
@@ -1273,7 +1294,11 @@ pub fn get_x_bookmarks_status(state: &SipState) -> Result<Value> {
         "folders": folders,
         "pendingUnbookmarks": pending,
         "settings": settings,
-        "clis": clis,
+        "nativeXConnected": native_x_connected,
+        "nativeXMask": native_x_mask,
+        "nativeXCircuitOpen": native_circuit_open,
+        "nativeXCircuitRemainingSecs": native_circuit_rem,
+        "nativeXCircuitReason": native_circuit_reason,
         "apiConnected": has_api_token,
         "oauthRedirectUri": crate::x_sync_sources::X_OAUTH_REDIRECT_URI,
         "localBridge": {

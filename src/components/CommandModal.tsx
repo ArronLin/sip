@@ -20,6 +20,7 @@ import {
   qiaomuSources,
   selectChannel,
   sidebarVisible,
+  sipSettings,
 } from "../store/appStore";
 import {
   books,
@@ -35,6 +36,7 @@ import {
 } from "../store/bookStore";
 import {
   ArrowLeftRight,
+  BarChart3,
   BookMarked,
   BookOpen,
   Bookmark,
@@ -48,6 +50,7 @@ import {
   Highlighter,
   Ico,
   Inbox,
+  MessageCircle,
   PanelLeftClose,
   PanelRightOpen,
   RefreshCw,
@@ -109,6 +112,35 @@ export function CommandModal() {
         icon: Tv,
         run: () => void selectChannel({ mode: "media", label: "全部音视频" }),
       },
+      ...(sipSettings().showStats !== false
+        ? [
+            {
+              id: "nav-stats",
+              label: "打开学习统计（跨模态学习分析）",
+              group: "导航",
+              icon: BarChart3,
+              run: () => void selectChannel({ mode: "stats", label: "学习统计" }),
+            },
+          ]
+        : []),
+      ...(sipSettings().showSocial !== false
+        ? [
+            {
+              id: "nav-social",
+              label: "前往全部动态（X / 微博 / RSSHub）",
+              group: "导航",
+              icon: MessageCircle,
+              run: () => void selectChannel({ mode: "social", label: "全部动态" }),
+            },
+            {
+              id: "nav-social-discover",
+              label: "搜索并订阅 X / 微博博主",
+              group: "快捷操作",
+              icon: MessageCircle,
+              run: () => openDiscoverPage("social"),
+            },
+          ]
+        : []),
       {
         id: "nav-bookshelf",
         label: "打开电子书架（EPUB / PDF / MOBI / 文本）",

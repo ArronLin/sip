@@ -15,6 +15,7 @@ import {
 import { ChevronDown, Plus } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
+import { SocialSettingsCard } from "./SocialSettingsCard";
 import { FeedGroups, groupDialogOpen, groupTitle, groupHint, inputClass, SubscriptionMark } from "./FeedGroups";
 
 const panel="gap-3 rounded-xl p-5 border border-black/[0.08] dark:border-white/[0.09] bg-white dark:bg-[#1C1B19]";
@@ -204,6 +205,7 @@ export function SettingsFeedsSection(){
   }
 
   return <View class="gap-4">
+    <SocialSettingsCard />
     <View class={panel}>
       <Text class={groupTitle}>订阅分组</Text>
       <FeedGroups/>

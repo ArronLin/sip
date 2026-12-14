@@ -74,9 +74,13 @@ PlaybackControls.tsx: 拖动预览进度，松开定位。节目和朗读共用�
 DeepReader.tsx: 复用书籍语音引擎。按句跟读、点选、暂停、预取下一句。会话内记住位置。
 
 StudyDialog.tsx: 章节、字幕轨、补译、校准、校订、导出、下载和队列共用一个弹窗。修改带上字幕版本。
+SocialStreamView.tsx: 640 pt 居中纸感动态流。支持 X/微博/Bluesky 筛选、行内双语翻译、防盗链图床灯箱、收金句、做海报与精读切换。
+SocialLoginDialog.tsx: 基于 SipDialog 与 WKWebView 的应用内 X/微博一键登录弹窗。登录成功后自动通过原生 WKHTTPCookieStore 抓取 HttpOnly Cookie 并关闭。
+SocialSettingsCard.tsx: 在「设置 → 订阅与分组」精简配置动态总开关、首选一键登录 X 小号、TwitterAPI.io（含获取链接）、一键登录微博与可折叠高级 Cookie/RSSHub 选项。
+StatsView.tsx: 跨模态学习统计工作台。整合播客视频、图书、文章、动态、金句与生词；提供 24 小时 Canvas 生物钟、多模态配比、耳朵/词汇成长、可点回放年热力图与 AI 学习画像。
 
 XBookmarkDeleteDialog.tsx: 基于 SipDialog 的自定义双选删除弹窗（仅从 Sip 移除并记墓碑 vs 同步取消 X 端书签）。
 
-XBookmarksSettings.tsx: 设置 › X 书签多源同步面板（乔木剪藏扩展配对、本机 CLI 同步、JSON 导入、官方 X API v2 OAuth 2.0 PKCE、待取消队列与忽略恢复）。
+XBookmarksSettings.tsx: 设置 › X 书签面板（内置一键登录 X 原生同步、乔木剪藏扩展配对、JSON 导入、可选官方 X API v2、待取消队列与忽略恢复，零外部 CLI 依赖）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

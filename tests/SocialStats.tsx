@@ -1,0 +1,353 @@
+/**
+ * [INPUT]: SipShell、sipApi 与合成的动态、预览和跨模态学习统计数据。
+ * [OUTPUT]: 为 SocialStats.test.tsx 提供离线、零抖动的隔离窗口环境。
+ * [POS]: 回归测试专用宿主入口，不读写用户本机订阅与统计。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { mount } from "nsh";
+import { Window } from "nsh/desktop";
+import { sipApi } from "../src/api/client";
+import { SipShell } from "../src/components/SipShell";
+import type { PersonalFeed, RssArticle, SipSettings, StatsOverviewPayload } from "../src/types";
+
+let sipCfg: SipSettings = {
+  rssOrigin: "https://rss.qiaomu.ai",
+  fontFamily: "LXGW WenKai",
+  fontSize: 17,
+  lineHeight: 1.85,
+  maxWidth: 740,
+  showImages: true,
+  showHighlights: true,
+  showVocab: true,
+  showSocial: true,
+  showStats: true,
+  rsshubBaseUrl: "https://rsshub.app",
+  listDensity: "comfortable",
+  showThumbnails: true,
+  showSummary: true,
+  subtitleMode: "bilingual",
+  subtitleOrder: "zh-first",
+  mediaLayout: "side",
+  subtitleFontSize: 15,
+  videoSubtitleOverlay: true,
+  sidebarWidth: 226,
+  streamWidth: 320,
+  mediaPanelWidth: 420,
+  inspectorWidth: 330,
+  onboardingCompleted: true,
+};
+
+const socialFeed: PersonalFeed = {
+  id: "social:vista8",
+  title: "向阳乔木",
+  url: "https://x.com/vista8",
+  groupName: "",
+  siteUrl: "https://x.com/vista8",
+  updatedAt: Date.now(),
+  unreadCount: 1,
+  feedKind: "social",
+  platform: "x",
+  handle: "@vista8",
+  avatarUrl: null,
+};
+
+const socialPost: RssArticle = {
+  id: "social:x:1001",
+  sourceId: socialFeed.id,
+  sourceName: "向阳乔木",
+  origin: "social",
+  title: "熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。",
+  summary: "熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。",
+  link: "https://x.com/vista8/status/1001",
+  publishedTs: Date.now() - 3600_000,
+  contentHtml: "熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。",
+  isRead: false,
+  isBookmarked: false,
+  hasRewrite: false,
+  hasTranslation: false,
+  socialMetaJson: JSON.stringify({
+    platform: "x",
+    author: "向阳乔木",
+    handle: "@vista8",
+    avatar: null,
+    images: [],
+    quoted: null,
+    likes: 128,
+    reposts: 24,
+    replies: 12,
+    isRepost: false,
+  }),
+};
+
+const previewArticles: RssArticle[] = [
+  {
+    id: "prev-1",
+    sourceId: "preview:wechat-qiaomu",
+    sourceName: "向阳乔木推荐看",
+    origin: "personal",
+    title: "实测跨模态阅读工作流：从播客到书房沉淀",
+    summary: "把公众号、小宇宙播客与 X 动态统一收进本地知识库。",
+    link: "https://mp.weixin.qq.com/s/demo-preview-1",
+    publishedTs: Date.now() - 7200_000,
+    contentHtml: "<p>这是单篇预览正文内容，无需先订阅也能在 Sip 中直接沉浸阅读、划线和收藏金句。</p>",
+    isRead: false,
+    isBookmarked: false,
+    hasRewrite: false,
+    hasTranslation: false,
+  },
+];
+
+const statsData: StatsOverviewPayload = {
+  range: "month",
+  hasAnyData: true,
+  totals: {
+    totalSeconds: 36_000,
+    mediaSeconds: 18_000,
+    bookSeconds: 9_000,
+    articleSeconds: 5_400,
+    socialSeconds: 1_800,
+    vocabSeconds: 1_800,
+    foreignSeconds: 14_400,
+    translatedSeconds: 9_000,
+    episodesHeard: 14,
+    episodesFinished: 9,
+    booksActive: 4,
+    booksFinished: 2,
+    wereadBooks: 6,
+    articlesRead: 38,
+    socialRead: 42,
+    bookmarks: 19,
+    highlights: 27,
+    estimatedForeignWords: 36_000,
+    outputPerHour: 2.9,
+  },
+  streak: { current: 12, best: 18, vocab: 9, activeDays: 21 },
+  modalities: [
+    { id: "media", label: "播客与视频", seconds: 18_000, count: 14, pct: 50 },
+    { id: "book", label: "电子书阅读", seconds: 9_000, count: 4, pct: 25 },
+    { id: "article", label: "文章与博客", seconds: 5_400, count: 38, pct: 15 },
+    { id: "social", label: "X 与微博动态", seconds: 1_800, count: 42, pct: 5 },
+    { id: "vocab", label: "生词与复习", seconds: 1_800, count: 64, pct: 5 },
+  ],
+  topSources: [
+    {
+      id: "show-1",
+      kind: "media",
+      title: "Lex Fridman Podcast",
+      subtitle: "播客节目",
+      seconds: 12_000,
+      count: 6,
+      done: 4,
+      badge: "老朋友",
+    },
+    {
+      id: "book-1",
+      kind: "book",
+      title: "思考，快与慢",
+      subtitle: "丹尼尔·卡尼曼",
+      seconds: 9_000,
+      count: 1,
+      done: 1,
+      badge: "新欢",
+    },
+  ],
+  clock: {
+    hours: [0, 0, 0, 0, 0, 0, 0, 600, 1200, 2400, 1800, 600, 300, 900, 1200, 600, 600, 1200, 1800, 2400, 5400, 7200, 5400, 2400],
+    mediaHours: Array(24).fill(0),
+    readHours: Array(24).fill(0),
+    peakHour: 20,
+    weekdayAvg: 1800,
+    weekendAvg: 2400,
+  },
+  facts: [
+    { big: "2 小时 10 分", tag: "专注峰值", line: "12 月 12 日 是这段时间你最沉浸的一天。" },
+    { big: "27 条", tag: "金句沉淀", line: "累计收下 27 条金句与划线，其中来自「电子书」的灵感最多。" },
+  ],
+  topics: [
+    { name: "AI", seconds: 18_000, pct: 50 },
+    { name: "深度图书", seconds: 9_000, pct: 25 },
+    { name: "文章与博客", seconds: 9_000, pct: 25 },
+  ],
+  earsWeeks: [
+    { label: "10/1", total: 1800, plain: 600 },
+    { label: "10/8", total: 2400, plain: 1500 },
+  ],
+  vocab: { total: 120, mastered: 48, due: 6, streak: 9, weekReviews: 64, retention: 91 },
+  heatmap: [
+    {
+      day: "2026-12-12",
+      future: false,
+      totalSec: 7800,
+      mediaSec: 4200,
+      bookSec: 2400,
+      articleSec: 1200,
+      socialSec: 0,
+      vocabReviews: 12,
+      vocabAdded: 3,
+      vocabWords: ["serendipity", "ephemeral"],
+      highlights: 4,
+      articlesRead: 3,
+      socialRead: 5,
+      score: 8600,
+      items: [{ kind: "book", title: "思考，快与慢" }],
+    },
+  ],
+  portrait: null,
+};
+
+const origBootstrap = sipApi.bootstrap;
+sipApi.bootstrap = async () => {
+  const b = await origBootstrap();
+  return {
+    ...b,
+    personalFeeds: [socialFeed],
+    settings: { ...b.settings, sip: { ...b.settings.sip, ...sipCfg } },
+  };
+};
+sipApi.saveSettings = async (patch) => {
+  if (patch.sip) sipCfg = { ...sipCfg, ...patch.sip };
+  const s = await sipApi.getSettings();
+  return { ...s, sip: { ...s.sip, ...sipCfg } };
+};
+sipApi.listArticles = async (params) => {
+  if (params.origin === "social") return { articles: [socialPost] };
+  return { articles: [] };
+};
+sipApi.previewRss = async (url, title) => ({
+  feedUrl: url,
+  title: title || "向阳乔木推荐看",
+  siteUrl: "https://mp.weixin.qq.com",
+  articles: previewArticles,
+});
+sipApi.searchSocialPeople = async (q) => ({
+  curatedOnly: !q,
+  results: [
+    {
+      id: "pick:x:@vista8",
+      platform: "x",
+      name: "向阳乔木",
+      handle: "@vista8",
+      bio: "AI 产品实测与独立开发",
+      avatar: null,
+      followers: null,
+      inputUrl: "https://x.com/vista8",
+      category: "AI 与产品",
+      curated: true,
+      subscribed: true,
+    },
+    {
+      id: "pick:weibo:1749127163",
+      platform: "weibo",
+      name: "雷军",
+      handle: "uid:1749127163",
+      bio: "小米创办人",
+      avatar: null,
+      followers: null,
+      inputUrl: "https://weibo.com/u/1749127163",
+      category: "科技与商业",
+      curated: true,
+      subscribed: false,
+    },
+  ].filter((p) => !q || `${p.name} ${p.handle} ${p.bio}`.toLowerCase().includes(q.toLowerCase())),
+});
+let socialCfgState = {
+  showSocial: true,
+  rsshubBaseUrl: "https://rsshub.app",
+  weiboCookieConfigured: false,
+  weiboCookieMask: "",
+  twitterApiConfigured: false,
+  twitterApiMask: "",
+  xCookieConfigured: true,
+  xCookieMask: "abcd••••9876",
+  xCircuitOpen: true,
+  xCircuitRemainingSecs: 2400,
+  xCircuitReason: "X 触发限流（HTTP 429），已自动熔断暂停 60 分钟保护小号",
+  rsshubKeyConfigured: false,
+  rsshubKeyMask: "",
+  presets: [
+    { label: "RSSHub 官方", url: "https://rsshub.app" },
+    { label: "本地 Docker", url: "http://127.0.0.1:1200" },
+  ],
+};
+sipApi.getSocialConfig = async () => ({ ...socialCfgState });
+sipApi.saveSocialConfig = async (patch) => {
+  if (patch.xCookie !== undefined) {
+    socialCfgState = {
+      ...socialCfgState,
+      xCookieConfigured: Boolean(patch.xCookie.trim()),
+      xCookieMask: patch.xCookie.trim() ? "new1••••9999" : "",
+      xCircuitOpen: false,
+      xCircuitRemainingSecs: 0,
+      xCircuitReason: "",
+    };
+  }
+  return { ...socialCfgState };
+};
+sipApi.resetSocialCircuit = async () => {
+  socialCfgState = {
+    ...socialCfgState,
+    xCircuitOpen: false,
+    xCircuitRemainingSecs: 0,
+    xCircuitReason: "",
+  };
+  return { ...socialCfgState };
+};
+sipApi.captureSocialCookie = async (platform) => {
+  if (platform === "x") {
+    socialCfgState = {
+      ...socialCfgState,
+      xCookieConfigured: true,
+      xCookieMask: "wk12••••8899",
+      xCircuitOpen: false,
+      xCircuitRemainingSecs: 0,
+      xCircuitReason: "",
+    };
+  } else {
+    socialCfgState = {
+      ...socialCfgState,
+      weiboCookieConfigured: true,
+      weiboCookieMask: "wb12••••8899",
+    };
+  }
+  return { captured: true, config: { ...socialCfgState } };
+};
+sipApi.logoutSocialCookie = async (platform) => {
+  if (platform === "x") {
+    socialCfgState = {
+      ...socialCfgState,
+      xCookieConfigured: false,
+      xCookieMask: "",
+      xCircuitOpen: false,
+      xCircuitRemainingSecs: 0,
+      xCircuitReason: "",
+    };
+  } else {
+    socialCfgState = {
+      ...socialCfgState,
+      weiboCookieConfigured: false,
+      weiboCookieMask: "",
+    };
+  }
+  return { ok: true, clearedCookies: 2, config: { ...socialCfgState } };
+};
+sipApi.previewSocial = async (input, title) => ({
+  feedUrl: input,
+  title: title || "向阳乔木",
+  platform: "x",
+  handle: "@vista8",
+  avatar: null,
+  siteUrl: "https://x.com/vista8",
+  fetchMode: "syndication_popular",
+  notice:
+    "当前为免登录公开热门快照（X 匿名接口仅返回历史热门，不含最近新推文）。配置 TwitterAPI.io Key（零封号风险）或只读小号 X Cookie 即可拉取实时最新时间线。",
+  articles: [socialPost],
+});
+sipApi.getStatsOverview = async (r = "month") => ({ ...statsData, range: r });
+sipApi.recordLearningHeartbeat = async () => ({ ok: true });
+sipApi.translateTitles = async () => ({ titles: {} });
+
+mount(() => (
+  <Window id="main" title="Sip" defaultSize={{ width: 1380, height: 860 }} titleBar={{ style: "hidden", height: 36 }}>
+    <SipShell />
+  </Window>
+));

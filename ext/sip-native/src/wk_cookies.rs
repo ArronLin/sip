@@ -1,0 +1,179 @@
+/**
+ * [INPUT]: depends on src/macos_cookies.m C ABI on macOS and serde/serde_json
+ * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, and extract_platform_cookie for X (auth_token + ct0) and Weibo (SUB + SUBP)
+ * [POS]: Native WebKit cookie bridge in ext/sip-native powering one-click in-app X/Weibo login without DevTools or Keychain prompts
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+use serde::Deserialize;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WkCookieItem {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    #[serde(default)]
+    pub http_only: bool,
+    #[serde(default)]
+    pub secure: bool,
+}
+
+#[cfg(target_os = "macos")]
+mod ffi {
+    use std::ffi::{CStr, CString};
+    use std::os::raw::{c_char, c_int};
+
+    unsafe extern "C" {
+        fn sip_read_wk_cookies_json() -> *mut c_char;
+        fn sip_clear_wk_cookies(domains_csv: *const c_char) -> c_int;
+        fn sip_free_cstr(ptr: *mut c_char);
+    }
+
+    pub fn read_json() -> String {
+        unsafe {
+            let ptr = sip_read_wk_cookies_json();
+            if ptr.is_null() {
+                return "[]".to_string();
+            }
+            let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            sip_free_cstr(ptr);
+            s
+        }
+    }
+
+    pub fn clear_domains(csv: &str) -> i32 {
+        let Ok(c) = CString::new(csv) else {
+            return 0;
+        };
+        unsafe { sip_clear_wk_cookies(c.as_ptr()) as i32 }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod ffi {
+    pub fn read_json() -> String {
+        "[]".to_string()
+    }
+    pub fn clear_domains(_csv: &str) -> i32 {
+        0
+    }
+}
+
+pub fn read_all_wk_cookies() -> Vec<WkCookieItem> {
+    let raw = ffi::read_json();
+    serde_json::from_str::<Vec<WkCookieItem>>(&raw).unwrap_or_default()
+}
+
+pub fn clear_platform_wk_cookies(platform: &str) -> i32 {
+    match platform {
+        "x" => ffi::clear_domains("x.com,twitter.com"),
+        "weibo" => ffi::clear_domains("weibo.cn,weibo.com,sina.com.cn"),
+        _ => 0,
+    }
+}
+
+fn norm_domain(domain: &str) -> String {
+    domain.trim().trim_start_matches('.').to_ascii_lowercase()
+}
+
+fn domain_matches(domain: &str, target: &str) -> bool {
+    let d = norm_domain(domain);
+    d == target || d.ends_with(&format!(".{target}"))
+}
+
+fn pick_cookie<'a>(
+    cookies: &'a [WkCookieItem],
+    name: &str,
+    preferred_domains: &[&str],
+) -> Option<&'a str> {
+    for target in preferred_domains {
+        if let Some(found) = cookies.iter().find(|c| {
+            c.name.eq_ignore_ascii_case(name)
+                && !c.value.trim().is_empty()
+                && domain_matches(&c.domain, target)
+        }) {
+            return Some(found.value.trim());
+        }
+    }
+    None
+}
+
+/// Extracts a ready-to-store cookie header for `"x"` or `"weibo"` from WebKit cookies.
+/// Returns `None` until the real authenticated session cookie (`auth_token` for X, `SUB` for Weibo) exists.
+pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Option<String> {
+    match platform {
+        "x" => {
+            let auth = pick_cookie(cookies, "auth_token", &["x.com", "twitter.com"])?;
+            if auth.len() < 16 {
+                return None;
+            }
+            let ct0 = pick_cookie(cookies, "ct0", &["x.com", "twitter.com"]);
+            match ct0 {
+                Some(c) if !c.is_empty() => Some(format!("auth_token={auth}; ct0={c}")),
+                _ => Some(format!("auth_token={auth}")),
+            }
+        }
+        "weibo" => {
+            let sub = pick_cookie(cookies, "SUB", &["weibo.cn", "weibo.com"])?;
+            if sub.len() < 10 {
+                return None;
+            }
+            let mut parts = vec![format!("SUB={sub}")];
+            for extra in ["SUBP", "SSOLoginState", "MLOGIN", "XSRF-TOKEN"] {
+                if let Some(val) = pick_cookie(cookies, extra, &["weibo.cn", "weibo.com"]) {
+                    parts.push(format!("{extra}={val}"));
+                }
+            }
+            Some(parts.join("; "))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(name: &str, value: &str, domain: &str, http_only: bool) -> WkCookieItem {
+        WkCookieItem {
+            name: name.into(),
+            value: value.into(),
+            domain: domain.into(),
+            http_only,
+            secure: true,
+        }
+    }
+
+    #[test]
+    fn extracts_x_httponly_auth_token_and_prefers_x_com_ct0() {
+        let cookies = vec![
+            mk("ct0", "old_twitter_ct0", ".twitter.com", false),
+            mk("ct0", "fresh_x_ct0_999", ".x.com", false),
+            mk("auth_token", "0123456789abcdef0123456789abcdef", ".x.com", true),
+            mk("guest_id", "v1%3A123", ".x.com", false),
+        ];
+        let got = extract_platform_cookie("x", &cookies).unwrap();
+        assert_eq!(got, "auth_token=0123456789abcdef0123456789abcdef; ct0=fresh_x_ct0_999");
+    }
+
+    #[test]
+    fn ignores_x_guest_cookies_without_auth_token() {
+        let cookies = vec![
+            mk("ct0", "guest_csrf_token", ".x.com", false),
+            mk("guest_id", "v1%3A123", ".x.com", false),
+        ];
+        assert_eq!(extract_platform_cookie("x", &cookies), None);
+    }
+
+    #[test]
+    fn extracts_weibo_sub_and_prefers_weibo_cn() {
+        let cookies = vec![
+            mk("SUB", "_2A25_weibo_com_old", ".weibo.com", true),
+            mk("SUB", "_2A25_weibo_cn_fresh", ".weibo.cn", true),
+            mk("SUBP", "0033WrSXqPxfM725", ".weibo.cn", false),
+            mk("MLOGIN", "1", ".weibo.cn", false),
+        ];
+        let got = extract_platform_cookie("weibo", &cookies).unwrap();
+        assert_eq!(got, "SUB=_2A25_weibo_cn_fresh; SUBP=0033WrSXqPxfM725; MLOGIN=1");
+    }
+}

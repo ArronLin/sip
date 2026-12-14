@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on tokio::net::TcpListener, tokio::io, book_db::BookDb, hackerbooks::cover, assets/book-engine/, assets/fonts/ 和 Joka 离线脚本
- * [OUTPUT]: exports BookAssetServer serving embedded offline book engine, fonts, covers, and HTTP Range-streamed book files on 127.0.0.1
+ * [OUTPUT]: 提供 /img-proxy 防盗链图片代理（微博/X/公众号）。exports BookAssetServer serving embedded offline book engine, fonts, covers, and HTTP Range-streamed book files on 127.0.0.1
  * [POS]: Zero-CORS local loopback HTTP server powering WKWebView book canvas and native Bookshelf cover images
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -29,7 +29,11 @@ pub struct BookAssetServer {
 }
 
 impl BookAssetServer {
-    pub fn start(rt: &tokio::runtime::Runtime, book_db: Arc<Mutex<BookDb>>) -> Result<Self> {
+    pub fn start(
+        rt: &tokio::runtime::Runtime,
+        book_db: Arc<Mutex<BookDb>>,
+        http: reqwest::Client,
+    ) -> Result<Self> {
         let token = format!(
             "{:x}{:x}",
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1),
@@ -49,8 +53,9 @@ impl BookAssetServer {
                     let db = Arc::clone(&book_db);
                     let tok = tok_clone.clone();
                     let roots = Arc::clone(&roots_clone);
+                    let client = http.clone();
                     tokio::spawn(async move {
-                        let _ = handle_conn(stream, db, &tok, roots).await;
+                        let _ = handle_conn(stream, db, &tok, roots, client).await;
                     });
                 }
             });
@@ -100,6 +105,40 @@ impl BookAssetServer {
             self.token
         )
     }
+
+    pub fn proxy_image_url(&self, raw_url: &str) -> String {
+        format!(
+            "http://127.0.0.1:{}/img-proxy?url={}&token={}",
+            self.port,
+            urlencoding::encode(raw_url),
+            self.token
+        )
+    }
+}
+
+fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host.ends_with("sinaimg.cn")
+        || host.ends_with("weibo.cn")
+        || host.ends_with("weibocdn.com")
+        || host.ends_with("weibo.com")
+    {
+        return Some("https://weibo.com/");
+    }
+    if host.ends_with("twimg.com") || host.ends_with("x.com") || host.ends_with("twitter.com") {
+        return Some("https://x.com/");
+    }
+    if host.ends_with("qpic.cn") || host.ends_with("qlogo.cn") {
+        return Some("https://mp.weixin.qq.com/");
+    }
+    if host.ends_with("bsky.app") || host.ends_with("bsky.network") {
+        return Some("https://bsky.app/");
+    }
+    None
 }
 
 fn parse_query_param(query: &str, key: &str) -> Option<String> {
@@ -169,6 +208,7 @@ async fn handle_conn(
     book_db: Arc<Mutex<BookDb>>,
     expected_token: &str,
     vault_roots: Arc<Mutex<Vec<String>>>,
+    http: reqwest::Client,
 ) -> Result<()> {
     let mut req_buf = vec![0u8; 8192];
     let n = stream.read(&mut req_buf).await?;
@@ -372,6 +412,49 @@ async fn handle_conn(
             _ => "application/octet-stream",
         };
         return serve_file_with_range(&mut stream, &canon_file, mime, None).await;
+    }
+
+    if path_only == "/img-proxy" {
+        let tok = parse_query_param(query, "token").unwrap_or_default();
+        if tok != expected_token {
+            return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "").await;
+        }
+        let target_url = parse_query_param(query, "url").unwrap_or_default();
+        let Some(referer) = allowed_proxy_referer(&target_url) else {
+            return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Host not allowed", "").await;
+        };
+        let req = http
+            .get(&target_url)
+            .header("Referer", referer)
+            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let mime = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("image/jpeg")
+                    .to_string();
+                match resp.bytes().await {
+                    Ok(bytes) if bytes.len() <= 8 * 1024 * 1024 => {
+                        return write_bytes_response(
+                            &mut stream,
+                            "200 OK",
+                            &mime,
+                            &bytes,
+                            "Cache-Control: private, max-age=86400\r\n",
+                        )
+                        .await;
+                    }
+                    _ => {
+                        return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Image too large or unreadable", "").await;
+                    }
+                }
+            }
+            _ => {
+                return write_bytes_response(&mut stream, "502 Bad Gateway", "text/plain", b"Upstream image error", "").await;
+            }
+        }
     }
 
     if let Some(enc_id) = path_only.strip_prefix("/archive/") {

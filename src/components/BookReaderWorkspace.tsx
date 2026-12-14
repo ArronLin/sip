@@ -351,6 +351,17 @@ export function BookReaderWorkspace() {
           chapter: currentChapter(),
           addSeconds: 30,
         });
+        void sipApi
+          .recordLearningHeartbeat({
+            modality: "book",
+            itemId: b.id,
+            sourceId: b.id,
+            sourceTitle: b.title,
+            itemTitle: b.title,
+            seconds: 30,
+            foreign: b.language?.toLowerCase().startsWith("en") || false,
+          })
+          .catch(() => {});
       }
     }
   }, 1000);

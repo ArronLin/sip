@@ -1,7 +1,7 @@
 /**
- * [INPUT]: depends on nsh primitives (Clipboard, effect, openUrl, Picker, signal, Text, View), Input from "nsh/base", sipApi, xBookmarks store, appStore (notify, selectChannel), Icons, SipButton
- * [OUTPUT]: exports XBookmarksSettings streamlined X Bookmarks setup panel (1-click connection code for Qiaomu Clipper, progressive disclosure for CLI auto-install / JSON import / official X API v2, pending unbookmarks & ignored recovery)
- * [POS]: Settings › X 书签 panel mounted inside SettingsView
+ * [INPUT]: depends on nsh primitives (Clipboard, effect, openUrl, Picker, signal, Text, View), Input from "nsh/base", sipApi, xBookmarks store, appStore (notify, selectChannel), SocialLoginDialog, Icons, SipButton
+ * [OUTPUT]: exports XBookmarksSettings streamlined X Bookmarks setup panel with in-app one-click X login & native GraphQL sync, Qiaomu Clipper 1-click connection, JSON import, optional official X API v2, pending unbookmarks & ignored recovery
+ * [POS]: Settings › X 书签 panel mounted inside SettingsView (zero external CLI dependencies)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Clipboard, effect, openUrl, Picker, signal, Text, View } from "nsh";
@@ -21,17 +21,15 @@ import {
   Check,
   Cloud,
   Copy,
-  Download,
   ExternalLink,
   Folder,
-  Ico,
   RefreshCw,
   RotateCcw,
-  Terminal,
   Trash2,
   Upload,
 } from "./Icons";
 import { SipButton } from "./SipButton";
+import { SocialLoginDialog } from "./SocialLoginDialog";
 
 function SettingsCard(props: { title: string; desc?: string; right?: unknown; children: unknown }) {
   return (
@@ -92,19 +90,19 @@ function ToggleRow(props: {
 export function XBookmarksSettings() {
   const copiedCode = signal(false);
   const copiedRedirect = signal(false);
-  const copiedCliCmd = signal<string | null>(null);
-  const installingCli = signal<string | null>(null);
-  const refreshingClis = signal(false);
-  const syncingCli = signal<string | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | null>(null);
+  const syncingNative = signal(false);
+  const loggingOut = signal(false);
+  const resettingCircuit = signal(false);
+  const nativeFeedback = signal<string | null>(null);
   const importingJson = signal(false);
+  const jsonFeedback = signal<string | null>(null);
   const oauthStarting = signal(false);
   const oauthPolling = signal(false);
   const syncingApi = signal(false);
   const clientIdDraft = signal("");
   const tombstonesOpen = signal(false);
-  const cliSectionOpen = signal(false);
   const apiSectionOpen = signal(false);
-  const cliBusyFeedback = signal<string | null>(null);
   const apiBusyFeedback = signal<string | null>(null);
 
   let initialized = false;
@@ -122,13 +120,15 @@ export function XBookmarksSettings() {
   });
 
   function copyConnectionCode() {
-    const b = xStatus()?.localBridge;
-    const tok = b?.token ?? "";
-    const port = b?.port || 41937;
-    if (!tok) return;
-    void Clipboard.write({ text: `sip-x:${port}:${tok}` });
+    const bridge = xStatus()?.localBridge;
+    if (!bridge || !bridge.url || !bridge.token) {
+      notify("本地连接服务未就绪，请稍后重试", "error");
+      return;
+    }
+    const code = `sip://connect?url=${encodeURIComponent(bridge.url)}&token=${encodeURIComponent(bridge.token)}`;
+    void Clipboard.write({ text: code });
     copiedCode.set(true);
-    notify("已复制连接码，粘贴到乔木剪藏「设置 → X 书签同步」即可连接");
+    notify("已复制连接码，去 Chrome「乔木剪藏 → 设置」粘贴即可");
     setTimeout(() => copiedCode.set(false), 2200);
   }
 
@@ -144,77 +144,56 @@ export function XBookmarksSettings() {
     }
   }
 
-  async function runCliSync(tool: "auto" | "bird" | "xurl" | "twitter-cli") {
-    if (syncingCli() || installingCli()) return;
-    syncingCli.set(tool);
-    cliBusyFeedback.set(null);
+  async function runNativeSync(maxPages: number) {
+    if (syncingNative()) return;
+    syncingNative.set(true);
+    xSyncing.set(true);
+    nativeFeedback.set(null);
     const t0 = Date.now();
     try {
-      const res = await sipApi.syncXViaCli({ tool });
+      const res = await sipApi.syncXViaNative(maxPages);
       const ms = Date.now() - t0;
       await refreshXStatus(false);
-      const msg = `✓ ${res.cli} 同步完成 · 新增 ${res.imported} 条，更新 ${res.updated} 条（共 ${res.total} 条 · ${ms}ms）`;
-      cliBusyFeedback.set(msg);
+      const msg = `✓ 同步完成 · 新增 ${res.imported} 条，更新 ${res.updated} 条（共 ${res.total} 条 · ${ms}ms）`;
+      nativeFeedback.set(msg);
       notify(msg);
     } catch (e) {
       const err = String(e);
-      cliBusyFeedback.set(`同步失败：${err}`);
+      nativeFeedback.set(`同步失败：${err}`);
+      await refreshXStatus(false);
       notify(err, "error");
     } finally {
-      syncingCli.set(null);
+      syncingNative.set(false);
+      xSyncing.set(false);
     }
   }
 
-  function cliInstallCmd(tool: "bird" | "xurl" | "twitter-cli"): string {
-    const map = xStatus()?.clis.installCommands;
-    if (map && map[tool]) return map[tool];
-    if (tool === "bird") return "npm install -g @steipete/bird";
-    if (tool === "xurl") return "npm install -g @xdevplatform/xurl";
-    return "uv tool install twitter-cli";
-  }
-
-  function copyCliInstallCmd(tool: "bird" | "xurl" | "twitter-cli") {
-    const cmd = cliInstallCmd(tool);
-    void Clipboard.write({ text: cmd });
-    copiedCliCmd.set(tool);
-    notify(`已复制安装命令：${cmd}`);
-    setTimeout(() => {
-      if (copiedCliCmd() === tool) copiedCliCmd.set(null);
-    }, 2000);
-  }
-
-  async function runCliInstall(tool: "bird" | "xurl" | "twitter-cli") {
-    if (installingCli() || syncingCli()) return;
-    installingCli.set(tool);
-    const cmd = cliInstallCmd(tool);
-    cliBusyFeedback.set(`正在安装 ${tool}（${cmd}），首次安装可能需要几十秒，请稍候…`);
-    const t0 = Date.now();
+  async function handleLogoutX() {
+    if (loggingOut()) return;
+    loggingOut.set(true);
     try {
-      const res = await sipApi.installXCli(tool);
-      const sec = ((Date.now() - t0) / 1000).toFixed(1);
+      await sipApi.logoutSocialCookie("x");
       await refreshXStatus(false);
-      const msg = res.binPath
-        ? `✓ ${tool} 已安装完成（${sec}s），可直接点「立即同步」`
-        : `✓ ${tool} 安装命令已执行（${sec}s），如未更新状态可点「重新检测」`;
-      cliBusyFeedback.set(msg);
-      notify(`${tool} 已安装完成`);
+      nativeFeedback.set("已退出 X 登录态");
+      notify("已退出 X 登录态");
     } catch (e) {
-      const err = String(e);
-      cliBusyFeedback.set(err);
-      notify(`安装 ${tool} 失败`, "error");
+      notify(`退出失败：${String(e)}`, "error");
     } finally {
-      installingCli.set(null);
+      loggingOut.set(false);
     }
   }
 
-  async function recheckClis() {
-    if (refreshingClis()) return;
-    refreshingClis.set(true);
+  async function handleResetCircuit() {
+    if (resettingCircuit()) return;
+    resettingCircuit.set(true);
     try {
+      await sipApi.resetSocialCircuit();
       await refreshXStatus(false);
-      cliBusyFeedback.set("✓ 已重新扫描本机命令行工具");
+      notify("已重置限流冷却");
+    } catch (e) {
+      notify(`重置失败：${String(e)}`, "error");
     } finally {
-      refreshingClis.set(false);
+      resettingCircuit.set(false);
     }
   }
 
@@ -229,17 +208,17 @@ export function XBookmarksSettings() {
     if (!first || first.status !== "read" || !first.file) return;
 
     importingJson.set(true);
-    cliBusyFeedback.set(null);
+    jsonFeedback.set(null);
     try {
       const jsonText = await first.file.text();
       const res = await sipApi.importXJson({ jsonText });
       await refreshXStatus(false);
       const msg = `✓ 已导入 ${res.imported} 条新书签（解析 ${res.parsed} 条，更新 ${res.updated} 条）`;
-      cliBusyFeedback.set(msg);
+      jsonFeedback.set(msg);
       notify(msg);
     } catch (e) {
       const err = String(e);
-      cliBusyFeedback.set(`导入失败：${err}`);
+      jsonFeedback.set(`导入失败：${err}`);
       notify(err, "error");
     } finally {
       importingJson.set(false);
@@ -317,11 +296,11 @@ export function XBookmarksSettings() {
   }
 
   return (
-    <View class="gap-4">
-      {/* Primary Card: 1-Click Qiaomu Clipper Connection */}
+    <View testID="x-bookmarks-settings" class="gap-4">
+      {/* Primary Card: Built-in One-Click X Login + Qiaomu Clipper */}
       <SettingsCard
-        title="用乔木剪藏同步 X 书签（推荐 · 免费）"
-        desc="打开 X 自动同步新书签，点收藏立刻保存到本机。同步后可直接搜索、随机漫步、离线阅读和整理文件夹。"
+        title="X 书签同步（免命令行 · 开箱即用）"
+        desc="在 Sip 内一键登录 X 直接同步书签，或配合 Chrome 乔木剪藏扩展自动增量推送。"
         right={
           <SipButton
             label="查看 X 书签"
@@ -355,21 +334,118 @@ export function XBookmarksSettings() {
           </If>
         </View>
 
+        {/* Option 1: Built-in One-Click X Login */}
+        <View
+          testID="x-bookmarks-native-login-box"
+          class="rounded-xl border border-[#EFECE7] dark:border-[#2A2825] bg-[#FAF9F7] dark:bg-[#1B1A17] p-3.5 gap-2.5"
+        >
+          <View class="flex-row items-center justify-between gap-3">
+            <View class="flex-1 gap-0.5">
+              <View class="flex-row items-center gap-2">
+                <Text class="text-[12.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                  方式一：登录 X 账号直接同步（推荐 · 免费）
+                </Text>
+                <If when={Boolean(xStatus()?.nativeXConnected)}>
+                  <View class="rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5">
+                    <Text class="text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                      {`已登录 ${xStatus()?.nativeXMask || ""}`}
+                    </Text>
+                  </View>
+                </If>
+              </View>
+              <Text class="text-[11.5px] leading-[18px] text-[#75716B] dark:text-[#96928B]">
+                应用内登录即可直接拉取最新书签与取消收藏，凭证仅存本机，无需安装任何外部工具。
+              </Text>
+            </View>
+
+            <View class="flex-row items-center gap-1.5">
+              <If
+                when={Boolean(xStatus()?.nativeXConnected)}
+                else={
+                  <SipButton
+                    testID="x-bookmarks-login-btn"
+                    label="登录 X 账号"
+                    variant="primary"
+                    size="sm"
+                    onPress={() => loginPlatform.set("x")}
+                  />
+                }
+              >
+                <SipButton
+                  testID="x-bookmarks-native-sync-btn"
+                  label="立即同步"
+                  icon={RefreshCw}
+                  variant="primary"
+                  size="xs"
+                  loading={() => syncingNative()}
+                  loadingLabel="同步中…"
+                  onPress={() => void runNativeSync(2)}
+                />
+                <SipButton
+                  label="拉取更多"
+                  variant="secondary"
+                  size="xs"
+                  loading={() => syncingNative()}
+                  loadingLabel="拉取中…"
+                  onPress={() => void runNativeSync(5)}
+                />
+                <SipButton
+                  label="换号"
+                  variant="ghost"
+                  size="xs"
+                  onPress={() => loginPlatform.set("x")}
+                />
+                <SipButton
+                  label="退出"
+                  variant="ghost"
+                  size="xs"
+                  loading={() => loggingOut()}
+                  loadingLabel="退出中…"
+                  onPress={() => void handleLogoutX()}
+                />
+              </If>
+            </View>
+          </View>
+
+          <If when={Boolean(xStatus()?.nativeXCircuitOpen)}>
+            <View class="flex-row items-center justify-between gap-2 rounded-lg bg-rose-50/85 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/50 px-3 py-2">
+              <Text class="flex-1 text-[11.5px] text-rose-800 dark:text-rose-200">
+                {`限流保护中（约剩 ${Math.max(1, Math.ceil((xStatus()?.nativeXCircuitRemainingSecs ?? 0) / 60))} 分钟）：${xStatus()?.nativeXCircuitReason || "触发风控限制"}`}
+              </Text>
+              <SipButton
+                size="xs"
+                variant="secondary"
+                label="重置冷却"
+                loadingLabel="重置中…"
+                loading={resettingCircuit}
+                onPress={() => void handleResetCircuit()}
+              />
+            </View>
+          </If>
+
+          <If when={Boolean(nativeFeedback())}>
+            <Text class="text-[12px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+              {nativeFeedback()}
+            </Text>
+          </If>
+        </View>
+
+        {/* Option 2: Qiaomu Clipper Chrome Extension */}
         <View class="rounded-xl border border-[#EFECE7] dark:border-[#2A2825] bg-[#FAF9F7] dark:bg-[#1B1A17] p-3.5 gap-2">
           <View class="flex-row items-center justify-between gap-3">
             <View class="flex-1 gap-0.5">
               <Text class="text-[12.5px] font-medium text-[#181715] dark:text-[#F5F4F0]">
-                一步连接乔木剪藏
+                方式二：乔木剪藏扩展自动同步
               </Text>
               <Text class="text-[11.5px] leading-[18px] text-[#75716B] dark:text-[#96928B]">
-                点右侧「复制连接码」，再到 Chrome「乔木剪藏 → 设置 → X 书签同步」粘贴并点「连接 Sip」即可。
+                点右侧「复制连接码」，到 Chrome「乔木剪藏 → 设置 → X 书签同步」粘贴后，刷 X 点收藏自动入库。
               </Text>
             </View>
             <SipButton
               label={copiedCode() ? "已复制连接码" : "复制连接码"}
               icon={copiedCode() ? Check : Copy}
-              variant={copiedCode() ? "success" : "primary"}
-              size="sm"
+              variant={copiedCode() ? "success" : "secondary"}
+              size="xs"
               onPress={copyConnectionCode}
             />
           </View>
@@ -408,148 +484,26 @@ export function XBookmarksSettings() {
         </View>
       </SettingsCard>
 
-      {/* Progressive Disclosure: Local CLI & JSON Import */}
+      {/* JSON File Import */}
       <SettingsCard
-        title="更多导入方式 · 命令行工具与 JSON 文件"
-        desc="不依赖浏览器也能同步，支持一键安装命令行工具或导入已导出的 JSON 书签文件。"
+        title="从 JSON 文件导入书签"
+        desc="支持导入乔木剪藏、twitter-web-exporter 或 xarchive 导出的 JSON 书签备份。"
         right={
-          <View class="flex-row items-center gap-1.5">
-            <SipButton
-              testID="x-import-json-btn"
-              label="导入 JSON…"
-              icon={Upload}
-              variant="secondary"
-              size="xs"
-              loading={() => importingJson()}
-              loadingLabel="导入中…"
-              onPress={() => void runImportJson()}
-            />
-            <SipButton
-              label={cliSectionOpen() ? "收起" : "命令行工具"}
-              icon={Terminal}
-              variant="ghost"
-              size="xs"
-              onPress={() => cliSectionOpen.update((v) => !v)}
-            />
-          </View>
+          <SipButton
+            testID="x-import-json-btn"
+            label="导入 JSON…"
+            icon={Upload}
+            variant="secondary"
+            size="xs"
+            loading={() => importingJson()}
+            loadingLabel="导入中…"
+            onPress={() => void runImportJson()}
+          />
         }
       >
-        <If when={cliSectionOpen()}>
-          <View class="gap-2">
-            <View class="flex-row items-center justify-between">
-              <Text class="text-[11.5px] text-[#7E7A74] dark:text-[#8E8A84]">
-                任选其一安装即可；安装后可直接点「立即同步」。
-              </Text>
-              <SipButton
-                label="重新检测"
-                icon={RefreshCw}
-                variant="ghost"
-                size="xs"
-                loading={() => refreshingClis()}
-                loadingLabel="检测中…"
-                onPress={() => void recheckClis()}
-              />
-            </View>
-            {(
-              [
-                {
-                  id: "bird" as const,
-                  name: "bird",
-                  desc: "读取浏览器登录态 · 免开发者账号，支持全量与取消收藏",
-                  path: () => xStatus()?.clis.bird ?? null,
-                },
-                {
-                  id: "xurl" as const,
-                  name: "xurl",
-                  desc: "X 官方命令行工具 · 账号授权登录，稳定支持同步与取消收藏",
-                  path: () => xStatus()?.clis.xurl ?? null,
-                },
-                {
-                  id: "twitter-cli" as const,
-                  name: "twitter-cli",
-                  desc: "Python 工具 · 读取浏览器登录态，支持导出推文与长文",
-                  path: () => xStatus()?.clis.twitterCli ?? null,
-                },
-              ] as const
-            ).map((cli) => {
-              const installedPath = cli.path;
-              return (
-                <View class="rounded-xl border border-[#EFECE7] dark:border-[#2A2825] bg-[#FAF9F7] dark:bg-[#1B1A17] px-3.5 py-2.5 gap-1.5">
-                  <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-1 gap-0.5">
-                      <View class="flex-row items-center gap-2">
-                        <Ico icon={Terminal} size={12.5} class="text-[#6E6B65] dark:text-[#9E9A93]" />
-                        <Text class="text-[12.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
-                          {cli.name}
-                        </Text>
-                        <If
-                          when={Boolean(installedPath())}
-                          else={
-                            <View class="rounded-full bg-[#EFECE7] dark:bg-[#292724] px-2 py-0.5">
-                              <Text class="text-[10px] text-[#7E7A74] dark:text-[#96928B]">未安装</Text>
-                            </View>
-                          }
-                        >
-                          <View class="rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5">
-                            <Text class="text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                              已安装
-                            </Text>
-                          </View>
-                        </If>
-                      </View>
-                      <Text class="text-[11px] text-[#7E7A74] dark:text-[#8E8A84]">{cli.desc}</Text>
-                      <Text class="text-[11px] font-mono text-[#6E6B65] dark:text-[#9A968F] line-clamp-1">
-                        {installedPath() ? installedPath() : cliInstallCmd(cli.id)}
-                      </Text>
-                    </View>
-
-                    <View class="flex-row items-center gap-1.5">
-                      <If
-                        when={Boolean(installedPath())}
-                        else={
-                          <>
-                            <SipButton
-                              label={copiedCliCmd() === cli.id ? "已复制" : "复制命令"}
-                              icon={copiedCliCmd() === cli.id ? Check : Copy}
-                              variant={copiedCliCmd() === cli.id ? "success" : "secondary"}
-                              size="xs"
-                              disabled={() => installingCli() !== null}
-                              onPress={() => copyCliInstallCmd(cli.id)}
-                            />
-                            <SipButton
-                              label="一键安装"
-                              icon={Download}
-                              variant="primary"
-                              size="xs"
-                              loading={() => installingCli() === cli.id}
-                              loadingLabel="安装中…"
-                              disabled={() => installingCli() !== null || syncingCli() !== null}
-                              onPress={() => void runCliInstall(cli.id)}
-                            />
-                          </>
-                        }
-                      >
-                        <SipButton
-                          label="立即同步"
-                          icon={RefreshCw}
-                          variant="primary"
-                          size="xs"
-                          loading={() => syncingCli() === cli.id}
-                          loadingLabel="同步中…"
-                          disabled={() => syncingCli() !== null || installingCli() !== null}
-                          onPress={() => void runCliSync(cli.id)}
-                        />
-                      </If>
-                    </View>
-                  </View>
-                </View>
-              );
-            })}
-          </View>
-        </If>
-        <If when={Boolean(cliBusyFeedback())}>
+        <If when={Boolean(jsonFeedback())}>
           <Text class="text-[12px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
-            {cliBusyFeedback()}
+            {jsonFeedback()}
           </Text>
         </If>
       </SettingsCard>
@@ -704,7 +658,7 @@ export function XBookmarksSettings() {
         </SettingsCard>
       </If>
 
-      {/* Ignored Bookmarks Management (only shown once user has removed items) */}
+      {/* Ignored Bookmarks Management */}
       <If when={(xStatus()?.tombstoneCount ?? 0) > 0}>
         <SettingsCard
           title={`已移除的书签（${xStatus()?.tombstoneCount ?? 0}）`}
@@ -755,6 +709,14 @@ export function XBookmarksSettings() {
           </If>
         </SettingsCard>
       </If>
+
+      <SocialLoginDialog
+        platform={loginPlatform}
+        onClose={() => loginPlatform.set(null)}
+        onSuccess={() => {
+          void refreshXStatus(false).then(() => void runNativeSync(2));
+        }}
+      />
     </View>
   );
 }
