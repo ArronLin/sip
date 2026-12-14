@@ -874,6 +874,7 @@ pub fn index_single_markdown_file(
         triage_status: fm.sip_status.clone().unwrap_or_default(),
         reading_minutes,
         highlight_count: extracted_hl.len() as i64,
+        social_meta_json: None,
     };
 
     {
@@ -1502,6 +1503,7 @@ mod tests {
             triage_status: "archive".into(),
             reading_minutes: 2,
             highlight_count: 1,
+            social_meta_json: None,
         };
         let hl = HighlightItem {
             id: "hl:1".into(),

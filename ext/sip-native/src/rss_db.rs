@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on rusqlite::{Connection, params}, serde, serde_json, chrono
- * [OUTPUT]: 阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报默认值)
+ * [OUTPUT]: 支持社交动态与学习统计开关、动态元字段与 study_pulse 表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报默认值)
  * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -32,6 +32,14 @@ pub struct PersonalFeed {
     pub updated_at: i64,
     pub last_error: Option<String>,
     pub unread_count: i64,
+    #[serde(default = "default_feed_kind")]
+    pub feed_kind: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,6 +79,8 @@ pub struct RssArticle {
     pub reading_minutes: i32,
     #[serde(default)]
     pub highlight_count: i64,
+    #[serde(default)]
+    pub social_meta_json: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -115,6 +125,8 @@ pub struct HighlightItem {
 }
 
 fn default_true() -> bool { true }
+fn default_feed_kind() -> String { "rss".to_string() }
+fn default_rsshub_base() -> String { "https://rsshub.app".to_string() }
 fn default_rss_origin() -> String { "https://rss.qiaomu.ai".to_string() }
 fn default_font_family() -> String { "LXGW WenKai".to_string() }
 fn default_font_size() -> i32 { 17 }
@@ -150,6 +162,12 @@ pub struct SipSettings {
     pub show_highlights: bool,
     #[serde(default = "default_true")]
     pub show_vocab: bool,
+    #[serde(default = "default_true")]
+    pub show_social: bool,
+    #[serde(default = "default_true")]
+    pub show_stats: bool,
+    #[serde(default = "default_rsshub_base")]
+    pub rsshub_base_url: String,
     // Customizable Stream List Display
     #[serde(default = "default_list_density")]
     pub list_density: String,
@@ -218,6 +236,9 @@ impl Default for SipSettings {
             show_images: true,
             show_highlights: true,
             show_vocab: true,
+            show_social: true,
+            show_stats: true,
+            rsshub_base_url: default_rsshub_base(),
             list_density: default_list_density(),
             show_thumbnails: true,
             show_summary: true,
@@ -361,13 +382,32 @@ impl RssDb {
                 last_scan_at INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS study_pulse (
+                day TEXT NOT NULL,
+                hour INTEGER NOT NULL,
+                modality TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                source_id TEXT NOT NULL DEFAULT '',
+                source_title TEXT NOT NULL DEFAULT '',
+                item_title TEXT NOT NULL DEFAULT '',
+                seconds REAL NOT NULL DEFAULT 0.0,
+                foreign_flag INTEGER NOT NULL DEFAULT 0,
+                translated_flag INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, hour, modality, item_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_study_pulse_day ON study_pulse(day DESC);
             ",
         )?;
-        // Smooth backward-compatible column migrations on highlights table
+        // Smooth backward-compatible column migrations on highlights, personal_feeds, articles
         for ddl in [
             "ALTER TABLE highlights ADD COLUMN color TEXT NOT NULL DEFAULT 'amber'",
             "ALTER TABLE highlights ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE highlights ADD COLUMN anchor_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE personal_feeds ADD COLUMN feed_kind TEXT NOT NULL DEFAULT 'rss'",
+            "ALTER TABLE personal_feeds ADD COLUMN platform TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE personal_feeds ADD COLUMN handle TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE personal_feeds ADD COLUMN avatar_url TEXT",
+            "ALTER TABLE articles ADD COLUMN social_meta_json TEXT",
             "ALTER TABLE highlights ADD COLUMN position_order REAL NOT NULL DEFAULT 0",
             "ALTER TABLE highlights ADD COLUMN external_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE highlights ADD COLUMN deleted_at INTEGER",
@@ -528,15 +568,20 @@ impl RssDb {
     }
 
     pub fn upsert_personal_feed(&self, feed: &PersonalFeed) -> Result<()> {
+        let kind = if feed.feed_kind.trim().is_empty() { "rss" } else { feed.feed_kind.as_str() };
         self.conn.execute(
-            "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error, feed_kind, platform, handle, avatar_url)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(url) DO UPDATE SET
                title = excluded.title,
                group_name = CASE WHEN excluded.group_name != '' THEN excluded.group_name ELSE personal_feeds.group_name END,
                site_url = COALESCE(excluded.site_url, personal_feeds.site_url),
                updated_at = excluded.updated_at,
-               last_error = excluded.last_error",
+               last_error = excluded.last_error,
+               feed_kind = CASE WHEN excluded.feed_kind != '' THEN excluded.feed_kind ELSE personal_feeds.feed_kind END,
+               platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE personal_feeds.platform END,
+               handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE personal_feeds.handle END,
+               avatar_url = COALESCE(excluded.avatar_url, personal_feeds.avatar_url)",
             params![
                 feed.id,
                 feed.title,
@@ -544,7 +589,11 @@ impl RssDb {
                 feed.group_name,
                 feed.site_url,
                 feed.updated_at,
-                feed.last_error
+                feed.last_error,
+                kind,
+                feed.platform,
+                feed.handle,
+                feed.avatar_url
             ],
         )?;
         Ok(())
@@ -741,7 +790,7 @@ impl RssDb {
     pub fn delete_personal_feed(&self, id: &str) -> Result<()> {
         // Keep bookmarked articles intact; prune non-bookmarked entries of this feed
         self.conn.execute(
-            "DELETE FROM articles WHERE source_id = ?1 AND origin = 'personal'
+            "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
              AND id NOT IN (SELECT article_id FROM bookmarks)",
             params![id],
         )?;
@@ -754,8 +803,12 @@ impl RssDb {
         let mut stmt = self.conn.prepare(
             "SELECT f.id, f.title, f.url, f.group_name, f.site_url, f.updated_at, f.last_error,
                     (SELECT COUNT(*) FROM articles a
-                     WHERE a.source_id = f.id AND a.origin = 'personal'
-                       AND a.id NOT IN (SELECT article_id FROM read_state)) AS unread_count
+                     WHERE a.source_id = f.id AND a.origin IN ('personal', 'social')
+                       AND a.id NOT IN (SELECT article_id FROM read_state)) AS unread_count,
+                    COALESCE(NULLIF(f.feed_kind,''), 'rss') AS feed_kind,
+                    COALESCE(f.platform, '') AS platform,
+                    COALESCE(f.handle, '') AS handle,
+                    f.avatar_url
              FROM personal_feeds f
              ORDER BY f.group_name, f.title",
         )?;
@@ -769,6 +822,10 @@ impl RssDb {
                 updated_at: r.get(5)?,
                 last_error: r.get(6)?,
                 unread_count: r.get(7)?,
+                feed_kind: r.get(8)?,
+                platform: r.get(9)?,
+                handle: r.get(10)?,
+                avatar_url: r.get(11)?,
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
@@ -787,8 +844,9 @@ impl RssDb {
                 "INSERT INTO articles(
                     id, source_id, source_name, origin, title, title_zh, summary, link,
                     image, audio_url, video_url, published, published_ts,
-                    content_html, rewrite_title, rewrite_body, translation_md, fetched_at
-                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+                    content_html, rewrite_title, rewrite_body, translation_md, fetched_at,
+                    social_meta_json
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
                  ON CONFLICT(id) DO UPDATE SET
                    source_name = CASE WHEN excluded.source_name != '' THEN excluded.source_name ELSE articles.source_name END,
                    title = excluded.title,
@@ -804,7 +862,8 @@ impl RssDb {
                    rewrite_title = COALESCE(excluded.rewrite_title, articles.rewrite_title),
                    rewrite_body = COALESCE(excluded.rewrite_body, articles.rewrite_body),
                    translation_md = COALESCE(excluded.translation_md, articles.translation_md),
-                   fetched_at = excluded.fetched_at",
+                   fetched_at = excluded.fetched_at,
+                   social_meta_json = COALESCE(excluded.social_meta_json, articles.social_meta_json)",
                 params![
                     a.id,
                     a.source_id,
@@ -823,7 +882,8 @@ impl RssDb {
                     a.rewrite_title,
                     a.rewrite_body,
                     a.translation_md,
-                    now
+                    now,
+                    a.social_meta_json
                 ],
             )?;
         }
@@ -887,7 +947,9 @@ impl RssDb {
                     COALESCE(am.doc_note, '') AS doc_note,
                     COALESCE(am.triage_status, '') AS triage_status,
                     COALESCE(am.reading_minutes, 0) AS reading_minutes,
-                    (SELECT COUNT(*) FROM highlights h WHERE h.source_id = a.id AND h.deleted_at IS NULL) AS hl_count
+                    (SELECT COUNT(*) FROM highlights h WHERE h.source_id = a.id AND h.deleted_at IS NULL) AS hl_count,
+                    a.social_meta_json,
+                    CASE WHEN a.origin = 'social' THEN a.content_html ELSE NULL END AS social_html
              FROM articles a
              LEFT JOIN qiaomu_sources qs ON qs.id = a.source_id
              LEFT JOIN personal_feeds pf ON pf.id = a.source_id
@@ -954,7 +1016,7 @@ impl RssDb {
                 video_url: r.get(10)?,
                 published: r.get(11)?,
                 published_ts: r.get(12)?,
-                content_html: None,
+                content_html: r.get(25)?,
                 rewrite_title: r.get(13)?,
                 rewrite_body: None,
                 translation_md: None,
@@ -968,6 +1030,7 @@ impl RssDb {
                 triage_status: r.get(21)?,
                 reading_minutes: r.get(22)?,
                 highlight_count: r.get(23)?,
+                social_meta_json: r.get(24)?,
             };
             Ok(art)
         })?;
@@ -1001,7 +1064,8 @@ impl RssDb {
                         COALESCE(am.doc_note, '') AS doc_note,
                         COALESCE(am.triage_status, '') AS triage_status,
                         COALESCE(am.reading_minutes, 0) AS reading_minutes,
-                        (SELECT COUNT(*) FROM highlights h WHERE h.source_id = a.id AND h.deleted_at IS NULL) AS hl_count
+                        (SELECT COUNT(*) FROM highlights h WHERE h.source_id = a.id AND h.deleted_at IS NULL) AS hl_count,
+                        a.social_meta_json
                  FROM articles a
                  LEFT JOIN qiaomu_sources qs ON qs.id = a.source_id
                  LEFT JOIN personal_feeds pf ON pf.id = a.source_id
@@ -1045,6 +1109,7 @@ impl RssDb {
                         triage_status: r.get(22)?,
                         reading_minutes: r.get(23)?,
                         highlight_count: r.get(24)?,
+                        social_meta_json: r.get(25)?,
                     })
                 },
             )

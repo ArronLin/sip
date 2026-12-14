@@ -32,11 +32,13 @@ import {
   qiaomuSources,
   renameFeedFolder,
   rescanObsidianSource,
+  rssPersonalFeeds,
   selectChannel,
   sidebarCollapsed,
   sidebarWidth,
   sipSettings,
   settingsSection,
+  socialFeeds,
   updatePersonalFeedMeta,
   vocabBook,
 } from "../store/appStore";
@@ -50,6 +52,7 @@ import {
   restoreStarterLibrary,
 } from "../store/bookStore";
 import {
+  BarChart3,
   BookOpen,
   Bookmark,
   ChevronDown,
@@ -99,6 +102,7 @@ function dividerIcon(div: string): string {
 export function Sidebar() {
   const qiaomuTreeOpen = signal(false);
   const personalTreeOpen = signal(false);
+  const socialTreeOpen = signal(false);
   const mediaTreeOpen = signal(false);
   const booksTreeOpen = signal(false);
   const expandedDivider = signal<string | null>(null);
@@ -231,6 +235,7 @@ export function Sidebar() {
   }
 
   function NavRow(props: {
+    testID?: string;
     label: string | (()=>string);
     icon: string;
     active: () => boolean;
@@ -243,6 +248,7 @@ export function Sidebar() {
   }) {
     return (
       <View
+        testID={props.testID}
         onPress={props.onPress}
         onContextMenu={props.onContextMenu}
         role="button"
@@ -421,6 +427,13 @@ export function Sidebar() {
                   onPress={() => void selectChannel({ mode: "highlights", label: "金句与海报" })}
                 />
               </If>
+              <If when={sipSettings().showStats !== false}>
+                <RailIconBtn
+                  icon={BarChart3}
+                  active={() => activeChannel().mode === "stats"}
+                  onPress={() => void selectChannel({ mode: "stats", label: "学习统计" })}
+                />
+              </If>
               <View class="w-6 my-1 border-t border-[#E6E4DF] dark:border-[#242320]" />
               <RailIconBtn
                 icon={Folder}
@@ -430,6 +443,13 @@ export function Sidebar() {
                   personalTreeOpen.set(true);
                 }}
               />
+              <If when={sipSettings().showSocial !== false}>
+                <RailIconBtn
+                  icon={MessageCircle}
+                  active={() => activeChannel().mode === "social"}
+                  onPress={() => void selectChannel({ mode: "social", label: "全部动态" })}
+                />
+              </If>
               <RailIconBtn
                 icon={Tv}
                 active={() => activeChannel().mode === "media"}
@@ -620,6 +640,15 @@ export function Sidebar() {
                   onPress={() => void selectChannel({ mode: "highlights", label: "金句与海报" })}
                 />
               </If>
+              <If when={sipSettings().showStats !== false}>
+                <NavRow
+                  testID="sidebar-stats-btn"
+                  label="学习统计"
+                  icon={BarChart3}
+                  active={() => activeChannel().mode === "stats"}
+                  onPress={() => void selectChannel({ mode: "stats", label: "学习统计" })}
+                />
+              </If>
           </View>
 
           {/* 订阅 */}
@@ -765,7 +794,7 @@ export function Sidebar() {
                   我的 RSS
                 </Text>
               </View>
-              <Text class="text-[11px] text-[#8A867E]">{personalFeeds().length || ""}</Text>
+              <Text class="text-[11px] text-[#8A867E]">{rssPersonalFeeds().length || ""}</Text>
             </View>
             <If when={personalTreeOpen()}>
               <View class="gap-0.5">
@@ -977,6 +1006,81 @@ export function Sidebar() {
                   </Each>
                 </If>
               </View>
+            </If>
+
+            {/* Branch: 动态（X / 微博 / Bluesky / RSSHub · 可在设置开关） */}
+            <If when={sipSettings().showSocial !== false}>
+              <View
+                testID="sidebar-social-branch"
+                onPress={() => socialTreeOpen.update((v) => !v)}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]"
+              >
+                <View class="flex-row items-center gap-2">
+                  <Ico
+                    icon={socialTreeOpen() ? ChevronDown : ChevronRight}
+                    size={12}
+                    class="text-[#8A867E]"
+                  />
+                  <Text class="text-[13px] leading-[20px] text-[#4A4741] dark:text-[#B5B0A6]">
+                    动态 · X 与微博
+                  </Text>
+                </View>
+                <Text class="text-[11px] text-[#8A867E]">{socialFeeds().length || ""}</Text>
+              </View>
+              <If when={socialTreeOpen()}>
+                <View class="gap-0.5">
+                  <NavRow
+                    testID="sidebar-social-all"
+                    label="全部动态"
+                    icon={MessageCircle}
+                    indent={1}
+                    active={() => {
+                      const ch = activeChannel();
+                      return ch.mode === "social" && !ch.feedId;
+                    }}
+                    onPress={() => void selectChannel({ mode: "social", label: "全部动态" })}
+                  />
+                  <Each of={socialFeeds()}>
+                    {(feed) => (
+                      <NavRow
+                        label={feed().title}
+                        icon={MessageCircle}
+                        indent={1}
+                        subscription={feed()}
+                        onContextMenu={(e) =>
+                          void Menu.popup(
+                            [
+                              {
+                                label: "立即刷新",
+                                onSelect: () => void selectChannel({ mode: "social", feedId: feed().id, label: feed().title }),
+                              },
+                              { type: "separator" },
+                              {
+                                label: "取消订阅",
+                                onSelect: () => void deletePersonalFeedById(feed().id),
+                              },
+                            ],
+                            e.pagePosition
+                          )
+                        }
+                        active={() => {
+                          const ch = activeChannel();
+                          return ch.mode === "social" && ch.feedId === feed().id;
+                        }}
+                        onPress={() =>
+                          void selectChannel({
+                            mode: "social",
+                            feedId: feed().id,
+                            label: feed().title,
+                          })
+                        }
+                      />
+                    )}
+                  </Each>
+                </View>
+              </If>
             </If>
 
             {/* Branch 3: 频道与播客 */}

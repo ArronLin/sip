@@ -178,13 +178,27 @@ pub async fn preview_media(state: &SipState, input: &str, cached_only: bool) -> 
             "cached": false,
         }));
     }
-    let p = ops::preview_show(&state.subcast, trimmed).await?;
-    Ok(json!({
-        "show": p.show,
-        "episodes": p.episodes.into_iter().take(40).collect::<Vec<_>>(),
-        "fetchedAt": p.fetched_at,
-        "cached": false,
-    }))
+    match ops::preview_show(&state.subcast, trimmed).await {
+        Ok(p) => Ok(json!({
+            "show": p.show,
+            "episodes": p.episodes.into_iter().take(40).collect::<Vec<_>>(),
+            "fetchedAt": p.fetched_at,
+            "cached": false,
+            "isSingle": false,
+        })),
+        Err(e) if e.to_string().contains("单集链接") => {
+            let added = ops::add_subscription(&state.subcast, trimmed).await?;
+            let eps: Vec<_> = added.episode.into_iter().collect();
+            Ok(json!({
+                "show": added.show,
+                "episodes": eps,
+                "fetchedAt": chrono::Utc::now().timestamp_millis(),
+                "cached": false,
+                "isSingle": true,
+            }))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 pub fn list_shows(state: &SipState) -> Result<Value> {
@@ -288,7 +302,12 @@ pub fn get_episode_detail(state: &SipState, episode_id: &str) -> Result<Value> {
         let chat: Vec<ai::ChatTurn> = db::get_blob(&conn, episode_id, "chat")?
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
-        let show = db::get_show(&conn, &episode.show_id)?;
+        let show = db::get_show(&conn, &episode.show_id)?.or_else(|| {
+            db::get_blob(&conn, &episode.show_id, "show-json")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<subcast_core::model::Show>(&raw).ok())
+        });
         let study=crate::study::info(&conn,episode_id,episode.video_id.is_some())?;
         (episode, transcript, zh_lines, zh_engine, guide, deep_article, chat, show, crate::transcript_history::token(&conn,episode_id)?,study)
     };

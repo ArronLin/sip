@@ -47,6 +47,11 @@ import type {
   RemoteModelInfo,
   RssArticle,
   RssPreviewResult,
+  SocialConfigStatus,
+  SocialPreviewResult,
+  SocialSearchPerson,
+  StatsOverviewPayload,
+  StatsRange,
   TaskStatus,
   Transcript,
   UnifiedSettings,
@@ -937,4 +942,59 @@ export const sipApi = {
 
   selfTestMcp: () =>
     rpc<{ ok: boolean; toolsCount: number; status: McpStatusPayload }>("/mcp/self-test"),
+
+  fetchArticleFulltext: (url: string, id?: string) =>
+    rpc<{ contentHtml: string }>("/rss/article-fulltext", { url, id }),
+
+  // ── Social Subscriptions (X / Weibo / Bluesky / RSSHub) ───────────────────
+  getSocialConfig: () => rpc<SocialConfigStatus>("/social/config"),
+
+  saveSocialConfig: (patch: {
+    showSocial?: boolean;
+    rsshubBaseUrl?: string;
+    weiboCookie?: string;
+    twitterApiKey?: string;
+    xCookie?: string;
+    rsshubKey?: string;
+  }) => rpc<SocialConfigStatus>("/social/config/save", patch),
+
+  testSocialConnection: (platform: "weibo" | "x" | "rsshub") =>
+    rpc<{ ok: boolean; ms: number; message: string }>("/social/test", { platform }),
+
+  searchSocialPeople: (query: string, platform = "all") =>
+    rpc<{ results: SocialSearchPerson[]; curatedOnly: boolean }>("/social/search", {
+      query,
+      platform,
+    }),
+
+  previewSocial: (input: string, title?: string) =>
+    rpc<SocialPreviewResult>("/social/preview", { input, title }),
+
+  subscribeSocial: (input: string, title?: string, group?: string) =>
+    rpc<{ feed: PersonalFeed; count: number; personalFeeds: PersonalFeed[] }>("/social/subscribe", {
+      input,
+      title,
+      group,
+    }),
+
+  refreshSocial: (feedId?: string) =>
+    rpc<{ count?: number; feeds?: number; items?: number }>("/social/refresh", { feedId }),
+
+  // ── Cross-Modal Learning Stats & Analytics ────────────────────────────────
+  recordLearningHeartbeat: (opts: {
+    modality: "media" | "book" | "article" | "social" | "vocab";
+    itemId: string;
+    sourceId?: string;
+    sourceTitle?: string;
+    itemTitle?: string;
+    seconds: number;
+    foreign?: boolean;
+    translated?: boolean;
+  }) => rpc<{ ok: boolean }>("/stats/heartbeat", opts),
+
+  getStatsOverview: (range: StatsRange = "month") =>
+    rpc<StatsOverviewPayload>("/stats/overview", { range }),
+
+  generateStatsPortrait: (range: StatsRange, streamKey?: string) =>
+    rpc<{ text: string; model: string }>("/stats/portrait", { range, streamKey }),
 };

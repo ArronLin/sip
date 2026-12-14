@@ -23,13 +23,76 @@ export interface PersonalFeed {
   updatedAt: number;
   lastError?: string | null;
   unreadCount: number;
+  feedKind?: "rss" | "social";
+  platform?: string;
+  handle?: string;
+  avatarUrl?: string | null;
+}
+
+export interface SocialQuotedPost {
+  author: string;
+  handle: string;
+  text: string;
+  url?: string | null;
+  images: string[];
+}
+
+export interface SocialPostMeta {
+  platform: "x" | "weibo" | "bluesky" | "mastodon" | "rsshub" | string;
+  author: string;
+  handle: string;
+  avatar?: string | null;
+  images: string[];
+  quoted?: SocialQuotedPost | null;
+  likes: number;
+  reposts: number;
+  replies: number;
+  isRepost: boolean;
+}
+
+export interface SocialSearchPerson {
+  id: string;
+  platform: "x" | "weibo" | "bluesky" | "rsshub" | string;
+  name: string;
+  handle: string;
+  bio: string;
+  avatar?: string | null;
+  followers?: string | null;
+  inputUrl: string;
+  category: string;
+  curated: boolean;
+  subscribed: boolean;
+}
+
+export interface SocialConfigStatus {
+  showSocial: boolean;
+  rsshubBaseUrl: string;
+  weiboCookieConfigured: boolean;
+  weiboCookieMask: string;
+  twitterApiConfigured: boolean;
+  twitterApiMask: string;
+  xCookieConfigured: boolean;
+  xCookieMask: string;
+  rsshubKeyConfigured: boolean;
+  rsshubKeyMask: string;
+  presets: { label: string; url: string }[];
+}
+
+export interface SocialPreviewResult {
+  feedUrl: string;
+  title: string;
+  platform: string;
+  handle: string;
+  avatar?: string | null;
+  siteUrl?: string | null;
+  articles: RssArticle[];
 }
 
 export interface RssArticle {
   id: string;
   sourceId: string;
   sourceName: string;
-  origin: "qiaomu" | "personal" | "obsidian";
+  origin: "qiaomu" | "personal" | "obsidian" | "social";
   title: string;
   titleZh?: string | null;
   summary: string;
@@ -53,6 +116,7 @@ export interface RssArticle {
   triageStatus?: string;
   readingMinutes?: number;
   highlightCount?: number;
+  socialMetaJson?: string | null;
 }
 
 export interface MediaShow {
@@ -371,6 +435,7 @@ export interface MediaPreviewResult {
   episodes: MediaEpisode[];
   fetchedAt: number;
   cached: boolean;
+  isSingle?: boolean;
 }
 
 export interface RssPreviewResult {
@@ -397,6 +462,15 @@ export type DiscoverPreviewTarget =
       title: string;
       subtitle?: string;
       description?: string;
+    }
+  | {
+      kind: "social";
+      input: string;
+      title: string;
+      platform?: string;
+      handle?: string;
+      avatar?: string | null;
+      bio?: string;
     };
 
 export interface TaskStatus {
@@ -419,6 +493,9 @@ export interface SipSettings {
   showImages: boolean;
   showHighlights: boolean;
   showVocab: boolean;
+  showSocial?: boolean;
+  showStats?: boolean;
+  rsshubBaseUrl?: string;
   listDensity: "comfortable" | "compact";
   showThumbnails: boolean;
   showSummary: boolean;
@@ -818,12 +895,102 @@ export interface RecommendFeedPayload {
   cycled?: boolean;
 }
 
+export type StatsRange = "week" | "month" | "year" | "all";
+
+export interface StatsHeatmapDay {
+  day: string;
+  future: boolean;
+  totalSec: number;
+  mediaSec: number;
+  bookSec: number;
+  articleSec: number;
+  socialSec: number;
+  vocabReviews: number;
+  vocabAdded: number;
+  vocabWords: string[];
+  highlights: number;
+  articlesRead: number;
+  socialRead: number;
+  score: number;
+  items: { kind: string; title: string }[];
+}
+
+export interface StatsTopSource {
+  id: string;
+  itemId?: string | null;
+  kind: "media" | "book" | "article" | "social" | "vocab" | string;
+  title: string;
+  subtitle: string;
+  cover?: string | null;
+  seconds: number;
+  count: number;
+  done: number;
+  badge: string;
+}
+
+export interface StatsOverviewPayload {
+  range: StatsRange;
+  hasAnyData: boolean;
+  totals: {
+    totalSeconds: number;
+    mediaSeconds: number;
+    bookSeconds: number;
+    articleSeconds: number;
+    socialSeconds: number;
+    vocabSeconds: number;
+    foreignSeconds: number;
+    translatedSeconds: number;
+    episodesHeard: number;
+    episodesFinished: number;
+    booksActive: number;
+    booksFinished: number;
+    wereadBooks: number;
+    articlesRead: number;
+    socialRead: number;
+    bookmarks: number;
+    highlights: number;
+    estimatedForeignWords: number;
+    outputPerHour: number;
+  };
+  streak: {
+    current: number;
+    best: number;
+    vocab: number;
+    activeDays: number;
+  };
+  modalities: { id: string; label: string; seconds: number; count: number; pct: number }[];
+  topSources: StatsTopSource[];
+  clock: {
+    hours: number[];
+    mediaHours: number[];
+    readHours: number[];
+    peakHour: number;
+    weekdayAvg: number;
+    weekendAvg: number;
+  };
+  facts: { big: string; tag: string; line: string }[];
+  topics: { name: string; seconds: number; pct: number }[];
+  earsWeeks: { label: string; total: number; plain: number }[];
+  vocab: {
+    total: number;
+    mastered: number;
+    due: number;
+    streak: number;
+    weekReviews: number;
+    retention: number | null;
+  };
+  heatmap: StatsHeatmapDay[];
+  portrait?: string | null;
+}
+
 export type ChannelSelection =
   | { mode: "discover"; tab?: string; label: string }
   | { mode: "walk"; label: string }
   | { mode: "recommend"; label: string }
+  | { mode: "stats"; label: string }
   | { mode: "qiaomu"; fromWalk?: boolean; divider?: string; sourceId?: string; label: string }
   | { mode: "personal"; groupName?: string; feedId?: string; label: string }
+  | { mode: "social"; feedId?: string; platform?: string; label: string }
   | { mode: "obsidian"; sourceId?: string; label: string }
   | { mode: "bookmarks"; label: string }
   | { mode: "books"; filter?: "all" | "reading" | "unread" | "finished" | "highlighted"; label: string }

@@ -40,6 +40,8 @@ import {
   unifiedSettings,
   notify,
   openEpisode,
+  previewSession,
+  returnFromPreview,
   sidebarVisible,
   sipSettings,
   translateActiveEpisode,
@@ -200,6 +202,38 @@ export function MediaWorkspace() {
   );
   /** True ONLY once audio/video has genuinely started advancing (Pause icon & live EQ). */
   const isActuallyPlaying = computed(() => !paused() && !isPlaybackLoading());
+
+  // Record genuine playback duration every 15s (seeks do not count; syncs to both Sip stats & SubCast listens)
+  let lastHeartbeatAt = 0;
+  const heartbeatTimer = setInterval(() => {
+    if (!isActuallyPlaying()) {
+      lastHeartbeatAt = 0;
+      return;
+    }
+    const now = Date.now();
+    if (lastHeartbeatAt === 0) {
+      lastHeartbeatAt = now;
+      return;
+    }
+    const deltaSec = (now - lastHeartbeatAt) / 1000;
+    lastHeartbeatAt = now;
+    const det = activeEpisodeDetail();
+    if (!det || deltaSec < 2 || deltaSec > 45) return;
+    const mode = sipSettings().subtitleMode || "bilingual";
+    const translated = mode !== "en" && Boolean(det.zh && det.zh.some(Boolean));
+    void sipApi
+      .recordLearningHeartbeat({
+        modality: "media",
+        itemId: det.episode.id,
+        sourceId: det.episode.showId || "single",
+        sourceTitle: det.show?.title || det.episode.showTitle || "单集",
+        itemTitle: det.episode.title,
+        seconds: deltaSec,
+        translated,
+      })
+      .catch(() => {});
+  }, 15_000);
+  cleanup(() => clearInterval(heartbeatTimer));
 
   const episodeTitleZh = computed(() => {
     const ep = activeEpisodeDetail()?.episode;
@@ -486,7 +520,9 @@ export function MediaWorkspace() {
         p.pause();
         paused.set(true);
       }
+      return;
     }
+    notify("该单集暂无可播放的音频或视频地址", "error");
   }
 
   function seekTo(seconds: number) {
@@ -1132,13 +1168,25 @@ export function MediaWorkspace() {
                     </View>
                     <Text class="line-clamp-1 text-[12px] text-[#7A766E] dark:text-[#9C978E]">
                       {[
-                        det().show?.title || det().episode.showTitle || "单集",
+                        det().show?.title || det().episode.showTitle || previewSession()?.title || "单集",
                         det().episode.published ? formatRelativeTime(det().episode.published) : "",
                         det().episode.duration ? formatDuration(det().episode.duration) : "",
                       ]
                         .filter(Boolean)
                         .join(" · ")}
                     </Text>
+                    <If when={previewSession()?.kind === "media"}>
+                      <View
+                        onPress={() => returnFromPreview()}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="ml-1 rounded-md border border-[#E6D1BC] dark:border-[#4A3826] bg-[#FFF8F2] dark:bg-[#231B14] px-2 py-0.5 hover:opacity-85 active:opacity-75"
+                      >
+                        <Text class="text-[11px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                          ← 返回发现
+                        </Text>
+                      </View>
+                    </If>
                   </View>
 
                   <View class="flex-row items-center gap-1">

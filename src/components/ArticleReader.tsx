@@ -49,7 +49,9 @@ import {
   notify,
   openPosterForQuote,
   openSettingsPage,
+  previewSession,
   resetTypographyScope,
+  returnFromPreview,
   saveArticleMeta,
   saveHighlight,
   sidebarVisible,
@@ -135,6 +137,33 @@ export function ArticleReader() {
   const docNoteDraft = signal("");
   const savingDocNote = signal(false);
   const labelInput = signal("");
+  const mediaBridgeBusy = signal(false);
+  const previewSubBusy = signal(false);
+
+  async function openInMediaBridge(url: string) {
+    if (!url || mediaBridgeBusy()) return;
+    mediaBridgeBusy.set(true);
+    try {
+      await subscribeSmart(url, "media");
+    } catch (e) {
+      notify(`无法在音视频页打开：${String(e)}`, "error");
+    } finally {
+      mediaBridgeBusy.set(false);
+    }
+  }
+
+  async function subscribeFromPreview() {
+    const sess = previewSession();
+    if (!sess || !sess.url || previewSubBusy()) return;
+    previewSubBusy.set(true);
+    try {
+      await subscribeSmart(sess.url, sess.kind === "social" ? "social" : "rss", undefined, true);
+    } catch (e) {
+      notify(`订阅失败：${String(e)}`, "error");
+    } finally {
+      previewSubBusy.set(false);
+    }
+  }
   const archivingOffline = signal(false);
   const offlineArchiveUrl = signal<string | null>(null);
   const ambientConnections = signal<AmbientConnection[]>([]);
@@ -906,6 +935,43 @@ export function ArticleReader() {
         </Popup>
       </If>
 
+      {/* Calm Preview Return & Subscribe Banner when reading an unsubscribed Discover preview item */}
+      <If when={Boolean(previewSession())}>
+        <View
+          testID="article-preview-banner"
+          class="flex-row items-center justify-between gap-3 px-6 py-2 bg-[#FFF8F2] dark:bg-[#231B14] border-b border-[#F3DFCC] dark:border-[#3A2B1D]"
+        >
+          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+            <View
+              onPress={() => returnFromPreview()}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="rounded-md border border-[#E6D1BC] dark:border-[#4A3826] bg-white dark:bg-[#1A1612] px-2.5 py-1 hover:opacity-85 active:opacity-75"
+            >
+              <Text class="text-[11.5px] font-medium text-[#272522] dark:text-[#F5F4F0]">
+                ← 返回探索发现
+              </Text>
+            </View>
+            <Text class="line-clamp-1 text-[12px] text-[#7A593E] dark:text-[#D9B696]">
+              {`正在预览「${previewSession()?.title ?? ""}」`}
+            </Text>
+          </View>
+          <View
+            onPress={() => void subscribeFromPreview()}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="flex-row items-center gap-1.5 rounded-lg bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1 hover:opacity-90 active:opacity-75"
+          >
+            <If when={previewSubBusy()}>
+              <SipSpinner size={11} color="#FFFFFF" />
+            </If>
+            <Text class="text-[11.5px] font-medium text-white dark:text-[#181715]">
+              {previewSubBusy() ? "订阅中…" : "订阅此源"}
+            </Text>
+          </View>
+        </View>
+      </If>
+
       {/* Delicate 1.5px Orange Reading Progress Hairline */}
       <If when={Boolean(activeArticle())}>
         <View class="w-full bg-[#F3F2EE] dark:bg-[#1E1D1B]" style={{ height: 1.5 }}>
@@ -1041,13 +1107,51 @@ export function ArticleReader() {
                       </View>
                     </View>
                     <View
-                      onPress={() => void subscribeSmart(art().link || art().audioUrl!, "media")}
+                      onPress={() => void openInMediaBridge(art().link || art().audioUrl!)}
                       role="button"
-                      class="flex-row items-center gap-1.5 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#171614] px-3 py-1.5"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-lg border border-[#DCD8CE] dark:border-[#33312C] bg-white dark:bg-[#171614] hover:bg-[#F4F3EF] active:opacity-75 px-3 py-1.5"
                     >
-                      <Ico icon={Subtitles} size={13} class={SIP_ACCENT.icon} />
+                      <If
+                        when={mediaBridgeBusy()}
+                        else={<Ico icon={Subtitles} size={13} class={SIP_ACCENT.icon} />}
+                      >
+                        <SipSpinner size={12} color={SIP_ACCENT.mark} />
+                      </If>
                       <Text class="text-[12px] font-medium text-[#1C1B18] dark:text-[#F0EDE6]">
-                        生成双语字幕
+                        {mediaBridgeBusy() ? "打开中…" : "在播客页听并转写"}
+                      </Text>
+                    </View>
+                  </View>
+                </If>
+
+                {/* Xiaoyuzhou Episode Link Bridge when RSS entry links to xiaoyuzhoufm.com/episode/ without enclosure */}
+                <If
+                  when={
+                    !art().audioUrl &&
+                    art().link.toLowerCase().includes("xiaoyuzhoufm.com/episode/")
+                  }
+                >
+                  <View class="flex-row items-center justify-between rounded-xl border border-[#E5E2DA] dark:border-[#2A2825] bg-[#F7F6F3] dark:bg-[#1C1B18] px-4 py-3 gap-3">
+                    <View class="flex-1 gap-0.5">
+                      <Text class="text-[13px] font-medium text-[#1C1B18] dark:text-[#F0EDE6]">
+                        小宇宙播客单集
+                      </Text>
+                      <Text class="line-clamp-1 text-[12px] text-[#8A867E]">
+                        点击可在 Sip 音视频工作台直接播放、转写字幕与精读
+                      </Text>
+                    </View>
+                    <View
+                      onPress={() => void openInMediaBridge(art().link)}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] hover:opacity-90 active:opacity-75 px-3 py-1.5"
+                    >
+                      <If when={mediaBridgeBusy()}>
+                        <SipSpinner size={12} color="#FFFFFF" />
+                      </If>
+                      <Text class="text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]">
+                        {mediaBridgeBusy() ? "解析中…" : "打开单集播放"}
                       </Text>
                     </View>
                   </View>
@@ -1065,13 +1169,19 @@ export function ArticleReader() {
                       </Text>
                     </View>
                     <View
-                      onPress={() => void subscribeSmart(art().videoUrl!, "media")}
+                      onPress={() => void openInMediaBridge(art().videoUrl!)}
                       role="button"
-                      class="flex-row items-center gap-1.5 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] px-3 py-1.5"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-lg bg-[#181715] dark:bg-[#F5F4F2] hover:opacity-90 active:opacity-75 px-3 py-1.5"
                     >
-                      <Ico icon={Subtitles} size={13} class="text-[#FFFFFF] dark:text-[#1C1B18]" />
+                      <If
+                        when={mediaBridgeBusy()}
+                        else={<Ico icon={Subtitles} size={13} class="text-[#FFFFFF] dark:text-[#1C1B18]" />}
+                      >
+                        <SipSpinner size={12} color="#FFFFFF" />
+                      </If>
                       <Text class="text-[12px] font-medium text-[#FFFFFF] dark:text-[#1C1B18]">
-                        在视频页观看并转写
+                        {mediaBridgeBusy() ? "解析中…" : "在视频页观看并转写"}
                       </Text>
                     </View>
                   </View>

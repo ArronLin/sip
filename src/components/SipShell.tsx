@@ -61,7 +61,9 @@ import { LocalFolderDialog, dismissFolderDialog } from "./SettingsObsidianPanel"
 import { SelectionTranslation, closeTranslation, translatingSelection } from "./SelectionTools";
 import { WordCard, closeWordCard, wordCardVisible } from "./WordCard";
 import { Sidebar } from "./Sidebar";
+import { SocialStreamView } from "./SocialStreamView";
 import { Splitter } from "./Splitter";
+import { StatsView } from "./StatsView";
 import { StreamList } from "./StreamList";
 import { VocabView } from "./VocabView";
 
@@ -237,6 +239,8 @@ export function SipShell(props: PosterOptions = {}) {
       m === "discover" ||
       m === "recommend" ||
       m === "walk" || fromWalk() ||
+      m === "stats" ||
+      m === "social" ||
       m === "highlights" ||
       m === "vocab" ||
       m === "settings" ||
@@ -302,6 +306,12 @@ export function SipShell(props: PosterOptions = {}) {
         </If>
         <If when={activeChannel().mode === "recommend"}>
           <ForYouView />
+        </If>
+        <If when={activeChannel().mode === "stats"}>
+          <StatsView />
+        </If>
+        <If when={activeChannel().mode === "social"}>
+          <SocialStreamView />
         </If>
         <If when={activeChannel().mode === "settings"}>
           <SettingsView />

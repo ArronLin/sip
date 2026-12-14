@@ -17,9 +17,12 @@ import {
   mediaShows,
   notify,
   obsidianSources,
+  openSettingsPage,
+  pendingDiscoverPreview,
   personalFeeds,
   qiaomuSources,
   selectChannel,
+  sipSettings,
   subscribeSmart,
   unifiedSettings,
 } from "../store/appStore";
@@ -28,8 +31,9 @@ import type {
   DiscoveryItem,
   MediaSearchResult,
   QiaomuSource,
+  SocialSearchPerson,
 } from "../types";
-import { isLikelyMediaUrl, looksLikeLink } from "../utils/format";
+import { isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
 import {
   Check,
   Download,
@@ -54,7 +58,7 @@ import { SettingsObsidianSection, showFolderDialog } from "./SettingsObsidianPan
 import { SipButton } from "./SipButton";
 import { PreviewDrawer } from "./PreviewDrawer";
 
-type DiscoverTab = "overview" | "books" | "media" | "qiaomu" | "wechat" | "blogs" | "manage";
+type DiscoverTab = "overview" | "books" | "media" | "social" | "qiaomu" | "wechat" | "blogs" | "manage";
 const QIAOMU_DIVIDERS = ["全部", "微信公众号", "播客", "Newsletter", "博客与资讯"] as const;
 const MEDIA_TOPICS = ["全部", "AI", "科技", "商业", "人物", "中文"] as const;
 
@@ -90,16 +94,31 @@ export function DiscoverView() {
     const ch = activeChannel();
     if (ch.mode === "discover" && ch.tab === "books") {
       activeTab.set("books");
+    } else if (ch.mode === "discover" && ch.tab === "social" && sipSettings().showSocial !== false) {
+      activeTab.set("social");
     }
   });
   const query = signal("");
   const previewTarget = signal<DiscoverPreviewTarget | null>(null);
+
+  effect(() => {
+    const pending = pendingDiscoverPreview();
+    if (pending) {
+      previewTarget.set(pending);
+      pendingDiscoverPreview.set(null);
+    }
+  });
 
   // Live unified search state
   const searching = signal(false);
   const mediaSearchResults = signal<MediaSearchResult[]>([]);
   const mediaSearchWarning = signal<string | null>(null);
   const rssSearchResults = signal<DiscoveryItem[]>([]);
+  const socialSearchResults = signal<SocialSearchPerson[]>([]);
+  const socialBrowseQuery = signal("");
+  const socialPlatform = signal<"all" | "x" | "weibo" | "bluesky">("all");
+  const socialBrowseItems = signal<SocialSearchPerson[]>([]);
+  const socialBrowseLoading = signal(false);
 
   // Catalog state
   const mediaPicks = signal<DiscoveryItem[]>([]);
@@ -142,8 +161,27 @@ export function DiscoverView() {
       wechatRss.set(wRes.items);
       blogItems.set(bRes.items);
       blogTotal.set(bRes.total);
+      if (sipSettings().showSocial !== false) {
+        void loadSocialDirectory("", "all");
+      }
     } catch (e) {
       notify(`加载发现目录失败：${String(e)}`, "error");
+    }
+  }
+
+  let socialSearchSeq = 0;
+  async function loadSocialDirectory(q: string, platform: "all" | "x" | "weibo" | "bluesky") {
+    const seq = ++socialSearchSeq;
+    socialBrowseLoading.set(true);
+    try {
+      const res = await sipApi.searchSocialPeople(q, platform);
+      if (seq === socialSearchSeq) {
+        socialBrowseItems.set(res.results);
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      if (seq === socialSearchSeq) socialBrowseLoading.set(false);
     }
   }
 
@@ -154,6 +192,7 @@ export function DiscoverView() {
     if (!q || looksLikeLink(q)) {
       mediaSearchResults.set([]);
       rssSearchResults.set([]);
+      socialSearchResults.set([]);
       mediaSearchWarning.set(null);
       searching.set(false);
       return;
@@ -162,14 +201,19 @@ export function DiscoverView() {
     searching.set(true);
     mediaSearchWarning.set(null);
     try {
-      const [mRes, dRes] = await Promise.all([
+      const socialOn = sipSettings().showSocial !== false;
+      const [mRes, dRes, sRes] = await Promise.all([
         sipApi.searchMedia(q),
         sipApi.queryDiscovery("all", q, 40),
+        socialOn
+          ? sipApi.searchSocialPeople(q, "all").catch(() => ({ results: [], curatedOnly: true }))
+          : Promise.resolve({ results: [] as SocialSearchPerson[], curatedOnly: true }),
       ]);
       if (seq !== searchSeq) return;
       mediaSearchResults.set(mRes.results);
       mediaSearchWarning.set(mRes.warning ?? null);
       rssSearchResults.set(dRes.items.filter((it) => it.kind === "rss"));
+      socialSearchResults.set(sRes.results);
     } catch (e) {
       if (seq !== searchSeq) return;
       mediaSearchWarning.set(`搜索遇到问题：${String(e)}`);
@@ -231,7 +275,7 @@ export function DiscoverView() {
 
   async function handleQuickSubscribe(
     url: string,
-    kind: "media" | "rss",
+    kind: "media" | "rss" | "social",
     label: string,
     group?: string
   ) {
@@ -249,12 +293,19 @@ export function DiscoverView() {
   function handleLinkPreview() {
     const raw = trimmedQuery();
     if (!raw || !looksLikeLink(raw)) return;
-    if (isLikelyMediaUrl(raw)) {
+    if (sipSettings().showSocial !== false && (isLikelySocialUrl(raw) || raw.startsWith("@"))) {
+      const input = raw.startsWith("@") ? `x:${raw}` : raw;
+      previewTarget.set({
+        kind: "social",
+        input,
+        title: raw,
+      });
+    } else if (isLikelyMediaUrl(raw)) {
       previewTarget.set({
         kind: "media",
         input: raw,
         title: raw,
-        isVideo: raw.toLowerCase().includes("youtube") || raw.startsWith("@"),
+        isVideo: raw.toLowerCase().includes("youtube"),
       });
     } else {
       const normalized = raw.startsWith("http") ? raw : `https://${raw}`;
@@ -267,11 +318,15 @@ export function DiscoverView() {
     if (!raw || !looksLikeLink(raw) || linkBusy()) return;
     linkBusy.set(true);
     try {
-      const normalized =
-        raw.startsWith("http") || raw.startsWith("@") || isLikelyMediaUrl(raw)
+      const isSocial = sipSettings().showSocial !== false && (isLikelySocialUrl(raw) || raw.startsWith("@"));
+      const normalized = isSocial
+        ? raw.startsWith("@")
+          ? `x:${raw}`
+          : raw
+        : raw.startsWith("http") || isLikelyMediaUrl(raw)
           ? raw
           : `https://${raw}`;
-      await subscribeSmart(normalized, undefined, undefined, true);
+      await subscribeSmart(normalized, isSocial ? "social" : undefined, undefined, true);
       query.set("");
     } catch (e) {
       notify(`订阅失败：${String(e)}`, "error");
@@ -408,8 +463,13 @@ export function DiscoverView() {
             }
           >
             <View
-              class="absolute bottom-2 right-2 w-7 h-7 rounded-full items-center justify-center"
-              style={{ backgroundColor: "rgba(16, 130, 88, 0.92)" }}
+              onPress={() => {
+                const sub = mediaShows().find((s) => normUrl(s.feedUrl) === normUrl(props.feedUrl));
+                if (sub) void selectChannel({ mode: "media", showId: sub.id, label: sub.title });
+              }}
+              role="button"
+              style={{ backgroundColor: "rgba(16, 130, 88, 0.92)", cursor: "pointer" }}
+              class="absolute bottom-2 right-2 w-7 h-7 rounded-full items-center justify-center active:opacity-80"
             >
               <Ico icon={Check} size={13} class="text-white" />
             </View>
@@ -515,7 +575,15 @@ export function DiscoverView() {
               </View>
             }
           >
-            <View class="flex-row items-center gap-1 rounded-lg bg-[#F0F7F2] dark:bg-emerald-950/40 px-2.5 py-1.5">
+            <View
+              onPress={() => {
+                const sub = mediaShows().find((s) => normUrl(s.feedUrl) === normUrl(props.r.feedUrl));
+                if (sub) void selectChannel({ mode: "media", showId: sub.id, label: sub.title });
+              }}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-1 rounded-lg bg-[#F0F7F2] dark:bg-emerald-950/40 hover:opacity-85 px-2.5 py-1.5"
+            >
               <Ico icon={Check} size={11} class="text-emerald-700 dark:text-emerald-300" />
               <Text class="text-[12px] font-medium text-emerald-700 dark:text-emerald-300">
                 已订阅
@@ -583,7 +651,134 @@ export function DiscoverView() {
               </View>
             }
           >
-            <View class="rounded-lg bg-[#F0F7F2] dark:bg-emerald-950/40 px-2.5 py-1">
+            <View
+              onPress={() => {
+                const feed = personalFeeds().find((f) => normUrl(f.url) === normUrl(props.item.url));
+                if (feed)
+                  void selectChannel({
+                    mode: feed.feedKind === "social" ? "social" : "personal",
+                    feedId: feed.id,
+                    label: feed.title,
+                  });
+              }}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="rounded-lg bg-[#F0F7F2] dark:bg-emerald-950/40 hover:opacity-85 px-2.5 py-1"
+            >
+              <Text class="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                已订阅
+              </Text>
+            </View>
+          </If>
+        </View>
+      </View>
+    );
+  }
+
+  /** Social Person Search & Curated Card (X / Weibo / Bluesky) */
+  function SocialPersonCard(props: { p: SocialSearchPerson }) {
+    const done = () => isRssSubscribed(props.p.inputUrl);
+    const busy = () => busyKey() === props.p.inputUrl;
+    const badge = () =>
+      props.p.platform === "weibo"
+        ? "微博"
+        : props.p.platform === "bluesky"
+          ? "Bluesky"
+          : props.p.platform === "x"
+            ? "X"
+            : "RSSHub";
+    const openPreview = () =>
+      previewTarget.set({
+        kind: "social",
+        input: props.p.inputUrl,
+        title: props.p.name,
+        platform: props.p.platform,
+        handle: props.p.handle,
+        avatar: props.p.avatar,
+        bio: props.p.bio,
+      });
+
+    return (
+      <View class="flex-1 min-w-0 flex-row items-center justify-between gap-3 rounded-xl border border-[#ECEAE5] dark:border-[#262522] bg-white dark:bg-[#191816] px-3.5 py-3 hover:bg-[#FAF9F7] dark:hover:bg-[#1E1D1B]">
+        <View
+          onPress={openPreview}
+          role="button"
+          style={{ cursor: "pointer" }}
+          class="flex-1 min-w-0 flex-row items-center gap-2.5 overflow-hidden"
+        >
+          <If
+            when={props.p.avatar}
+            else={
+              <View class="w-9 h-9 rounded-full bg-[#F5F1EA] dark:bg-[#252320] items-center justify-center border border-black/[0.06]">
+                <Text class="text-[12.5px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">
+                  {props.p.name.slice(0, 1).toUpperCase()}
+                </Text>
+              </View>
+            }
+          >
+            {(av) => (
+              <Image
+                src={av()}
+                class="rounded-full bg-[#F5F1EA]"
+                style={{ width: 36, height: 36 }}
+              />
+            )}
+          </If>
+          <View class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden">
+            <View class="flex-row items-center gap-1.5">
+              <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                {props.p.name}
+              </Text>
+              <View class="rounded bg-[#F6F3EE] dark:bg-[#262420] px-1.5 py-0.5">
+                <Text class="text-[10px] font-medium text-[#75716B] dark:text-[#B5B0A6]">
+                  {badge()}
+                </Text>
+              </View>
+            </View>
+            <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84]">
+              {[props.p.handle, props.p.followers].filter(Boolean).join(" · ")}
+            </Text>
+            <If when={props.p.bio !== ""}>
+              <Text class="line-clamp-1 text-[11.5px] text-[#75716B] dark:text-[#96928B]">
+                {props.p.bio}
+              </Text>
+            </If>
+          </View>
+        </View>
+
+        <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+          <View
+            onPress={openPreview}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="rounded-lg border border-[#E6E4DF] dark:border-[#32302C] px-2.5 py-1 hover:bg-[#F4F3F0] active:opacity-75"
+          >
+            <Text class="text-[11.5px] text-[#55524C] dark:text-[#B8B4AD]">预览</Text>
+          </View>
+          <If
+            when={done()}
+            else={
+              <View
+                onPress={() => void handleQuickSubscribe(props.p.inputUrl, "social", props.p.name)}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg bg-[#181715] dark:bg-[#F5F4F0] hover:bg-[#2E2C29] px-2.5 py-1 active:opacity-80"
+              >
+                <Text class="text-[11.5px] font-medium text-white dark:text-[#181715]">
+                  {busy() ? "订阅中…" : "订阅"}
+                </Text>
+              </View>
+            }
+          >
+            <View
+              onPress={() => {
+                const feed = personalFeeds().find((f) => normUrl(f.url) === normUrl(props.p.inputUrl));
+                if (feed) void selectChannel({ mode: "social", feedId: feed.id, label: feed.title });
+              }}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="rounded-lg bg-[#F0F7F2] dark:bg-emerald-950/40 px-2.5 py-1"
+            >
               <Text class="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
                 已订阅
               </Text>
@@ -652,7 +847,11 @@ export function DiscoverView() {
                     <Input
                       testID="discover-search-input"
                       value={query()}
-                      placeholder="搜索节目、博客，或粘贴订阅链接"
+                      placeholder={
+                        sipSettings().showSocial !== false
+                          ? "搜索节目、博客、X/微博博主，或粘贴链接 / rsshub://"
+                          : "搜索节目、博客，或粘贴订阅链接"
+                      }
                       onChange={(e) => query.set(e.value)}
                       onSubmit={() => {
                         if (isPastedLink()) {
@@ -719,6 +918,9 @@ export function DiscoverView() {
                     <TabChip id="overview" label="精选推荐" />
                     <TabChip id="books" label="发现图书" />
                     <TabChip id="media" label="视频与播客" />
+                    <If when={sipSettings().showSocial !== false}>
+                      <TabChip id="social" label="X 与微博" />
+                    </If>
                     <TabChip
                       id="qiaomu"
                       label={`乔木精选${qiaomuSources().length > 0 ? ` (${qiaomuSources().length})` : ""}`}
@@ -801,6 +1003,28 @@ export function DiscoverView() {
                                 </Text>
                               </View>
                               <Text class="text-[11.5px] text-[#8E8A84]">进入阅读</Text>
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </View>
+                  </If>
+
+                  <If when={sipSettings().showSocial !== false && socialSearchResults().length > 0}>
+                    <View class="flex-col gap-2.5">
+                      <Text class="text-[13px] font-semibold text-[#272522] dark:text-[#E5E2DC]">
+                        {`X 与微博博主（${socialSearchResults().length}）`}
+                      </Text>
+                      <View class="flex-col gap-2.5">
+                        <Each of={chunkRows(socialSearchResults(), 2)}>
+                          {(row) => (
+                            <View class="flex-row gap-3">
+                              <Each of={row()}>
+                                {(p) => <SocialPersonCard p={p()} />}
+                              </Each>
+                              <If when={row().length < 2}>
+                                <View class="flex-1" />
+                              </If>
                             </View>
                           )}
                         </Each>
@@ -1126,6 +1350,119 @@ export function DiscoverView() {
                             <Each of={Array.from({ length: 4 - row().length }, (_, i) => i)}>
                               {() => <View class="flex-1" />}
                             </Each>
+                          </If>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </View>
+              </If>
+
+              {/* ── TAB: X 与微博（搜索人物 + 精选博主 + 路由直达） ──────────────── */}
+              <If
+                when={
+                  (trimmedQuery() === "" || isPastedLink()) &&
+                  activeTab() === "social" &&
+                  sipSettings().showSocial !== false
+                }
+              >
+                <View testID="discover-social-tab" class="flex-col gap-5">
+                  <View class="rounded-2xl border border-[#ECEAE5] dark:border-[#262522] bg-[#FAF9F7] dark:bg-[#171614] p-4 flex-col gap-3">
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="flex-col gap-0.5">
+                        <Text class="text-[14px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                          搜索并订阅 X / 微博 / Bluesky 博主
+                        </Text>
+                        <Text class="text-[12px] text-[#7A7670] dark:text-[#9E9A93]">
+                          支持输入人名或 @账号名实时搜索（如 雷军、和菜头、Karpathy、@vista8），也可直接粘贴主页链接或 rsshub:// 路由
+                        </Text>
+                      </View>
+                      <SipButton
+                        label="源与凭证配置"
+                        size="xs"
+                        variant="secondary"
+                        onPress={() => openSettingsPage("feeds")}
+                      />
+                    </View>
+
+                    <View class="flex-row items-center gap-2">
+                      <View class="flex-1 flex-row items-center gap-2 rounded-xl border border-[#E6E4DF] dark:border-[#2C2A27] bg-white dark:bg-[#1E1D1B] px-3 py-1.5">
+                        <Ico icon={Search} size={14} class="text-[#94908A]" />
+                        <View class="flex-1">
+                          <Input
+                            testID="social-person-search-input"
+                            value={socialBrowseQuery()}
+                            placeholder="搜索某个人（微博昵称 / X 用户名 / Bluesky）…"
+                            onChange={(e) => socialBrowseQuery.set(e.value)}
+                            onSubmit={() =>
+                              void loadSocialDirectory(socialBrowseQuery(), socialPlatform())
+                            }
+                            class="text-[13px] text-[#181715] dark:text-[#F5F4F0]"
+                          />
+                        </View>
+                      </View>
+                      <SipButton
+                        label="搜索博主"
+                        loadingLabel="搜索中…"
+                        loading={socialBrowseLoading}
+                        variant="primary"
+                        size="sm"
+                        onPress={() =>
+                          void loadSocialDirectory(socialBrowseQuery(), socialPlatform())
+                        }
+                      />
+                    </View>
+
+                    <View class="flex-row flex-wrap items-center gap-1.5">
+                      <Each
+                        of={[
+                          { id: "all" as const, label: "全部平台" },
+                          { id: "x" as const, label: "X (Twitter)" },
+                          { id: "weibo" as const, label: "微博（免 RSSHub 直连）" },
+                          { id: "bluesky" as const, label: "Bluesky（免登录免费）" },
+                        ]}
+                      >
+                        {(opt) => {
+                          const on = () => socialPlatform() === opt().id;
+                          return (
+                            <View
+                              onPress={() => {
+                                socialPlatform.set(opt().id);
+                                void loadSocialDirectory(socialBrowseQuery(), opt().id);
+                              }}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class={
+                                on()
+                                  ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-3 py-1"
+                                  : "rounded-full border border-[#E6E4DF] dark:border-[#2E2D2A] bg-white dark:bg-[#191816] hover:bg-[#F4F3EF] px-3 py-1"
+                              }
+                            >
+                              <Text
+                                class={
+                                  on()
+                                    ? "text-[11.5px] font-medium text-white dark:text-[#181715]"
+                                    : "text-[11.5px] text-[#55524C] dark:text-[#B8B4AD]"
+                                }
+                              >
+                                {opt().label}
+                              </Text>
+                            </View>
+                          );
+                        }}
+                      </Each>
+                    </View>
+                  </View>
+
+                  <View class="flex-col gap-2.5">
+                    <Each of={chunkRows(socialBrowseItems(), 2)}>
+                      {(row) => (
+                        <View class="flex-row gap-3">
+                          <Each of={row()}>
+                            {(p) => <SocialPersonCard p={p()} />}
+                          </Each>
+                          <If when={row().length < 2}>
+                            <View class="flex-1" />
                           </If>
                         </View>
                       )}

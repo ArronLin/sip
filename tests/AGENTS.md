@@ -18,5 +18,7 @@ Walk.test.tsx: 验证词卡暂停、原声和续播。 验证点按词卡外部�
 Player.tsx: 模拟万句字幕轨和单句校订。 模拟上一版标识。提供离线合成视频节目与精读窗口。
 
 Player.test.tsx: 验证双语搜索、手动翻阅、时间映射、漏译、校订与导出。 验证恢复上一版和切回。验证万行字幕定位和单次重新识别。验证全屏往返、语速分离、逐句控制和引擎选择。
+SocialStats.tsx: 提供动态订阅、单篇预览和跨模态学习统计的离线隔离窗口。
+SocialStats.test.tsx: 验证动态卡片流、人物搜索、动态开关显隐、公众号/RSS 预览单篇直读与返回，以及跨模态学习统计工作台。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

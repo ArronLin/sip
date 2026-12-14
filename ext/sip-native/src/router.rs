@@ -7,7 +7,7 @@
 use crate::{
     ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools, cards,
     discovery, kindle_sync, knowledge, mcp_server, media,
-    obsidian_source, recommender, rss_api, state::SipState, web_archive, weread_sync,
+    obsidian_source, recommender, rss_api, social, state::SipState, stats, web_archive, weread_sync,
 };
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -501,6 +501,22 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 "articles": articles,
             })
         }
+        "/rss/article-fulltext" => {
+            let url = payload
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章链接"))?;
+            let html = state
+                .rt
+                .block_on(rss_api::fetch_readable_article_html(&state, url))?;
+            if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let _ = state
+                    .rss_db
+                    .lock()
+                    .update_article_versions(id, Some(&html), None, None, None);
+            }
+            json!({ "contentHtml": html })
+        }
         "/rss/personal/subscribe" => {
             let url = payload
                 .get("url")
@@ -518,7 +534,16 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let feed_id = payload.get("feedId").and_then(Value::as_str);
             state.rt.block_on(async {
                 if let Some(fid) = feed_id.filter(|s| !s.is_empty()) {
-                    let count = rss_api::refresh_personal_feed(&state, fid).await?;
+                    let existing = state.rss_db.lock().get_personal_feed(fid)?;
+                    let count = if let Some(ref f) = existing {
+                        if f.feed_kind == "social" {
+                            social::refresh_social_feed(&state, f).await?
+                        } else {
+                            rss_api::refresh_personal_feed(&state, fid).await?
+                        }
+                    } else {
+                        rss_api::refresh_personal_feed(&state, fid).await?
+                    };
                     Ok::<Value, anyhow::Error>(json!({ "count": count }))
                 } else {
                     let (ok, items) = rss_api::refresh_all_personal_feeds(&state).await?;
@@ -1475,6 +1500,86 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let value = payload.get("value").and_then(Value::as_f64).unwrap_or(1.0);
             let meta_text = payload.get("metaText").and_then(Value::as_str).unwrap_or("");
             recommender::record_event(&state, item_id, item_kind, source_id, event_type, value, meta_text)?
+        }
+
+        // ── Social (X / Weibo / Bluesky / RSSHub) ────────────────────────────
+        "/social/config" => social::get_social_config(&state),
+        "/social/config/save" => social::save_social_config(&state, &payload)?,
+        "/social/test" => {
+            let platform = payload
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("weibo");
+            state
+                .rt
+                .block_on(social::test_social_connection(&state, platform))?
+        }
+        "/social/search" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let platform = payload.get("platform").and_then(Value::as_str);
+            state
+                .rt
+                .block_on(social::search_people(&state, query, platform))?
+        }
+        "/social/preview" => {
+            let input = payload
+                .get("input")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 input"))?;
+            let title = payload.get("title").and_then(Value::as_str);
+            state
+                .rt
+                .block_on(social::preview_social(&state, input, title))?
+        }
+        "/social/subscribe" => {
+            let input = payload
+                .get("input")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 input"))?;
+            let title = payload.get("title").and_then(Value::as_str);
+            let group = payload.get("group").and_then(Value::as_str);
+            let (feed, count) = state
+                .rt
+                .block_on(social::subscribe_social(&state, input, title, group))?;
+            let feeds = state.rss_db.lock().list_personal_feeds()?;
+            json!({ "feed": feed, "count": count, "personalFeeds": feeds })
+        }
+        "/social/refresh" => {
+            let feed_id = payload.get("feedId").and_then(Value::as_str);
+            state.rt.block_on(async {
+                if let Some(fid) = feed_id.filter(|s| !s.is_empty()) {
+                    let feed = state
+                        .rss_db
+                        .lock()
+                        .get_personal_feed(fid)?
+                        .ok_or_else(|| anyhow!("动态订阅源不存在：{fid}"))?;
+                    let count = social::refresh_social_feed(&state, &feed).await?;
+                    Ok::<Value, anyhow::Error>(json!({ "count": count }))
+                } else {
+                    let (ok, items) = social::refresh_all_social_feeds(&state).await?;
+                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items }))
+                }
+            })?
+        }
+
+        // ── Cross-Modal Learning Stats & Analytics ───────────────────────────
+        "/stats/heartbeat" => stats::record_heartbeat(&state, &payload)?,
+        "/stats/overview" => {
+            let range = payload
+                .get("range")
+                .and_then(Value::as_str)
+                .unwrap_or("month");
+            stats::get_stats_overview(&state, range)?
+        }
+        "/stats/portrait" => {
+            let range = payload
+                .get("range")
+                .and_then(Value::as_str)
+                .unwrap_or("month");
+            let stream_key = payload.get("streamKey").and_then(Value::as_str);
+            state
+                .rt
+                .block_on(stats::generate_portrait(&state, range, stream_key))?
         }
 
         _ => return Err(anyhow!("未知接口路由：{route}")),

@@ -248,6 +248,7 @@ fn parse_qiaomu_entry(v: &Value, source_names: &std::collections::HashMap<String
         triage_status: String::new(),
         reading_minutes: 0,
         highlight_count: 0,
+        social_meta_json: None,
     })
 }
 
@@ -672,8 +673,9 @@ pub fn parse_feed_xml(
                 .find(|c| {
                     c.is_element()
                         && c.tag_name().name().eq_ignore_ascii_case("link")
-                        && c.attribute("rel") == Some("enclosure")
-                        && c.attribute("type").unwrap_or("").starts_with("audio/")
+                        && c.attribute("rel").is_some_and(|r| r.eq_ignore_ascii_case("enclosure"))
+                        && (c.attribute("type").unwrap_or("").to_ascii_lowercase().starts_with("audio/")
+                            || c.attribute("href").is_some_and(looks_like_audio_url))
                 })
                 .and_then(|c| c.attribute("href"))
                 .map(String::from);
@@ -722,6 +724,7 @@ pub fn parse_feed_xml(
                 triage_status: String::new(),
                 reading_minutes: 0,
                 highlight_count: 0,
+                social_meta_json: None,
             });
         }
     } else {
@@ -768,9 +771,9 @@ pub fn parse_feed_xml(
             for c in item.children().filter(|n| n.is_element()) {
                 let name = c.tag_name().name().to_lowercase();
                 if name == "enclosure" {
-                    let typ = c.attribute("type").unwrap_or("");
+                    let typ = c.attribute("type").unwrap_or("").to_ascii_lowercase();
                     if let Some(u) = c.attribute("url") {
-                        if typ.starts_with("audio/") {
+                        if typ.starts_with("audio/") || looks_like_audio_url(u) {
                             audio_url = Some(u.to_string());
                         } else if typ.starts_with("image/") && image.is_none() {
                             image = Some(u.to_string());
@@ -821,11 +824,64 @@ pub fn parse_feed_xml(
                 triage_status: String::new(),
                 reading_minutes: 0,
                 highlight_count: 0,
+                social_meta_json: None,
             });
         }
     }
 
     Ok((feed_title, site_url, articles))
+}
+
+fn looks_like_audio_url(u: &str) -> bool {
+    let base = u.split('?').next().unwrap_or(u).to_ascii_lowercase();
+    [".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac"]
+        .iter()
+        .any(|ext| base.ends_with(ext))
+}
+
+/// Best-effort extraction of readable article body HTML from a source URL (used when an RSS/WeChat preview or entry only has a short excerpt).
+pub async fn fetch_readable_article_html(state: &SipState, url: &str) -> Result<String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err(anyhow!("无效的文章链接"));
+    }
+    let resp = state
+        .http
+        .get(trimmed)
+        .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = resp.bytes().await?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err(anyhow!("页面内容过大"));
+    }
+    let html = String::from_utf8_lossy(&bytes).into_owned();
+    static SCRIPT_RE: once_cell::sync::Lazy<Regex> =
+        once_cell::sync::Lazy::new(|| Regex::new(r"(?is)<(?:script|style|noscript|svg|nav|footer|header)[^>]*>.*?</(?:script|style|noscript|svg|nav|footer|header)>").unwrap());
+    static WECHAT_RE: once_cell::sync::Lazy<Regex> =
+        once_cell::sync::Lazy::new(|| Regex::new(r#"(?is)<div[^>]*id=["']js_content["'][^>]*>(.*?)</div>\s*<script"#).unwrap());
+    static ARTICLE_RE: once_cell::sync::Lazy<Regex> =
+        once_cell::sync::Lazy::new(|| Regex::new(r"(?is)<article\b[^>]*>(.*?)</article>").unwrap());
+    static MAIN_RE: once_cell::sync::Lazy<Regex> =
+        once_cell::sync::Lazy::new(|| Regex::new(r"(?is)<main\b[^>]*>(.*?)</main>").unwrap());
+    static BODY_RE: once_cell::sync::Lazy<Regex> =
+        once_cell::sync::Lazy::new(|| Regex::new(r"(?is)<body\b[^>]*>(.*?)</body>").unwrap());
+
+    let region = WECHAT_RE
+        .captures(&html)
+        .and_then(|c| c.get(1))
+        .or_else(|| ARTICLE_RE.captures(&html).and_then(|c| c.get(1)))
+        .or_else(|| MAIN_RE.captures(&html).and_then(|c| c.get(1)))
+        .or_else(|| BODY_RE.captures(&html).and_then(|c| c.get(1)))
+        .map(|m| m.as_str())
+        .unwrap_or(&html);
+    let cleaned = SCRIPT_RE.replace_all(region, " ").into_owned();
+    let trimmed_clean = cleaned.trim().chars().take(120_000).collect::<String>();
+    if strip_html_summary(&trimmed_clean, 100).len() < 30 {
+        return Err(anyhow!("未能从原文页提取到正文"));
+    }
+    Ok(trimmed_clean)
 }
 
 fn discover_feed_url_from_html(base_url: &str, html: &str) -> Option<String> {
@@ -946,6 +1002,10 @@ pub async fn subscribe_personal_feed(
         updated_at: now,
         last_error: None,
         unread_count: articles.len() as i64,
+        feed_kind: "rss".to_string(),
+        platform: String::new(),
+        handle: String::new(),
+        avatar_url: None,
     };
     let count = articles.len();
     {
@@ -986,7 +1046,13 @@ pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<us
 }
 
 pub async fn refresh_all_personal_feeds(state: &SipState) -> Result<(usize, usize)> {
-    let feeds = state.rss_db.lock().list_personal_feeds()?;
+    let feeds: Vec<PersonalFeed> = state
+        .rss_db
+        .lock()
+        .list_personal_feeds()?
+        .into_iter()
+        .filter(|f| f.feed_kind != "social")
+        .collect();
     let mut ok = 0usize;
     let mut total_items = 0usize;
     for feed in feeds {
@@ -1080,6 +1146,10 @@ pub fn import_opml_into_db(state: &SipState, xml: &str) -> Result<usize> {
             updated_at: 0,
             last_error: None,
             unread_count: 0,
+            feed_kind: "rss".to_string(),
+            platform: String::new(),
+            handle: String::new(),
+            avatar_url: None,
         };
         if db.upsert_personal_feed(&feed).is_ok() {
             added += 1;

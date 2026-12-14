@@ -37,6 +37,8 @@ mod recommender;
 mod router;
 mod rss_api;
 mod rss_db;
+mod social;
+mod stats;
 mod weread_policy;
 mod state;
 mod walk_translation;

@@ -1,0 +1,667 @@
+/**
+ * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Overlay, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, Icons, format, fonts, SipArt, SipButton, SipPixelFriend
+ * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, and RSSHub micro-posts with inline translation, lightbox gallery, quote/poster bridge, and deep-read handoff
+ * [POS]: Full-width calm social stream workspace inside SipShell when activeChannel().mode === "social"
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { computed, effect, Image, openUrl, Overlay, Scroll, signal, Text, View } from "nsh";
+import { Input } from "nsh/base";
+import { sipApi } from "../api/client";
+import {
+  activeChannel,
+  articles,
+  escapeDismissTick,
+  lightboxActive,
+  loadCurrentStream,
+  notify,
+  openDiscoverPage,
+  openPosterForQuote,
+  openPreviewArticle,
+  openSettingsPage,
+  saveHighlight,
+  selectChannel,
+  sipSettings,
+  socialFeeds,
+  streamError,
+  streamFilter,
+  streamLoading,
+  toggleArticleBookmark,
+} from "../store/appStore";
+import type { RssArticle, SocialPostMeta } from "../types";
+import { resolveFontFamily } from "../utils/fonts";
+import { formatRelativeTime } from "../utils/format";
+import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
+import {
+  Bookmark,
+  BookOpen,
+  ExternalLink,
+  Highlighter,
+  Ico,
+  ImageIcon,
+  Languages,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  X,
+} from "./Icons";
+import { SipListSkeleton, SipSpinner } from "./SipArt";
+import { SipButton } from "./SipButton";
+import { SipPixelFriend } from "./SipPixelFriend";
+
+function parseMeta(art: RssArticle): SocialPostMeta {
+  if (art.socialMetaJson) {
+    try {
+      const parsed = JSON.parse(art.socialMetaJson) as Partial<SocialPostMeta>;
+      return {
+        platform: parsed.platform || "rsshub",
+        author: parsed.author || art.sourceName,
+        handle: parsed.handle || "",
+        avatar: parsed.avatar ?? null,
+        images: Array.isArray(parsed.images) ? parsed.images : [],
+        quoted: parsed.quoted ?? null,
+        likes: parsed.likes ?? 0,
+        reposts: parsed.reposts ?? 0,
+        replies: parsed.replies ?? 0,
+        isRepost: Boolean(parsed.isRepost),
+      };
+    } catch {
+      // Fallback below
+    }
+  }
+  return {
+    platform: "rsshub",
+    author: art.sourceName,
+    handle: "",
+    avatar: null,
+    images: art.image ? [art.image] : [],
+    quoted: null,
+    likes: 0,
+    reposts: 0,
+    replies: 0,
+    isRepost: false,
+  };
+}
+
+function platformLabel(p: string): string {
+  switch (p) {
+    case "x":
+      return "X";
+    case "weibo":
+      return "微博";
+    case "bluesky":
+      return "Bluesky";
+    case "mastodon":
+      return "Mastodon";
+    default:
+      return "RSSHub";
+  }
+}
+
+export function SocialStreamView() {
+  const platformFilter = signal<string>("all");
+  const localQuery = signal("");
+  const refreshing = signal(false);
+  const translatingId = signal<string | null>(null);
+  const translatedMap = signal<Record<string, string>>({});
+  const lightboxUrl = signal<string | null>(null);
+  let lastEsc = escapeDismissTick();
+
+  effect(() => {
+    const t = escapeDismissTick();
+    if (t !== lastEsc) {
+      lastEsc = t;
+      if (lightboxUrl()) {
+        lightboxUrl.set(null);
+        lightboxActive.set(false);
+      }
+    }
+  });
+
+  const activeFeed = computed(() => {
+    const ch = activeChannel();
+    if (ch.mode === "social" && ch.feedId) {
+      return socialFeeds().find((f) => f.id === ch.feedId) ?? null;
+    }
+    return null;
+  });
+
+  const filteredPosts = computed(() => {
+    const pf = platformFilter();
+    const q = localQuery().trim().toLowerCase();
+    const f = streamFilter();
+    return articles().filter((art) => {
+      if (f === "bookmarked" && !art.isBookmarked) return false;
+      if (f === "unread" && art.isRead) return false;
+      const meta = parseMeta(art);
+      if (pf !== "all" && meta.platform !== pf) return false;
+      if (q) {
+        const hay = `${art.sourceName} ${meta.handle} ${art.title} ${art.summary} ${art.contentHtml ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  });
+
+  const activeFontFamily = computed(() => resolveFontFamily(sipSettings().fontFamily));
+
+  async function handleRefresh() {
+    if (refreshing()) return;
+    refreshing.set(true);
+    try {
+      await loadCurrentStream(true);
+      notify("动态已刷新");
+    } catch (e) {
+      notify(`刷新失败：${String(e)}`, "error");
+    } finally {
+      refreshing.set(false);
+    }
+  }
+
+  async function handleTranslatePost(art: RssArticle) {
+    if (translatingId()) return;
+    if (translatedMap()[art.id]) {
+      translatedMap.update((m) => {
+        const next = { ...m };
+        delete next[art.id];
+        return next;
+      });
+      return;
+    }
+    const text = (art.contentHtml || art.summary || art.title).trim();
+    if (!text) return;
+    translatingId.set(art.id);
+    try {
+      const res = await sipApi.translateWalk({ id: art.id, summary: text });
+      const zh = res.summary?.trim();
+      if (zh) {
+        translatedMap.update((m) => ({ ...m, [art.id]: zh }));
+      } else {
+        notify("未能获取译文，请检查网络或 AI 模型配置", "error");
+      }
+    } catch (e) {
+      notify(`翻译失败：${String(e)}`, "error");
+    } finally {
+      translatingId.set(null);
+    }
+  }
+
+  async function handleQuotePost(art: RssArticle, meta: SocialPostMeta) {
+    const body = (art.contentHtml || art.summary || art.title).trim();
+    const zh = translatedMap()[art.id] || "";
+    await saveHighlight({
+      sourceKind: "article",
+      sourceId: art.id,
+      sourceTitle: `${meta.author}（${platformLabel(meta.platform)}）`,
+      sourceAuthor: meta.handle || meta.author,
+      sourceUrl: art.link,
+      quoteOrig: body.slice(0, 600),
+      quoteZh: zh.slice(0, 600),
+    });
+  }
+
+  function handlePosterPost(art: RssArticle, meta: SocialPostMeta) {
+    const body = (art.contentHtml || art.summary || art.title).trim();
+    const zh = translatedMap()[art.id] || "";
+    openPosterForQuote({
+      quoteOrig: body.slice(0, 420),
+      quoteZh: zh.slice(0, 420),
+      showTitle: `${platformLabel(meta.platform)} · ${meta.author}`,
+      episodeTitle: meta.handle || formatRelativeTime(art.publishedTs),
+      timeLabel: formatRelativeTime(art.publishedTs),
+      shareUrl: art.link,
+    });
+  }
+
+  function handleOpenInReader(art: RssArticle) {
+    const feed = activeFeed();
+    void openPreviewArticle(
+      art,
+      filteredPosts(),
+      feed?.title || art.sourceName || "动态精读",
+      feed?.url || art.link
+    );
+  }
+
+  function openLightbox(url: string) {
+    lightboxUrl.set(url);
+    lightboxActive.set(true);
+  }
+
+  return (
+    <View testID="social-stream-view" class="flex-1 flex-col bg-[#FAF9F6] dark:bg-[#111110] overflow-hidden">
+      {/* Calm Top Header */}
+      <View
+        desktop={{ windowDrag: true }}
+        class="flex-row items-center justify-between gap-3 px-6 border-b border-black/[0.06] dark:border-white/[0.07] bg-white/92 dark:bg-[#161514]/92"
+        style={{ height: SIP_LAYOUT.TOP_BAR_H + 8, paddingTop: 10 }}
+      >
+        <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+          <Ico icon={MessageCircle} size={15} class={SIP_ACCENT.icon} />
+          <Text class="line-clamp-1 text-[14.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+            {activeChannel().label || "全部动态"}
+          </Text>
+          <If when={Boolean(activeFeed()?.handle)}>
+            <Text class="text-[12px] text-[#8E8A84]">{activeFeed()?.handle}</Text>
+          </If>
+          <Text class="text-[11.5px] text-[#9A968F]">{`${filteredPosts().length} 条`}</Text>
+        </View>
+
+        <View class="flex-row items-center gap-2">
+          <SipButton
+            testID="social-refresh-btn"
+            label="刷新"
+            loadingLabel="刷新中…"
+            icon={RefreshCw}
+            size="sm"
+            variant="secondary"
+            loading={refreshing}
+            onPress={() => void handleRefresh()}
+          />
+          <SipButton
+            testID="social-add-btn"
+            label="找博主"
+            icon={Plus}
+            size="sm"
+            variant="primary"
+            onPress={() => openDiscoverPage("social")}
+          />
+          <View
+            onPress={() => openSettingsPage("feeds")}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="p-1.5 rounded-lg border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] hover:bg-[#F4F3EF] active:opacity-75"
+          >
+            <Ico icon={Settings} size={13} class="text-[#6E6B65] dark:text-[#A39E95]" />
+          </View>
+        </View>
+      </View>
+
+      {/* Filter & Quick Search Strip */}
+      <View class="flex-row flex-wrap items-center justify-between gap-2.5 px-6 py-2.5 border-b border-black/[0.05] dark:border-white/[0.06] bg-white/70 dark:bg-[#141312]">
+        <View class="flex-row flex-wrap items-center gap-1.5">
+          <If when={!activeFeed()}>
+            <Each
+              of={[
+                { id: "all", label: "全部平台" },
+                { id: "x", label: "X" },
+                { id: "weibo", label: "微博" },
+                { id: "bluesky", label: "Bluesky" },
+              ]}
+            >
+              {(p) => {
+                const on = () => platformFilter() === p().id;
+                return (
+                  <View
+                    onPress={() => platformFilter.set(p().id)}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      on()
+                        ? "rounded-full bg-[#181715] dark:bg-[#F5F4F0] px-2.5 py-1"
+                        : "rounded-full border border-[#E6E4DF] dark:border-[#2E2C28] bg-white dark:bg-[#1C1B18] hover:bg-[#F4F3EF] px-2.5 py-1"
+                    }
+                  >
+                    <Text
+                      class={
+                        on()
+                          ? "text-[11.5px] font-medium text-white dark:text-[#181715]"
+                          : "text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]"
+                      }
+                    >
+                      {p().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </If>
+
+          <Each
+            of={[
+              { id: "all" as const, label: "全部" },
+              { id: "bookmarked" as const, label: "已收藏" },
+            ]}
+          >
+            {(f) => {
+              const on = () => streamFilter() === f().id;
+              return (
+                <View
+                  onPress={() => streamFilter.set(f().id)}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class={
+                    on()
+                      ? "rounded-md bg-[#FFF3E6] dark:bg-[#322315] px-2.5 py-1"
+                      : "rounded-md hover:bg-[#EFECE7] dark:hover:bg-[#22211E] px-2.5 py-1"
+                  }
+                >
+                  <Text
+                    class={
+                      on()
+                        ? "text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
+                        : "text-[11.5px] text-[#7A7670] dark:text-[#96928B]"
+                    }
+                  >
+                    {f().label}
+                  </Text>
+                </View>
+              );
+            }}
+          </Each>
+        </View>
+
+        <View class="flex-row items-center gap-1.5 rounded-lg border border-[#E6E4DF] dark:border-[#2C2A27] bg-[#FAF9F7] dark:bg-[#1A1917] px-2.5 py-1" style={{ width: 220 }}>
+          <Ico icon={Search} size={12} class="text-[#94908A]" />
+          <View class="flex-1">
+            <Input
+              value={localQuery()}
+              placeholder="筛选动态关键词…"
+              onChange={(e) => localQuery.set(e.value)}
+              class="text-[12px] text-[#181715] dark:text-[#F5F4F0]"
+            />
+          </View>
+          <If when={localQuery() !== ""}>
+            <View onPress={() => localQuery.set("")} role="button" style={{ cursor: "pointer" }}>
+              <Ico icon={X} size={11} class="text-[#94908A]" />
+            </View>
+          </If>
+        </View>
+      </View>
+
+      {/* Centered 640pt Paper-Feel Social Card Stream */}
+      <Scroll class="flex-1" contentClass="px-6 py-7 items-center">
+        <View class="w-full flex-col gap-4" style={{ maxWidth: 640 }}>
+          <If when={Boolean(streamError())}>
+            <View class="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/25 px-4 py-3">
+              <Text class="text-[12.5px] text-rose-700 dark:text-rose-300">{streamError()}</Text>
+            </View>
+          </If>
+
+          <If
+            when={!streamLoading()}
+            else={<SipListSkeleton rows={5} />}
+          >
+            <If
+              when={filteredPosts().length > 0}
+              else={
+                <View class="py-16 items-center gap-3">
+                  <SipPixelFriend kind="read" />
+                  <Text class="text-[17px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                    {socialFeeds().length === 0 ? "还没有订阅任何 X 或微博博主" : "当前筛选下暂无动态"}
+                  </Text>
+                  <Text class="text-[12.5px] text-[#7A7670] dark:text-[#9E9A93] text-center max-w-[380px]">
+                    支持搜索订阅 X、微博、Bluesky 博主，或粘贴主页链接与 rsshub:// 路由；动态不打扰长文未读数，可随时翻译、收金句与生成海报。
+                  </Text>
+                  <View class="flex-row items-center gap-2.5 pt-2">
+                    <SipButton
+                      label="搜索并订阅博主"
+                      icon={Plus}
+                      variant="primary"
+                      onPress={() => openDiscoverPage("social")}
+                    />
+                    <SipButton
+                      label="配置 Cookie / API / RSSHub"
+                      icon={Settings}
+                      variant="secondary"
+                      onPress={() => openSettingsPage("feeds")}
+                    />
+                  </View>
+                </View>
+              }
+            >
+              <Each of={filteredPosts()}>
+                {(art) => {
+                  const meta = () => parseMeta(art());
+                  const bodyText = () =>
+                    (art().contentHtml || art().summary || art().title).trim();
+                  const zhText = () => translatedMap()[art().id] || "";
+                  return (
+                    <View
+                      testID={`social-post-${art().id}`}
+                      class="rounded-2xl border border-[#EAE6DF] dark:border-[#262420] bg-white dark:bg-[#181715] p-5 flex-col gap-3.5"
+                    >
+                      {/* Post Author Header */}
+                      <View class="flex-row items-center justify-between gap-3">
+                        <View
+                          onPress={() => {
+                            const f = socialFeeds().find((x) => x.id === art().sourceId);
+                            if (f) void selectChannel({ mode: "social", feedId: f.id, label: f.title });
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="flex-row items-center gap-2.5 flex-1 min-w-0"
+                        >
+                          <If
+                            when={meta().avatar}
+                            else={
+                              <View class="w-9 h-9 rounded-full bg-[#F3EFE8] dark:bg-[#262420] items-center justify-center border border-black/[0.06] dark:border-white/[0.08]">
+                                <Text class="text-[13px] font-semibold text-[#AF490C] dark:text-[#FFA45C]">
+                                  {(meta().author || "动").slice(0, 1).toUpperCase()}
+                                </Text>
+                              </View>
+                            }
+                          >
+                            {(av) => (
+                              <Image
+                                src={av()}
+                                class="rounded-full bg-[#F3EFE8] border border-black/[0.06]"
+                                style={{ width: 36, height: 36 }}
+                              />
+                            )}
+                          </If>
+                          <View class="flex-1 min-w-0">
+                            <View class="flex-row items-center gap-1.5">
+                              <Text class="line-clamp-1 text-[13.5px] font-semibold text-[#181715] dark:text-[#F5F4F0]">
+                                {meta().author}
+                              </Text>
+                              <View class="rounded-md bg-[#F6F3EE] dark:bg-[#262420] px-1.5 py-0.5">
+                                <Text class="text-[10px] font-medium text-[#7A7670] dark:text-[#B5B0A6]">
+                                  {platformLabel(meta().platform)}
+                                </Text>
+                              </View>
+                            </View>
+                            <View class="flex-row items-center gap-1.5">
+                              <If when={meta().handle !== ""}>
+                                <Text class="line-clamp-1 text-[11.5px] text-[#8E8A84]">
+                                  {meta().handle}
+                                </Text>
+                              </If>
+                              <If when={art().publishedTs > 0}>
+                                <Text class="text-[11px] text-[#A29E97]">
+                                  {`· ${formatRelativeTime(art().publishedTs)}`}
+                                </Text>
+                              </If>
+                            </View>
+                          </View>
+                        </View>
+                      </View>
+
+                      {/* Main Micro-Post Copy */}
+                      <Text
+                        class="text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
+                        style={{ fontFamily: activeFontFamily() }}
+                      >
+                        {bodyText()}
+                      </Text>
+
+                      {/* Inline Bilingual Translation Card (Zero left vertical bar!) */}
+                      <If when={zhText() !== ""}>
+                        <View class="rounded-xl bg-[#FAF6F0] dark:bg-[#211E1A] border border-[#EFE6DA] dark:border-[#302B24] px-3.5 py-2.5 gap-1">
+                          <Text class="text-[10.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]">
+                            中文译文
+                          </Text>
+                          <Text
+                            class="text-[14px] leading-[23px] text-[#2C2925] dark:text-[#E7E3DC]"
+                            style={{ fontFamily: activeFontFamily() }}
+                          >
+                            {zhText()}
+                          </Text>
+                        </View>
+                      </If>
+
+                      {/* Quoted / Reposted Soft Surface Card (No left vertical bar!) */}
+                      <If when={Boolean(meta().quoted)}>
+                        <View class="rounded-xl bg-[#F7F5F0] dark:bg-[#21201D] border border-[#ECE8DF] dark:border-[#2E2C28] p-3.5 gap-1.5">
+                          <View class="flex-row items-center gap-1.5">
+                            <Text class="text-[12px] font-semibold text-[#3C3934] dark:text-[#DDD8CE]">
+                              {meta().quoted!.author}
+                            </Text>
+                            <Text class="text-[11px] text-[#8E8A84]">{meta().quoted!.handle}</Text>
+                          </View>
+                          <Text class="text-[13px] leading-[21px] text-[#55524C] dark:text-[#B8B4AD]">
+                            {meta().quoted!.text}
+                          </Text>
+                        </View>
+                      </If>
+
+                      {/* Clean Image Grid with Lightbox Zoom */}
+                      <If when={meta().images.length > 0}>
+                        <View class="flex-row flex-wrap gap-2">
+                          <Each of={meta().images.slice(0, 6)}>
+                            {(imgUrl) => {
+                              const single = () => meta().images.length === 1;
+                              return (
+                                <View
+                                  onPress={() => openLightbox(imgUrl())}
+                                  role="button"
+                                  style={{
+                                    cursor: "pointer",
+                                    width: single() ? "100%" : meta().images.length === 2 ? "48.8%" : "31.8%",
+                                    height: single() ? 280 : 164,
+                                  }}
+                                  class="rounded-xl overflow-hidden border border-black/[0.06] dark:border-white/[0.08] bg-[#F3F1ED] dark:bg-[#22211E]"
+                                >
+                                  <Image
+                                    src={imgUrl()}
+                                    class="w-full h-full object-cover"
+                                    style={{ width: "100%", height: "100%" }}
+                                  />
+                                </View>
+                              );
+                            }}
+                          </Each>
+                        </View>
+                      </If>
+
+                      {/* Quiet Action Footer */}
+                      <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-black/[0.05] dark:border-white/[0.06]">
+                        <View class="flex-row items-center gap-1">
+                          <View
+                            onPress={() => void handleTranslatePost(art())}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                          >
+                            <If
+                              when={translatingId() === art().id}
+                              else={<Ico icon={Languages} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />}
+                            >
+                              <SipSpinner size={11} color={SIP_ACCENT.mark} />
+                            </If>
+                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">
+                              {translatingId() === art().id
+                                ? "翻译中…"
+                                : zhText()
+                                  ? "收起译文"
+                                  : "翻译"}
+                            </Text>
+                          </View>
+
+                          <View
+                            onPress={() => void toggleArticleBookmark(art())}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                          >
+                            <Ico
+                              icon={Bookmark}
+                              size={12}
+                              class={art().isBookmarked ? SIP_ACCENT.icon : "text-[#6E6B65] dark:text-[#9E9A93]"}
+                            />
+                            <Text
+                              class={
+                                art().isBookmarked
+                                  ? "text-[11.5px] font-medium text-[#AF490C] dark:text-[#FFA45C]"
+                                  : "text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]"
+                              }
+                            >
+                              {art().isBookmarked ? "已收藏" : "收藏"}
+                            </Text>
+                          </View>
+
+                          <View
+                            onPress={() => void handleQuotePost(art(), meta())}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                          >
+                            <Ico icon={Highlighter} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />
+                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">收金句</Text>
+                          </View>
+
+                          <View
+                            onPress={() => handlePosterPost(art(), meta())}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                          >
+                            <Ico icon={ImageIcon} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />
+                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">做海报</Text>
+                          </View>
+                        </View>
+
+                        <View class="flex-row items-center gap-1">
+                          <View
+                            onPress={() => handleOpenInReader(art())}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                          >
+                            <Ico icon={BookOpen} size={12} class="text-[#6E6B65] dark:text-[#9E9A93]" />
+                            <Text class="text-[11.5px] text-[#5C5952] dark:text-[#B5B0A6]">精读</Text>
+                          </View>
+                          <If when={Boolean(art().link)}>
+                            <View
+                              onPress={() => void openUrl(art().link)}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-[#F4F3EF] dark:hover:bg-[#242320] active:opacity-75"
+                            >
+                              <Ico icon={ExternalLink} size={11.5} class="text-[#8E8A84]" />
+                              <Text class="text-[11.5px] text-[#8E8A84]">原文</Text>
+                            </View>
+                          </If>
+                        </View>
+                      </View>
+                    </View>
+                  );
+                }}
+              </Each>
+            </If>
+          </If>
+        </View>
+      </Scroll>
+
+      {/* Fullscreen Image Lightbox */}
+      <If when={lightboxUrl()}>
+        {(src) => (
+          <Overlay>
+            <View
+              onPress={() => { lightboxUrl.set(null); lightboxActive.set(false); }}
+              class="w-full h-full items-center justify-center p-10"
+              style={{ backgroundColor: "rgba(15, 14, 13, 0.86)" }}
+            >
+              <Image
+                src={src()}
+                class="rounded-xl"
+                style={{ maxWidth: 960, maxHeight: 720 }}
+              />
+            </View>
+          </Overlay>
+        )}
+      </If>
+    </View>
+  );
+}
