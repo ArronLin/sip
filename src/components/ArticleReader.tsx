@@ -1,5 +1,5 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，SocialVideoPlayer 提供行内视频播放。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，SocialVideoPlayer 提供行内视频播放，MediaLightbox 提供全屏图片与视频放大灯箱。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
  * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照，支持行内视频播放与外链抓全文。 exports ArticleReader with Readwise-style header, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -122,6 +122,7 @@ import {
   X,
 } from "./Icons";
 import { MediaCardDeckPanel } from "./MediaCardDeckPanel";
+import { MediaLightbox } from "./MediaLightbox";
 import { SocialVideoPlayer } from "./SocialVideoPlayer";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipArticleSkeleton, SipLiveEq, SipSpinner } from "./SipArt";
@@ -193,7 +194,14 @@ export function ArticleReader() {
   const offlineArchiveUrl = signal<string | null>(null);
   const ambientConnections = signal<AmbientConnection[]>([]);
   const expandedQuoteId = signal<string | null>(null);
-  const lightboxImage = signal<string | null>(null);
+  const lightboxImages = signal<string[]>([]);
+  const lightboxIndex = signal(0);
+  function openLightbox(urls: string[], idx: number) {
+    if (!urls || urls.length === 0) return;
+    lightboxImages.set(urls);
+    lightboxIndex.set(Math.max(0, Math.min(urls.length - 1, idx)));
+    lightboxActive.set(true);
+  }
   let pillHovered = false;
   let dismissTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -219,8 +227,9 @@ export function ArticleReader() {
       typoOpen.set(false);
       moreOpen.set(false);
       inspectorAaOpen.set(false);
-      if (lightboxImage()) {
-        lightboxImage.set(null);
+      if (lightboxImages().length > 0) {
+        lightboxImages.set([]);
+        lightboxIndex.set(0);
         lightboxActive.set(false);
       }
       if (selectedText()) dismissSelection();
@@ -263,7 +272,8 @@ export function ArticleReader() {
     offlineArchiveUrl.set(null);
     ambientConnections.set([]);
     expandedQuoteId.set(null);
-    lightboxImage.set(null);
+    lightboxImages.set([]);
+    lightboxIndex.set(0);
     lightboxActive.set(false);
     bilingualReqId++;
     bilingualMap.set({});
@@ -1581,9 +1591,10 @@ export function ArticleReader() {
                                 const twoOrFour = () => m.images.length === 2 || m.images.length === 4;
                                 return (
                                   <View
+                                    testID="social-image-item"
                                     onPress={() => {
-                                      lightboxImage.set(imgUrl());
-                                      lightboxActive.set(true);
+                                      const idx = Math.max(0, m.images.indexOf(imgUrl()));
+                                      openLightbox(m.images, idx);
                                     }}
                                     role="button"
                                     style={{
@@ -1783,8 +1794,8 @@ export function ArticleReader() {
                                   {(qImg) => (
                                     <View
                                       onPress={() => {
-                                        lightboxImage.set(qImg());
-                                        lightboxActive.set(true);
+                                        const idx = Math.max(0, q!.images.indexOf(qImg()));
+                                        openLightbox(q!.images, idx);
                                       }}
                                       role="button"
                                       style={{ cursor: "pointer", width: q!.images.length === 1 ? 260 : 140, height: 140 }}
@@ -2617,26 +2628,17 @@ export function ArticleReader() {
         </If>
 
       {/* Fullscreen Image Lightbox */}
-      <If when={lightboxImage()}>
-        {(src) => (
-          <Overlay>
-            <View
-              onPress={() => {
-                lightboxImage.set(null);
-                lightboxActive.set(false);
-              }}
-              class="w-full h-full items-center justify-center p-10"
-              style={{ backgroundColor: "rgba(15, 14, 13, 0.86)" }}
-            >
-              <Image
-                src={src()}
-                class="rounded-xl"
-                style={{ maxWidth: 960, maxHeight: 720 }}
-              />
-            </View>
-          </Overlay>
-        )}
-      </If>
+      <MediaLightbox
+        open={() => lightboxImages().length > 0}
+        images={() => lightboxImages()}
+        index={() => lightboxIndex()}
+        onIndexChange={(next) => lightboxIndex.set(next)}
+        onClose={() => {
+          lightboxImages.set([]);
+          lightboxIndex.set(0);
+          lightboxActive.set(false);
+        }}
+      />
     </View>
   );
 }

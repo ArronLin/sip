@@ -6,7 +6,7 @@ SipArt.tsx: 提供品牌标志、播放指示、进度转圈和加载骨架。�
 PixelFriends.ts: 按场景保存 18 个图集区域。两组闭眼帧另存眼部坐标。
 SipPixelFriend.tsx: NSH Canvas 按原比例显示图集局部。评分成功后可触发一次眨眼。
 SipEmptyState.tsx: 组合像素书友、业务标题、说明和操作。窄栏图案宽 64 pt。
-SipAiCraftStage.tsx: Shared 60fps AI crafting theater (bespoke Canvas animations, 4-step live pipeline checklist, asymptotic progress bar, and clickable rotating reading aphorisms) for Cards, Deep Read, and Guide processing.
+SipAiCraftStage.tsx: Shared 60fps AI crafting theater (bespoke Canvas animations, 4-step live pipeline checklist, queue-state banner, task cancellation, asymptotic progress bar, and clickable rotating reading aphorisms) for Cards, Deep Read, and Guide processing.
 SipButton.tsx: Shared 5-state interactive button primitive enforcing pointer cursor, hover/active press feedback, 60fps SipSpinner loading lock, and inline confirmation state with zero layout jitter.
 SipDialog.tsx: 统一弹窗容器。导出 SipDialog、SipDialogCloseButton、SipDialogFooter 与尺寸档位；内置遮罩点击关闭、Esc 退出、顶部图标关闭和底栏左辅右主动作层级。
 Splitter.tsx: Reusable PanResponder-driven vertical column splitter supporting reactive max bounds, col-resize cursor, and double-click width reset.
@@ -50,8 +50,10 @@ PreviewDrawer.tsx: Full-height editorial preview canvas for SubCast Media shows 
 DiscoverView.tsx: 引导从 Finder 复制音视频路径。 本地文件复用转写进度和控制。导入本地文件使用本机转写。 搜索、预览并订阅网站、X/微博/Bluesky/即刻博主或节目。顶部添加本地文件夹。已订阅页提供编辑入口。
 ChatModelPicker.tsx: SubCast-style inline Model & Local Agent (Claude Code / Codex / Antigravity / Gemini / Kimi / OpenCode) switcher inside AI Q&A composers.
 AiChatEmptyIntro.tsx: 问答空状态显示章鱼和提示词列表。流式光标只用于回答。
-ProviderModelCatalog.tsx: Inline saved-model chip manager and remote model catalog fetcher (OpenRouter / OpenAI-compatible / Anthropic / Ollama) with real-time search, vendor/free quick filters, one-click pin/remove, and instant selection.
-SettingsAiPanel.tsx: Standalone Settings › AI Models & Local Agents panel with compact macOS-grouped local CLI list, DeepSeek shortcut, Base URL/Model editor, ProviderModelCatalog remote model discovery, 6 AI/background auto-generation toggles, and 1-click connection test.
+ProviderModelCatalog.tsx: Inline saved-model chip manager, Gemini model ID normalization (`normalizeModelId`), and remote model catalog fetcher (OpenRouter / OpenAI-compatible / Anthropic / Ollama) with real-time search, vendor/free quick filters, one-click pin/remove, and instant selection.
+SettingsAiAgents.tsx: Local CLI Agent discovery, concurrency cap (1..6), live pool status & connection reset, and model-tier fetching card embedded in SettingsAiPanel.
+SettingsAiScenarios.tsx: Per-scenario Provider & Model routing card (Global Default, Chat Q&A, Deep Read, AI Guide, Subtitle Translation) embedded in SettingsAiPanel.
+SettingsAiPanel.tsx: Standalone Settings › AI Models & Local Agents panel composing SettingsAiAgents, DeepSeek shortcut, Cloud/Local API Provider editor, ProviderModelCatalog, SettingsAiScenarios, and 6 AI/background auto-generation toggles.
 SettingsFeedsPanel.tsx: 复用 FeedGroups。按需渲染订阅，合并文章源与节目搜索。 Standalone Settings › Subscriptions & Folders CRUD panel for creating/renaming/safely deleting custom folders, adding/editing/grouping/refreshing/deleting personal RSS feeds, OPML import/export, and grouping/removing podcast & video shows.
 SettingsObsidianPanel.tsx: 发现和设置共用本地文件夹弹窗。选择后确认，按来源编辑别名和写入偏好。
 WeReadSettings.tsx: 书架弹窗与设置复用同步配置。列出暂停和隐藏的书并提供恢复。
@@ -75,8 +77,9 @@ PlaybackControls.tsx: 拖动预览进度，松开定位。节目和朗读共用�
 DeepReader.tsx: 复用书籍语音引擎。按句跟读、点选、暂停、预取下一句。会话内记住位置。
 
 StudyDialog.tsx: 章节、字幕轨、补译、校准、校订、导出、下载和队列共用一个弹窗。修改带上字幕版本。
-SocialStreamView.tsx: 640 pt 居中纸感动态卡片速览视图。支持按已订阅平台筛选、长文 5 行收起、长引用 2 行收起、非中文自动双语翻译、内嵌 `SocialVideoPlayer`、多外链展示、防盗链图床灯箱、收金句、做海报与一键切回三栏精读。
-SocialVideoPlayer.tsx: 统一行内社交视频/GIF 播放器，展示视频封面与时长角标，点击直接呼起 NSH `<Video controls>` 播放并在解码受限时降级浏览器打开。
+SocialStreamView.tsx: 640 pt 居中纸感动态卡片速览视图。支持按已订阅平台筛选、长文 5 行收起、长引用 2 行收起、非中文自动双语翻译、内嵌 `SocialVideoPlayer`、多外链展示、`MediaLightbox` 全屏多图灯箱、收金句、做海报与一键切回三栏精读。
+SocialVideoPlayer.tsx: 统一行内社交视频/GIF 播放器，展示视频封面与时长角标，支持行内 NSH `<Video controls>` 播放、右上角呼起 `MediaLightbox` 全屏放大，以及解码受限时降级浏览器打开。
+MediaLightbox.tsx: 基于 NSH `<Dialog>` 的统一全屏图片画廊翻页（`object-contain`）与视频全屏播放灯箱组件。
 SocialLoginDialog.tsx: 基于 SipDialog 与 WKWebView 的应用内 X/微博/即刻一键登录弹窗。登录成功后自动通过原生 WKHTTPCookieStore 抓取登录凭证并关闭。
 SocialSettingsCard.tsx: 在「设置 → 订阅与社交源」精简配置动态总开关、首选一键登录 X 小号、TwitterAPI.io（含获取链接）、微博/即刻扫码直连、Bluesky 免登录直连与可折叠高级 Cookie/RSSHub 选项。
 StatsView.tsx: 跨模态学习统计工作台。整合播客视频、图书、文章、动态、金句与生词；提供 24 小时 Canvas 生物钟、多模态配比、耳朵/词汇成长、可点回放年热力图与 AI 学习画像。

@@ -1,13 +1,15 @@
 /**
- * [INPUT]: depends on View/Text/Image/Video/openUrl/signal/effect from "nsh", Play/ExternalLink/Ico from "./Icons", and SocialVideoMeta from "../types"
- * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback across ArticleReader and SocialStreamView
- * [POS]: Shared inline video player component supporting MP4/HLS proxy URLs, poster previews, and fallback browser launch
+ * [INPUT]: depends on effect/Image/openUrl/signal/Text/Video/View from "nsh", Icons (ExternalLink, Ico, Maximize2, Play), SocialVideoMeta from "../types", lightboxActive from "../store/appStore", resolveSocialMediaUrl from "../utils/socialMeta", and MediaLightbox from "./MediaLightbox"
+ * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with fullscreen zoom across ArticleReader and SocialStreamView
+ * [POS]: Shared inline video player component supporting MP4/HLS proxy URLs, poster previews, fullscreen lightbox playback, and fallback browser launch
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { effect, Image, openUrl, signal, Text, Video, View } from "nsh";
+import { lightboxActive } from "../store/appStore";
 import type { SocialVideoMeta } from "../types";
-import { ExternalLink, Ico, Play } from "./Icons";
 import { resolveSocialMediaUrl } from "../utils/socialMeta";
+import { ExternalLink, Ico, Maximize2, Play } from "./Icons";
+import { MediaLightbox } from "./MediaLightbox";
 
 function formatDurationBadge(sec?: number | null, isGif?: boolean): string {
   if (isGif) return "GIF";
@@ -26,12 +28,14 @@ export function SocialVideoPlayer(props: {
 }) {
   const playing = signal(false);
   const failed = signal(false);
+  const fullscreen = signal(false);
 
   // Reset player state when switching to a different post/video
   effect(() => {
     const _u = props.video.url;
     playing.set(false);
     failed.set(false);
+    fullscreen.set(false);
   });
 
   const videoUrl = () => resolveSocialMediaUrl(props.video.url, "video");
@@ -97,62 +101,114 @@ export function SocialVideoPlayer(props: {
               </View>
             }
           >
-            <Video
-              testID="social-video-native"
-              src={videoUrl()}
-              poster={posterUrl() || undefined}
-              controls={true}
-              paused={false}
-              onError={() => failed.set(true)}
-              class="w-full h-full"
-            />
+            <View class="relative w-full h-full">
+              <Video
+                testID="social-video-native"
+                src={videoUrl()}
+                poster={posterUrl() || undefined}
+                controls={true}
+                paused={false}
+                onError={() => failed.set(true)}
+                class="w-full h-full"
+              />
+              <View
+                testID="social-video-expand-btn"
+                onPress={() => {
+                  playing.set(false);
+                  fullscreen.set(true);
+                  lightboxActive.set(true);
+                }}
+                role="button"
+                style={{
+                  cursor: "pointer",
+                  position: "absolute",
+                  top: 10,
+                  right: 10,
+                  backgroundColor: "rgba(20, 19, 17, 0.72)",
+                }}
+                class="flex-row items-center gap-1 rounded-full border border-white/20 px-2.5 py-1 hover:opacity-90 active:opacity-75"
+              >
+                <Ico icon={Maximize2} size={11.5} class="text-white" />
+                <Text class="text-[11px] font-medium text-white">放大</Text>
+              </View>
+            </View>
           </If>
         }
       >
-        <View
-          testID="social-video-play-btn"
-          onPress={() => playing.set(true)}
-          role="button"
-          style={{ cursor: "pointer" }}
-          class="w-full h-full items-center justify-center relative active:opacity-90"
-        >
-          <If when={Boolean(posterUrl())}>
-            <Image
-              src={posterUrl()}
-              class="w-full h-full object-cover"
-              style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
-            />
-          </If>
+        <View class="relative w-full h-full">
           <View
-            class="w-full h-full items-center justify-center"
-            style={{ backgroundColor: "rgba(18, 17, 15, 0.28)" }}
+            testID="social-video-play-btn"
+            onPress={() => playing.set(true)}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="w-full h-full items-center justify-center relative active:opacity-90"
           >
+            <If when={Boolean(posterUrl())}>
+              <Image
+                src={posterUrl()}
+                class="w-full h-full object-cover"
+                style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+              />
+            </If>
             <View
-              class="rounded-full items-center justify-center border border-white/25"
-              style={{
-                width: props.compact ? 46 : 56,
-                height: props.compact ? 46 : 56,
-                backgroundColor: "rgba(24, 23, 21, 0.72)",
-              }}
+              class="w-full h-full items-center justify-center"
+              style={{ backgroundColor: "rgba(18, 17, 15, 0.28)" }}
             >
-              <Ico icon={Play} size={props.compact ? 20 : 24} class="text-white" />
+              <View
+                class="rounded-full items-center justify-center border border-white/25"
+                style={{
+                  width: props.compact ? 46 : 56,
+                  height: props.compact ? 46 : 56,
+                  backgroundColor: "rgba(24, 23, 21, 0.72)",
+                }}
+              >
+                <Ico icon={Play} size={props.compact ? 20 : 24} class="text-white" />
+              </View>
+              <View
+                class="rounded-md px-2 py-0.5 border border-white/15"
+                style={{
+                  position: "absolute",
+                  right: 10,
+                  bottom: 10,
+                  backgroundColor: "rgba(20, 19, 17, 0.78)",
+                }}
+              >
+                <Text class="text-[11px] font-medium text-[#F5F4F0]">
+                  {formatDurationBadge(props.video.durationSec, props.video.isGif)}
+                </Text>
+              </View>
             </View>
-            <View
-              class="rounded-md px-2 py-0.5 border border-white/15"
-              style={{
-                position: "absolute",
-                right: 10,
-                bottom: 10,
-                backgroundColor: "rgba(20, 19, 17, 0.78)",
-              }}
-            >
-              <Text class="text-[11px] font-medium text-[#F5F4F0]">
-                {formatDurationBadge(props.video.durationSec, props.video.isGif)}
-              </Text>
-            </View>
+          </View>
+          <View
+            testID="social-video-expand-btn"
+            onPress={() => {
+              fullscreen.set(true);
+              lightboxActive.set(true);
+            }}
+            role="button"
+            style={{
+              cursor: "pointer",
+              position: "absolute",
+              top: 10,
+              right: 10,
+              backgroundColor: "rgba(20, 19, 17, 0.72)",
+            }}
+            class="flex-row items-center gap-1 rounded-full border border-white/20 px-2.5 py-1 hover:opacity-90 active:opacity-75"
+          >
+            <Ico icon={Maximize2} size={11.5} class="text-white" />
+            <Text class="text-[11px] font-medium text-white">放大</Text>
           </View>
         </View>
       </If>
+      <MediaLightbox
+        open={() => fullscreen()}
+        video={() => (fullscreen() ? props.video : null)}
+        originUrl={() => props.originUrl ?? null}
+        onClose={() => {
+          fullscreen.set(false);
+          lightboxActive.set(false);
+        }}
+      />
     </View>
   );
 }

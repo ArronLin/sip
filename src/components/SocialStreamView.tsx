@@ -1,10 +1,10 @@
 /**
- * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Overlay, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta, SocialVideoPlayer, Icons, format, fonts, SipArt, SipButton, SipPixelFriend
- * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, and RSSHub micro-posts with automatic bilingual translation, inline video playback, multi-link cards, lightbox gallery, quote/poster bridge, and deep-read handoff
+ * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta, SocialVideoPlayer, MediaLightbox, Icons, format, fonts, SipArt, SipButton, SipPixelFriend
+ * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, and RSSHub micro-posts with automatic bilingual translation, inline video playback, multi-link cards, fullscreen lightbox gallery, quote/poster bridge, and deep-read handoff
  * [POS]: Full-width calm social stream workspace inside SipShell when activeChannel().mode === "social"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, effect, Image, openUrl, Overlay, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -61,6 +61,7 @@ import {
 import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipPixelFriend } from "./SipPixelFriend";
+import { MediaLightbox } from "./MediaLightbox";
 import { SocialVideoPlayer } from "./SocialVideoPlayer";
 
 function resolveMetaOrFallback(art: RssArticle): SocialPostMeta {
@@ -95,15 +96,17 @@ export function SocialStreamView() {
   const translatedMap = signal<Record<string, string>>({});
   const expandedBodyIds = signal<Record<string, boolean>>({});
   const expandedQuoteIds = signal<Record<string, boolean>>({});
-  const lightboxUrl = signal<string | null>(null);
+  const lightboxImages = signal<string[]>([]);
+  const lightboxIndex = signal(0);
   let lastEsc = escapeDismissTick();
 
   effect(() => {
     const t = escapeDismissTick();
     if (t !== lastEsc) {
       lastEsc = t;
-      if (lightboxUrl()) {
-        lightboxUrl.set(null);
+      if (lightboxImages().length > 0) {
+        lightboxImages.set([]);
+        lightboxIndex.set(0);
         lightboxActive.set(false);
       }
     }
@@ -251,8 +254,10 @@ export function SocialStreamView() {
     await openArticle(art.id);
   }
 
-  function openLightbox(url: string) {
-    lightboxUrl.set(url);
+  function openLightbox(urls: string[], idx: number) {
+    if (!urls || urls.length === 0) return;
+    lightboxImages.set(urls);
+    lightboxIndex.set(Math.max(0, Math.min(urls.length - 1, idx)));
     lightboxActive.set(true);
   }
 
@@ -690,7 +695,7 @@ export function SocialStreamView() {
                               const single = () => meta().images.length === 1;
                               return (
                                 <View
-                                  onPress={() => openLightbox(imgUrl())}
+                                  onPress={() => openLightbox(meta().images, Math.max(0, meta().images.indexOf(imgUrl())))}
                                   role="button"
                                   style={{
                                     cursor: "pointer",
@@ -811,23 +816,17 @@ export function SocialStreamView() {
       </Scroll>
 
       {/* Fullscreen Image Lightbox */}
-      <If when={lightboxUrl()}>
-        {(src) => (
-          <Overlay>
-            <View
-              onPress={() => { lightboxUrl.set(null); lightboxActive.set(false); }}
-              class="w-full h-full items-center justify-center p-10"
-              style={{ backgroundColor: "rgba(15, 14, 13, 0.86)" }}
-            >
-              <Image
-                src={src()}
-                class="rounded-xl"
-                style={{ maxWidth: 960, maxHeight: 720 }}
-              />
-            </View>
-          </Overlay>
-        )}
-      </If>
+      <MediaLightbox
+        open={() => lightboxImages().length > 0}
+        images={() => lightboxImages()}
+        index={() => lightboxIndex()}
+        onIndexChange={(next) => lightboxIndex.set(next)}
+        onClose={() => {
+          lightboxImages.set([]);
+          lightboxIndex.set(0);
+          lightboxActive.set(false);
+        }}
+      />
     </View>
   );
 }

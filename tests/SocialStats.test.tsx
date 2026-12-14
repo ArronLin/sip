@@ -25,11 +25,25 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.waitFor("text:收起引用");
   await app.press("id:social-quote-toggle");
 
-  // 1b. 英文 X 动态自动双语对照、行内视频播放器、外链抓全文阅读与「双语对照 | 译文 | 原文」切换
+  // 1a. 点击动态配图打开全屏图片灯箱并可关闭
+  await app.waitFor("id:social-image-item");
+  await app.press("id:social-image-item");
+  await app.waitFor("id:media-lightbox-image");
+  await app.press("id:media-lightbox-close");
+  await app.wait(200);
+  expect(app.shows("id:media-lightbox-image")).toBe(false);
+
+  // 1b. 英文 X 动态自动双语对照、行内视频播放器、视频放大全屏、外链抓全文阅读与「双语对照 | 译文 | 原文」切换
   await app.press("text:OpenAI just released a new reasoning model with native tool execution.");
   await app.waitFor("id:article-bilingual-bar");
   await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
   await app.waitFor("id:social-video-play-btn");
+  await app.waitFor("id:social-video-expand-btn");
+  await app.press("id:social-video-expand-btn");
+  await app.waitFor("id:media-lightbox-video");
+  await app.press("id:media-lightbox-close");
+  await app.wait(200);
+  expect(app.shows("id:media-lightbox-video")).toBe(false);
   await app.waitFor("id:social-link-reader-btn");
   await app.press("id:bilingual-mode-orig");
   await app.waitFor("id:bilingual-mode-bilingual");
