@@ -9,9 +9,10 @@ tests/ - 本地订阅、播放器、大书架、随机漫步和选文工具回�
 design-previews/ - 本地设计样机及选型记录。客户端不打包样机。
 assets/ - 像素书友图集和橙色折带 S 图标。AppIcon.icon 保存原图与系统遮罩。app-icon.png 供 NSH 打包。sip-logo.png 供应用内显示。
 book-engine/ - 构建 Joka 离线画布和海报样张。Offline esbuild bundler compiling Foliate.js, PDF.js (44 CMaps + WASM), Text-Book, and Kindle EPUB→AZW3 converter into `ext/sip-native/assets/book-engine/`
-ext/sip-native/ - Native Rust backend engine (RSS/Atom/OPML, Qiaomu RSS API, X/微博/Bluesky/即刻/RSSHub 可扩展社交连接器与统一三栏/卡片精读工作台 + 原生 WebKit 一键登录 + X 书签原生直连同步 + 防盗链图片代理, 跨模态学习统计与 AI 学习画像, Discovery catalog, SubCast media/ASR/AI bridge + optional Cohere Nano on Apple Silicon, Markdown 文件夹订阅与可选写回、搜索、内嵌 SubCast 词典、选文与漫步翻译、卡片与海报渲染 + 微信读书逐书同步与本地书关联 + WebDAV 书籍双向云同步与按需下载 + Offline Web Archiver + Cross-Modal Hybrid Search/Ambient Connections + embedded sip-mcp Server, Ebook SQLite/Loopback HTTP Server/AI/Lookup/AnkiConnect/HackerBooks/Gutenberg/Qiaomu-Ebook/Calibre/Kindle/TTS)
+ext/subcast-core/ - Vendored standalone media/podcast/YouTube/ASR/TTS/AI/vocab core crate (bundled from SubCast `0622138` with `assets/logo.png` so Sip builds with zero sibling-repo dependencies)
+ext/sip-native/ - Native Rust backend engine (RSS/Atom/OPML, Qiaomu RSS API, X/微博/Bluesky/即刻/RSSHub 可扩展社交连接器与统一三栏/卡片精读工作台 + 原生 WebKit 一键登录 + X 书签原生直连同步 + 防盗链图片与 Range 视频代理, 跨模态学习统计与 AI 学习画像, Discovery catalog, bundled subcast-core media/ASR/AI bridge + optional Cohere Nano on Apple Silicon, Markdown 文件夹订阅与可选写回、搜索、内嵌词典 `assets/dict/en.json`、选文/漫步/段落批量双语翻译、卡片与海报渲染 + 微信读书逐书同步与本地书关联 + WebDAV 书籍双向云同步与按需下载 + Offline Web Archiver + Cross-Modal Hybrid Search/Ambient Connections + embedded sip-mcp Server, Ebook SQLite/Loopback HTTP Server/AI/Lookup/AnkiConnect/HackerBooks/Gutenberg/Qiaomu-Ebook/Calibre/Kindle/TTS)
 src/ - Native TSX UI application (4 subdirectories: api/, store/, components/, utils/)
-scripts/ - prepare.sh 核验 SubCast 并补齐示例。pack-hackerbooks.py 从站点数据生成离线书目。Local launch helper (`dev.sh`) and GitHub Releases dual-track OTA/diff-patch release script (`release.sh`)
+scripts/ - prepare.sh 核验内嵌 subcast-core 与词典并补齐示例书目。pack-hackerbooks.py 从站点数据生成离线书目。Local launch helper (`dev.sh`) and GitHub Releases dual-track OTA/diff-patch release script (`release.sh`)
 </directory>
 
 <config>

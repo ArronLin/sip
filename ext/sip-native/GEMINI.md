@@ -2,15 +2,15 @@
 > L2 | Parent: ../../AGENTS.md
 
 Member list
-Cargo.toml: libloading 加载本机引擎。tempfile 隔离临时目录。 Native nshm crate manifest linking nsh-core 0.9.0, subcast-core, SQLite, HTTP, XML, notify FSEvents watcher, and Tokio runtime.
+Cargo.toml: libloading 加载本机引擎。tempfile 隔离临时目录。链接仓库内嵌的 `ext/subcast-core` 核心库，彻底摆脱外部兄弟目录依赖。 Native nshm crate manifest linking nsh-core 0.9.0, bundled subcast-core, SQLite, HTTP, XML, notify FSEvents watcher, and Tokio runtime.
 build.rs: 在 macOS 编译链接 src/macos_cookies.m 与系统 WebKit/Foundation 框架，支持原生读取 WKHTTPCookieStore。
 assets/hackerbooks.bin: 由打包脚本生成，不提交。公开版含六条示例。完整快照另含书评与 WebP 封面。
 assets/starter-books/covers/catalog.json: 记录六张封面的来源、许可与哈希。
 src/hackerbooks.rs: 按键读取内置书目。与发现页、推荐池和封面服务共用一份索引。
 assets/independent-blogs.json: Offline catalog of 1,342 Chinese independent blogs with RSS URLs and tags.
 src/lib.rs: 声明 study 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
-src/router.rs: 将 /media/study 交给 study 模块。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
-src/state.rs: 打开单集库后注册快照触发器。Process-global Tokio runtime, SipRssDb SQLite handle, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), live LLM delta stream hub (`LlmStreamSink` / `streams`), HTTP/1.1-safe RSS client, and background task progress registry.
+src/router.rs: 将 /media/study 交给 study 模块。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点。提供 `/ai/stream` 队列状态、`/ai/cancel` 任务取消与 `/agents/models`、`/agents/pool/{status,reset}` 路由。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
+src/state.rs: 打开单集库后注册快照触发器。Process-global Tokio runtime, SipRssDb SQLite handle, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), live LLM delta & queue status stream hub (`LlmStreamSink` / `streams` / `stream_statuses`), translation abort registry, and background task progress registry.
 src/rss_db.rs: 持久化分组顺序、各频道倍速和精读语速。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
 src/obsidian_db.rs: 保存本地文件夹、划线和笔记。重命名只更新数据库。取消订阅保留笔记。
 src/obsidian_source.rs: 读取 Obsidian 目录建议。确认后索引 Markdown 与划线。监听文件变化，按偏好写回。
@@ -21,14 +21,14 @@ src/ambient_brain.rs: Local privacy-first bilingual CJK/EN cross-modal hybrid se
 src/mcp_server.rs: Embedded local MCP 2025-03-26 JSON-RPC 2.0 Streamable HTTP server (`127.0.0.1:41937/mcp`, Bearer-authenticated) exposing 5 knowledge tools for Claude Code / Codex / Antigravity / Cursor.
 src/rss_api.rs: Qiaomu RSS public API client (https://rss.qiaomu.ai), priority-ordered full-text RSS 2.0/Atom 1.0 XML parser (content before summary + multi-node CDATA/XHTML), non-mutating RSS feed preview, and OPML 2.0 import/export.
 src/discovery.rs: Offline/online discovery catalog unifying Qiaomu featured feeds, WeChat RSS, 1,342 independent blogs, and SubCast video/podcast picks.
-src/knowledge.rs: 汇总文章、书籍和媒体划线。按需加载内嵌 SubCast 词典。生词与原句出处一起保存。
+src/knowledge.rs: 汇总文章、书籍和媒体划线。内嵌词典 `assets/dict/en.json`（零外部仓库路径依赖）。生词与原句出处一起保存。
 src/cards.rs: 将文章和播客分页绘制为卡片。复用 card_art 字体与绘图函数。
-src/models_catalog.rs: Remote LLM catalog fetcher (`/settings/fetch-models`) querying OpenRouter, OpenAI-compatible gateways, Anthropic, and Ollama `/api/tags` with context-length and free-tier metadata extraction.
+src/models_catalog.rs: Remote LLM catalog fetcher (`/settings/fetch-models`) querying Google Gemini native `/v1beta/models` (with `models/` normalization, pagination, filtering & Gemini 4 newest-first ranking), OpenRouter, OpenAI-compatible gateways, Anthropic, and Ollama `/api/tags`.
 src/recommend_pool.rs: External discovery candidate pool (unsubscribed Featured/WeChat/1,342 Independent Blogs, 62 SubCast Video/Podcast picks, and embedded Hacker Books rankings) backing infinite "换一批" rotation.
 src/reading_cache.rs: 按账号和书籍隔离资料、目录与热门划线。汇总并清理原生缓存。
 src/transcript_history.rs: 保存字幕来源选择、时间映射和手动偏移。 字幕覆盖前保存每集上一版。事务交换字幕、译文、导读与精读。随单集删除快照。
 src/transcription.rs: 约束单集任务并发。按阶段上报进度与剩余时间。转发停止和分段暂停。
-src/media.rs: 返回字幕版本和离线路径。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled).
+src/media.rs: 返回字幕版本和离线路径。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。精读长文按 articleProvider 路由并归一化 Gemini 设置，支持本地 Agent 模型拉取、池状态/重置与任务取消。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled).
 src/book_db.rs: 新增 WebDAV 同步字段、同步墓碑表与释放本地缓存。Local SQLite persistence (`sip-books.db`) for Bookshelf items (including rich metadata & attached audio paths), reading progress/timer, named bookmarks, per-book AI chat sessions & drafts, 20 custom quick prompts, appearance/watch-folder preferences KV, and 6 bundled public-domain starter EPUB seeding with deletion guard.
 src/webdav_client.rs: 统一同步传输层（SyncTransport），封装纯 Rust RFC 4918 WebDAV 客户端（含并发限流与坚果云 429 退避）、零配置本机云盘文件夹驱动（LocalSyncClient 原子写入）与 macOS 云盘目录自动探测（iCloud/坚果云本地盘/OneDrive/Dropbox）。
 src/book_webdav.rs: 书籍云同步双向引擎（同时支持本机云盘文件夹与 WebDAV 且数据格式 100% 互通），合并原件、封面、进度、书签、划线、伴读对话与草稿，支持按需下载、可选递归子文件夹扫描、云端目录浏览挑书导入与单书指纹跳读优化。

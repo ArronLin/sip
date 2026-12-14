@@ -101,7 +101,7 @@ bash scripts/dev.sh
 
 看到三栏阅读窗口后，打开「电子书架」检查示例书。开发运行默认使用日常数据目录，需要隔离时先设置 `SIP_DATA_DIR` 和 `SUBCAST_DATA_DIR`。部分集成测试需要联网。
 
-**源码版与安装包的区别**　准备脚本把固定版本的 [SubCast](https://github.com/joeseesun/subcast) 放在相邻的 `../subcast`，并生成 6 条 Hacker Books 示例书目。完整榜单的第三方封面和书评没有随源码分发。它与书架里的 6 本完整 EPUB 是两套独立数据。
+**源码版与安装包的区别**　音视频、转写与词典底层核心 `subcast-core`（含词典资源）已直接内嵌在 Sip 仓库（`ext/subcast-core/`）中，无需额外克隆 `../subcast`；准备脚本仅校验内嵌核心并生成 6 条 Hacker Books 示例书目。完整榜单的第三方封面和书评没有随源码分发。它与书架里的 6 本完整 EPUB 是两套独立数据。
 
 <details>
 <summary>代码地图和离线阅读引擎</summary>
@@ -137,7 +137,7 @@ Sip 自有代码使用 [AGPL-3.0-only](LICENSE)。第三方组件、字体、书
 
 **Privacy and costs.** Reading history and notes are stored locally. Sip shares media data with the local SubCast installation by default. Community sharing is on by default. Eligible transcripts, guides, deep reads and AI card decks may be uploaded to SubCast. Avoid those features for confidential material. Translation and AI providers may receive the selected text and context. Cloud transcription sends audio. Local CLI agents may still use paid cloud services. Local transcription requires a model download.
 
-**Build from source.** Follow the [commands above](#从源码运行) with NSH 0.9.0, Rust 1.99.1, CMake, Python 3 and Xcode Command Line Tools. Use an empty parent directory. The setup script checks out a pinned sibling copy of SubCast and creates a six-entry sample catalog without third-party reviews or covers. Some tests use the network. See the [build notes](CONTRIBUTING.md), [security policy](SECURITY.md) and [third-party notices](NOTICE.md). Sip’s own code is licensed under [AGPL-3.0-only](LICENSE).
+**Build from source.** Follow the [commands above](#从源码运行) with NSH 0.9.0, Rust 1.99.1, CMake, Python 3 and Xcode Command Line Tools. `subcast-core` and its offline dictionary are bundled directly inside the Sip repository (`ext/subcast-core/`), requiring no sibling checkout. The setup script verifies bundled assets and creates a six-entry sample catalog without third-party reviews or covers. Some tests use the network. See the [build notes](CONTRIBUTING.md), [security policy](SECURITY.md) and [third-party notices](NOTICE.md). Sip’s own code is licensed under [AGPL-3.0-only](LICENSE).
 
 ---
 

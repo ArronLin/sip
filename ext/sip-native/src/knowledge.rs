@@ -237,7 +237,7 @@ fn dictionary(state: &SipState) -> Option<&'static vocab::Dict> {
         .and_then(|path| vocab::Dict::load(&path).ok()) {
         return Some(DICT.get_or_init(|| dict));
     }
-    let bytes = include_bytes!("../../../../subcast/public/dict/en.json");
+    let bytes = include_bytes!("../assets/dict/en.json");
     let path = state.data_dir.join("sip-english-dict.json");
     if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
