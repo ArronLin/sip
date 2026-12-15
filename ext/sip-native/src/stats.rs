@@ -1110,10 +1110,15 @@ pub async fn generate_portrait(
     stream_key: Option<&str>,
 ) -> Result<Value> {
     let overview = get_stats_overview(state, range)?;
-    let resolved = settings::resolve_chat_provider(&state.subcast, None, None)?;
-    if !settings::provider_ready(&resolved) {
-        return Err(anyhow!("请先在「设置 → AI 模型与本机工具」配置模型 API Key 后再生成跨模态学习画像"));
-    }
+    let resolved = settings::resolve_guide_provider(&state.subcast, None, None)
+        .ok()
+        .filter(settings::provider_ready)
+        .or_else(|| {
+            settings::resolve_chat_provider(&state.subcast, None, None)
+                .ok()
+                .filter(settings::provider_ready)
+        })
+        .ok_or_else(|| anyhow!("请先在「设置 → AI 模型与本机工具」配置模型 API Key 后再生成跨模态学习画像"))?;
 
     let range_label = match range {
         "week" => "近 7 天",

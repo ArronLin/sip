@@ -108,7 +108,7 @@ pub(crate) async fn zhihu_get_json(
     cookie: Option<&str>,
     referer: &str,
 ) -> Result<Value, (u16, String)> {
-    let resp = apply_zhihu_headers(state.http.get(url), cookie, referer)
+    let resp = apply_zhihu_headers(state.http().get(url), cookie, referer)
         .send()
         .await
         .map_err(|e| (0u16, format!("网络请求失败：{e}")))?;

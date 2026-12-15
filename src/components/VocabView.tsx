@@ -5,7 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { PronounceButton, vocabSource } from "./WordCard";
-import { SIP_ACCENT } from "../utils/tokens";
+import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { Clipboard, computed, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -34,6 +34,7 @@ import {
 import { Popup, popupAnchor } from "./Popup";
 import { createReviewBlink } from "./SipPixelFriend";
 import { SipEmptyState } from "./SipEmptyState";
+import { SipTooltip } from "./SipTooltip";
 
 const WORDS_PAGE_SIZE = 50;
 
@@ -43,6 +44,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
   const lookupQuery = signal("");
   const lookupResult = signal<VocabLookupResult | null>(null);
   const lookingUp = signal(false);
+  const addingWord = signal(false);
   const manualMeaning = signal("");
   const manualSentence = signal("");
 
@@ -100,10 +102,12 @@ export function VocabView(props: { embedded?: boolean } = {}) {
   }
 
   async function handleAddWord() {
+    if (addingWord()) return;
     const res = lookupResult();
     const word = (res?.word ?? lookupQuery()).trim();
     const meaning = manualMeaning().trim();
     if (!word) return;
+    addingWord.set(true);
     try {
       const updated = await sipApi.addVocabWord({
         word,
@@ -121,6 +125,8 @@ export function VocabView(props: { embedded?: boolean } = {}) {
       notify(`已将「${word}」加入生词本`);
     } catch (e) {
       notify(`添加失败：${String(e)}`, "error");
+    } finally {
+      addingWord.set(false);
     }
   }
 
@@ -193,15 +199,20 @@ export function VocabView(props: { embedded?: boolean } = {}) {
       <If when={!props.embedded}>
         <View
           desktop={{ windowDrag: true }}
-          class="flex-row items-center justify-between px-5 border-b border-border bg-sidebar/65"
-          style={{ height: 46 }}
+          class="flex-row items-center justify-between pr-5 border-b border-border bg-sidebar/65"
+          style={{
+            height: 46,
+            paddingLeft: sidebarVisible() ? 20 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+          }}
         >
           <View class="flex-row items-center gap-2.5">
             <View
               onPress={() => sidebarVisible.update((v) => !v)}
               role="button"
+              accessibilityLabel={sidebarVisible() ? "收起边栏" : "展开边栏"}
+              tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起边栏" : "展开边栏")} />}
               style={{ cursor: "pointer" }}
-              class="p-1.5 rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
+              class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
             >
               <Ico
                 icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
@@ -399,12 +410,12 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                     <View
                       onPress={() => void handleAddWord()}
                       role="button"
-                      style={{ cursor: "pointer" }}
+                      style={{ cursor: addingWord() ? "default" : "pointer", opacity: addingWord() ? 0.65 : 1 }}
                       class="flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1 hover:opacity-90 active:opacity-80"
                     >
                       <Ico icon={Plus} size={12} class="text-primary-foreground" />
                       <Text class="text-[12px] font-medium text-primary-foreground">
-                        收入生词本
+                        {addingWord() ? "保存中…" : "收入生词本"}
                       </Text>
                     </View>
                   </View>

@@ -4,7 +4,7 @@
  * [POS]: [ 更多平台 ] tab mounted inside SettingsSocialPanel
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify, sipSettings, updateSipTypography } from "../store/appStore";
@@ -54,6 +54,24 @@ export function SocialMorePlatformsTab(props: {
   const hnModeInput = signal<"hybrid" | "local">(sipSettings().hnSourceMode || "hybrid");
   const hnSaving = signal(false);
   const hnSaved = signal(false);
+  let hydratedCfg = Boolean(props.cfg());
+
+  effect(() => {
+    const c = props.cfg();
+    const s = sipSettings();
+    if (c && !hydratedCfg) {
+      hydratedCfg = true;
+      if (c.rsshubBaseUrl && rsshubUrl() === "https://rsshub.app") {
+        rsshubUrl.set(c.rsshubBaseUrl);
+      }
+    }
+    if (s.hnOrigin && hnOriginInput() === "https://hn.qiaomu.ai") {
+      hnOriginInput.set(s.hnOrigin);
+    }
+    if (s.hnSourceMode) {
+      hnModeInput.set(s.hnSourceMode);
+    }
+  });
 
   return (
     <View testID="social-tab-more" class="gap-4">

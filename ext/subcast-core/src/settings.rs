@@ -412,7 +412,19 @@ fn resolve_task_provider(
     } else {
         model_override
     };
-    resolve_id_from_settings(s, id, model)
+    let resolved = resolve_id_from_settings(s, id, model);
+    if id_override.filter(|x| !x.is_empty()).is_none()
+        && task_p.is_some()
+        && id != def_p
+        && resolved.as_ref().is_none_or(|r| !provider_ready(r))
+    {
+        if let Some(def_res) = resolve_id_from_settings(s, def_p, def_m) {
+            if provider_ready(&def_res) {
+                return Some(def_res);
+            }
+        }
+    }
+    resolved
 }
 
 pub fn resolve_default_provider(ctx: &CoreCtx, id_override: Option<&str>, model_override: Option<&str>) -> Result<ResolvedProvider> {
@@ -532,5 +544,30 @@ mod tests {
         assert_eq!(normalize_model_id("openrouter", "https://openrouter.ai/api/v1", "models/foo"), "models/foo");
         let defs = defaults_json();
         assert_eq!(defs["cliMaxConcurrency"], 3);
+    }
+
+    #[test]
+    fn task_provider_falls_back_to_ready_default_when_task_provider_has_no_key() {
+        let mut provs = defaults_json()["providers"].clone();
+        provs["test-no-key-cloud"] = json!({
+            "id": "test-no-key-cloud",
+            "name": "Test Cloud",
+            "group": "provider",
+            "protocol": "openai",
+            "baseUrl": "https://example.invalid/v1",
+            "model": "test-model",
+            "needsKey": true,
+            "models": ["test-model"]
+        });
+        let s = json!({
+            "defaultProvider": "ollama",
+            "defaultModel": "qwen3.5",
+            "chatProvider": "test-no-key-cloud",
+            "chatModel": "test-model",
+            "providers": provs
+        });
+        let resolved = resolve_task_provider(&s, "chatProvider", "chatModel", None, None).unwrap();
+        assert_eq!(resolved.provider.id, "ollama");
+        assert_eq!(resolved.provider.model, "qwen3.5");
     }
 }

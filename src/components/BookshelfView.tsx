@@ -8,7 +8,7 @@ import { Popup, popupAnchor } from "./Popup";
 import { SIP_ACCENT } from "../utils/tokens";
 import { Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
 import { WeReadSettings } from "./WeReadSettings";
-import { Dialog, Input } from "nsh/base";
+import { Input } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { sipApi } from "../api/client";
 import {
@@ -474,7 +474,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class={
                 importMenuOpen()
-                  ? "ml-1 items-center justify-center rounded-md bg-[#EAE7DF] dark:bg-[#262522]"
+                  ? "ml-1 items-center justify-center rounded-md border border-border bg-accent"
                   : "ml-1 items-center justify-center rounded-md border border-border hover:bg-accent active:opacity-75"
               }
             >
@@ -631,7 +631,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
 
       {/* Optional Path / Link-Mode Import Strip */}
       <If when={pathImportOpen()}>
-        <View class="px-6 py-3 bg-[#FAF8F4] dark:bg-[#161513] border-b border-border flex-row items-center gap-3">
+        <View class="px-6 py-3 bg-muted/45 border-b border-border flex-row items-center gap-3">
           <View class="flex-1">
             <Input
               value={localPathInput()}
@@ -649,7 +649,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
             }
             role="button"
             style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 h-8 hover:bg-[#F4F2EE] active:opacity-75"
+            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 h-8 hover:bg-accent active:opacity-75"
           >
             <View
               class={
@@ -687,6 +687,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
           testID="webdav-modal"
           size="lg"
           title="书籍云同步"
+          bodyClass="p-0"
           onClose={() => webDavModalOpen.set(false)}
           closeDisabled={webDavSyncing}
           footerRight={
@@ -706,16 +707,27 @@ function ShelfContent(props: { onDiscover: () => void }) {
       </If>
 
       <If when={options()}>
-        <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)options.set(false);}} animation="fade"
-          backdropStyle={{backgroundColor:"rgba(18,17,15,0.32)"}} class="flex-1 items-center justify-center relative">
-          <View class="absolute inset-0" focusable={false} onPress={()=>options.set(false)} />
-          <View onPress={()=>{}} style={{width:660,maxWidth:"92%",maxHeight:"92%",height:592}} class="bg-card rounded-2xl shadow-2xl overflow-hidden">
-            <Scroll class="flex-1" contentClass="p-5"><WeReadSettings/></Scroll>
-            <View class="flex-row justify-end px-5 py-3 border-t border-border">
-              <SipButton testID="wr-close" variant="primary" label="返回书架" onPress={()=>options.set(false)}/>
-            </View>
-          </View>
-        </Dialog>
+        <SipDialog
+          testID="weread-settings-dialog"
+          width={660}
+          height={592}
+          maxWidth="92%"
+          title="微信读书同步与书架"
+          bodyClass="p-0"
+          onClose={() => options.set(false)}
+          footerRight={
+            <SipButton
+              testID="wr-close"
+              variant="primary"
+              label="返回书架"
+              onPress={() => options.set(false)}
+            />
+          }
+        >
+          <Scroll class="flex-1" contentClass="p-5">
+            <WeReadSettings />
+          </Scroll>
+        </SipDialog>
       </If>
       {/* Dual-Shelf Body: Dedicated WeRead Cloud Shelf Tab OR Local Readable Bookshelf */}
       <If

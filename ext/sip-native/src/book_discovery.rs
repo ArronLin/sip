@@ -74,7 +74,7 @@ pub async fn gutenberg_search(state: &SipState, query: &str) -> Result<Value> {
         "{GUTENBERG_ORIGIN}/ebooks/search.opds/?query={}",
         urlencoding::encode(q)
     );
-    let xml = state.http.get(&url).send().await?.text().await?;
+    let xml = state.http().get(&url).send().await?.text().await?;
     let doc = roxmltree::Document::parse(&xml)
         .map_err(|e| anyhow!("Gutenberg 目录解析失败：{e}"))?;
 
@@ -143,7 +143,7 @@ pub async fn gutenberg_download(
         return Err(anyhow!("无效的 Gutenberg 书籍编号"));
     }
     let detail_url = format!("{GUTENBERG_ORIGIN}/ebooks/{gid}.opds");
-    let xml = state.http.get(&detail_url).send().await?.text().await?;
+    let xml = state.http().get(&detail_url).send().await?.text().await?;
     let doc = roxmltree::Document::parse(&xml)?;
 
     let mut choices: Vec<String> = Vec::new();
@@ -165,7 +165,7 @@ pub async fn gutenberg_download(
         .cloned()
         .unwrap_or_else(|| format!("{GUTENBERG_ORIGIN}/ebooks/{gid}.epub3.images"));
 
-    let bytes = state.http.get(&epub_url).send().await?.bytes().await?;
+    let bytes = state.http().get(&epub_url).send().await?.bytes().await?;
     if bytes.len() < 100 || bytes.len() > MAX_DOWNLOAD_BYTES || &bytes[0..4] != b"PK\x03\x04" {
         return Err(anyhow!("下载的文件不是有效的 EPUB 格式"));
     }
@@ -180,7 +180,7 @@ pub async fn gutenberg_download(
 
     // Also try fetching cover image best-effort
     let cover_url = format!("{GUTENBERG_ORIGIN}/cache/epub/{gid}/pg{gid}.cover.medium.jpg");
-    if let Ok(resp) = state.http.get(&cover_url).send().await {
+    if let Ok(resp) = state.http().get(&cover_url).send().await {
         if resp.status().is_success() {
             if let Ok(cbytes) = resp.bytes().await {
                 if cbytes.len() > 200 {
@@ -237,7 +237,7 @@ fn get_refresh_token(state: &SipState) -> Option<String> {
 async fn ebook_mcp_access_token(state: &SipState) -> Result<String> {
     let refresh = get_refresh_token(state).ok_or_else(|| anyhow!("请先输入激活码激活乔木书库"))?;
     let resp = state
-        .http
+        .http()
         .post(format!("{EBOOK_MCP_API}/refresh"))
         .json(&json!({ "refreshToken": refresh }))
         .send()
@@ -264,7 +264,7 @@ pub async fn qiaomu_ebook_status(state: &SipState) -> Result<Value> {
     match ebook_mcp_access_token(state).await {
         Ok(tok) => {
             let resp = state
-                .http
+                .http()
                 .get(format!("{EBOOK_MCP_API}/me"))
                 .bearer_auth(&tok)
                 .send()
@@ -296,7 +296,7 @@ pub async fn qiaomu_ebook_activate(state: &SipState, code: &str) -> Result<Value
     save_ebook_mcp_state(state, &st)?;
 
     let resp = state
-        .http
+        .http()
         .post(format!("{EBOOK_MCP_API}/activate"))
         .json(&json!({
             "code": clean,
@@ -325,7 +325,7 @@ pub async fn qiaomu_ebook_activate(state: &SipState, code: &str) -> Result<Value
 pub async fn qiaomu_ebook_logout(state: &SipState) -> Result<Value> {
     if let Ok(tok) = ebook_mcp_access_token(state).await {
         let _ = state
-            .http
+            .http()
             .post(format!("{EBOOK_MCP_API}/logout"))
             .bearer_auth(&tok)
             .json(&json!({}))
@@ -343,7 +343,7 @@ pub async fn qiaomu_ebook_search(state: &SipState, query: &str) -> Result<Value>
     }
     let tok = ebook_mcp_access_token(state).await?;
     let resp = state
-        .http
+        .http()
         .post(format!("{EBOOK_MCP_API}/search"))
         .bearer_auth(&tok)
         .json(&json!({ "query": q }))
@@ -367,7 +367,7 @@ pub async fn qiaomu_ebook_search(state: &SipState, query: &str) -> Result<Value>
         .collect();
     if !ids.is_empty() {
         if let Ok(c_resp) = state
-            .http
+            .http()
             .post(format!("{EBOOK_MCP_API}/covers"))
             .bearer_auth(&tok)
             .json(&json!({ "candidateIds": ids }))
@@ -404,7 +404,7 @@ pub async fn qiaomu_ebook_download(state: &SipState, payload: &Value) -> Result<
 
     let req_id = format!("sip-dl-{}", chrono::Utc::now().timestamp_millis());
     let mut job: Value = state
-        .http
+        .http()
         .post(format!("{EBOOK_MCP_API}/jobs"))
         .bearer_auth(&tok)
         .json(&json!({ "candidateId": candidate_id, "requestId": req_id }))
@@ -429,7 +429,7 @@ pub async fn qiaomu_ebook_download(state: &SipState, payload: &Value) -> Result<
         }
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         job = state
-            .http
+            .http()
             .get(format!("{EBOOK_MCP_API}/jobs/{job_id}"))
             .bearer_auth(&tok)
             .send()
@@ -456,7 +456,7 @@ pub async fn qiaomu_ebook_download(state: &SipState, payload: &Value) -> Result<
     let expected_sha = result.get("sha256").and_then(Value::as_str).unwrap_or("");
 
     let bytes = state
-        .http
+        .http()
         .get(format!("{EBOOK_MCP_API}/jobs/{job_id}/file"))
         .bearer_auth(&tok)
         .send()

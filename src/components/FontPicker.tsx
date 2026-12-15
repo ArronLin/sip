@@ -4,7 +4,7 @@
  * [POS]: Shared font selector across SettingsReadingPanel, ReadingType, BookReaderWorkspace, ArticleReader, and MediaCompanionPanel; modal mounted once in SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, List, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import {
   notify,
@@ -52,6 +52,7 @@ import {
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
+import { SipTooltip } from "./SipTooltip";
 
 export type FontFilterTab = "recommended" | "user" | "all";
 
@@ -733,14 +734,17 @@ export function SystemFontModal() {
                 }}
               </Each>
             </View>
-            <Text class="text-[11px] text-muted-foreground">
+            <Text
+              class="text-[11px] text-muted-foreground"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
               显示 {filteredRows().length} 项
             </Text>
           </View>
         </View>
 
-        {/* Font List */}
-        <Scroll class="flex-1 min-h-0" contentStyle={{ padding: 14, gap: 6 }}>
+        {/* Virtualized Font List (prevents instantiating 400–800+ distinct NSFont families synchronously) */}
+        <View class="flex-1 min-h-0">
           <If
             when={!systemFontsLoading() || filteredRows().length > 0}
             else={
@@ -779,111 +783,122 @@ export function SystemFontModal() {
                 </View>
               }
             >
-              <Each of={filteredRows()}>
+              <List
+                class="flex-1 min-h-0"
+                each={filteredRows()}
+                keyExtractor={(r) => r.key}
+                estimatedItemSize={68}
+              >
                 {(row) => {
                   const active = () => activeSession()?.currentFont() === row().family;
                   const showFamilySub = () => row().label !== row().family;
                   return (
-                    <View
-                      class={
-                        active()
-                          ? "rounded-xl border border-sip-dot bg-accent px-3.5 py-2.5 flex-row items-center justify-between gap-2"
-                          : "rounded-xl border border-border bg-background hover:bg-accent px-3.5 py-2.5 flex-row items-center justify-between gap-2"
-                      }
-                    >
+                    <View class="px-3.5 py-1">
                       <View
-                        testID={`font-row-${row().family}`}
-                        onPress={() => void handleSelectRow(row())}
-                        role="button"
-                        style={{ cursor: "pointer" }}
-                        class="flex-1 min-w-0 flex-row items-center justify-between gap-3 active:opacity-80"
+                        class={
+                          active()
+                            ? "rounded-xl border border-sip-dot bg-accent px-3.5 py-2.5 flex-row items-center justify-between gap-2"
+                            : "rounded-xl border border-border bg-background hover:bg-accent px-3.5 py-2.5 flex-row items-center justify-between gap-2"
+                        }
                       >
-                        <View class="flex-1 min-w-0 gap-1">
-                          <View class="flex-row items-center gap-2">
-                            <Text class="text-[13px] font-semibold text-foreground line-clamp-1">
-                              {row().label}
-                            </Text>
-                            <View class="rounded-md bg-muted px-1.5 py-0.5">
-                              <Text class="text-[10px] text-muted-foreground">
-                                {kindBadgeLabel(row().kind)}
+                        <View
+                          testID={`font-row-${row().family}`}
+                          onPress={() => void handleSelectRow(row())}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="flex-1 min-w-0 flex-row items-center justify-between gap-3 active:opacity-80"
+                        >
+                          <View class="flex-1 min-w-0 gap-1">
+                            <View class="flex-row items-center gap-2">
+                              <Text class="text-[13px] font-semibold text-foreground line-clamp-1">
+                                {row().label}
                               </Text>
+                              <View class="rounded-md bg-muted px-1.5 py-0.5">
+                                <Text class="text-[10px] text-muted-foreground">
+                                  {kindBadgeLabel(row().kind)}
+                                </Text>
+                              </View>
+                              <If when={showFamilySub()}>
+                                <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                                  {row().family}
+                                </Text>
+                              </If>
                             </View>
-                            <If when={showFamilySub()}>
-                              <Text class="text-[11px] text-muted-foreground line-clamp-1">
-                                {row().family}
-                              </Text>
+                            <Text
+                              class="text-[13.5px] text-foreground line-clamp-1"
+                              style={{ fontFamily: resolveFontFamily(row().family) }}
+                            >
+                              {activeSession()?.previewLanguage === "en"
+                                ? "The quick brown fox jumps over 123 · Read Slowly"
+                                : "细品慢读，见字如晤 · Sip Reader 123"}
+                            </Text>
+                          </View>
+
+                          <View class="w-[74px] items-end justify-center shrink-0">
+                            <If when={row().kind === "builtin" && Boolean(builtinFontLoading()[row().family])}>
+                              <View class="flex-row items-center gap-1 rounded-md bg-muted px-2 py-1">
+                                <SipSpinner size={10} />
+                                <Text class="text-[10.5px] font-medium text-muted-foreground">
+                                  下载中
+                                </Text>
+                              </View>
+                            </If>
+                            <If when={active() && !(row().kind === "builtin" && Boolean(builtinFontLoading()[row().family]))}>
+                              <View class="flex-row items-center gap-1 rounded-md bg-primary px-2 py-1">
+                                <Ico icon={Check} size={11} class="text-primary-foreground" />
+                                <Text class="text-[10.5px] font-medium text-primary-foreground">
+                                  当前使用
+                                </Text>
+                              </View>
                             </If>
                           </View>
-                          <Text
-                            class="text-[13.5px] text-foreground line-clamp-1"
-                            style={{ fontFamily: resolveFontFamily(row().family) }}
-                          >
-                            {activeSession()?.previewLanguage === "en"
-                              ? "The quick brown fox jumps over 123 · Read Slowly"
-                              : "细品慢读，见字如晤 · Sip Reader 123"}
-                          </Text>
                         </View>
 
-                        <View class="w-[74px] items-end justify-center shrink-0">
-                          <If when={row().kind === "builtin" && Boolean(builtinFontLoading()[row().family])}>
-                            <View class="flex-row items-center gap-1 rounded-md bg-muted px-2 py-1">
-                              <SipSpinner size={10} />
-                              <Text class="text-[10.5px] font-medium text-muted-foreground">
-                                下载中
-                              </Text>
+                        <View class="flex-row items-center gap-1 shrink-0">
+                          <If when={row().kind === "user" || row().kind === "system"}>
+                            <View
+                              accessibilityLabel={row().pinned ? "取消固定常用字体" : "固定到常用字体"}
+                              tooltip={<SipTooltip label={() => (row().pinned ? "取消常用置顶" : "固定到常用字体")} />}
+                              onPress={() => void handleTogglePin(row())}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class={
+                                row().pinned
+                                  ? "rounded-md p-1.5 bg-card border border-border active:opacity-75"
+                                  : "rounded-md p-1.5 hover:bg-card active:opacity-75"
+                              }
+                            >
+                              <Ico
+                                icon={Bookmark}
+                                size={12}
+                                class={row().pinned ? SIP_ACCENT.icon : "text-muted-foreground"}
+                              />
                             </View>
                           </If>
-                          <If when={active() && !(row().kind === "builtin" && Boolean(builtinFontLoading()[row().family]))}>
-                            <View class="flex-row items-center gap-1 rounded-md bg-primary px-2 py-1">
-                              <Ico icon={Check} size={11} class="text-primary-foreground" />
-                              <Text class="text-[10.5px] font-medium text-primary-foreground">
-                                当前使用
-                              </Text>
+
+                          <If when={row().kind === "custom" && Boolean(row().customId)}>
+                            <View
+                              accessibilityLabel="删除导入字体"
+                              tooltip={<SipTooltip label="删除导入字体" />}
+                              onPress={() => {
+                                if (row().customId) void deleteCustomFont(row().customId!);
+                              }}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class="rounded-md p-1.5 hover:bg-card active:opacity-75"
+                            >
+                              <Ico icon={Trash2} size={12} class="text-muted-foreground" />
                             </View>
                           </If>
                         </View>
-                      </View>
-
-                      <View class="flex-row items-center gap-1 shrink-0">
-                        <If when={row().kind === "user" || row().kind === "system"}>
-                          <View
-                            onPress={() => void handleTogglePin(row())}
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class={
-                              row().pinned
-                                ? "rounded-md p-1.5 bg-card border border-border active:opacity-75"
-                                : "rounded-md p-1.5 hover:bg-card active:opacity-75"
-                            }
-                          >
-                            <Ico
-                              icon={Bookmark}
-                              size={12}
-                              class={row().pinned ? SIP_ACCENT.icon : "text-muted-foreground"}
-                            />
-                          </View>
-                        </If>
-
-                        <If when={row().kind === "custom" && Boolean(row().customId)}>
-                          <View
-                            onPress={() => {
-                              if (row().customId) void deleteCustomFont(row().customId!);
-                            }}
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="rounded-md p-1.5 hover:bg-card active:opacity-75"
-                          >
-                            <Ico icon={Trash2} size={12} class="text-muted-foreground" />
-                          </View>
-                        </If>
                       </View>
                     </View>
                   );
                 }}
-              </Each>
+              </List>
             </If>
           </If>
-        </Scroll>
+        </View>
       </SipDialog>
     </If>
   );

@@ -4,7 +4,7 @@
  * [POS]: Dedicated「书库与同步」category panel inside standalone SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify, settingsSubTab } from "../store/appStore";
@@ -36,6 +36,15 @@ export function SettingsBooksSection() {
   const customDir = signal(bookAppearance().customLibraryDir || "");
   const restoring = signal(false);
   const activeTab = () => (settingsSubTab() === "weread" ? "weread" : "library");
+  let hydratedDir = Boolean(bookAppearance().customLibraryDir);
+
+  effect(() => {
+    const dir = bookAppearance().customLibraryDir;
+    if (dir && !hydratedDir && !customDir()) {
+      hydratedDir = true;
+      customDir.set(dir);
+    }
+  });
 
   return (
     <View class="gap-4">
@@ -75,7 +84,7 @@ export function SettingsBooksSection() {
                     class={
                       bookAppearance().importMode === mode
                         ? "flex-1 rounded-xl border-2 border-sip-dot bg-muted p-3.5 gap-1 active:opacity-80"
-                        : "flex-1 rounded-xl border border-border bg-[#FAF9F7]/60 dark:bg-[#141311] p-3.5 gap-1 hover:bg-accent active:opacity-80"
+                        : "flex-1 rounded-xl border-2 border-border bg-secondary/60 p-3.5 gap-1 hover:bg-accent active:opacity-80"
                     }
                   >
                     <Text class="text-[13px] font-semibold text-foreground">{title}</Text>

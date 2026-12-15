@@ -5,8 +5,10 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { cleanup, PanResponder, signal, Text, View } from "nsh";
+import { SIP_ACCENT } from "../utils/tokens";
 import { Check, Ico, Volume2, VolumeX } from "./Icons";
 import { Popup, popupAnchor } from "./Popup";
+import { SipTooltip } from "./SipTooltip";
 
 export const MEDIA_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 export const READ_RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
@@ -22,19 +24,22 @@ export function RateMenu(p:{
   function show(next:boolean){open.set(next);p.onOpen?.(next);}
   cleanup(()=>{if(open())p.onOpen?.(false);});
   return <>
-    <View testID={id} ref={anchor.ref} role="button" tooltip={p.reading?"朗读语速":"播放速度"}
+    <View testID={id} ref={anchor.ref} role="button"
+      accessibilityLabel={p.reading ? "朗读语速" : "播放速度"}
+      tooltip={<SipTooltip label={p.reading ? "朗读语速" : "播放速度"} placement="top" disabled={open} />}
+      style={{ cursor: "pointer" }}
       onPress={()=>show(!open())}
-      class={p.cinema?"rounded-md border border-white/20 px-2 py-1":"rounded-md border border-border bg-card px-2 py-1"}>
+      class={p.cinema?"rounded-md border border-white/20 px-2 py-1 hover:bg-white/10 active:opacity-75":"rounded-md border border-border bg-card px-2 py-1 hover:bg-accent active:opacity-75"}>
       <Text class={p.cinema?"text-[11px] font-mono text-white":"text-[11px] font-mono text-muted-foreground"}>{p.rate()}×</Text>
     </View>
     <If when={open()}>
       <Popup anchor={anchor} above={!p.reading} align="end" close={()=>show(false)}>
-        <View class="w-[114px] rounded-xl bg-card shadow-lg border border-black/10 dark:border-white/10 p-1">
+        <View class="w-[114px] rounded-xl bg-card shadow-lg border border-border p-1">
           <Each of={rates}>{r=>
-            <View testID={id+"-"+r()} role="button" onPress={()=>{show(false);p.change(r());}}
-              class={p.rate()===r()?"rounded-lg h-8 flex-row items-center px-3 justify-between bg-[#ED701B]/10":"rounded-lg h-8 flex-row items-center px-3 justify-between hover:bg-black/5 dark:hover:bg-white/10"}>
-              <Text class={p.rate()===r()?"text-[13px] text-sip-accent font-semibold":"text-[13px] text-[#353330] dark:text-[#EAE7E1]"}>{r()===1?"正常":r()+"×"}</Text>
-              <If when={p.rate()===r()}><Ico icon={Check} size={13} class="text-[#BF520F] dark:text-[#FFA45C]"/></If>
+            <View testID={id+"-"+r()} role="button" style={{ cursor: "pointer" }} onPress={()=>{show(false);p.change(r());}}
+              class={p.rate()===r()?"rounded-lg h-8 flex-row items-center px-3 justify-between bg-sip-dot/12":"rounded-lg h-8 flex-row items-center px-3 justify-between hover:bg-accent active:opacity-75"}>
+              <Text class={p.rate()===r()?"text-[13px] text-sip-accent font-semibold":"text-[13px] text-foreground"}>{r()===1?"正常":r()+"×"}</Text>
+              <If when={p.rate()===r()}><Ico icon={Check} size={13} class={SIP_ACCENT.icon}/></If>
             </View>
           }</Each>
         </View>
@@ -44,7 +49,11 @@ export function RateMenu(p:{
 }
 
 export function VolumeMenu(p:{level:()=>number; toggle:()=>void; cinema?:boolean}){
-  return <View testID="media-mute" role="button" tooltip={p.level()?"静音 (M)":"取消静音 (M)"} onPress={p.toggle} class="px-1 py-1">
+  return <View testID="media-mute" role="button"
+    accessibilityLabel={p.level() ? "静音" : "取消静音"}
+    tooltip={<SipTooltip label={() => (p.level() ? "静音" : "取消静音")} shortcut="M" placement="top" />}
+    style={{ cursor: "pointer" }}
+    onPress={p.toggle} class="px-1 py-1 rounded hover:bg-accent/60 active:opacity-75">
     <Ico icon={p.level()?Volume2:VolumeX} size={15} class={p.cinema?"text-white":"text-muted-foreground"}/>
   </View>;
 }
@@ -65,10 +74,10 @@ export function SeekBar(p:{fraction:()=>number;seek:(fraction:number)=>void;cine
     onPanResponderTerminate:()=>preview(null),
   });
   cleanup(()=>{if(drag()!==null)preview(null);});
-  return <View testID="media-seek" {...pan.panHandlers}
+  return <View testID="media-seek" accessibilityLabel="播放进度条" style={{ cursor: "pointer" }} {...pan.panHandlers}
     onLayout={e=>{width=e.bounds.size.width;if(width>0)p.resize(width);}} class="py-1.5 justify-center">
-    <View class={p.cinema?"h-1.5 rounded-full bg-white/20 overflow-hidden":"h-1.5 rounded-full bg-[#E5E2DA] dark:bg-[#2A2825] overflow-hidden"}>
-      <View class="h-full rounded-full bg-sip-dot dark:bg-[#F59E0B]" style={{width:`${100*(drag()??p.fraction())}%`}}/>
+    <View class={p.cinema?"h-1.5 rounded-full bg-white/20 overflow-hidden":"h-1.5 rounded-full bg-border overflow-hidden"}>
+      <View class="h-full rounded-full bg-sip-dot" style={{width:`${100*(drag()??p.fraction())}%`}}/>
     </View>
   </View>;
 }

@@ -326,6 +326,7 @@ function SocialFollowsDialog(props: FollowsDialogProps & { platform: "jike" | "w
         testID={`${c.prefix}-dialog`}
         width={720}
         height={600}
+        closeDisabled={importing}
         onClose={() => {
           if (!importing()) props.onClose();
         }}

@@ -311,7 +311,7 @@ fn lookup_sqlite_conn(conn: &Connection, token: &str) -> Option<vocab::DictEntry
     query_word(&base)
 }
 
-fn lookup_local_dict(state: &SipState, token: &str) -> Option<vocab::DictEntry> {
+pub(crate) fn lookup_local_dict(state: &SipState, token: &str) -> Option<vocab::DictEntry> {
     static CUSTOM_DICT: OnceLock<Option<vocab::Dict>> = OnceLock::new();
     let custom = CUSTOM_DICT.get_or_init(|| {
         vocab::Dict::find_path(&state.subcast.data, None)

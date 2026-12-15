@@ -54,6 +54,14 @@ test("大量模型默认折叠并支持关键词搜索选型、场景路由搜�
   await app.press("id:scenario-model-opt-default-0");
   await app.waitFor("text:已更新「全局默认」模型配置");
 
+  // 4b. 验证新增「知识卡片生成」与「双语对照与划词翻译」场景路由可独立分配本机 CLI Agent
+  await app.waitFor("id:scenario-provider-cards");
+  await app.waitFor("id:scenario-provider-bilingual");
+  await app.press("id:scenario-provider-cards");
+  await app.waitFor("text:Claude Code");
+  await app.press("text:Claude Code");
+  await app.waitFor("text:已更新「知识卡片生成」模型配置");
+
   // 5. 左栏设置搜索：搜 Anki -> 外部连接；搜 海报 -> 阅读、双语与输出；搜 微信读书 -> 书库与同步(微信读书)；搜 朗读 -> 语音与朗读(TTS)
   await app.type("id:settings-search-input", "Anki");
   await app.waitFor("id:settings-search-hit-0");

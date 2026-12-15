@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on SipEngine from "sip-native" and domain interfaces from ../types
- * [OUTPUT]: 新增 listSystemFonts 与 deleteBookFont 字体接口（importBookFont 支持 applyToBook）。study 连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。节目接口提供偏移量和后续页标识。 独立保存 Cohere 选择。分组移动/拖拽排序与订阅桶排序（`reorderFolders`/`saveSubscriptionOrder`）返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译、restorePersonalFeeds 与 batchMarkSourcesRead 订阅批量整理接口。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
+ * [OUTPUT]: `generateXhsSlides`/`generateArticleXhsSlides`/`generateBookXhsSlides` 支持 `streamKey` 流式进度/取消与 `aiWarning` 诊断回传；新增 getSettingsWriteEpoch/bumpSettingsWriteEpoch 拦截 saveSettings 写入代次以防止慢返回读取覆盖最新设置；新增 listSystemFonts 与 deleteBookFont 字体接口（importBookFont 支持 applyToBook）。study 按单集连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。文章列表（`listArticles`）与节目接口均提供 `offset` 偏移量与 `hasMore` 后续页标识，个人源与动态源刷新直接返回 `personalFeeds`。 独立保存 Cohere 选择。分组移动/拖拽排序与订阅桶排序（`reorderFolders`/`saveSubscriptionOrder`）返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译、hydrateWeiboArticle 微博长文按需水合、restorePersonalFeeds 与 batchMarkSourcesRead 订阅批量整理接口。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
  * [POS]: Single IPC gateway between TSX store/components and the Rust ext/sip-native engine
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -77,6 +77,26 @@ import type {
   ZhihuFollowingResult,
 } from "../types";
 
+let settingsWriteEpoch = 0;
+
+export function getSettingsWriteEpoch(): number {
+  return settingsWriteEpoch;
+}
+
+export function bumpSettingsWriteEpoch(): number {
+  return ++settingsWriteEpoch;
+}
+
+export type SaveSettingsPayload = {
+  useCohere?: boolean;
+  sip?: UnifiedSettings["sip"];
+  subcast?: Record<string, unknown>;
+  apiKey?: { provider: string; key: string };
+};
+
+let saveSettingsImpl = (payload: SaveSettingsPayload) =>
+  rpc<UnifiedSettings>("/settings/save", payload);
+
 async function rpc<T>(route: string, body: Record<string, unknown> = {}): Promise<T> {
   const raw = await SipEngine.request(route, JSON.stringify(body));
   return JSON.parse(raw) as T;
@@ -144,7 +164,8 @@ export const sipApi = {
     onlyUnread?: boolean;
     query?: string;
     limit?: number;
-  }) => rpc<{ articles: RssArticle[] }>("/rss/articles", opts),
+    offset?: number;
+  }) => rpc<{ articles: RssArticle[]; hasMore?: boolean }>("/rss/articles", opts),
 
   getArticle: (id: string) =>
     rpc<{ article: RssArticle; chat?: ChatTurn[] }>("/rss/article", { id }),
@@ -168,7 +189,10 @@ export const sipApi = {
     }),
 
   refreshPersonal: (feedId?: string) =>
-    rpc<{ count?: number; feeds?: number; items?: number }>("/rss/personal/refresh", { feedId }),
+    rpc<{ count?: number; feeds?: number; items?: number; personalFeeds?: PersonalFeed[] }>(
+      "/rss/personal/refresh",
+      { feedId }
+    ),
 
   updatePersonalFeed: (id: string, title: string, group: string) =>
     rpc<{ personalFeeds: PersonalFeed[]; folders: string[] }>("/rss/personal/update", {
@@ -402,7 +426,8 @@ export const sipApi = {
     providerId?: string,
     model?: string,
     fast = false,
-    cacheOnly = false
+    cacheOnly = false,
+    streamKey?: string
   ) =>
     rpc<{
       slides: {
@@ -418,9 +443,18 @@ export const sipApi = {
       showTitle: string;
       episodeTitle: string;
       source: string;
+      aiWarning?: string | null;
       notGenerated?: boolean;
       themes: { id: string; name: string; tag: string; bg: string; accent: string; dark: boolean }[];
-    }>("/media/xhs-generate", { id, regenerate, providerId, model, fast, cacheOnly }),
+    }>("/media/xhs-generate", {
+      id,
+      regenerate,
+      providerId,
+      model,
+      fast,
+      cacheOnly,
+      ...(streamKey ? { streamKey } : {}),
+    }),
 
   generateArticleXhsSlides: (
     id: string,
@@ -429,7 +463,8 @@ export const sipApi = {
     model?: string,
     fast = false,
     cacheOnly = false,
-    article?: RssArticle
+    article?: RssArticle,
+    streamKey?: string
   ) =>
     rpc<{
       slides: {
@@ -445,6 +480,7 @@ export const sipApi = {
       showTitle: string;
       episodeTitle: string;
       source: string;
+      aiWarning?: string | null;
       notGenerated?: boolean;
       themes: { id: string; name: string; tag: string; bg: string; accent: string; dark: boolean }[];
     }>("/rss/xhs-generate", {
@@ -455,6 +491,7 @@ export const sipApi = {
       fast,
       cacheOnly,
       ...(article ? { article } : {}),
+      ...(streamKey ? { streamKey } : {}),
     }),
 
   renderXhsSlides: (opts: {
@@ -613,12 +650,15 @@ export const sipApi = {
   // ── Unified Settings, Local Agents, TTS Preview & Network Check ───────────
   getSettings: () => rpc<UnifiedSettings>("/settings/get"),
 
-  saveSettings: (payload: {
-    useCohere?: boolean;
-    sip?: UnifiedSettings["sip"];
-    subcast?: Record<string, unknown>;
-    apiKey?: { provider: string; key: string };
-  }) => rpc<UnifiedSettings>("/settings/save", payload),
+  get saveSettings() {
+    return (payload: SaveSettingsPayload) => {
+      bumpSettingsWriteEpoch();
+      return saveSettingsImpl(payload);
+    };
+  },
+  set saveSettings(fn: (payload: SaveSettingsPayload) => Promise<UnifiedSettings>) {
+    saveSettingsImpl = fn;
+  },
 
   detectAgents: () => rpc<{ agents: LocalAgentInfo[] }>("/agents/detect"),
 
@@ -785,12 +825,14 @@ export const sipApi = {
     fast?: boolean;
     providerId?: string;
     model?: string;
+    streamKey?: string;
   }) =>
     rpc<{
       slides: { kind: string; kicker: string; title: string; subtitle: string; body: string; bullets: string[]; quote: string; imageUrl?: string }[];
       showTitle: string;
       episodeTitle: string;
       source: string;
+      aiWarning?: string | null;
       themes: { id: string; name: string; accent: string }[];
     }>("/books/xhs-generate", payload),
 
@@ -1310,6 +1352,12 @@ export const sipApi = {
   hydrateXhsArticle: (id: string) =>
     rpc<{ article: import("../types").RssArticle }>("/social/xhs-hydrate", { id }),
 
+  hydrateWeiboArticle: (id: string) =>
+    rpc<{ article: import("../types").RssArticle; expanded?: boolean }>(
+      "/social/weibo-hydrate",
+      { id },
+    ),
+
   clipSocialUrl: (url: string) =>
     rpc<{
       article: import("../types").RssArticle;
@@ -1326,7 +1374,10 @@ export const sipApi = {
     }),
 
   refreshSocial: (feedId?: string) =>
-    rpc<{ count?: number; feeds?: number; items?: number }>("/social/refresh", { feedId }),
+    rpc<{ count?: number; feeds?: number; items?: number; personalFeeds?: PersonalFeed[] }>(
+      "/social/refresh",
+      { feedId }
+    ),
 
   // ── Hacker News Dual-Track Native Endpoints ───────────────────────────────
   fetchHnStories: (opts: { topic: HnTopicId | string; feedId?: string }) =>
@@ -1363,4 +1414,24 @@ export const sipApi = {
 
   generateStatsPortrait: (range: StatsRange, streamKey?: string) =>
     rpc<{ text: string; model: string }>("/stats/portrait", { range, streamKey }),
+
+  // ── Media Shadowing & Native A4 PDF Export ────────────────────────────────
+  shadowStatus: (model?: string) =>
+    rpc<import("../types").ShadowStatus>("/media/shadow/status", { model: model ?? "" }),
+
+  shadowStart: () => rpc<{ ok: boolean }>("/media/shadow/start"),
+
+  shadowLevel: () => rpc<{ level: number }>("/media/shadow/level"),
+
+  shadowClear: () => rpc<{ ok: boolean }>("/media/shadow/clear"),
+
+  shadowHear: (model?: string, language = "en") =>
+    rpc<{ text: string }>("/media/shadow/hear", { model: model ?? "", language }),
+
+  shadowStop: () => rpc<{ ok: boolean }>("/media/shadow/stop"),
+
+  shadowOpenMicSettings: () => rpc<{ ok: boolean }>("/media/shadow/open-mic-settings"),
+
+  exportPdf: (title: string, html: string) =>
+    rpc<{ path: string }>("/export/pdf", { title, html }),
 };

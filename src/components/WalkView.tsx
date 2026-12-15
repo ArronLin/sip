@@ -1,6 +1,6 @@
 /**
  * [INPUT]: WordCard 提供单词和例句点查。walkTranslation 提供双语切换，walk 提供抽取与回看，ShelfQuote 提供金句操作，appStore 打开阅读器与节目。
- * [OUTPUT]: WalkView 渲染一条内容。两组选项共用 WalkTab。isFromWalk 判断漫步来源，WalkReturn 作为内嵌返回按钮供文章与节目顶栏复用。
+ * [OUTPUT]: WalkView 渲染一条内容，底栏提供 ← / →、J / K 与空格切换及双向历史态提示。两组选项共用 WalkTab。isFromWalk 判断漫步来源，WalkReturn 作为内嵌返回按钮供文章与节目顶栏复用。
  * [POS]: SipShell 挂载的随机漫步页。底部切换区独立于长文滚动区。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -249,7 +249,7 @@ export function WalkView() {
               </If>
             </SipEmptyState>
           </If>
-          <Each of={!empty() && walk.current() ? [walk.current()] : []}>
+          <Each of={!empty() && walk.current() ? [walk.current()!] : []}>
             {(entry) => <Content entry={entry()} />}
           </Each>
         </View>
@@ -265,17 +265,21 @@ export function WalkView() {
             icon={ArrowLeft}
             variant="ghost"
             onPress={walk.previous}
-            disabled={() => walk.trail().length < (empty() ? 1 : 2)}
+            disabled={() => !walk.canPrevious()}
+            tooltip="上一条"
+            tooltipShortcut="← / K"
           />
-          <Text class={source}>{empty() ? "" : walk.only() ? "目前只有这一条" : "空格换一条"}</Text>
+          <Text class={source}>{empty() ? "" : walk.only() ? "目前只有这一条" : "← → / J K / 空格 切换"}</Text>
           <SipButton
             testID="walk-next"
-            label={() => (empty() ? "再试一次" : "换一条")}
+            label={() => (empty() ? "再试一次" : walk.canForward() ? "下一条" : "换一条")}
             icon={Shuffle}
             variant="primary"
             loading={walk.busy}
             loadingLabel="正在找…"
             onPress={() => walk.next()}
+            tooltip={() => (empty() ? "再试一次" : walk.canForward() ? "下一条" : "换一条")}
+            tooltipShortcut="→ / J / Space"
           />
         </View>
       </View>

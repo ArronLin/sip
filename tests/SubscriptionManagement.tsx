@@ -344,6 +344,28 @@ sipApi.subscribeSocial = async (input, title, group) => {
   personalList = [...personalList, feed];
   return { feed, count: 5, personalFeeds: personalList };
 };
+const mockHighlights = Array.from({ length: 55 }, (_, i) => ({
+  id: i === 50 ? "hl-deep-50" : `hl-mock-${i}`,
+  sourceKind: "book" as const,
+  sourceId: "book-1",
+  sourceTitle: i === 50 ? "纳瓦尔宝典" : `读书笔记 ${i}`,
+  sourceAuthor: i === 50 ? "Naval" : "作者",
+  sourceUrl: "",
+  quoteOrig: i === 50 ? "注意力是你唯一真正拥有的稀缺货币。" : `普通划线句子编号 ${i}`,
+  quoteZh: "",
+  note: "",
+  timeLabel: "第 3 章",
+  timestampSec: null,
+  createdAt: 1_700_000_000_000 - i * 1000,
+  color: "amber",
+  tags: [],
+  anchorJson: "{}",
+  positionOrder: i,
+  externalId: "",
+}));
+
+sipApi.listHighlights = async () => ({ highlights: mockHighlights });
+
 sipApi.hybridSearchKnowledge = async ({ query }) => ({
   hits: query.includes("信息源")
     ? [
@@ -359,7 +381,32 @@ sipApi.hybridSearchKnowledge = async ({ query }) => ({
           matchedTerms: [query],
         },
       ]
-    : [],
+    : query.includes("稀缺货币")
+      ? [
+          {
+            kind: "article",
+            id: "art-1",
+            title: "AI 信息源怎么只留高信噪比",
+            subtitle: "向阳乔木",
+            snippet: "第一条结果用于验证方向键越过首项选中第二项金句。",
+            url: "https://example.org/1",
+            sourceKind: "qiaomu",
+            score: 1.2,
+            matchedTerms: [query],
+          },
+          {
+            kind: "highlight",
+            id: "hl-deep-50",
+            title: "纳瓦尔宝典",
+            subtitle: "book · Naval",
+            snippet: "注意力是你唯一真正拥有的稀缺货币。",
+            url: "",
+            sourceKind: "book",
+            score: 1.0,
+            matchedTerms: [query],
+          },
+        ]
+      : [],
   total: 0,
 });
 sipApi.getReadwiseLeaderboard = async () => ({

@@ -50,6 +50,15 @@ export function SocialVideoPlayer(props: {
     retriedRefresh.set(false);
   });
 
+  // Synchronize global lightboxActive lifecycle strictly with fullscreen state and unmount cleanup
+  effect(() => {
+    if (!fullscreen()) return;
+    lightboxActive.set(true);
+    return () => {
+      lightboxActive.set(false);
+    };
+  });
+
   const videoUrl = () => {
     const raw = resolvedOverride() ?? props.video.url;
     return resolveSocialMediaUrl(raw, "video");
@@ -307,7 +316,6 @@ export function SocialVideoPlayer(props: {
                 onPress={() => {
                   playing.set(false);
                   fullscreen.set(true);
-                  lightboxActive.set(true);
                 }}
                 role="button"
                 style={{
@@ -369,7 +377,10 @@ export function SocialVideoPlayer(props: {
                   backgroundColor: "rgba(20, 19, 17, 0.78)",
                 }}
               >
-                <Text class="text-[11px] font-medium text-[#F5F4F0]">
+                <Text
+                  class="text-[11px] font-medium text-[#F5F4F0]"
+                  style={{ fontVariant: ["tabular-nums"] }}
+                >
                   {resolving()
                     ? "解析视频中…"
                     : formatDurationBadge(

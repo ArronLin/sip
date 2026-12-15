@@ -10,10 +10,12 @@ export function formatRelativeTime(tsMs?: number | null): string {
   // Normalize seconds vs milliseconds
   const ms = tsMs < 1e12 ? tsMs * 1000 : tsMs;
   const diffSec = Math.floor((Date.now() - ms) / 1000);
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
-  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}天前`;
+  if (diffSec >= -300) {
+    if (diffSec < 60) return "刚刚";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
+    if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}天前`;
+  }
   const d = new Date(ms);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");

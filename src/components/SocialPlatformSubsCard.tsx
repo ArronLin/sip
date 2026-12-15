@@ -56,6 +56,7 @@ export function SocialPlatformSubsCard(props: SocialPlatformSubsCardProps) {
   const adding = signal(false);
   const searchQuery = signal("");
   const busyId = signal("");
+  const confirmUnsubId = signal("");
 
   const mutedSet = computed(() => new Set(sipSettings().mutedSocialFeedIds ?? []));
 
@@ -121,6 +122,7 @@ export function SocialPlatformSubsCard(props: SocialPlatformSubsCardProps) {
     busyId.set(feedId);
     try {
       await deletePersonalFeedById(feedId);
+      confirmUnsubId.set("");
     } finally {
       busyId.set("");
     }
@@ -313,14 +315,36 @@ export function SocialPlatformSubsCard(props: SocialPlatformSubsCardProps) {
                           disabled={() => busyId() === feed().id}
                           onPress={() => void handleToggleMute(feed().id)}
                         />
-                        <SipButton
-                          size="xs"
-                          variant="ghost"
-                          icon={Trash2}
-                          label="退订"
-                          disabled={() => busyId() === feed().id}
-                          onPress={() => void handleUnsubscribe(feed().id)}
-                        />
+                        <If
+                          when={confirmUnsubId() === feed().id}
+                          else={
+                            <SipButton
+                              size="xs"
+                              variant="ghost"
+                              icon={Trash2}
+                              label="退订"
+                              disabled={() => busyId() === feed().id}
+                              onPress={() => confirmUnsubId.set(feed().id)}
+                            />
+                          }
+                        >
+                          <SipButton
+                            size="xs"
+                            variant="ghost"
+                            label="取消"
+                            disabled={() => busyId() === feed().id}
+                            onPress={() => confirmUnsubId.set("")}
+                          />
+                          <SipButton
+                            size="xs"
+                            variant="accent"
+                            icon={Trash2}
+                            label="确认退订"
+                            loadingLabel="退订中…"
+                            loading={() => busyId() === feed().id}
+                            onPress={() => void handleUnsubscribe(feed().id)}
+                          />
+                        </If>
                       </View>
                     </View>
                   );

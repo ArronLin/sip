@@ -75,8 +75,8 @@ fn home() -> PathBuf { dirs::home_dir().unwrap_or_default() }
 fn search_dirs() -> Vec<PathBuf> {
     let h = home();
     let mut v: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    for rel in [".local/bin", ".claude/local", ".bun/bin", ".npm-global/bin", ".cargo/bin", ".opencode/bin", ".kimi-code/bin", ".volta/bin", "bin"] { v.push(h.join(rel)); }
-    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] { v.push(PathBuf::from(d)); }
+    for rel in [".local/bin", ".antigravity/bin", ".antigravity/antigravity/bin", ".claude/local", ".bun/bin", ".npm-global/bin", ".cargo/bin", ".opencode/bin", ".kimi-code/bin", ".volta/bin", "bin"] { v.push(h.join(rel)); }
+    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/Applications/Antigravity.app/Contents/Resources/app/bin"] { v.push(PathBuf::from(d)); }
     for base in [h.join(".nvm/versions/node"), h.join(".volta/tools/image/node")] {
         if let Ok(rd) = std::fs::read_dir(&base) {
             let mut vers: Vec<PathBuf> = rd.flatten().map(|e| e.path().join("bin")).collect();

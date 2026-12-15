@@ -4,7 +4,7 @@
  * [POS]: Detail preview view rendered inside DiscoverView when inspecting a show, podcast, YouTube channel, or RSS feed
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { SIP_ACCENT } from "../utils/tokens";
+import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
 import {
@@ -17,6 +17,7 @@ import {
   personalFeeds,
   qiaomuSources,
   selectChannel,
+  sidebarVisible,
   subscribeSmart,
   translatedTitles,
   tryPromptSocialLogin,
@@ -43,13 +44,15 @@ import {
   ExternalLink,
   Headphones,
   Ico,
+  PanelLeftOpen,
   Play,
   Plus,
   RefreshCw,
   Rss,
   Tv,
 } from "./Icons";
-import { SipListSkeleton } from "./SipArt";
+import { SipListSkeleton, SipSpinner } from "./SipArt";
+import { SipTooltip } from "./SipTooltip";
 import { SocialAvatar } from "./SocialAvatar";
 import { SocialLoginDialog } from "./SocialLoginDialog";
 
@@ -58,12 +61,19 @@ function normUrl(u: string): string {
 }
 
 export function PreviewDrawer(props: {
-  target: () => DiscoverPreviewTarget;
+  target: () => DiscoverPreviewTarget | null;
   onBack: () => void;
   backLabel?: string | (() => string);
   embedded?: boolean;
   onOpenContent?: () => void;
 }) {
+  let cachedTarget: DiscoverPreviewTarget =
+    props.target() ?? { kind: "rss", url: "", title: "" };
+  const target = (): DiscoverPreviewTarget => {
+    const cur = props.target();
+    if (cur) cachedTarget = cur;
+    return cachedTarget;
+  };
   const loading = signal(true);
   const refreshing = signal(false);
   const error = signal<string | null>(null);
@@ -88,8 +98,10 @@ export function PreviewDrawer(props: {
   const openingArtId = signal<string | null>(null);
 
   const attempt = signal(0);
+  let previewReqSeq = 0;
 
   async function loadPreview(t: DiscoverPreviewTarget) {
+    const seq = ++previewReqSeq;
     error.set(null);
     previewShow.set(null);
     previewEpisodes.set([]);
@@ -103,6 +115,7 @@ export function PreviewDrawer(props: {
       let hasCached = false;
       try {
         const cached = await sipApi.previewMedia(t.input, true);
+        if (seq !== previewReqSeq) return;
         if (cached.show && cached.episodes.length > 0) {
           previewShow.set(cached.show);
           previewEpisodes.set(cached.episodes);
@@ -115,22 +128,27 @@ export function PreviewDrawer(props: {
           }
         }
       } catch {
+        if (seq !== previewReqSeq) return;
         // Cache miss is fine
       }
 
       refreshing.set(hasCached);
       try {
         const fresh = await sipApi.previewMedia(t.input, false);
+        if (seq !== previewReqSeq) return;
         if (fresh.show) previewShow.set(fresh.show);
         previewEpisodes.set(fresh.episodes);
         ensureBilingualTitles(fresh.episodes.map((e) => ({ id: e.id, text: e.title })));
       } catch (e) {
+        if (seq !== previewReqSeq) return;
         if (!hasCached) {
           error.set(String(e));
         }
       } finally {
-        loading.set(false);
-        refreshing.set(false);
+        if (seq === previewReqSeq) {
+          loading.set(false);
+          refreshing.set(false);
+        }
       }
     } else if (t.kind === "social") {
       const socialUrl = t.input;
@@ -141,6 +159,7 @@ export function PreviewDrawer(props: {
       socialPlatform.set(t.platform ?? "");
       try {
         const res = await sipApi.previewSocial(socialUrl, t.title);
+        if (seq !== previewReqSeq) return;
         rssTitle.set(res.title || t.title);
         rssFeedUrl.set(res.feedUrl || socialUrl);
         rssSiteUrl.set(res.siteUrl ?? null);
@@ -156,15 +175,16 @@ export function PreviewDrawer(props: {
             .map((a) => ({ id: a.id, text: a.title }))
         );
       } catch (e) {
+        if (seq !== previewReqSeq) return;
         const prompted = await tryPromptSocialLogin(e, {
           url: socialUrl,
           label: socialLabel,
           retried: attempt() > 0,
           onRetry: () => attempt.update((n) => n + 1),
         });
-        error.set(prompted ? null : String(e));
+        if (seq === previewReqSeq) error.set(prompted ? null : String(e));
       } finally {
-        loading.set(false);
+        if (seq === previewReqSeq) loading.set(false);
       }
     } else if (t.kind === "qiaomu") {
       loading.set(true);
@@ -179,8 +199,10 @@ export function PreviewDrawer(props: {
             limit: 30,
           })
         ).articles;
+        if (seq !== previewReqSeq) return;
         if (list.length === 0) {
           await sipApi.syncQiaomu({ sourceId: t.sourceId, limit: 25 });
+          if (seq !== previewReqSeq) return;
           list = (
             await sipApi.listArticles({
               origin: "qiaomu",
@@ -188,20 +210,22 @@ export function PreviewDrawer(props: {
               limit: 30,
             })
           ).articles;
+          if (seq !== previewReqSeq) return;
         }
         rssArticles.set(list);
         ensureBilingualTitles(
           list.filter((a) => !a.titleZh).map((a) => ({ id: a.id, text: a.title }))
         );
       } catch (e) {
-        error.set(String(e));
+        if (seq === previewReqSeq) error.set(String(e));
       } finally {
-        loading.set(false);
+        if (seq === previewReqSeq) loading.set(false);
       }
     } else {
       loading.set(true);
       try {
         const res = await sipApi.previewRss(t.url, t.title);
+        if (seq !== previewReqSeq) return;
         rssTitle.set(res.title || t.title);
         rssFeedUrl.set(res.feedUrl || t.url);
         rssSiteUrl.set(res.siteUrl ?? null);
@@ -212,15 +236,16 @@ export function PreviewDrawer(props: {
             .map((a) => ({ id: a.id, text: a.title }))
         );
       } catch (e) {
+        if (seq !== previewReqSeq) return;
         const prompted = await tryPromptSocialLogin(e, {
           url: t.url,
           label: t.title || t.url,
           retried: attempt() > 0,
           onRetry: () => attempt.update((n) => n + 1),
         });
-        error.set(prompted ? null : String(e));
+        if (seq === previewReqSeq) error.set(prompted ? null : String(e));
       } finally {
-        loading.set(false);
+        if (seq === previewReqSeq) loading.set(false);
       }
     }
   }
@@ -228,11 +253,12 @@ export function PreviewDrawer(props: {
   effect(() => {
     const t = props.target();
     void attempt();
+    if (!t) return;
     void loadPreview(t);
   });
 
   function subscribedMediaShow(): MediaShow | undefined {
-    const t = props.target();
+    const t = target();
     if (t.kind !== "media") return undefined;
     const key1 = normUrl(t.input);
     const key2 = previewShow()?.feedUrl ? normUrl(previewShow()!.feedUrl) : "";
@@ -242,7 +268,7 @@ export function PreviewDrawer(props: {
   }
 
   function subscribedPersonalFeed() {
-    const t = props.target();
+    const t = target();
     if (t.kind === "media" || t.kind === "qiaomu") return undefined;
     const raw = t.kind === "social" ? t.input : t.url;
     const key1 = normUrl(raw);
@@ -253,13 +279,13 @@ export function PreviewDrawer(props: {
   }
 
   function subscribedQiaomuSource() {
-    const t = props.target();
+    const t = target();
     if (t.kind !== "qiaomu") return false;
     return qiaomuSources().find((s) => s.id === t.sourceId)?.subscribed !== false;
   }
 
   async function handleSubscribe(retried = false) {
-    const t = props.target();
+    const t = target();
     if (subscribing()) return;
     subscribing.set(true);
     try {
@@ -290,7 +316,7 @@ export function PreviewDrawer(props: {
   }
 
   const displayTitle = () => {
-    const t = props.target();
+    const t = target();
     if (t.kind === "media") return t.title || previewShow()?.title || t.input;
     if (t.kind === "social") return rssTitle() || t.title || t.input;
     if (t.kind === "qiaomu") return t.title;
@@ -298,7 +324,7 @@ export function PreviewDrawer(props: {
   };
 
   const displayDesc = () => {
-    const t = props.target();
+    const t = target();
     if (t.kind === "media") {
       const raw = t.intro || previewShow()?.description || "";
       return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 260);
@@ -313,7 +339,7 @@ export function PreviewDrawer(props: {
   };
 
   const displayCover = () => {
-    const t = props.target();
+    const t = target();
     if (t.kind === "media") return t.cover || previewShow()?.cover || null;
     if (t.kind === "social") return socialAvatar() || t.avatar || null;
     return null;
@@ -324,30 +350,63 @@ export function PreviewDrawer(props: {
       {/* Top Breadcrumb Bar */}
       <View
         desktop={props.embedded ? undefined : { windowDrag: true }}
-        class="flex-row items-center justify-between px-8 border-b border-border bg-background"
-        style={{ paddingTop: props.embedded ? 12 : 34, paddingBottom: 12 }}
+        class="flex-row items-center justify-between border-b border-border bg-background"
+        style={
+          props.embedded
+            ? { paddingHorizontal: 24, paddingVertical: 10 }
+            : {
+                height: SIP_LAYOUT.TOP_BAR_H,
+                paddingLeft: sidebarVisible() ? 24 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+                paddingRight: 24,
+              }
+        }
       >
-        <View
-          testID="preview-back-btn"
-          onPress={props.onBack}
-          role="button"
-          class="flex-row items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
-        >
-          <Ico icon={ArrowLeft} size={14} class="text-muted-foreground" />
-          <Text class="text-[13px] font-medium text-foreground">
-            {typeof props.backLabel === "function" ? props.backLabel() : props.backLabel || "返回探索发现"}
-          </Text>
+        <View class="flex-row items-center gap-1.5">
+          <If when={!props.embedded && !sidebarVisible()}>
+            <View
+              onPress={() => sidebarVisible.set(true)}
+              role="button"
+              accessibilityLabel="展开边栏"
+              tooltip={<SipTooltip label="展开边栏" />}
+              style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+              class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
+            >
+              <Ico icon={PanelLeftOpen} size={15} class="text-muted-foreground" />
+            </View>
+          </If>
+          <View
+            testID="preview-back-btn"
+            onPress={props.onBack}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="flex-row items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
+          >
+            <Ico icon={ArrowLeft} size={14} class="text-muted-foreground" />
+            <Text class="text-[13px] font-medium text-foreground">
+              {typeof props.backLabel === "function" ? props.backLabel() : props.backLabel || "返回探索发现"}
+            </Text>
+          </View>
         </View>
         <View class="flex-row items-center gap-2">
           <If when={refreshing()}>
             <Text class="text-[11px] text-muted-foreground">正在同步最新期数…</Text>
           </If>
           <View
-            onPress={() => attempt.update((n) => n + 1)}
+            onPress={() => {
+              if (!loading() && !refreshing()) attempt.update((n) => n + 1);
+            }}
             role="button"
-            class="p-1.5 rounded-lg hover:bg-accent"
+            accessibilityLabel="刷新预览"
+            tooltip={<SipTooltip label="刷新预览" />}
+            style={{ cursor: "pointer" }}
+            class="p-1.5 rounded-lg hover:bg-accent active:opacity-75"
           >
-            <Ico icon={RefreshCw} size={13} class="text-muted-foreground" />
+            <If
+              when={loading() || refreshing()}
+              else={<Ico icon={RefreshCw} size={13} class="text-muted-foreground" />}
+            >
+              <SipSpinner size={13} />
+            </If>
           </View>
         </View>
       </View>
@@ -362,14 +421,14 @@ export function PreviewDrawer(props: {
               else={
                 <View class="w-24 h-24 rounded-xl bg-muted items-center justify-center border border-[#E5E0D6] dark:border-[#302D28]">
                   <If
-                    when={props.target().kind === "social"}
+                    when={target().kind === "social"}
                     else={
                       <Ico
                         icon={
-                          props.target().kind === "rss" || props.target().kind === "qiaomu"
+                          target().kind === "rss" || target().kind === "qiaomu"
                             ? Rss
-                            : props.target().kind === "media" &&
-                                (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
+                            : target().kind === "media" &&
+                                (target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
                               ? Tv
                               : Headphones
                         }
@@ -402,21 +461,21 @@ export function PreviewDrawer(props: {
               <View class="flex-row flex-wrap items-center gap-2">
                 <View class="rounded-md bg-sip-dot/10 px-2 py-0.5">
                   <Text class="text-[11px] font-medium text-sip-accent">
-                    {props.target().kind === "rss"
-                      ? (props.target() as Extract<DiscoverPreviewTarget, { kind: "rss" }>).subtitle || "RSS 订阅源"
-                      : props.target().kind === "qiaomu"
-                        ? `乔木精选 · ${(props.target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>).divider}`
-                      : props.target().kind === "social"
+                    {target().kind === "rss"
+                      ? (target() as Extract<DiscoverPreviewTarget, { kind: "rss" }>).subtitle || "RSS 订阅源"
+                      : target().kind === "qiaomu"
+                        ? `乔木精选 · ${(target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>).divider}`
+                      : target().kind === "social"
                         ? platformBadgeMeta(socialPlatform()).label
                         : previewShow()?.kind === "youtube" ||
-                            (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
+                            (target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
                           ? "YouTube 视频频道"
                           : "播客节目"}
                   </Text>
                 </View>
                 <If
                   when={
-                    props.target().kind === "social" &&
+                    target().kind === "social" &&
                     (socialFetchMode() === "x_cookie" || socialFetchMode() === "twitterapi")
                   }
                 >
@@ -428,7 +487,7 @@ export function PreviewDrawer(props: {
                 </If>
                 <If
                   when={
-                    props.target().kind === "social" &&
+                    target().kind === "social" &&
                     socialFetchMode() === "syndication_popular"
                   }
                 >
@@ -440,15 +499,15 @@ export function PreviewDrawer(props: {
                 </If>
                 <If
                   when={
-                    props.target().kind === "media" &&
-                    (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).hasDeep
+                    target().kind === "media" &&
+                    (target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).hasDeep
                   }
                 >
                   <View class="rounded-md bg-[#EDE9E0] dark:bg-[#25231F] px-2 py-0.5">
                     <Text class="text-[11px] text-muted-foreground">含乔木精读</Text>
                   </View>
                 </If>
-                <If when={props.target().kind === "media" && previewShow()?.author}>
+                <If when={target().kind === "media" && previewShow()?.author}>
                   <Text class="text-[12px] text-muted-foreground dark:text-muted-foreground">
                     {previewShow()?.author}
                   </Text>
@@ -467,11 +526,11 @@ export function PreviewDrawer(props: {
 
               <View class="flex-row flex-wrap items-center gap-2.5 pt-1">
                 <If
-                  when={props.target().kind === "qiaomu"}
+                  when={target().kind === "qiaomu"}
                   else={
                     <If
                       when={
-                        props.target().kind === "media"
+                        target().kind === "media"
                           ? Boolean(subscribedMediaShow())
                           : Boolean(subscribedPersonalFeed())
                       }
@@ -491,13 +550,13 @@ export function PreviewDrawer(props: {
                     >
                       <View
                         onPress={() => {
-                          if (props.target().kind === "media") {
+                          if (target().kind === "media") {
                             const sub = subscribedMediaShow();
                             if (sub) {
                               props.onOpenContent?.();
                               void selectChannel({ mode: "media", showId: sub.id, label: sub.title });
                             }
-                          } else if (props.target().kind === "social") {
+                          } else if (target().kind === "social") {
                             const feed = subscribedPersonalFeed();
                             if (feed) {
                               props.onOpenContent?.();
@@ -568,7 +627,7 @@ export function PreviewDrawer(props: {
                     <View
                       testID="preview-qiaomu-open-stream"
                       onPress={() => {
-                        const t = props.target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>;
+                        const t = target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>;
                         props.onOpenContent?.();
                         void selectChannel({ mode: "qiaomu", sourceId: t.sourceId, label: t.title });
                       }}
@@ -581,12 +640,12 @@ export function PreviewDrawer(props: {
                   </>
                 </If>
 
-                <If when={props.target().kind === "media" && previewEpisodes().length > 0}>
+                <If when={target().kind === "media" && previewEpisodes().length > 0}>
                   <Text class="text-[12px] text-muted-foreground">
                     {`共预览 ${previewEpisodes().length} 期 · 不订阅也可以直接试听或观看`}
                   </Text>
                 </If>
-                <If when={props.target().kind !== "media" && rssArticles().length > 0}>
+                <If when={target().kind !== "media" && rssArticles().length > 0}>
                   <Text class="text-[12px] text-muted-foreground">
                     {`最近 ${rssArticles().length} 条内容 · 不订阅也可以直接点击阅读`}
                   </Text>
@@ -602,7 +661,7 @@ export function PreviewDrawer(props: {
 
           <If when={!loading() && error()}>
             {(() => {
-              const t = props.target();
+              const t = target();
               const cleanErr = (error() || "").replace(/^Error:\s*/i, "");
               const targetUrl =
                 t.kind === "social"
@@ -728,7 +787,7 @@ export function PreviewDrawer(props: {
           </If>
 
           {/* Media Episodes Preview List */}
-          <If when={!loading() && !error() && props.target().kind === "media"}>
+          <If when={!loading() && !error() && target().kind === "media"}>
             <View class="flex-col gap-2">
               <Each of={previewEpisodes()}>
                 {(ep) => (
@@ -741,7 +800,7 @@ export function PreviewDrawer(props: {
                           ep(),
                           displayTitle(),
                           previewEpisodes(),
-                          props.target()
+                          target()
                         );
                         props.onOpenContent?.();
                       } finally {
@@ -812,7 +871,7 @@ export function PreviewDrawer(props: {
           </If>
 
           {/* RSS / WeChat / Social Articles Preview List (Now Clickable!) */}
-          <If when={!loading() && !error() && props.target().kind !== "media"}>
+          <If when={!loading() && !error() && target().kind !== "media"}>
             <View class="flex-col gap-2">
               <Each of={rssArticles()}>
                 {(art) => (
@@ -823,7 +882,7 @@ export function PreviewDrawer(props: {
                         if (openingArtId()) return;
                         openingArtId.set(art().id);
                         try {
-                          const t = props.target();
+                          const t = target();
                           const feedUrl =
                             rssFeedUrl() ||
                             (t.kind === "rss" ? t.url : t.kind === "social" ? t.input : "");

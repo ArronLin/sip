@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。FontPicker 提供内置、已导入与本机字体选择并通过 resolveBookWebFont 注入 WKWebView。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
- * [OUTPUT]: exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
+ * [INPUT]: 首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。FontPicker 提供内置、已导入与本机字体选择并通过 resolveBookWebFont 注入 WKWebView。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, lifecycle, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
+ * [OUTPUT]: 仅在前台激活态累计阅读秒数，并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
  * [POS]: Dedicated reading workspace mounted inside SipShell when activeChannel().mode === "book-reader"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,6 +13,7 @@ import {
   cleanup,
   computed,
   effect,
+  lifecycle,
   Scroll,
   signal,
   Text,
@@ -20,7 +21,7 @@ import {
   WebView,
   type WebViewRef,type ViewRef,type Bounds,Overlay,
 } from "nsh";
-import { SIP_ACCENT } from "../utils/tokens";
+import { SIP_ACCENT, SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -47,10 +48,10 @@ import {
   metaScraperBookId,
   openBookshelf,
   scheduleWebDavAutoSync,
+  trackBookProgressSave,
   updateBookAppearance,
   updateBookStatusOrMeta,
 } from "../store/bookStore";
-import { SIP_BACKDROP } from "../utils/tokens";
 import type {
   BookAudioState,
   BookBookmark,
@@ -143,6 +144,18 @@ export function BookReaderWorkspace() {
   let openedBookId = "";
   let progressTimer: ReturnType<typeof setTimeout> | null = null;
   let sessionTickTimer: ReturnType<typeof setInterval> | null = null;
+  let activeSessionMeta: {
+    id: string;
+    title: string;
+    foreign: boolean;
+    cfi: string;
+    fraction: number;
+    page: number;
+    totalPages: number;
+    chapter: string;
+  } | null = null;
+  let dirtyProgress = false;
+  let unflushedSeconds = 0;
   let pendingChapterResolver: ((text: string) => void) | null = null;
   let ttsPlayer: AudioPlayer | null = null;
   let ttsGen = 0;
@@ -272,10 +285,87 @@ export function BookReaderWorkspace() {
     };
   }
 
+  function flushBookReadingSession(includeSeconds = true): Promise<unknown> | null {
+    if (progressTimer) {
+      clearTimeout(progressTimer);
+      progressTimer = null;
+    }
+    const meta = activeSessionMeta;
+    if (!meta) {
+      dirtyProgress = false;
+      if (includeSeconds) unflushedSeconds = 0;
+      return null;
+    }
+    const sec = includeSeconds ? unflushedSeconds : 0;
+    const shouldSave = dirtyProgress || sec > 0;
+    dirtyProgress = false;
+    if (includeSeconds) unflushedSeconds = 0;
+    if (!shouldSave) return null;
+
+    if (sec > 0) {
+      books.update((list) =>
+        list.map((x) =>
+          x.id === meta.id
+            ? { ...x, readingSeconds: (x.readingSeconds || 0) + sec }
+            : x
+        )
+      );
+    }
+
+    const saveJob = trackBookProgressSave(
+      sipApi.saveBookProgress({
+        id: meta.id,
+        cfi: meta.cfi,
+        fraction: meta.fraction,
+        page: meta.page,
+        totalPages: meta.totalPages,
+        chapter: meta.chapter,
+        addSeconds: sec,
+      })
+    );
+    void saveJob.catch(() => {});
+
+    if (sec >= 5) {
+      void sipApi
+        .recordLearningHeartbeat({
+          modality: "book",
+          itemId: meta.id,
+          sourceId: meta.id,
+          sourceTitle: meta.title,
+          itemTitle: meta.title,
+          seconds: sec,
+          foreign: meta.foreign,
+        })
+        .catch(() => {});
+    }
+    return saveJob;
+  }
+
   function openCurrentBookInCanvas() {
     const d = detail();
     if (!d || !webViewReady || !webViewRef) return;
+    if (openedBookId && openedBookId !== d.book.id) {
+      flushBookReadingSession(true);
+    }
+    stopTtsPlayback();
+    stopAudition();
+    if (progressTimer) {
+      clearTimeout(progressTimer);
+      progressTimer = null;
+    }
     openedBookId = d.book.id;
+    activeSessionMeta = {
+      id: d.book.id,
+      title: d.book.title,
+      foreign: Boolean(d.book.language?.toLowerCase().startsWith("en")),
+      cfi: d.book.lastCfi || "",
+      fraction: d.book.progressFraction || 0,
+      page: d.book.lastPage || 1,
+      totalPages: d.book.totalPages || 0,
+      chapter: d.book.currentChapter || "",
+    };
+    dirtyProgress = false;
+    unflushedSeconds = 0;
     bookmarks.set(d.bookmarks);
     chats.set(d.chats);
     currentCfi.set(d.book.lastCfi || "");
@@ -342,6 +432,24 @@ export function BookReaderWorkspace() {
     }
   });
 
+  // Lazily upgrade PDF AI context to full-book when the AI Inspector tab opens
+  effect(() => {
+    const pdf = isPdf();
+    const open = inspectorVisible() && inspectorTab() === "ai";
+    const curKind = aiContext()?.kind;
+    if (
+      pdf &&
+      open &&
+      webViewReady &&
+      openedBookId &&
+      curKind !== "pdfFull" &&
+      curKind !== "pdfFullTrimmed" &&
+      curKind !== "selection"
+    ) {
+      postToCanvas({ type: "extractAiContext", mode: "pdfFull" });
+    }
+  });
+
   // Dismiss popovers on Escape
   effect(() => {
     const t = escapeDismissTick();
@@ -358,43 +466,37 @@ export function BookReaderWorkspace() {
     }
   });
 
-  // Reading timer ticker (every 1s, persists every 30s)
+  // Flush pending progress & reading seconds immediately when app leaves foreground
+  let prevBookLifecycle = lifecycle();
+  effect(() => {
+    const state = lifecycle();
+    const wasActive = prevBookLifecycle === "active";
+    prevBookLifecycle = state;
+    if (wasActive && state !== "active") {
+      flushBookReadingSession(true);
+    }
+  });
+
+  // Reading timer ticker (counts foreground active seconds only; persists every 30s and on exit)
   sessionTickTimer = setInterval(() => {
-    if (!book()) return;
+    if (!book() || !activeSessionMeta || lifecycle() !== "active") return;
     sessionSeconds.update((s) => s + 1);
-    if (sessionSeconds() % 30 === 0) {
-      const b = book();
-      if (b) {
-        void sipApi.saveBookProgress({
-          id: b.id,
-          cfi: currentCfi(),
-          fraction: currentFraction(),
-          page: currentPage(),
-          totalPages: totalPages(),
-          chapter: currentChapter(),
-          addSeconds: 30,
-        });
-        void sipApi
-          .recordLearningHeartbeat({
-            modality: "book",
-            itemId: b.id,
-            sourceId: b.id,
-            sourceTitle: b.title,
-            itemTitle: b.title,
-            seconds: 30,
-            foreign: b.language?.toLowerCase().startsWith("en") || false,
-          })
-          .catch(() => {});
-      }
+    unflushedSeconds += 1;
+    if (unflushedSeconds >= 30) {
+      flushBookReadingSession(true);
     }
   }, 1000);
 
   cleanup(() => {
     if (sessionTickTimer) clearInterval(sessionTickTimer);
-    if (progressTimer) clearTimeout(progressTimer);
+    const flushJob = flushBookReadingSession(true);
     stopTtsPlayback();
     stopAudition();
-    scheduleWebDavAutoSync(4000);
+    if (flushJob) {
+      void flushJob.finally(() => scheduleWebDavAutoSync(3500));
+    } else {
+      scheduleWebDavAutoSync(4000);
+    }
   });
 
   // ── Handle WebView Canvas Messages ─────────────────────────────────────────
@@ -448,8 +550,9 @@ export function BookReaderWorkspace() {
           });
         }
       }
-      // Prepare default AI context automatically (full PDF or current page)
-      postToCanvas({ type: "extractAiContext", mode: msg.isPdf ? "pdfFull" : "page" });
+      // Prepare default AI context: defer expensive full-PDF extraction until AI tab is open
+      const mode = msg.isPdf && inspectorVisible() && inspectorTab() === "ai" ? "pdfFull" : "page";
+      postToCanvas({ type: "extractAiContext", mode });
       return;
     }
     if (type === "relocate") {
@@ -481,6 +584,17 @@ export function BookReaderWorkspace() {
 
       const b = book();
       if (b) {
+        activeSessionMeta = {
+          id: b.id,
+          title: b.title,
+          foreign: Boolean(b.language?.toLowerCase().startsWith("en")),
+          cfi,
+          fraction: frac,
+          page: pg,
+          totalPages: tp > 0 ? tp : activeSessionMeta?.totalPages ?? b.totalPages,
+          chapter: ch || activeSessionMeta?.chapter || b.currentChapter,
+        };
+        dirtyProgress = true;
         books.update((list) =>
           list.map((x) =>
             x.id === b.id
@@ -499,15 +613,8 @@ export function BookReaderWorkspace() {
         );
         if (progressTimer) clearTimeout(progressTimer);
         progressTimer = setTimeout(() => {
-          void sipApi.saveBookProgress({
-            id: b.id,
-            cfi,
-            fraction: frac,
-            page: pg,
-            totalPages: tp,
-            chapter: ch,
-            addSeconds: 0,
-          });
+          progressTimer = null;
+          flushBookReadingSession(false);
         }, 700);
       }
       return;
@@ -791,7 +898,7 @@ export function BookReaderWorkspace() {
             class="flex-row items-center justify-between px-4 border-b"
             style={{
               height: 48,
-              paddingLeft: sidebarVisible() ? 14 : 80,
+              paddingLeft: sidebarVisible() ? 14 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
               backgroundColor: activeTheme().dark ? "rgba(24,26,27,0.96)" : "rgba(255,255,255,0.94)",
               borderColor: activeTheme().border,
             }}
@@ -1241,7 +1348,7 @@ export function BookReaderWorkspace() {
                           cursor: "pointer",
                           backgroundColor: t.bg,
                           borderColor: bookAppearance().theme === t.id ? SIP_ACCENT.mark : t.border,
-                          borderWidth: bookAppearance().theme === t.id ? 2 : 1,
+                          borderWidth: 2,
                         }}
                         class="rounded-lg px-2.5 py-1.5"
                       >
@@ -1400,7 +1507,17 @@ export function BookReaderWorkspace() {
                 variant="secondary"
                 onPress={async () => {
                   const b = book();
-                  if (b) await sipApi.resetBookTimer(b.id);
+                  if (b) {
+                    await sipApi.resetBookTimer(b.id);
+                    activeBookDetail.update((cur) =>
+                      cur && cur.book.id === b.id
+                        ? { ...cur, book: { ...cur.book, readingSeconds: 0 } }
+                        : cur
+                    );
+                    books.update((list) =>
+                      list.map((x) => (x.id === b.id ? { ...x, readingSeconds: 0 } : x))
+                    );
+                  }
                   sessionSeconds.set(0);
                   timerPopoverOpen.set(false);
                   notify("已重置本书阅读计时");
@@ -1621,11 +1738,11 @@ export function BookReaderWorkspace() {
                   style={{ cursor: "pointer" }}
                   class={
                     ttsRate() === r
-                      ? "rounded-lg bg-[#181715] px-2.5 py-1"
-                      : "rounded-lg hover:bg-accent px-2.5 py-1"
+                      ? "rounded-lg bg-primary px-2.5 py-1"
+                      : "rounded-lg hover:bg-accent px-2.5 py-1 active:opacity-75"
                   }
                 >
-                  <Text class={ttsRate() === r ? "text-[11.5px] font-medium text-white" : "text-[11.5px] text-foreground"}>
+                  <Text class={ttsRate() === r ? "text-[11.5px] font-medium text-primary-foreground tabular-nums" : "text-[11.5px] text-foreground tabular-nums"}>
                     {r}x
                   </Text>
                 </View>

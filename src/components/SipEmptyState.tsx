@@ -32,14 +32,14 @@ export function SipEmptyState(props: {
         <Text
           class={
             props.compact
-              ? "text-[13.5px] font-medium text-[#2E2B27] dark:text-[#E5E2DC] text-center"
+              ? "text-[13.5px] font-medium text-foreground text-center"
               : "text-[15px] font-medium text-foreground text-center"
           }
         >
           {props.title}
         </Text>
         <If when={Boolean(props.hint)}>
-          <Text class="text-[12px] leading-[18px] text-[#706D67] dark:text-[#ADA9A2] text-center">
+          <Text class="text-[12px] leading-[18px] text-muted-foreground text-center">
             {props.hint}
           </Text>
         </If>

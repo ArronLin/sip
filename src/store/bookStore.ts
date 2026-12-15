@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh (Picker, signal, computed), sipApi, appStore (activeChannel, notify, loadHighlights), utils/fonts (registerCustomFontNative), types
- * [OUTPUT]: 从金句打开时将目标位置随书籍详情交给画布。详情与书摘通过原生缓存复用全书热门榜和条数。提供书架可见性与双来源笔记。自定义字体导入后同步原生注册并支持删除（`deleteCustomFont`）。exports reactive book library signals, BookReader state, Picker & Finder drag-and-drop importers (`importDroppedBookUris`), local folder import and WeRead matching, deep-link jumper, Calibre/Kindle modal triggers, and reading themes catalog
+ * [OUTPUT]: 新增 `trackBookProgressSave` 串行等待阅读器退出/切书时的异步进度落盘，确保书架刷新与 WebDAV 同步永远读取最新进度。从金句打开时将目标位置随书籍详情交给画布。详情与书摘通过原生缓存复用全书热门榜和条数。提供书架可见性与双来源笔记。自定义字体导入后同步原生注册并支持删除（`deleteCustomFont`）。exports reactive book library signals, BookReader state, Picker & Finder drag-and-drop importers (`importDroppedBookUris`), local folder import and WeRead matching, deep-link jumper, Calibre/Kindle modal triggers, and reading themes catalog
  * [POS]: Dedicated ebook domain store working alongside appStore without bloating appStore.ts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -162,6 +162,17 @@ export async function reloadWebDavStatus() {
 }
 
 let webDavAutoTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingBookProgressSave: Promise<unknown> = Promise.resolve();
+
+export function trackBookProgressSave<T>(job: Promise<T>): Promise<T> {
+  const next = pendingBookProgressSave.catch(() => {}).then(() => job);
+  pendingBookProgressSave = next.catch(() => {});
+  return job;
+}
+
+export async function waitForPendingBookProgressSave(): Promise<void> {
+  await pendingBookProgressSave.catch(() => {});
+}
 
 export function scheduleWebDavAutoSync(delayMs = 5000) {
   const st = webDavStatus();
@@ -169,12 +180,13 @@ export function scheduleWebDavAutoSync(delayMs = 5000) {
   if (webDavAutoTimer) clearTimeout(webDavAutoTimer);
   webDavAutoTimer = setTimeout(() => {
     webDavAutoTimer = null;
-    void syncWebDavNow(false);
+    void waitForPendingBookProgressSave().then(() => syncWebDavNow(false));
   }, delayMs);
 }
 
 export async function syncWebDavNow(manual = true) {
   if (webDavSyncing()) return null;
+  await waitForPendingBookProgressSave();
   const st = webDavStatus() ?? (await reloadWebDavStatus());
   if (!st?.configured) {
     if (manual) {
@@ -244,6 +256,7 @@ export async function releaseLocalBookCache(book: BookItem) {
 export async function reloadBooks() {
   booksLoading.set(true);
   try {
+    await waitForPendingBookProgressSave();
     const res = await sipApi.listBooks();
     books.set(res.books);
     if (res.bookServer) bookServer.set(res.bookServer);
@@ -268,13 +281,19 @@ export function openBookshelf(filter: "all" | "reading" | "unread" | "finished" 
   void reloadBooks();
 }
 
+let openBookReqSeq = 0;
+
 export async function openBookReader(
   bookId: string,
   opts?: { targetCfi?: string; targetPage?: number }
 ) {
+  const reqSeq = ++openBookReqSeq;
   const existing = books().find((b) => b.id === bookId);
   if (existing?.syncStatus === "cloud_only") {
     notify(`正在从 WebDAV 下载《${existing.title}》…`);
+  }
+  if (activeBookDetail()?.book.id !== bookId) {
+    activeBookDetail.set(null);
   }
   activeChannel.set({
     mode: "book-reader",
@@ -285,7 +304,9 @@ export async function openBookReader(
   });
   activeBookLoading.set(true);
   try {
+    await waitForPendingBookProgressSave();
     const detail = await sipApi.getBookDetail(bookId);
+    if (reqSeq !== openBookReqSeq) return;
     if (existing?.syncStatus === "cloud_only") {
       void reloadBooks();
     }
@@ -297,9 +318,13 @@ export async function openBookReader(
     bookAppearance.set({ ...DEFAULT_BOOK_APPEARANCE, ...detail.appearance });
     bookQuickPrompts.set(detail.prompts);
   } catch (e) {
-    notify(`打开书籍失败：${String(e)}`, "error");
+    if (reqSeq === openBookReqSeq) {
+      notify(`打开书籍失败：${String(e)}`, "error");
+    }
   } finally {
-    activeBookLoading.set(false);
+    if (reqSeq === openBookReqSeq) {
+      activeBookLoading.set(false);
+    }
   }
 }
 

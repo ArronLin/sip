@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on rusqlite::{Connection, params}, serde, serde_json, chrono
- * [OUTPUT]: 支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
+ * [OUTPUT]: 提供 `list_articles_paged` 偏移分页及零 Schema 迁移的 `FTS5 trigram + 零分配 INSTR/LIKE 正文与作者融合召回`（覆盖 1–2 字中文短词、英文缩写与中英混合检索）。支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
  * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -385,25 +385,131 @@ impl Default for SipSettings {
     }
 }
 
+#[cfg(test)]
+pub fn split_fts_and_short_tokens(q: &str) -> (Option<String>, Vec<String>) {
+    let mut fts_tokens: Vec<String> = Vec::new();
+    let mut short_tokens: Vec<String> = Vec::new();
+    for raw in q.split_whitespace().map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.chars().count() >= 3 {
+            fts_tokens.push(format!("\"{}\"", raw.replace('"', "\"\"")));
+        } else {
+            short_tokens.push(raw.to_string());
+        }
+    }
+    let fts_query = if fts_tokens.is_empty() {
+        None
+    } else {
+        Some(fts_tokens.join(" AND "))
+    };
+    (fts_query, short_tokens)
+}
+
+#[cfg(test)]
 pub fn build_fts5_trigram_query(q: &str) -> Option<String> {
-    let tokens: Vec<String> = q
-        .split_whitespace()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-        .collect();
-    if tokens.is_empty() {
-        return None;
+    let (fts_q, short) = split_fts_and_short_tokens(q);
+    if short.is_empty() {
+        fts_q
+    } else {
+        None
     }
-    let raw_ok = q
-        .split_whitespace()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .all(|t| t.chars().count() >= 3);
-    if !raw_ok {
-        return None;
+}
+
+fn append_article_body_and_meta_fallback(sql: &mut String, bind: &mut Vec<String>, tok: &str) {
+    if !tok.is_ascii() {
+        sql.push_str(
+            "INSTR(COALESCE(a.content_html,''), ?) > 0
+             OR INSTR(COALESCE(a.rewrite_title,''), ?) > 0
+             OR INSTR(COALESCE(a.rewrite_body,''), ?) > 0
+             OR INSTR(COALESCE(a.translation_md,''), ?) > 0
+             OR INSTR(COALESCE(NULLIF(qs.custom_name,''), pf.title, os.name, qs.name, ''), ?) > 0
+             OR INSTR(COALESCE(am.labels_json,''), ?) > 0
+             OR INSTR(COALESCE(am.doc_note,''), ?) > 0",
+        );
+        for _ in 0..7 {
+            bind.push(tok.to_string());
+        }
+    } else {
+        sql.push_str(
+            "COALESCE(a.content_html,'') LIKE ?
+             OR COALESCE(a.rewrite_title,'') LIKE ?
+             OR COALESCE(a.rewrite_body,'') LIKE ?
+             OR COALESCE(a.translation_md,'') LIKE ?
+             OR COALESCE(NULLIF(qs.custom_name,''), pf.title, os.name, qs.name, '') LIKE ?
+             OR COALESCE(am.labels_json,'') LIKE ?
+             OR COALESCE(am.doc_note,'') LIKE ?",
+        );
+        let pat = format!("%{tok}%");
+        for _ in 0..7 {
+            bind.push(pat.clone());
+        }
     }
-    Some(tokens.join(" AND "))
+}
+fn append_article_short_token_clause(sql: &mut String, bind: &mut Vec<String>, tok: &str) {
+    if !tok.is_ascii() {
+        // CJK / non-ASCII short token: zero-allocation INSTR scan across title, summary, source, meta, AND full body columns
+        sql.push_str(
+            " AND (INSTR(a.title, ?) > 0
+                OR INSTR(COALESCE(a.title_zh,''), ?) > 0
+                OR INSTR(a.summary, ?) > 0
+                OR INSTR(COALESCE(a.content_html,''), ?) > 0
+                OR INSTR(COALESCE(a.rewrite_title,''), ?) > 0
+                OR INSTR(COALESCE(a.rewrite_body,''), ?) > 0
+                OR INSTR(COALESCE(a.translation_md,''), ?) > 0
+                OR INSTR(COALESCE(NULLIF(qs.custom_name,''), pf.title, os.name, NULLIF(a.source_name,''), qs.name, ''), ?) > 0
+                OR INSTR(COALESCE(am.labels_json,''), ?) > 0
+                OR INSTR(COALESCE(am.doc_note,''), ?) > 0)",
+        );
+        for _ in 0..10 {
+            bind.push(tok.to_string());
+        }
+    } else {
+        // ASCII 1-2 char token (e.g. "AI", "Go", "X"): SQLite LIKE is ASCII case-insensitive without LOWER() allocation
+        sql.push_str(
+            " AND (a.title LIKE ?
+                OR COALESCE(a.title_zh,'') LIKE ?
+                OR a.summary LIKE ?
+                OR COALESCE(a.content_html,'') LIKE ?
+                OR COALESCE(a.rewrite_title,'') LIKE ?
+                OR COALESCE(a.rewrite_body,'') LIKE ?
+                OR COALESCE(a.translation_md,'') LIKE ?
+                OR COALESCE(NULLIF(qs.custom_name,''), pf.title, os.name, NULLIF(a.source_name,''), qs.name, '') LIKE ?
+                OR COALESCE(am.labels_json,'') LIKE ?
+                OR COALESCE(am.doc_note,'') LIKE ?)",
+        );
+        let pat = format!("%{tok}%");
+        for _ in 0..10 {
+            bind.push(pat.clone());
+        }
+    }
+}
+
+fn append_highlight_short_token_clause(sql: &mut String, bind: &mut Vec<String>, tok: &str) {
+    if !tok.is_ascii() {
+        sql.push_str(
+            " AND (INSTR(quote_orig, ?) > 0
+                OR INSTR(quote_zh, ?) > 0
+                OR INSTR(note, ?) > 0
+                OR INSTR(source_title, ?) > 0
+                OR INSTR(source_author, ?) > 0
+                OR INSTR(COALESCE(tags_json,''), ?) > 0)",
+        );
+        for _ in 0..6 {
+            bind.push(tok.to_string());
+        }
+    } else {
+        sql.push_str(
+            " AND (quote_orig LIKE ?
+                OR quote_zh LIKE ?
+                OR note LIKE ?
+                OR source_title LIKE ?
+                OR source_author LIKE ?
+                OR COALESCE(tags_json,'') LIKE ?)",
+        );
+        let pat = format!("%{tok}%");
+        for _ in 0..6 {
+            bind.push(pat.clone());
+        }
+    }
 }
 
 pub struct RssDb {
@@ -1477,21 +1583,50 @@ impl RssDb {
                  ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
                  ON CONFLICT(id) DO UPDATE SET
                    source_name = CASE WHEN excluded.source_name != '' THEN excluded.source_name ELSE articles.source_name END,
-                   title = excluded.title,
+                   title = CASE
+                     WHEN articles.id LIKE 'social:wb:%'
+                      AND COALESCE(articles.social_meta_json, '') NOT LIKE '%\"truncated\":true%'
+                      AND COALESCE(excluded.social_meta_json, '') LIKE '%\"truncated\":true%'
+                      AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
+                     THEN articles.title
+                     ELSE excluded.title
+                   END,
                    title_zh = COALESCE(excluded.title_zh, articles.title_zh),
-                   summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE articles.summary END,
+                   summary = CASE
+                     WHEN articles.id LIKE 'social:wb:%'
+                      AND COALESCE(articles.social_meta_json, '') NOT LIKE '%\"truncated\":true%'
+                      AND COALESCE(excluded.social_meta_json, '') LIKE '%\"truncated\":true%'
+                      AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
+                     THEN articles.summary
+                     WHEN excluded.summary != '' THEN excluded.summary
+                     ELSE articles.summary
+                   END,
                    link = CASE WHEN excluded.link != '' THEN excluded.link ELSE articles.link END,
                    image = COALESCE(excluded.image, articles.image),
                    audio_url = COALESCE(excluded.audio_url, articles.audio_url),
                    video_url = COALESCE(excluded.video_url, articles.video_url),
                    published = COALESCE(excluded.published, articles.published),
                    published_ts = CASE WHEN excluded.published_ts > 0 THEN excluded.published_ts ELSE articles.published_ts END,
-                   content_html = COALESCE(excluded.content_html, articles.content_html),
+                   content_html = CASE
+                     WHEN articles.id LIKE 'social:wb:%'
+                      AND COALESCE(articles.social_meta_json, '') NOT LIKE '%\"truncated\":true%'
+                      AND COALESCE(excluded.social_meta_json, '') LIKE '%\"truncated\":true%'
+                      AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
+                     THEN articles.content_html
+                     ELSE COALESCE(excluded.content_html, articles.content_html)
+                   END,
                    rewrite_title = COALESCE(excluded.rewrite_title, articles.rewrite_title),
                    rewrite_body = COALESCE(excluded.rewrite_body, articles.rewrite_body),
                    translation_md = COALESCE(excluded.translation_md, articles.translation_md),
                    fetched_at = excluded.fetched_at,
-                   social_meta_json = COALESCE(excluded.social_meta_json, articles.social_meta_json)",
+                   social_meta_json = CASE
+                     WHEN articles.id LIKE 'social:wb:%'
+                      AND COALESCE(articles.social_meta_json, '') NOT LIKE '%\"truncated\":true%'
+                      AND COALESCE(excluded.social_meta_json, '') LIKE '%\"truncated\":true%'
+                      AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
+                     THEN articles.social_meta_json
+                     ELSE COALESCE(excluded.social_meta_json, articles.social_meta_json)
+                   END",
                 params![
                     a.id,
                     a.source_id,
@@ -1550,15 +1685,42 @@ impl RssDb {
         query: Option<&str>,
         limit: i64,
     ) -> Result<Vec<RssArticle>> {
+        self.list_articles_paged(
+            origin,
+            source_id,
+            divider,
+            group_name,
+            only_bookmarked,
+            only_unread,
+            query,
+            limit,
+            0,
+        )
+    }
+
+    pub fn list_articles_paged(
+        &self,
+        origin: Option<&str>,
+        source_id: Option<&str>,
+        divider: Option<&str>,
+        group_name: Option<&str>,
+        only_bookmarked: bool,
+        only_unread: bool,
+        query: Option<&str>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<RssArticle>> {
+        let safe_limit = limit.clamp(1, 501);
+        let safe_offset = offset.max(0);
         let parsed = query
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(crate::query_dsl::ParsedQuery::parse);
         let use_dsl = parsed.as_ref().is_some_and(|p| p.has_structured_filters());
         let sql_limit = if use_dsl {
-            (limit * 4).clamp(200, 1200)
+            ((safe_offset + safe_limit) * 4).clamp(200, 4000)
         } else {
-            limit.clamp(1, 500)
+            safe_limit
         };
         let mut sql = String::from(
             "SELECT a.id, a.source_id,
@@ -1618,38 +1780,32 @@ impl RssDb {
         }
         if !use_dsl {
             if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(fts_q) = build_fts5_trigram_query(q) {
-                    sql.push_str(
-                        " AND a.id IN (
-                            SELECT article_id FROM articles_fts WHERE articles_fts MATCH ?
-                            UNION
-                            SELECT article_id FROM article_meta WHERE labels_json LIKE ? OR doc_note LIKE ?
-                            UNION
-                            SELECT a2.id FROM articles a2
-                            LEFT JOIN qiaomu_sources qs2 ON qs2.id = a2.source_id
-                            LEFT JOIN personal_feeds pf2 ON pf2.id = a2.source_id
-                            LEFT JOIN obsidian_sources os2 ON os2.id = a2.source_id
-                            WHERE COALESCE(NULLIF(qs2.custom_name,''), pf2.title, os2.name, qs2.name, '') LIKE ?
-                        )",
-                    );
-                    let pat = format!("%{q}%");
-                    bind.push(fts_q);
-                    bind.push(pat.clone());
-                    bind.push(pat.clone());
-                    bind.push(pat);
-                } else {
-                    sql.push_str(" AND (a.title LIKE ? OR COALESCE(a.title_zh,'') LIKE ? OR a.summary LIKE ? OR COALESCE(NULLIF(qs.custom_name,''), pf.title, os.name, NULLIF(a.source_name,''), qs.name) LIKE ? OR COALESCE(am.labels_json,'') LIKE ? OR COALESCE(am.doc_note,'') LIKE ?)");
-                    let pat = format!("%{q}%");
-                    for _ in 0..6 {
-                        bind.push(pat.clone());
+                for raw in q.split_whitespace().map(str::trim).filter(|s| !s.is_empty()) {
+                    if raw.chars().count() >= 3 {
+                        let fts_tok = format!("\"{}\"", raw.replace('"', "\"\""));
+                        sql.push_str(
+                            " AND (a.id IN (SELECT article_id FROM articles_fts WHERE articles_fts MATCH ?) OR ",
+                        );
+                        bind.push(fts_tok);
+                        append_article_body_and_meta_fallback(&mut sql, &mut bind, raw);
+                        sql.push(')');
+                    } else {
+                        append_article_short_token_clause(&mut sql, &mut bind, raw);
                     }
                 }
             }
         }
-        sql.push_str(&format!(
-            " ORDER BY a.published_ts DESC, a.fetched_at DESC LIMIT {}",
-            sql_limit
-        ));
+        if use_dsl || safe_offset == 0 {
+            sql.push_str(&format!(
+                " ORDER BY a.published_ts DESC, a.fetched_at DESC LIMIT {}",
+                sql_limit
+            ));
+        } else {
+            sql.push_str(&format!(
+                " ORDER BY a.published_ts DESC, a.fetched_at DESC LIMIT {} OFFSET {}",
+                sql_limit, safe_offset
+            ));
+        }
         let mut stmt = self.conn.prepare(&sql)?;
         let params_refs: Vec<&dyn rusqlite::ToSql> =
             bind.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
@@ -1690,14 +1846,19 @@ impl RssDb {
             Ok(art)
         })?;
         let mut items: Vec<RssArticle> = Vec::new();
+        let mut skipped_dsl = 0_i64;
         for art in rows.flatten() {
             if let Some(ref pq) = parsed {
                 if use_dsl && !pq.matches_article(&art) {
                     continue;
                 }
             }
+            if use_dsl && skipped_dsl < safe_offset {
+                skipped_dsl += 1;
+                continue;
+            }
             items.push(art);
-            if items.len() >= limit.clamp(1, 500) as usize {
+            if items.len() >= safe_limit as usize {
                 break;
             }
         }
@@ -1881,14 +2042,16 @@ impl RssDb {
         }
         if !use_dsl {
             if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(fts_q) = build_fts5_trigram_query(q) {
-                    sql.push_str(" AND id IN (SELECT highlight_id FROM highlights_fts WHERE highlights_fts MATCH ?)");
-                    bind.push(fts_q);
-                } else {
-                    sql.push_str(" AND (quote_orig LIKE ? OR quote_zh LIKE ? OR note LIKE ? OR source_title LIKE ? OR COALESCE(tags_json,'') LIKE ?)");
-                    let pat = format!("%{q}%");
-                    for _ in 0..5 {
-                        bind.push(pat.clone());
+                for raw in q.split_whitespace().map(str::trim).filter(|s| !s.is_empty()) {
+                    if raw.chars().count() >= 3 {
+                        let fts_tok = format!("\"{}\"", raw.replace('"', "\"\""));
+                        sql.push_str(
+                            " AND (id IN (SELECT highlight_id FROM highlights_fts WHERE highlights_fts MATCH ?) OR source_author LIKE ?)",
+                        );
+                        bind.push(fts_tok);
+                        bind.push(format!("%{raw}%"));
+                    } else {
+                        append_highlight_short_token_clause(&mut sql, &mut bind, raw);
                     }
                 }
             }
@@ -2367,12 +2530,12 @@ fn opening_library_leaves_retired_tables_untouched() -> Result<()> {
     let path = dir.path().join("library.db");
     let retired = ["later_state", "learning_sessions", "highlight_fsrs"];
     {
-        let mut db = RssDb::open(&path)?;
+        let db = RssDb::open(&path)?;
         for name in retired {
             db.conn.execute_batch(&format!("CREATE TABLE {name}(id INTEGER); INSERT INTO {name} VALUES (42);"))?;
         }
     }
-    let mut db = RssDb::open(&path)?;
+    let db = RssDb::open(&path)?;
     for name in retired {
         let id: i64 = db.conn.query_row(&format!("SELECT id FROM {name}"), [], |row| row.get(0))?;
         assert_eq!(id, 42);
@@ -2653,5 +2816,183 @@ fn fts5_trigram_search_readonly_pool_and_batch_highlights() -> Result<()> {
 
     let counts = ro.count_highlights_by_kind("book")?;
     assert_eq!(counts.get("book-42").copied(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn upsert_articles_guards_weibo_fulltext_against_truncated_downgrade() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("wb_guard.db");
+    let mut db = RssDb::open(&path)?;
+
+    let make_wb = |html: &str, truncated: bool| RssArticle {
+        id: "social:wb:888001".into(),
+        source_id: "social:wb".into(),
+        source_name: "水晶苍蝇拍".into(),
+        origin: "social".into(),
+        title: if truncated { "截断标题".into() } else { "完整标题".into() },
+        title_zh: None,
+        summary: html.chars().take(60).collect(),
+        link: "https://weibo.com/12345/Abc".into(),
+        image: None,
+        audio_url: None,
+        video_url: None,
+        published: None,
+        published_ts: 1000,
+        content_html: Some(html.into()),
+        rewrite_title: None,
+        rewrite_body: None,
+        translation_md: None,
+        is_read: false,
+        is_bookmarked: false,
+        has_rewrite: false,
+        has_translation: false,
+        local_path: None,
+        labels: vec!["微博".into()],
+        doc_note: None,
+        triage_status: String::new(),
+        reading_minutes: 1,
+        highlight_count: 0,
+        social_meta_json: Some(if truncated {
+            r#"{"platform":"weibo","author":"水晶苍蝇拍","handle":"uid:12345","images":[],"likes":0,"reposts":0,"replies":0,"isRepost":false,"truncated":true}"#.into()
+        } else {
+            r#"{"platform":"weibo","author":"水晶苍蝇拍","handle":"uid:12345","images":[],"likes":0,"reposts":0,"replies":0,"isRepost":false,"longtextChecked":true}"#.into()
+        }),
+    };
+
+    let full_html = "<p>这是非常完整的微博长文内容，包含第一段、第二段以及第三段的全部细节，不会被后续失败的刷新覆盖。</p>";
+    let short_html = "<p>这是被截断的摘要</p>";
+
+    // 1. Insert full version, then try to upsert truncated version -> full must be preserved
+    db.upsert_articles(&[make_wb(full_html, false)])?;
+    db.upsert_articles(&[make_wb(short_html, true)])?;
+    let stored = db.get_article("social:wb:888001")?.unwrap();
+    assert_eq!(stored.content_html.as_deref(), Some(full_html));
+    assert!(!stored.social_meta_json.as_deref().unwrap().contains("\"truncated\":true"));
+
+    // 2. Insert truncated version first (new id), then upgrade with full version -> full must win
+    let mut trunc_first = make_wb(short_html, true);
+    trunc_first.id = "social:wb:888002".into();
+    let mut full_second = make_wb(full_html, false);
+    full_second.id = "social:wb:888002".into();
+    db.upsert_articles(&[trunc_first])?;
+    db.upsert_articles(&[full_second])?;
+    let upgraded = db.get_article("social:wb:888002")?.unwrap();
+    assert_eq!(upgraded.content_html.as_deref(), Some(full_html));
+    assert!(upgraded.social_meta_json.as_deref().unwrap().contains("\"longtextChecked\":true"));
+    Ok(())
+}
+
+#[test]
+fn two_char_cjk_ascii_and_mixed_queries_recall_body_and_use_fts_narrowing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("short_search.db");
+    let mut db = RssDb::open(&path)?;
+
+    let body_only_article = RssArticle {
+        id: "art-body-only-1".into(),
+        source_id: "wechat-qiaomu".into(),
+        source_name: "向阳乔木".into(),
+        origin: "qiaomu".into(),
+        title: "周末复盘随笔".into(),
+        summary: "记录本周工作与休息".into(),
+        link: "https://blog.qiaomu.ai/weekend".into(),
+        published_ts: 1_700_000_500_000,
+        content_html: Some("<p>清晨去水库玩了半天路亚，回来实测了 Agent 记忆架构与 ai 编程流。</p>".into()),
+        ..Default::default()
+    };
+    db.upsert_articles(&[body_only_article])?;
+
+    db.insert_highlight(&HighlightItem {
+        id: "hl-short-1".into(),
+        source_kind: "book".into(),
+        source_id: "book-naval".into(),
+        source_title: "纳瓦尔宝典".into(),
+        source_author: "Naval Ravikant".into(),
+        source_url: "sip://book/book-naval".into(),
+        quote_orig: "Productize yourself with code and media leverage.".into(),
+        quote_zh: "用代码和媒体杠杆将自己产品化。".into(),
+        note: "核心财富洞察".into(),
+        time_label: "第 1 章".into(),
+        timestamp_sec: None,
+        created_at: 1_700_000_600_000,
+        color: "amber".into(),
+        tags: vec!["杠杆".into()],
+        anchor_json: "{}".into(),
+        position_order: 1.0,
+        external_id: String::new(),
+    })?;
+
+    // 1. 2-char CJK body-only recall ("路亚" is ONLY in content_html, not title/summary)
+    let hit_cjk = db.list_articles(None, None, None, None, false, false, Some("路亚"), 20)?;
+    assert_eq!(hit_cjk.len(), 1);
+    assert_eq!(hit_cjk[0].id, "art-body-only-1");
+
+    // 2. 2-char uppercase ASCII body-only recall ("AI" matches lowercase "ai" in content_html)
+    let hit_ascii = db.list_articles(None, None, None, None, false, false, Some("AI"), 20)?;
+    assert_eq!(hit_ascii.len(), 1);
+    assert_eq!(hit_ascii[0].id, "art-body-only-1");
+
+    // 3. Mixed FTS (>=3 chars "Agent") + short CJK ("架构") narrows via FTS5 AND verifies short token in body
+    let (fts_q, short_toks) = split_fts_and_short_tokens("Agent 架构");
+    assert_eq!(fts_q.as_deref(), Some("\"Agent\""));
+    assert_eq!(short_toks, vec!["架构".to_string()]);
+    let hit_mixed = db.list_articles(None, None, None, None, false, false, Some("Agent 架构"), 20)?;
+    assert_eq!(hit_mixed.len(), 1);
+    assert_eq!(hit_mixed[0].id, "art-body-only-1");
+
+    let miss_mixed = db.list_articles(None, None, None, None, false, false, Some("Agent 台钓"), 20)?;
+    assert!(miss_mixed.is_empty());
+
+    // 4. Highlights mixed FTS ("Naval") + 2-char CJK ("杠杆")
+    let hl_hits = db.list_highlights(None, Some("Naval 杠杆"))?;
+    assert_eq!(hl_hits.len(), 1);
+    assert_eq!(hl_hits[0].id, "hl-short-1");
+    Ok(())
+}
+
+#[test]
+fn list_articles_paged_returns_disjoint_pages_and_reaches_deep_archive() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("paged_articles.db");
+    let mut db = RssDb::open(&path)?;
+
+    let total = 265usize;
+    let mut items = Vec::with_capacity(total);
+    for i in 0..total {
+        items.push(RssArticle {
+            id: format!("bm-art-{i:03}"),
+            source_id: "wechat-qiaomu".into(),
+            source_name: "向阳乔木".into(),
+            origin: "qiaomu".into(),
+            title: format!("收藏长文 #{i}"),
+            summary: "分页归档校验".into(),
+            link: format!("https://blog.qiaomu.ai/p/{i}"),
+            published_ts: 1_700_000_000_000 + (i as i64) * 1000,
+            is_bookmarked: true,
+            ..Default::default()
+        });
+    }
+    db.upsert_articles(&items)?;
+
+    // Fetch 3 consecutive 120-item pages (+1 probe pattern used by /rss/articles)
+    let p1 = db.list_articles_paged(None, None, None, None, false, true, None, 121, 0)?;
+    assert_eq!(p1.len(), 121);
+    let page1 = &p1[..120];
+
+    let p2 = db.list_articles_paged(None, None, None, None, false, true, None, 121, 120)?;
+    assert_eq!(p2.len(), 121);
+    let page2 = &p2[..120];
+
+    let p3 = db.list_articles_paged(None, None, None, None, false, true, None, 121, 240)?;
+    assert_eq!(p3.len(), 25); // 265 - 240 = 25 (hasMore = false)
+
+    let mut seen = std::collections::HashSet::new();
+    for a in page1.iter().chain(page2.iter()).chain(p3.iter()) {
+        assert!(seen.insert(a.id.clone()), "duplicate id across pages: {}", a.id);
+    }
+    assert_eq!(seen.len(), total);
+    // Earliest article (#0) previously truncated beyond 120/200 cap is now reachable on page 3!
+    assert_eq!(p3.last().unwrap().id, "bm-art-000");
     Ok(())
 }

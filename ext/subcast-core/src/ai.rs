@@ -265,7 +265,7 @@ async fn ask_json(ctx: &CoreCtx, p: &llm::Provider, system: &str, payload: &Valu
         system,
         &[llm::Message { role: "user".into(), content: payload.to_string() }],
         Some(8000),
-        Some(p.protocol == "openai"),
+        Some(p.protocol == "openai" || p.protocol == "cli"),
         Some(true),
         sink,
     )

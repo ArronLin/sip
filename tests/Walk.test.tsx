@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Walk.tsx 的合成窗口与 NSH 测试引擎。
- * [OUTPUT]: 验证词卡暂停、原声和关闭后续播。验证字标独立于内容语言、生词点查、点击遮罩关闭、工具位置、字幕翻译选词、换书、译文补全、快速切换、回看、金句、单词、阅读返回和键盘切换。
+ * [OUTPUT]: 验证词卡暂停、原声和关闭后续播。验证字标独立于内容语言、生词点查、点击遮罩关闭、工具位置、字幕翻译选词、换书、译文补全、快速切换、回看与前进历史、左右箭头与 J/K/空格键盘切换、弹层拦截、金句和阅读返回。
  * [POS]: 在隔离的测试资料中执行，无需登录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -141,5 +141,38 @@ test("四类漫步、回看、键盘和阅读返回", async () => {
   expect(!!first).toBe(true);
   await app.keyboard.press("space");
   await app.wait(400);
-  expect(!!read() && first !== read()).toBe(true);
+  const second = read();
+  expect(!!second && first !== second).toBe(true);
+  await app.keyboard.press("left");
+  await app.waitFor("text:下一条");
+  expect(read()).toBe(first);
+  await app.keyboard.press("right");
+  await app.waitFor("text:换一条");
+  expect(read()).toBe(second);
+  await app.keyboard.press("k");
+  await app.waitFor("text:下一条");
+  expect(read()).toBe(first);
+  await app.keyboard.press("j");
+  await app.waitFor("text:换一条");
+  expect(read()).toBe(second);
+  await app.keyboard.press("j");
+  await app.wait(400);
+  const third = read();
+  expect(!!third && third !== second).toBe(true);
+  await app.press("id:walk-quote");
+  await app.waitFor("id:quote-copy-0");
+  await app.press("id:quote-copy-0");
+  const lockedQuote = app.clipboard();
+  await app.press("id:quote-poster-0");
+  await app.waitFor("id:poster-image", { timeout: 10000 });
+  await app.keyboard.press("left");
+  await app.keyboard.press("right");
+  await app.keyboard.press("k");
+  await app.keyboard.press("j");
+  await app.keyboard.press("space");
+  await app.wait(200);
+  await app.press("id:poster-close");
+  await app.waitFor("id:quote-copy-0");
+  await app.press("id:quote-copy-0");
+  expect(app.clipboard()).toBe(lockedQuote);
 });

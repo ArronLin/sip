@@ -4,7 +4,7 @@
  * [POS]: 书架封面弹层。简介加载不阻塞本地数据、阅读和书摘入口。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, openUrl, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, openUrl, Scroll, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
 import { bookPopular, openBookReader, popularCount } from "../store/bookStore";
@@ -32,23 +32,37 @@ export function WeReadDetails(p: {
   const extra = signal<Awaited<ReturnType<typeof sipApi.fetchWeReadInfo>> | null>(null);
   const failed = signal(false);
   const loading = signal(false);
-  async function fetchInfo() {
-    if (loading()) return;
+  const hotCount = signal("…");
+  let reqSeq = 0;
+
+  async function fetchInfo(bookId = p.book.bookId) {
+    const seq = ++reqSeq;
     loading.set(true);
     failed.set(false);
     try {
-      extra.set(await sipApi.fetchWeReadInfo(p.book.bookId));
+      const info = await sipApi.fetchWeReadInfo(bookId);
+      if (seq === reqSeq) extra.set(info);
     } catch {
-      failed.set(true);
+      if (seq === reqSeq) failed.set(true);
     } finally {
-      loading.set(false);
+      if (seq === reqSeq) loading.set(false);
     }
   }
-  void fetchInfo();
-  const hotCount=signal("…");
-  void bookPopular(p.book.bookId)
-    .then(result=>hotCount.set(popularCount(result)))
-    .catch(()=>hotCount.set("—"));
+
+  effect(() => {
+    const id = p.book.bookId;
+    extra.set(null);
+    hotCount.set("…");
+    void fetchInfo(id);
+    const seq = reqSeq;
+    void bookPopular(id)
+      .then((result) => {
+        if (seq === reqSeq) hotCount.set(popularCount(result));
+      })
+      .catch(() => {
+        if (seq === reqSeq) hotCount.set("—");
+      });
+  });
   const book = computed(() => ({
     ...p.book,
     cover: extra()?.cover || p.book.cover,
@@ -90,12 +104,12 @@ export function WeReadDetails(p: {
             <ShelfCover book={book()} width={164} />
             <View class="w-full gap-2">
               <View class="flex-row justify-between">
-                <Text class="text-[12px] text-[#79746C] dark:text-[#BDB9AE]">阅读进度</Text>
-                <Text class="text-[12px] font-medium text-[#35322F] dark:text-[#F5F3EF]">
+                <Text class="text-[12px] text-muted-foreground">阅读进度</Text>
+                <Text class="text-[12px] font-medium tabular-nums text-foreground">
                   {shelfProgress(book())}
                 </Text>
               </View>
-              <View class="h-1 rounded-full bg-black/[0.07] dark:bg-white/[0.12] overflow-hidden">
+              <View class="h-1 rounded-full bg-border overflow-hidden">
                 <View
                   style={{
                     width: `${book().finishReading ? 100 : Math.max(0, Math.min(100, book().readingProgress))}%`,
@@ -104,7 +118,7 @@ export function WeReadDetails(p: {
                 />
               </View>
               <If when={book().readUpdateTime > 0}>
-                <Text class="text-[11px] text-[#817D76] dark:text-[#AFAA9E]">
+                <Text class="text-[11px] text-muted-foreground">
                   最近更新　{new Date(book().readUpdateTime * 1000).toISOString().slice(0, 10)}
                 </Text>
               </If>
@@ -112,12 +126,12 @@ export function WeReadDetails(p: {
           </View>
           <View class="flex-1 min-w-0 gap-2">
             <View class="flex-row items-start gap-3">
-              <Text class="flex-1 text-[19px] font-semibold leading-[26px] line-clamp-3 text-[#211F1D] dark:text-[#F4F1EE]">
+              <Text class="flex-1 text-[19px] font-semibold leading-[26px] line-clamp-3 text-foreground">
                 {book().title}
               </Text>
               <SipDialogCloseButton testID="details-close" onPress={p.close} />
             </View>
-            <Text class="text-[13px] text-[#534F48] dark:text-[#C6C2BC] line-clamp-1">
+            <Text class="text-[13px] text-muted-foreground line-clamp-1">
               {book().author || "未知作者"}
             </Text>
             <Text class="text-[11.5px] leading-[17px] line-clamp-2 text-[#827D76] dark:text-[#ACA69F]">

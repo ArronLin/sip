@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on BilingualDisplayMode from "../types"
- * [OUTPUT]: exports BilingualBlockKind, TranslatableBlock, isNonChineseText, extractTranslatableBlocks, and composeBilingualHtml
+ * [OUTPUT]: exports BilingualBlockKind, TranslatableBlock, isNonChineseText, isPredominantlyForeignArticle, extractTranslatableBlocks, and composeBilingualHtml
  * [POS]: Core bilingual line/paragraph segmentation & non-natural-language filtering shared by BilingualArticleBody, ArticleReader, and SocialStreamView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -65,12 +65,15 @@ function detectBlockKind(part: string): BilingualBlockKind {
 function isPureNoiseLine(plain: string): boolean {
   const t = plain.trim();
   if (!t) return true;
+  // CSS declarations (e.g. "display:inline-block;", "border-radius:999px;") or raw HTML attribute fragments (e.g. 'target="_blank"')
+  if (/^[a-z\-]+\s*:\s*[^;]{1,80};?$/i.test(t)) return true;
+  if (/^(?:[a-z\-:]+=(?:"[^"]*"|'[^']*')\s*)+>?$/i.test(t)) return true;
   // Pure URLs, pure @handles, hashtags, or numeric/symbol strings need no translation
   const withoutRefs = t
     .replace(/https?:\/\/\S+/gi, "")
     .replace(/@[A-Za-z0-9_.\-]+/g, "")
     .replace(/#[A-Za-z0-9_.\-]+/g, "")
-    .replace(/[\d.,:%$/+\-–—()[\]{}•·\s]+/g, "")
+    .replace(/[\d.,:%$/+\-–—()[\]{}•·;="'<>_\\\s]+/g, "")
     .trim();
   return withoutRefs.length < 4;
 }
@@ -93,29 +96,105 @@ export function isNonChineseText(raw: string): boolean {
   return cjkCount / nonSpaceLen < 0.15;
 }
 
+/**
+ * 判断整篇文章或动态正文在整体上是否为外文（非中文）内容。
+ * 避免中文长文（如科技周刊、中文博客）仅因夹杂 1–2 句英文引用、仓库名或图片说明而误触发全文双语翻译与错误提示。
+ */
+export function isPredominantlyForeignArticle(htmlOrText: string, title = ""): boolean {
+  const plain = stripTagsToPlain(htmlOrText)
+    .replace(/https?:\/\/\S+/gi, "")
+    .trim();
+  if (!plain) return isNonChineseText(title);
+  const cjkCount = plain.match(/[\u4E00-\u9FFF]/g)?.length ?? 0;
+  const kanaCount = plain.match(/[\u3040-\u30FF]/g)?.length ?? 0;
+  if (kanaCount >= 6 && kanaCount * 4 >= cjkCount) return true;
+  const nonSpaceLen = plain.replace(/\s+/g, "").length;
+  if (nonSpaceLen === 0) return false;
+  // 明显以中文撰写的文章：汉字达一定规模且占比显著，直接判定为中文正文
+  if (cjkCount >= 40 && cjkCount / nonSpaceLen >= 0.16) return false;
+  if (cjkCount >= 12 && cjkCount / nonSpaceLen >= 0.25) return false;
+  const { translatableTexts } = extractTranslatableBlocks(htmlOrText);
+  return translatableTexts.length > 0;
+}
+
+function splitOutsideHtmlTags(html: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote) {
+      if (ch === quote && html[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (depth > 0 && (ch === '"' || ch === "'")) {
+      quote = ch;
+      continue;
+    }
+    if (ch === "<") {
+      depth++;
+      continue;
+    }
+    if (ch === ">" && depth > 0) {
+      depth--;
+      continue;
+    }
+    if (depth === 0 && ch === "\n") {
+      const seg = html.slice(start, i).trim();
+      if (seg) out.push(seg);
+      start = i + 1;
+    }
+  }
+  const tail = html.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function hasBalancedAngleBrackets(fragment: string): boolean {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < fragment.length; i++) {
+    const ch = fragment[i]!;
+    if (quote) {
+      if (ch === quote && fragment[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (depth > 0 && (ch === '"' || ch === "'")) {
+      quote = ch;
+      continue;
+    }
+    if (ch === "<") depth++;
+    else if (ch === ">") {
+      if (depth === 0) return false;
+      depth--;
+    }
+  }
+  return depth === 0;
+}
+
 function splitParagraphInnerLines(part: string): string[] {
   const trimmed = part.trim();
   const pMatch = trimmed.match(/^<p\b[^>]*>([\s\S]*)<\/p>$/i);
   const inner = pMatch ? pMatch[1] : (!/^</.test(trimmed) ? trimmed : null);
   if (!inner) return [trimmed];
 
-  // Double breaks always split into separate aligned blocks
-  const byDouble = inner
-    .split(/(?:<br\s*\/?>\s*){2,}|\n{2,}/gi)
+  // Double `<br>` breaks (outside tag attributes) split into separate aligned blocks
+  const byDoubleBr = inner
+    .split(/(?:<br\s*\/?>\s*){2,}/gi)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (byDouble.length > 1) {
-    return byDouble.map((seg) => `<p>${seg}</p>`);
+  if (byDoubleBr.length > 1 && byDoubleBr.every(hasBalancedAngleBrackets)) {
+    return byDoubleBr.map((seg) => `<p>${seg}</p>`);
   }
 
-  // Single line breaks inside social threads split line-by-line when lines are distinct sentences (>= 18 chars)
-  const bySingle = inner
-    .split(/<br\s*\/?>|\n/gi)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  // Single line breaks (`<br>` or `\n` strictly outside HTML `<...>` tags!) split social threads line-by-line
+  const normalizedBr = inner.replace(/<br\s*\/?>/gi, "\n");
+  const bySingle = splitOutsideHtmlTags(normalizedBr);
   if (
     bySingle.length > 1 &&
     bySingle.length <= 16 &&
+    bySingle.every(hasBalancedAngleBrackets) &&
     bySingle.some((seg) => stripTagsToPlain(seg).length >= 18)
   ) {
     return bySingle.map((seg) => `<p>${seg}</p>`);

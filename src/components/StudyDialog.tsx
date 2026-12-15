@@ -8,23 +8,23 @@ import {Clipboard,computed,signal,Scroll,Text,View,cleanup} from "nsh";
 import {Input} from "nsh/base";
 import {SipButton as Button} from "./SipButton";
 import {SipDialog} from "./SipDialog";
-import {activeEpisodeDetail,episodes,selectedEpisodeId,notify,mediaAiJob} from "../store/appStore";
+import {activeEpisodeDetail,episodes,selectedEpisodeId,notify,getMediaAiJob} from "../store/appStore";
 import {sipApi} from "../api/client";
 import {pane,editLine,playhead,playbackTime,upNext,enqueue,sleepUntil,stamps,missing,serialize,type Chapter,type OutputFormat,type Display} from "../store/study";
+import { buildTranscriptPdfHtml } from "../utils/exportPdfHtml";
 import type {EpisodeDetail} from "../types";
 import {formatClock} from "../utils/format";
 
-const hint="text-[12px] leading-[19px] text-[#77716B] dark:text-[#BDB7AF]";
-const title="text-[13px] font-semibold text-[#272420] dark:text-[#EFEDE7]";
+const hint="text-[12px] leading-[19px] text-muted-foreground";
+const title="text-[13px] font-semibold text-foreground";
 const row="flex-row flex-wrap gap-1.5 items-center";
 type Track={auto:boolean;language:string};
 export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(sec:number)=>void;play:(id:string)=>void}){
-  const d=p.detail, id=d().episode.id;
+  const d=p.detail, id=()=>d().episode.id;
   const busy=signal(""),status=signal(""),error=signal(false);
-  const format=signal<OutputFormat>("srt"), language=signal<Display>(d().zh?.some(Boolean)?"both":"orig");
+  const format=signal<OutputFormat|"pdf">("srt"), language=signal<Display>(d().zh?.some(Boolean)?"both":"orig");
   const lines=()=>d().transcript?.segments??[];
-  const selected=editLine()??Math.max(0,p.index());
-  const index=()=>selected;
+  const index=()=>editLine()??Math.max(0,p.index());
   const current=()=>lines()[index()];
   const tracks=signal<Track[]>([]);
   const text=signal(current()?.text??"");
@@ -35,9 +35,9 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
     const a=stamps(d().episode.notes??"",d().episode.duration??0);
     return a.length?a:stamps(d().guide??"",d().episode.duration??0);
   });
-  const files=computed(()=>pane()==="导出"?serialize(d(),format(),language()):"");
+  const files=computed(()=>pane()==="导出"&&format()!=="pdf"?serialize(d(),format() as OutputFormat,language()):"");
   const failed=computed(()=>missing(d()));
-  const revision=d().study?.revision;
+  const revision=()=>d().study?.revision;
   const offset=()=>d().study?.offset??0;
   const source=()=>({youtube:"官方字幕","youtube-auto":"自动字幕",shared:"共享字幕",native:"本机识别",official:"官方字幕"} as Record<string,string>)[d().transcript?.source??""]??"当前字幕";
   const hasLines=()=>!!lines().length;
@@ -55,9 +55,10 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
   function update(action:string,params:Record<string,unknown>={},done="已更新字幕"){
     const label:Record<string,string>={offset:"调整时间",track:"切换字幕",align:"校准",reset:"恢复时间",edit:"应用修改"};
     return run(label[action]??"更新",async()=>{
-      if(mediaAiJob()?.episodeId===id)throw Error("请等本集内容生成完成后再试");
-      const updated=await sipApi.study<EpisodeDetail>(id,action,{...params,revision});
-      if(selectedEpisodeId()!==id)return;
+      const curId=id(), curRev=revision();
+      if(getMediaAiJob("deep",curId)||getMediaAiJob("guide",curId))throw Error("请等本集内容生成完成后再试");
+      const updated=await sipApi.study<EpisodeDetail>(curId,action,{...params,revision:curRev});
+      if(selectedEpisodeId()!==curId)return;
       activeEpisodeDetail.set(updated);
       if(alive)close();
       notify(done);
@@ -75,13 +76,14 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
   }
   function repair(){
     void run("补译",async()=>{
+      const curId=id(), curRev=revision();
       const ids=failed();
       for(let i=0;i<ids.length;i+=12){
-        if(!alive || selectedEpisodeId()!==id)return;
+        if(!alive || selectedEpisodeId()!==curId)return;
         message("正在补译 "+(i+1)+" / "+ids.length+" 句");
-        const r=await sipApi.study<{zh:EpisodeDetail["zh"]}>(id,"repair",{revision,ids:ids.slice(i,i+12)});
+        const r=await sipApi.study<{zh:EpisodeDetail["zh"]}>(curId,"repair",{revision:curRev,ids:ids.slice(i,i+12)});
         const cur=activeEpisodeDetail();
-        if(!cur||cur.episode.id!==id||cur.study?.revision!==revision)return;
+        if(!cur||cur.episode.id!==curId||cur.study?.revision!==curRev)return;
         activeEpisodeDetail.set({...cur,zh:r.zh});
       }
       message(failed().length?"还有 "+failed().length+" 句未译":"译文已补齐");
@@ -107,12 +109,12 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
         <If when={pane()==="章节"}>
           <If when={!chapters().length}><Text class={hint}>简介和导读中还没有章节时间。</Text>
             <Button label="查找共享章节" disabled={disabled} onPress={()=>run("查找章节",async()=>{
-              const r=await sipApi.study<{chapters:Chapter[]|null}>(id,"chapters");
-              more.set(r.chapters??[]);if(!more().length)message("这期节目还没有共享章节");
+              const r=await sipApi.study<{chapters:Chapter[]|null}>(id(),"chapters");
+              more.set(r.chapters??[]);if(!r.chapters?.length)message("这期节目还没有共享章节");
             })}/></If>
           <Each of={chapters()}>{ch=>
-            <View role="button" class="flex-row gap-3 py-2 hover:bg-black/[0.04] rounded-lg" onPress={()=>{close();p.jump(playbackTime(ch().start,d().study));}}>
-              <Text class="text-[12px] font-mono text-sip-accent">{formatClock(ch().start)}</Text>
+            <View role="button" style={{ cursor: "pointer" }} class="flex-row gap-3 py-2 px-2 hover:bg-accent active:opacity-75 rounded-lg" onPress={()=>{close();p.jump(playbackTime(ch().start,d().study));}}>
+              <Text class="text-[12px] font-mono tabular-nums text-sip-accent">{formatClock(ch().start)}</Text>
               <Text class={"flex-1 "+title}>{ch().title||"跳到这里"}</Text>
             </View>}
           </Each>
@@ -126,7 +128,7 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
           <If when={!!d().episode.videoId}>
             <Text class={title}>YouTube 字幕</Text>
             <Button testID="study-tracks" label="查看可用语言" disabled={disabled} onPress={()=>run("读取字幕轨",async()=>{
-              const r=await sipApi.study<{tracks:Track[]}>(id,"tracks");tracks.set(r.tracks);if(!r.tracks.length)message("没有可切换的字幕");
+              const r=await sipApi.study<{tracks:Track[]}>(id(),"tracks");tracks.set(r.tracks);if(!r.tracks.length)message("没有可切换的字幕");
             })}/>
             <Each of={tracks()}>{t=><Button label={t().language+(t().auto?" · 自动生成":" · 官方字幕")} disabled={disabled}
               onPress={()=>update("track",{auto:t().auto,language:t().language})}/>}</Each>
@@ -151,25 +153,33 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
         <If when={pane()==="校订"&&current()}>
           <Text class={hint}>第 {index()+1} 句 · {formatClock(current()?.start??0)}　仅修改这句，原时间保留。</Text>
           <Text class={title}>{current()?.text}</Text>
-          <Input testID="study-text" multiline value={text()} onChange={e=>text.set(e.value)} class="rounded-lg border border-[#DCD8CF] p-3 text-[14px] dark:text-white" style={{height:88}}/>
+          <Input testID="study-text" multiline value={text()} onChange={e=>text.set(e.value)} class="rounded-lg border border-border bg-card p-3 text-[14px] text-foreground" style={{height:88}}/>
           <Text class={hint}>优先用已安装的 Qwen3-ASR 试转。首次可能需要下载整期节目。应用后本句译文、导读和精读需重新生成。</Text>
           <View class={row}>
             <Button label="本机试转这句" disabled={disabled} onPress={()=>run("试转",async()=>{
-              const r=await sipApi.study<{text:string}>(id,"preview",{revision,index:index()});text.set(r.text);message("已试转，请核对后再应用");
+              const r=await sipApi.study<{text:string}>(id(),"preview",{revision:revision(),index:index()});text.set(r.text);message("已试转，请核对后再应用");
             })}/>
             <Button testID="study-apply" label="应用修改" variant="primary" disabled={()=>disabled()||!text().trim()||text().trim()===current()?.text}
               onPress={()=>update("edit",{text:text().trim(),index:index()})}/>
           </View>
         </If>
         <If when={pane()==="导出"&&hasLines()}>
-          <View class={row}><Each of={["srt","vtt","txt","md"] as const}>{fmt=><Button label={fmt().toUpperCase()} variant={()=>fmt()===format()?"primary":"secondary"} onPress={()=>format.set(fmt())}/>}</Each></View>
+          <View class={row}><Each of={["srt","vtt","txt","md","pdf"] as const}>{fmt=><Button label={fmt().toUpperCase()} variant={()=>fmt()===format()?"primary":"secondary"} onPress={()=>format.set(fmt())}/>}</Each></View>
           <View class={row}><Each of={["orig","both","zh"] as const}>{mode=>
             <Button label={({orig:"原文",both:"双语",zh:"译文"})[mode()]} variant={()=>mode()===language()?"primary":"secondary"} onPress={()=>language.set(mode())}/>}</Each></View>
-          <Text class={hint}>{files().slice(0,230)||"没有可导出的译文"}</Text>
+          <Text class={hint}>{format()==="pdf"?"导出排版精致的 A4 双语字幕 PDF 文档，保存到「下载」文件夹。":(files().slice(0,230)||"没有可导出的译文")}</Text>
           <View class={row}>
-            <Button label="复制全文" disabled={()=>!files()} onPress={()=>run("复制",async()=>{await Clipboard.write({text:files()});message("已复制");})}/>
-            <Button label="保存到下载文件夹" testID="study-export" variant="primary" disabled={()=>!files()||disabled()} onPress={()=>run("导出",async()=>{
-              const result=await sipApi.study<{path:string}>(id,"export",{format:format(),text:files()});message("已保存到 "+result.path);
+            <If when={format()!=="pdf"}>
+              <Button label="复制全文" disabled={()=>!files()} onPress={()=>run("复制",async()=>{await Clipboard.write({text:files()});message("已复制");})}/>
+            </If>
+            <Button label={format()==="pdf"?"导出 A4 PDF":"保存到下载文件夹"} testID="study-export" variant="primary" disabled={()=>(format()!=="pdf"&&!files())||disabled()} onPress={()=>run("导出",async()=>{
+              if(format()==="pdf"){
+                const html=buildTranscriptPdfHtml(d(),language());
+                const result=await sipApi.exportPdf(`${d().episode.title} - 字幕`,html);
+                message("已导出 PDF 到 "+result.path);
+              }else{
+                const result=await sipApi.study<{path:string}>(id(),"export",{format:format(),text:files()});message("已保存到 "+result.path);
+              }
             })}/>
           </View>
         </If>
@@ -177,9 +187,10 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
           <If when={!d().episode.videoId && !!d().episode.audioUrl}>
             <If when={!!d().study?.audioPath} else={
               <Button label="下载音频供离线播放" testID="study-download" disabled={disabled} onPress={()=>run("下载音频",async()=>{
-                const saved=await sipApi.study<{path:string}>(id,"download");
+                const curId=id();
+                const saved=await sipApi.study<{path:string}>(curId,"download");
                 const cur=activeEpisodeDetail();
-                if(cur?.episode.id===id && cur.study)activeEpisodeDetail.set({...cur,study:{...cur.study,audioPath:saved.path}});
+                if(cur?.episode.id===curId && cur.study)activeEpisodeDetail.set({...cur,study:{...cur.study,audioPath:saved.path}});
                 notify("音频已下载，下次打开时优先播放本地文件");
               })}/>
             }><Text class={hint}>已下载 · 可离线收听</Text></If>
@@ -188,12 +199,12 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
           <View class={row}><Each of={[15,30,60,0]}>{min=><Button label={min()?min()+" 分钟":"关闭定时"} onPress={()=>sleepUntil.set(min()?Date.now()+min()*60000:0)}/>}</Each></View>
           <Text class={title}>接下来播放 · {upNext().length}</Text>
           <Each of={upNext()}>{(item,i)=><View class="flex-row gap-1 items-center">
-            <View role="button" class="flex-1" onPress={()=>{close();p.play(item().id);}}><Text class={title}>{item().title}</Text></View>
+            <View role="button" style={{ cursor: "pointer" }} class="flex-1 py-1 px-1.5 rounded hover:bg-accent active:opacity-75" onPress={()=>{close();p.play(item().id);}}><Text class={title}>{item().title}</Text></View>
             <Button size="xs" label="上移" disabled={()=>i()===0} onPress={()=>move(i(),-1)}/>
             <Button size="xs" label="下移" disabled={()=>i()===upNext().length-1} onPress={()=>move(i(),1)}/>
             <Button size="xs" label="移除" variant="ghost" onPress={()=>upNext.set(upNext().filter(x=>x.id!==item().id))}/>
           </View>}</Each>
-          <Each of={episodes().filter(x=>x.id!==id&&!upNext().some(y=>y.id===x.id)).slice(0,8)}>{ep=>
+          <Each of={episodes().filter(x=>x.id!==id()&&!upNext().some(y=>y.id===x.id)).slice(0,8)}>{ep=>
             <View class="flex-row gap-2 items-center"><Text class={"flex-1 line-clamp-2 "+hint}>{ep().title}</Text>
               <Button size="xs" label="加入队列" onPress={()=>enqueue({id:ep().id,title:ep().title})}/></View>}</Each>
         </If>

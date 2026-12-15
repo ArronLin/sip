@@ -1,11 +1,9 @@
 /**
- * [INPUT]: Dialog 隔离窗口内的输入。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
+ * [INPUT]: SipDialog 提供统一弹窗壳与进行态关闭保护。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
  * [OUTPUT]: exports CalibreImportModal (native Rust rusqlite Calibre metadata.db importer) and KindleSendModal (KOReader & Native Kindle Wi-Fi wireless delivery with USB pairing and offline AZW3 conversion)
  * [POS]: Desktop power-tool modals mounted globally inside SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Dialog } from "nsh/base";
-import { SIP_ACCENT } from "../utils/tokens";
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -19,8 +17,6 @@ import {
 } from "../store/bookStore";
 import type { CalibreBookItem, KindleConfig, KindleSyncResult } from "../types";
 import {
-  ArrowLeftRight,
-  BookMarked,
   BookOpen,
   Check,
   Download,
@@ -30,9 +26,9 @@ import {
   Search,
   Upload,
   Wifi,
-  X,
 } from "./Icons";
 import { SipButton } from "./SipButton";
+import { SipDialog } from "./SipDialog";
 
 export function CalibreImportModal() {
   const libPath = signal("");
@@ -97,25 +93,15 @@ export function CalibreImportModal() {
 
   return (
     <If when={calibreModalOpen()}>
-      <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)calibreModalOpen.set(false);}} animation="fade"
-        backdropStyle={{backgroundColor:"rgba(0,0,0,0.40)"}} class="flex-1 items-center justify-center p-6 relative">
-        <View class="absolute inset-0" focusable={false} onPress={() => calibreModalOpen.set(false)} />
-        <View
-          onPress={() => {}}
-          class="w-full max-w-[680px] max-h-[82%] rounded-2xl border border-border bg-card shadow-2xl flex-col overflow-hidden"
-        >
-          <View class="px-5 py-3.5 border-b border-border flex-row items-center justify-between">
-            <View class="flex-row items-center gap-2">
-              <Ico icon={BookMarked} size={16} class={SIP_ACCENT.icon} />
-              <Text class="text-[15px] font-semibold text-foreground">
-                从本机 Calibre 书库按需导入
-              </Text>
-            </View>
-            <View onPress={() => calibreModalOpen.set(false)} role="button" style={{ cursor: "pointer" }} class="p-1">
-              <Ico icon={X} size={15} class="text-muted-foreground" />
-            </View>
-          </View>
-
+      <SipDialog
+        width={680}
+        height={560}
+        maxWidth="92%"
+        title="从本机 Calibre 书库按需导入"
+        bodyClass="p-0 flex-1 flex-col overflow-hidden"
+        closeDisabled={() => importingId() !== null}
+        onClose={() => calibreModalOpen.set(false)}
+      >
           <View class="p-4 border-b border-border gap-2.5 bg-muted">
             <View class="flex-row items-center gap-2">
               <View class="flex-1">
@@ -123,13 +109,14 @@ export function CalibreImportModal() {
                   value={libPath()}
                   onChange={(e) => { const v = e.value; libPath.set(v) }}
                   placeholder="本机 Calibre 书库路径（如 ~/Calibre Library）"
-                  class="h-8 rounded-lg border border-border bg-card px-3 text-[12px]"
+                  class="h-8 rounded-lg border border-border bg-card px-3 text-[12px] text-foreground"
                 />
               </View>
               <SipButton
                 label="重新扫描"
                 icon={RefreshCw}
                 variant="secondary"
+                loading={() => searching()}
                 onPress={() => void runSearch()}
               />
             </View>
@@ -140,7 +127,7 @@ export function CalibreImportModal() {
                   onChange={(e) => { const v = e.value; query.set(v) }}
                   onSubmit={() => void runSearch()}
                   placeholder="搜书名、作者或语法 title: / author: / tag: / format: …"
-                  class="h-8 rounded-lg border border-border bg-card px-3 text-[12.5px]"
+                  class="h-8 rounded-lg border border-border bg-card px-3 text-[12.5px] text-foreground"
                 />
               </View>
               <SipButton
@@ -152,7 +139,7 @@ export function CalibreImportModal() {
               />
             </View>
             <If when={Boolean(errorMsg())}>
-              <Text class="text-[12px] text-[#B91C1C]">{errorMsg()}</Text>
+              <Text class="text-[12px] text-[#B91C1C] dark:text-[#F87171]">{errorMsg()}</Text>
             </If>
           </View>
 
@@ -204,8 +191,7 @@ export function CalibreImportModal() {
               }}
             </Each>
           </Scroll>
-        </View>
-      </Dialog>
+      </SipDialog>
     </If>
   );
 }
@@ -295,28 +281,56 @@ export function KindleSendModal() {
     }
   }
 
+  const kindleBusy = () =>
+    scanningUsb() || pairing() || testing() || sending() || pullingSsh() || pullingUsb() || pushingProgress() || importingClippings();
+
   return (
     <If when={Boolean(kindleModalBookId())}>
-      <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)kindleModalBookId.set(null);}} animation="fade"
-        backdropStyle={{backgroundColor:"rgba(0,0,0,0.40)"}} class="flex-1 items-center justify-center p-6 relative">
-        <View class="absolute inset-0" focusable={false} onPress={() => kindleModalBookId.set(null)} />
-        <View
-          onPress={() => {}}
-          class="w-full max-w-[580px] max-h-[88%] rounded-2xl border border-border bg-card p-5 gap-3.5 shadow-2xl overflow-hidden flex-col"
-        >
-          <View class="flex-row items-center justify-between">
-            <View class="flex-row items-center gap-2">
-              <Ico icon={ArrowLeftRight} size={16} class={SIP_ACCENT.icon} />
-              <Text class="text-[15px] font-semibold text-foreground">
-                Kindle / KOReader 无线传书与双向同步
-              </Text>
-            </View>
-            <View onPress={() => kindleModalBookId.set(null)} role="button" style={{ cursor: "pointer" }}>
-              <Ico icon={X} size={15} class="text-muted-foreground" />
-            </View>
+      <SipDialog
+        width={580}
+        height={620}
+        maxWidth="92%"
+        title="Kindle / KOReader 无线传书与双向同步"
+        bodyClass="p-0 flex-1 flex-col overflow-hidden"
+        closeDisabled={kindleBusy}
+        onClose={() => kindleModalBookId.set(null)}
+        footerRight={
+          <View class="flex-row items-center gap-2">
+            <SipButton label="关闭" variant="secondary" disabled={kindleBusy} onPress={() => kindleModalBookId.set(null)} />
+            <If when={Boolean(targetBook())}>
+              <SipButton
+                label="发送本书到 Kindle"
+                loadingLabel="转换并发送中…"
+                loading={() => sending()}
+                disabled={() => kindleBusy() && !sending()}
+                icon={Wifi}
+                variant="primary"
+                onPress={async () => {
+                  const bid = kindleModalBookId();
+                  if (!bid || bid === "__sync__") return;
+                  sending.set(true);
+                  statusMsg.set(null);
+                  try {
+                    await sipApi.kindleSaveConfig(cfg());
+                    const res = await sipApi.kindleSend(bid);
+                    statusTone.set("ok");
+                    statusMsg.set(
+                      `✓ 已送达 Kindle（${res.fileName}${res.converted ? " · 已转为 AZW3" : ""}）`
+                    );
+                    notify(`已发送到 Kindle：${res.fileName}`);
+                  } catch (e) {
+                    statusTone.set("err");
+                    statusMsg.set(String(e));
+                  } finally {
+                    sending.set(false);
+                  }
+                }}
+              />
+            </If>
           </View>
-
-          <Scroll class="flex-1" contentStyle={{ gap: 14 }}>
+        }
+      >
+          <Scroll class="flex-1" contentStyle={{ padding: 18, gap: 14 }}>
 
           <If when={Boolean(targetBook())}>
             <View class="rounded-xl bg-muted border border-border px-3.5 py-2.5">
@@ -345,8 +359,8 @@ export function KindleSendModal() {
                 style={{ cursor: "pointer" }}
                 class={
                   cfg().mode === m
-                    ? "flex-1 rounded-xl border-2 border-sip-dot bg-[#E96F1A]/6 p-2.5"
-                    : "flex-1 rounded-xl border border-border p-2.5 hover:bg-accent"
+                    ? "flex-1 rounded-xl border-2 border-sip-dot bg-sip-dot/10 p-2.5"
+                    : "flex-1 rounded-xl border-2 border-border p-2.5 hover:bg-accent active:opacity-75"
                 }
               >
                 <Text class="text-[12px] font-medium text-foreground">{lbl}</Text>
@@ -403,14 +417,14 @@ export function KindleSendModal() {
                   value={cfg().host}
                   onChange={(e) => { const v = e.value; cfg.update((c) => ({ ...c, host: v })) }}
                   placeholder="Kindle 局域网 IP（如 192.168.1.88）"
-                  class="h-9 rounded-lg border border-border bg-sidebar px-3 text-[12.5px]"
+                  class="h-9 rounded-lg border border-border bg-sidebar px-3 text-[12.5px] text-foreground"
                 />
               </View>
               <View style={{ width: 84 }}>
                 <Input
                   value={String(cfg().port)}
                   onChange={(e) => { const v = e.value; cfg.update((c) => ({ ...c, port: Number(v) || 2222 })) }}
-                  class="h-9 rounded-lg border border-border bg-sidebar px-2.5 text-[12.5px]"
+                  class="h-9 rounded-lg border border-border bg-sidebar px-2.5 text-[12.5px] text-foreground"
                 />
               </View>
               <SipButton
@@ -434,6 +448,12 @@ export function KindleSendModal() {
                 }}
               />
             </View>
+            {/* Proximity Inline Status Right Next to Connection & Sync Controls */}
+            <If when={Boolean(statusMsg())}>
+              <Text class={statusTone() === "ok" ? "text-[12px] text-[#15803D] dark:text-[#6BCB8B]" : "text-[12px] text-[#B91C1C] dark:text-[#F87171]"}>
+                {statusMsg()}
+              </Text>
+            </If>
           </View>
 
           {/* Step 3: Bidirectional Progress & Highlights Sync */}
@@ -452,14 +472,14 @@ export function KindleSendModal() {
                   class={
                     pushLocalHigher()
                       ? "w-3.5 h-3.5 rounded bg-sip-dot items-center justify-center"
-                      : "w-3.5 h-3.5 rounded border border-[#B8B3AA]"
+                      : "w-3.5 h-3.5 rounded border border-border"
                   }
                 >
                   <If when={pushLocalHigher()}>
                     <Ico icon={Check} size={10} class="text-white" />
                   </If>
                 </View>
-                <Text class="text-[11px] text-[#6E6A63] dark:text-muted-foreground">
+                <Text class="text-[11px] text-muted-foreground">
                   本地更靠前时自动回写 KOReader
                 </Text>
               </View>
@@ -526,7 +546,7 @@ export function KindleSendModal() {
                     clippingsPath.set(v);
                   }}
                   placeholder="或粘贴本机 My Clippings.txt 路径直接导入划线…"
-                  class="h-8 rounded-lg border border-border bg-card px-2.5 text-[11.5px]"
+                  class="h-8 rounded-lg border border-border bg-card px-2.5 text-[11.5px] text-foreground"
                 />
               </View>
               <SipButton
@@ -539,53 +559,13 @@ export function KindleSendModal() {
             </View>
           </View>
 
-          <If when={Boolean(statusMsg())}>
-            <Text class={statusTone() === "ok" ? "text-[12px] text-[#15803D]" : "text-[12px] text-[#B91C1C]"}>
-              {statusMsg()}
-            </Text>
-          </If>
-
           <If when={Boolean(lastSync()) && (lastSync()!.matchedBooks.length > 0)}>
             <Text class="text-[11.5px] text-muted-foreground">
               已匹配书架书籍：{lastSync()!.matchedBooks.slice(0, 6).join("、")}
             </Text>
           </If>
           </Scroll>
-
-          <View class="flex-row justify-end gap-2 pt-1 border-t border-border">
-            <SipButton label="关闭" variant="secondary" onPress={() => kindleModalBookId.set(null)} />
-            <If when={Boolean(targetBook())}>
-              <SipButton
-                label="发送本书到 Kindle"
-                loadingLabel="转换并发送中…"
-                loading={() => sending()}
-                icon={Wifi}
-                variant="primary"
-                onPress={async () => {
-                  const bid = kindleModalBookId();
-                  if (!bid || bid === "__sync__") return;
-                  sending.set(true);
-                  statusMsg.set(null);
-                  try {
-                    await sipApi.kindleSaveConfig(cfg());
-                    const res = await sipApi.kindleSend(bid);
-                    statusTone.set("ok");
-                    statusMsg.set(
-                      `✓ 已送达 Kindle（${res.fileName}${res.converted ? " · 已转为 AZW3" : ""}）`
-                    );
-                    notify(`已发送到 Kindle：${res.fileName}`);
-                  } catch (e) {
-                    statusTone.set("err");
-                    statusMsg.set(String(e));
-                  } finally {
-                    sending.set(false);
-                  }
-                }}
-              />
-            </If>
-          </View>
-        </View>
-      </Dialog>
+      </SipDialog>
     </If>
   );
 }

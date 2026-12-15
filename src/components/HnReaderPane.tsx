@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on nsh primitives (openUrl, signal, computed, effect, View, Text, Each, If), TextView/TextViewProps from "nsh/base", sipApi from ../api/client, appStore (notify, openPosterForQuote, patchArticleContentHtml, saveHighlight, sipSettings), BilingualArticleBody, SipButton, SipArt, Icons, and formatRelativeTime
- * [OUTPUT]: exports HnReaderPane dual-core Hacker News reader (`原文正文` default tab with auto-fulltext & bilingual support + `讨论速读` + `评论区 (N)`)
+ * [INPUT]: depends on nsh primitives (openUrl, signal, computed, effect, View, Text, Each, If), TextView/TextViewProps from "nsh/base", sipApi from ../api/client, appStore (notify, openPosterForQuote, patchArticleContentHtml, saveHighlight, sipSettings), articleImages (prepareDocumentImages, openDocumentImageLightbox), BilingualArticleBody, SipButton, SipArt, Icons, and formatRelativeTime
+ * [OUTPUT]: exports HnReaderPane dual-core Hacker News reader (`原文正文` default tab with auto-fulltext, bilingual & image Lightbox support + `讨论速读` + `评论区 (N)`)
  * [POS]: Specialized reading stage mounted inside ArticleReader when active article's socialMeta.platform === "hn"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -23,11 +23,13 @@ import type {
   SocialPostMeta,
 } from "../types";
 import { formatRelativeTime } from "../utils/format";
+import { openDocumentImageLightbox, prepareDocumentImages } from "../utils/articleImages";
 import { resolveEnglishFontFamily, resolveEnglishFontSize } from "../utils/fonts";
 import { SIP_ACCENT } from "../utils/tokens";
 import { BilingualArticleBody } from "./BilingualArticleBody";
 import {
   BookOpen,
+  Check,
   ExternalLink,
   Feather,
   FileText,
@@ -35,12 +37,12 @@ import {
   Ico,
   ImageIcon,
   Languages,
-  Link2,
   MessageSquare,
   RefreshCw,
 } from "./Icons";
 import { SipArticleSkeleton, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
+import { SipTooltip } from "./SipTooltip";
 
 export type HnReaderTab = "original" | "summary" | "comments";
 
@@ -60,6 +62,7 @@ export interface HnReaderPaneProps {
   articleContextMenu: () => TextViewProps["contextMenu"];
   onSelectionChange: TextViewProps["onSelectionChange"];
   onContextMenuSelect: TextViewProps["onContextMenuSelect"];
+  onImagePress?: TextViewProps["onImagePress"];
 }
 
 function extractHnId(art: RssArticle, meta: SocialPostMeta): string {
@@ -88,6 +91,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
   let fulltextReqId = 0;
   let discussionReqId = 0;
   let lastArtId = "";
+  let autoTranslatedKey = "";
 
   async function fetchFulltextForArticle(art: RssArticle) {
     if (!art.link || !art.link.startsWith("http")) return;
@@ -133,6 +137,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
     const meta = props.meta();
     if (!art || art.id === lastArtId) return;
     lastArtId = art.id;
+    autoTranslatedKey = "";
     activeTab.set("original");
     fulltextError.set(null);
     discussion.set(null);
@@ -162,9 +167,6 @@ export function HnReaderPane(props: HnReaderPaneProps) {
   const domain = computed(
     () => props.meta().hn?.domain || props.meta().linkCard?.domain || ""
   );
-  const sourceMode = computed(
-    () => discussion()?.sourceMode || props.meta().hn?.sourceMode || "cloud"
-  );
   const summaryArticle = computed(() => discussion()?.article ?? null);
   const summaryReady = computed(() => {
     const a = summaryArticle();
@@ -179,6 +181,14 @@ export function HnReaderPane(props: HnReaderPaneProps) {
   );
   const bestList = computed(() => discussion()?.bestComments ?? []);
   const bestIdSet = computed(() => new Set(bestList().map((b) => b.id)));
+  const commentLimit = signal(50);
+  const savingCommentId = signal<string | null>(null);
+  const savedCommentIds = signal<Record<string, boolean>>({});
+  effect(() => {
+    void props.article().id;
+    void commentFilter();
+    commentLimit.set(50);
+  });
   const visibleComments = computed<HnComment[]>(() => {
     const d = discussion();
     if (!d) return [];
@@ -189,6 +199,8 @@ export function HnReaderPane(props: HnReaderPaneProps) {
     const rest = list.filter((c) => c.author.toLowerCase() !== focus.toLowerCase());
     return [...match, ...rest];
   });
+  const pagedComments = computed<HnComment[]>(() => visibleComments().slice(0, commentLimit()));
+  const remainingComments = computed(() => Math.max(0, visibleComments().length - commentLimit()));
   const hasUntranslatedComments = computed(() => {
     const d = discussion();
     if (!d || d.comments.length === 0) return false;
@@ -210,20 +222,41 @@ export function HnReaderPane(props: HnReaderPaneProps) {
     }
   }
 
-  async function handleTranslateComments(force = false) {
+  async function handleTranslateComments(force = false, silent = false) {
     const id = hnId();
     if (!id || commentsTranslating()) return;
     commentsTranslating.set(true);
     try {
       const bundle = await sipApi.translateHnComments(id, force);
-      discussion.set(bundle);
-      notify("已完成评论中文翻译");
+      if (hnId() === id) {
+        discussion.set(bundle);
+      }
+      if (!silent) {
+        notify("已完成评论中文翻译");
+      }
     } catch (e) {
-      notify(`翻译失败：${String(e)}`, "error");
+      if (!silent) {
+        notify(`翻译失败：${String(e)}`, "error");
+      }
     } finally {
       commentsTranslating.set(false);
     }
   }
+
+  // Auto-translate HN comments whenever the user opens 评论区 in 双语 or 中文 mode!
+  effect(() => {
+    if (activeTab() !== "comments") return;
+    if (commentLang() === "orig") return;
+    const d = discussion();
+    const id = hnId();
+    if (!d || !id || d.comments.length === 0 || !hasUntranslatedComments() || commentsTranslating()) {
+      return;
+    }
+    const attemptKey = `${id}:${d.comments.length}`;
+    if (autoTranslatedKey === attemptKey) return;
+    autoTranslatedKey = attemptKey;
+    void handleTranslateComments(false, true);
+  });
 
   function jumpToAuthorComment(author: string) {
     focusedAuthor.set(author);
@@ -237,74 +270,19 @@ export function HnReaderPane(props: HnReaderPaneProps) {
   }
 
   return (
-    <View testID="hn-reader-pane" class="gap-5">
-      {/* Compact HN Link & Engine Strip */}
-      <View class="rounded-2xl border border-border bg-secondary px-4 py-3 gap-2.5">
-        <View class="flex-row items-center justify-between gap-2 flex-wrap">
-          <View class="flex-row items-center gap-2 flex-wrap flex-1 min-w-0">
-            <If when={Boolean(domain())}>
-              <View class="flex-row items-center gap-1 rounded-md bg-card border border-border px-2 py-0.5">
-                <Ico icon={Link2} size={11} class="text-muted-foreground" />
-                <Text class="text-[11.5px] font-medium text-foreground">{domain()}</Text>
-              </View>
-            </If>
-            <Text class="text-[12px] font-mono text-muted-foreground">
-              {`▲ ${props.meta().likes} · 💬 ${props.meta().replies}`}
-            </Text>
-            <View class="rounded-md bg-card border border-border px-2 py-0.5 flex-row items-center gap-1">
-              <View
-                class="rounded-full"
-                style={{
-                  width: 6,
-                  height: 6,
-                  backgroundColor: sourceMode() === "cloud" ? "#10B981" : SIP_ACCENT.mark,
-                }}
-              />
-              <Text class="text-[10.5px] text-muted-foreground">
-                {sourceMode() === "cloud" ? "云端快照" : "本机直连"}
-              </Text>
-            </View>
-          </View>
-
-          <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-            <SipButton
-              size="xs"
-              variant="secondary"
-              icon={RefreshCw}
-              label="刷新讨论"
-              loadingLabel="同步中…"
-              loading={() => discussionBusy()}
-              onPress={() => void loadDiscussion(hnId(), true)}
-            />
-            <SipButton
-              size="xs"
-              variant="secondary"
-              icon={ExternalLink}
-              label="原文"
-              onPress={() => void openUrl(props.article().link)}
-            />
-            <SipButton
-              size="xs"
-              variant="secondary"
-              icon={MessageSquare}
-              label="HN 原帖"
-              onPress={() => void openUrl(commentsUrl())}
-            />
-          </View>
-        </View>
-      </View>
-
-      {/* Segmented 3-Tab Switcher (Default: 原文正文) */}
-      <View class="flex-row items-center gap-1.5 rounded-xl bg-muted p-1">
-        <View
-          testID="hn-tab-original"
-          role="button"
-          style={{ cursor: "pointer", flex: 1 }}
-          onPress={() => activeTab.set("original")}
-          class={
-            activeTab() === "original"
-              ? "flex-row items-center justify-center gap-1.5 rounded-lg bg-card border border-border px-3 py-1.5"
-              : "flex-row items-center justify-center gap-1.5 rounded-lg border border-transparent px-3 py-1.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] active:opacity-75"
+    <View testID="hn-reader-pane" class="gap-4">
+      {/* Segmented 3-Tab Switcher + Compact Refresh Button (Default: 原文正文) */}
+      <View class="flex-row items-center gap-2">
+        <View class="flex-1 flex-row items-center gap-1.5 rounded-xl bg-muted p-1">
+          <View
+            testID="hn-tab-original"
+            role="button"
+            style={{ cursor: "pointer", flex: 1 }}
+            onPress={() => activeTab.set("original")}
+            class={
+              activeTab() === "original"
+                ? "flex-row items-center justify-center gap-1.5 rounded-lg bg-card border border-border px-3 py-1.5"
+                : "flex-row items-center justify-center gap-1.5 rounded-lg border border-transparent px-3 py-1.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] active:opacity-75"
           }
         >
           <Ico
@@ -367,21 +345,45 @@ export function HnReaderPane(props: HnReaderPaneProps) {
               ? "flex-row items-center justify-center gap-1.5 rounded-lg bg-card border border-border px-3 py-1.5"
               : "flex-row items-center justify-center gap-1.5 rounded-lg border border-transparent px-3 py-1.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] active:opacity-75"
           }
-        >
-          <Ico
-            icon={MessageSquare}
-            size={13}
-            class={activeTab() === "comments" ? SIP_ACCENT.icon : "text-muted-foreground"}
-          />
-          <Text
-            class={
-              activeTab() === "comments"
-                ? "text-[12.5px] font-semibold text-foreground"
-                : "text-[12.5px] text-muted-foreground"
-            }
           >
-            {`评论区 (${totalComments()})`}
-          </Text>
+            <Ico
+              icon={MessageSquare}
+              size={13}
+              class={activeTab() === "comments" ? SIP_ACCENT.icon : "text-muted-foreground"}
+            />
+            <Text
+              class={
+                activeTab() === "comments"
+                  ? "text-[12.5px] font-semibold text-foreground"
+                  : "text-[12.5px] text-muted-foreground"
+              }
+            >
+              {`评论区 (${totalComments()})`}
+            </Text>
+          </View>
+        </View>
+
+        <View
+          testID="hn-refresh-discussion-btn"
+          role="button"
+          tooltip={<SipTooltip label="刷新讨论与评论" placement="top" />}
+          style={{
+            cursor: discussionBusy() ? "default" : "pointer",
+            width: 32,
+            height: 32,
+            flexShrink: 0,
+          }}
+          onPress={() => {
+            if (!discussionBusy()) void loadDiscussion(hnId(), true);
+          }}
+          class="items-center justify-center rounded-xl border border-border bg-card hover:bg-accent active:opacity-75"
+        >
+          <If
+            when={discussionBusy()}
+            else={<Ico icon={RefreshCw} size={13} class="text-muted-foreground" />}
+          >
+            <SipSpinner size={13} color={SIP_ACCENT.mark} />
+          </If>
         </View>
       </View>
 
@@ -460,6 +462,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                       contextMenu={props.articleContextMenu()}
                       onSelectionChange={props.onSelectionChange}
                       onContextMenuSelect={props.onContextMenuSelect}
+                      onImagePress={props.onImagePress}
                       styles={props.editorialTextStyles()}
                       class="text-foreground"
                     />
@@ -467,6 +470,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                 >
                   <BilingualArticleBody
                     rawHtml={props.rawOriginalHtml}
+                    baseUrl={() => props.article().link}
                     translations={props.bilingualMap}
                     mode={props.bilingualMode}
                     order={() => sipSettings().bilingualOrder ?? "orig-first"}
@@ -741,16 +745,22 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                   </View>
                 )}
               </Each>
-              <If when={hasUntranslatedComments()}>
-                <SipButton
-                  size="xs"
-                  variant="accent"
-                  icon={Languages}
-                  label="翻译评论"
-                  loadingLabel="翻译中…"
-                  loading={() => commentsTranslating()}
-                  onPress={() => void handleTranslateComments(false)}
-                />
+              <If
+                when={commentsTranslating()}
+                else={
+                  <SipButton
+                    size="xs"
+                    variant={hasUntranslatedComments() ? "accent" : "ghost"}
+                    icon={hasUntranslatedComments() ? Languages : RefreshCw}
+                    label={hasUntranslatedComments() ? "翻译评论" : "重译"}
+                    onPress={() => void handleTranslateComments(!hasUntranslatedComments(), false)}
+                  />
+                }
+              >
+                <View class="flex-row items-center gap-1.5 px-2 py-0.5">
+                  <SipSpinner size={11} color={SIP_ACCENT.mark} />
+                  <Text class="text-[11px] text-muted-foreground">正在翻译评论…</Text>
+                </View>
               </If>
             </View>
           </View>
@@ -806,7 +816,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                 }
               >
                 <View class="gap-3">
-                  <Each of={visibleComments()}>
+                  <Each of={pagedComments()}>
                     {(c) => {
                       const isBest = () => bestIdSet().has(c().id);
                       const isFocused = () =>
@@ -820,13 +830,17 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                         const p = raw ? Date.parse(raw) : NaN;
                         return Number.isFinite(p) ? p : 0;
                       };
-                      const origDoc = () =>
-                        TextView.parseHtml(c().textHtml || `<p>${c().textPlain}</p>`);
+                      const origPrepared = computed(() =>
+                        prepareDocumentImages(
+                          TextView.parseHtml(c().textHtml || `<p>${c().textPlain}</p>`),
+                          { baseUrl: c().url || commentsUrl() }
+                        )
+                      );
                       return (
                         <View
                           class={
                             isFocused()
-                              ? "rounded-2xl border border-sip-dot/50 bg-[#FAF7F2] dark:bg-[#1E1B16] p-4 gap-2.5"
+                              ? "rounded-2xl border border-sip-dot/50 bg-accent/65 p-4 gap-2.5"
                               : "rounded-2xl border border-border bg-card p-4 gap-2.5"
                           }
                         >
@@ -836,8 +850,8 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                                 {c().author}
                               </Text>
                               <If when={isBest()}>
-                                <View class="rounded bg-[#FFF3EB] dark:bg-[#2F2117] px-1.5 py-0.5">
-                                  <Text class="text-[10px] font-medium text-[#C85A17] dark:text-[#FFA266]">
+                                <View class="rounded bg-sip-dot/12 px-1.5 py-0.5">
+                                  <Text class={`text-[10px] font-medium ${SIP_ACCENT.text}`}>
                                     精选观点
                                   </Text>
                                 </View>
@@ -851,28 +865,60 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                             <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
                               <View
                                 role="button"
-                                style={{ cursor: "pointer" }}
-                                onPress={() =>
-                                  void saveHighlight(
-                                    {
-                                      sourceKind: "article",
-                                      sourceId: props.article().id,
-                                      sourceTitle: props.displayTitle(),
-                                      sourceAuthor: `HN @${c().author}`,
-                                      sourceUrl: c().url || commentsUrl(),
-                                      quoteOrig: c().textPlain,
-                                      quoteZh: zh(),
-                                      note: "",
-                                      color: "amber",
-                                      positionOrder: 0,
-                                    },
-                                    "已收藏该评论为金句"
-                                  )
-                                }
+                                style={{ cursor: savingCommentId() === c().id ? "default" : "pointer" }}
+                                onPress={async () => {
+                                  if (savingCommentId() === c().id) return;
+                                  savingCommentId.set(c().id);
+                                  try {
+                                    const saved = await saveHighlight(
+                                      {
+                                        sourceKind: "article",
+                                        sourceId: props.article().id,
+                                        sourceTitle: props.displayTitle(),
+                                        sourceAuthor: `HN @${c().author}`,
+                                        sourceUrl: c().url || commentsUrl(),
+                                        quoteOrig: c().textPlain,
+                                        quoteZh: zh(),
+                                        note: "",
+                                        color: "amber",
+                                        positionOrder: 0,
+                                      },
+                                      "已收藏该评论为金句"
+                                    );
+                                    if (saved) {
+                                      savedCommentIds.update((m) => ({ ...m, [c().id]: true }));
+                                    }
+                                  } finally {
+                                    if (savingCommentId() === c().id) savingCommentId.set(null);
+                                  }
+                                }}
                                 class="rounded-md px-2 py-0.5 flex-row items-center gap-1 hover:bg-accent active:opacity-75"
                               >
-                                <Ico icon={Highlighter} size={11} class="text-muted-foreground" />
-                                <Text class="text-[11px] text-muted-foreground">收金句</Text>
+                                <If
+                                  when={savingCommentId() === c().id}
+                                  else={
+                                    <Ico
+                                      icon={savedCommentIds()[c().id] ? Check : Highlighter}
+                                      size={11}
+                                      class={savedCommentIds()[c().id] ? SIP_ACCENT.icon : "text-muted-foreground"}
+                                    />
+                                  }
+                                >
+                                  <SipSpinner size={10} color={SIP_ACCENT.mark} />
+                                </If>
+                                <Text
+                                  class={
+                                    savedCommentIds()[c().id]
+                                      ? `text-[11px] font-medium ${SIP_ACCENT.text}`
+                                      : "text-[11px] text-muted-foreground"
+                                  }
+                                >
+                                  {savingCommentId() === c().id
+                                    ? "收藏中…"
+                                    : savedCommentIds()[c().id]
+                                      ? "已收金句"
+                                      : "收金句"}
+                                </Text>
                               </View>
                               <View
                                 role="button"
@@ -907,12 +953,19 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                           <If when={showOrig()}>
                             <View class={showZh() ? "pt-1.5 border-t border-border/60" : ""}>
                               <TextView
-                                document={origDoc()}
+                                document={origPrepared().doc}
                                 selectable
                                 links="open"
                                 contextMenu={props.articleContextMenu()}
                                 onSelectionChange={props.onSelectionChange}
                                 onContextMenuSelect={props.onContextMenuSelect}
+                                onImagePress={({ image }) =>
+                                  openDocumentImageLightbox(
+                                    origPrepared().images,
+                                    image.src,
+                                    c().url || commentsUrl()
+                                  )
+                                }
                                 styles={{
                                   root: {
                                     fontFamily: resolveEnglishFontFamily(
@@ -947,6 +1000,16 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                       );
                     }}
                   </Each>
+                  <If when={remainingComments() > 0}>
+                    <View class="pt-1 items-center">
+                      <SipButton
+                        size="sm"
+                        variant="secondary"
+                        label={() => `显示更多评论（剩余 ${remainingComments()} 条）`}
+                        onPress={() => commentLimit.update((n) => n + 50)}
+                      />
+                    </View>
+                  </If>
                 </View>
               </If>
             }

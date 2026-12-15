@@ -6,7 +6,7 @@
  */
 import {cleanup,effect,untracked} from "nsh";
 import {activeEpisodeDetail,openEpisode,selectedEpisodeId,notify} from "./appStore";
-import {editLine,finding,loopLine,pane,playhead,shadowMode,sleepUntil,upNext} from "./study";
+import {editLine,finding,loopLine,pane,playhead,shadowMode,shadowTriggerSignal,sleepUntil,upNext} from "./study";
 import type {TranscriptSegment} from "../types";
 
 export function listeningSession(p:{
@@ -54,6 +54,12 @@ export function listeningSession(p:{
         stopped=last;
         last=-1;
         p.toggle();waiting=true;
+        shadowTriggerSignal.set({
+          idx: stopped,
+          text: row.text,
+          duration: Math.max(1, row.end - row.start),
+          nonce: Date.now(),
+        });
         return;
       }
     }

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta (incl. formatDisplaySocialHandle), AdaptiveMediaGrid, SocialVideoPlayer, MediaLightbox, Icons, format, fonts, SipArt, SipButton, SipPixelFriend, SipTooltip
- * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, and RSSHub micro-posts with automatic bilingual translation, inline video playback, multi-link cards, fullscreen lightbox gallery, quote/poster bridge, and deep-read handoff
+ * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta (incl. formatDisplaySocialHandle), AdaptiveMediaGrid, SocialVideoPlayer, Icons, format, fonts, SipArt, SipButton, SipPixelFriend, SipTooltip
+ * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, and RSSHub micro-posts with automatic bilingual translation, on-demand Weibo longtext/quote hydration, inline video playback, multi-link cards, unified fullscreen lightbox gallery (including quoted images), quote/poster bridge, and deep-read handoff
  * [POS]: Full-width calm social stream workspace inside SipShell when activeChannel().mode === "social"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,29 +9,31 @@ import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
   activeChannel,
+  applyHydratedArticle,
   articles,
-  escapeDismissTick,
-  lightboxActive,
   loadCurrentStream,
   notify,
   openArticle,
   openDiscoverPage,
+  openImageLightbox,
   openPosterForQuote,
   openSettingsPage,
   saveHighlight,
   selectChannel,
+  sidebarVisible,
   sipSettings,
   socialFeeds,
   streamError,
   streamFilter,
   streamLoading,
   toggleArticleBookmark,
+  tryPromptSocialLogin,
   updateSipTypography,
 } from "../store/appStore";
 import type { BilingualDisplayMode, RssArticle, SocialPostMeta } from "../types";
 import { resolveFontFamily } from "../utils/fonts";
 import { formatRelativeTime } from "../utils/format";
-import { isNonChineseText } from "../utils/bilingual";
+import { bilingualToggleTick, isNonChineseText } from "../utils/bilingual";
 import {
   extractSocialPlainText,
   formatDisplaySocialHandle,
@@ -47,6 +49,7 @@ import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
   Bookmark,
   BookOpen,
+  Check,
   Columns2,
   ExternalLink,
   Highlighter,
@@ -55,6 +58,8 @@ import {
   Languages,
   Link2,
   MessageCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
@@ -65,7 +70,6 @@ import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipTooltip } from "./SipTooltip";
-import { MediaLightbox } from "./MediaLightbox";
 import { SocialVideoPlayer } from "./SocialVideoPlayer";
 import { AdaptiveMediaGrid } from "./AdaptiveMediaGrid";
 
@@ -101,21 +105,37 @@ export function SocialStreamView() {
   const translatedMap = signal<Record<string, string>>({});
   const expandedBodyIds = signal<Record<string, boolean>>({});
   const expandedQuoteIds = signal<Record<string, boolean>>({});
-  const lightboxImages = signal<string[]>([]);
-  const lightboxIndex = signal(0);
-  let lastEsc = escapeDismissTick();
+  const hydratingIds = signal<Record<string, boolean>>({});
 
-  effect(() => {
-    const t = escapeDismissTick();
-    if (t !== lastEsc) {
-      lastEsc = t;
-      if (lightboxImages().length > 0) {
-        lightboxImages.set([]);
-        lightboxIndex.set(0);
-        lightboxActive.set(false);
+  async function hydrateStreamWeibo(art: RssArticle, expandQuoteOnly = false, retried = false) {
+    if (hydratingIds()[art.id]) return;
+    hydratingIds.update((m) => ({ ...m, [art.id]: true }));
+    try {
+      const res = await sipApi.hydrateWeiboArticle(art.id);
+      applyHydratedArticle(res.article);
+      if (expandQuoteOnly) {
+        expandedQuoteIds.update((m) => ({ ...m, [art.id]: true }));
+      } else {
+        expandedBodyIds.update((m) => ({ ...m, [art.id]: true }));
       }
+      if (res.expanded) notify("已展开完整微博");
+    } catch (e) {
+      const msg = String(e).replace(/^Error:\s*/i, "");
+      if (
+        await tryPromptSocialLogin(e, {
+          url: art.link || "https://weibo.com/",
+          label: art.sourceName || "微博长文",
+          retried,
+          onRetry: () => hydrateStreamWeibo(art, expandQuoteOnly, true),
+        })
+      ) {
+        return;
+      }
+      notify(`展开微博长文失败：${msg}`, "error");
+    } finally {
+      hydratingIds.update((m) => ({ ...m, [art.id]: false }));
     }
-  });
+  }
 
   const activeFeed = computed(() => {
     const ch = activeChannel();
@@ -159,12 +179,25 @@ export function SocialStreamView() {
     sipSettings().bilingualDefaultMode ?? (sipSettings().autoBilingual === false ? "orig" : "bilingual")
   );
   const revealedCardIds = signal<Record<string, boolean>>({});
+  const savingQuoteId = signal<string | null>(null);
+  const savedQuoteIds = signal<Record<string, boolean>>({});
   const autoRequestedIds = new Set<string>();
+  let lastBilingualTick = bilingualToggleTick();
+
+  effect(() => {
+    const tick = bilingualToggleTick();
+    if (tick === lastBilingualTick) return;
+    lastBilingualTick = tick;
+    const cur = streamBilingualMode();
+    const next: BilingualDisplayMode =
+      cur === "bilingual" ? "zh" : cur === "zh" ? "orig" : "bilingual";
+    streamBilingualMode.set(next);
+  });
 
   effect(() => {
     const mode = streamBilingualMode();
     if (mode === "orig") return;
-    const posts = filteredPosts().slice(0, 8);
+    const posts = filteredPosts().slice(0, 14);
     const existing = translatedMap();
     const pendingItems: { id: string; text: string; title: string; author: string }[] = [];
     for (const art of posts) {
@@ -190,17 +223,21 @@ export function SocialStreamView() {
         pendingItems.forEach((item, idx) => {
           const zh = trs[idx]?.trim();
           if (zh) updates[item.id] = zh;
+          else autoRequestedIds.delete(item.id);
         });
         if (Object.keys(updates).length > 0) {
           translatedMap.update((m) => ({ ...m, ...updates }));
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        for (const item of pendingItems) autoRequestedIds.delete(item.id);
+      });
   });
 
   async function handleRefresh() {
     if (refreshing()) return;
     refreshing.set(true);
+    autoRequestedIds.clear();
     try {
       await loadCurrentStream(true);
       notify("动态已刷新");
@@ -240,17 +277,26 @@ export function SocialStreamView() {
   }
 
   async function handleQuotePost(art: RssArticle, meta: SocialPostMeta) {
-    const body = extractSocialPlainText(stripLegacyQuotedTail(art.contentHtml || art.summary || art.title, Boolean(meta.quoted)));
-    const zh = translatedMap()[art.id] || "";
-    await saveHighlight({
-      sourceKind: "article",
-      sourceId: art.id,
-      sourceTitle: `${meta.author}（${platformBadgeMeta(meta.platform).label}）`,
-      sourceAuthor: meta.handle || meta.author,
-      sourceUrl: art.link,
-      quoteOrig: body.slice(0, 600),
-      quoteZh: zh.slice(0, 600),
-    });
+    if (savingQuoteId() === art.id) return;
+    savingQuoteId.set(art.id);
+    try {
+      const body = extractSocialPlainText(stripLegacyQuotedTail(art.contentHtml || art.summary || art.title, Boolean(meta.quoted)));
+      const zh = translatedMap()[art.id] || "";
+      const saved = await saveHighlight({
+        sourceKind: "article",
+        sourceId: art.id,
+        sourceTitle: `${meta.author}（${platformBadgeMeta(meta.platform).label}）`,
+        sourceAuthor: meta.handle || meta.author,
+        sourceUrl: art.link,
+        quoteOrig: body.slice(0, 600),
+        quoteZh: zh.slice(0, 600),
+      });
+      if (saved) {
+        savedQuoteIds.update((m) => ({ ...m, [art.id]: true }));
+      }
+    } finally {
+      if (savingQuoteId() === art.id) savingQuoteId.set(null);
+    }
   }
 
   function handlePosterPost(art: RssArticle, meta: SocialPostMeta) {
@@ -271,22 +317,37 @@ export function SocialStreamView() {
     await openArticle(art.id);
   }
 
-  function openLightbox(urls: string[], idx: number) {
-    if (!urls || urls.length === 0) return;
-    lightboxImages.set(urls);
-    lightboxIndex.set(Math.max(0, Math.min(urls.length - 1, idx)));
-    lightboxActive.set(true);
-  }
-
   return (
     <View testID="social-stream-view" class="flex-1 flex-col bg-background overflow-hidden">
-      {/* Calm Top Header */}
+      {/* Calm Top Header with macOS Traffic-Light Safe Inset */}
       <View
         desktop={{ windowDrag: true }}
-        class="flex-row items-center justify-between gap-3 px-6 border-b border-border bg-background/95"
-        style={{ height: SIP_LAYOUT.TOP_BAR_H + 8, paddingTop: 10 }}
+        class="flex-row items-center justify-between gap-3 pr-6 border-b border-border bg-background/95"
+        style={{
+          height: SIP_LAYOUT.TOP_BAR_H,
+          paddingLeft: sidebarVisible() ? 20 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+        }}
       >
         <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+          <View
+            onPress={() => sidebarVisible.update((v) => !v)}
+            role="button"
+            accessibilityLabel={sidebarVisible() ? "收起左侧栏" : "展开左侧栏"}
+            tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起左侧栏" : "展开左侧栏")} shortcut="[" />}
+            style={{
+              cursor: "pointer",
+              height: SIP_LAYOUT.TOOLBAR_BTN_H,
+              width: SIP_LAYOUT.TOOLBAR_BTN_H,
+              flexShrink: 0,
+            }}
+            class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
+          >
+            <Ico
+              icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
+              size={15}
+              class="text-muted-foreground"
+            />
+          </View>
           <Ico icon={MessageCircle} size={15} class={SIP_ACCENT.icon} />
           <Text class="line-clamp-1 text-[14.5px] font-semibold text-foreground">
             {activeChannel().label || "全部动态"}
@@ -296,7 +357,12 @@ export function SocialStreamView() {
               {formatDisplaySocialHandle(activeFeed()?.handle, activeFeed()?.title)}
             </Text>
           </If>
-          <Text class="text-[11.5px] text-muted-foreground">{`${filteredPosts().length} 条`}</Text>
+          <Text
+            class="text-[11.5px] text-muted-foreground"
+            style={{ fontVariant: ["tabular-nums"] }}
+          >
+            {`${filteredPosts().length} 条`}
+          </Text>
         </View>
 
         <View class="flex-row items-center gap-2">
@@ -559,16 +625,26 @@ export function SocialStreamView() {
             >
               <Each of={filteredPosts()}>
                 {(art) => {
-                  const meta = () => resolveMetaOrFallback(art());
-                  const badge = () => platformBadgeMeta(meta().platform);
-                  const bodyText = () =>
+                  const meta = computed(() => resolveMetaOrFallback(art()));
+                  const badge = computed(() => platformBadgeMeta(meta().platform));
+                  const bodyText = computed(() =>
                     extractSocialPlainText(
                       stripLegacyQuotedTail(
                         art().contentHtml || art().summary || art().title,
                         Boolean(meta().quoted)
                       )
-                    );
-                  const isLongBody = () => bodyText().length > 220;
+                    )
+                  );
+                  const targetAuthorFeed = computed(() => {
+                    const f = socialFeeds().find((x) => x.id === art().sourceId);
+                    if (!f) return null;
+                    const ch = activeChannel();
+                    return ch.mode === "social" && ch.feedId === f.id ? null : f;
+                  });
+                  const isWeiboTruncated = () =>
+                    meta().platform === "weibo" && Boolean(meta().truncated);
+                  const isLongBody = () => bodyText().length > 220 || isWeiboTruncated();
+                  const isHydrating = () => Boolean(hydratingIds()[art().id]);
                   const bodyExpanded = () => Boolean(expandedBodyIds()[art().id]);
                   const quoteExpanded = () => Boolean(expandedQuoteIds()[art().id]);
                   const zhText = () => translatedMap()[art().id] || "";
@@ -581,12 +657,14 @@ export function SocialStreamView() {
                       <View class="flex-row items-center justify-between gap-3">
                         <View
                           onPress={() => {
-                            const f = socialFeeds().find((x) => x.id === art().sourceId);
+                            const f = targetAuthorFeed();
                             if (f) void selectChannel({ mode: "social", feedId: f.id, label: f.title });
                           }}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-2.5 flex-1 min-w-0"
+                          role={targetAuthorFeed() ? "button" : undefined}
+                          style={{ cursor: targetAuthorFeed() ? "pointer" : "default" }}
+                          class={`flex-row items-center gap-2.5 flex-1 min-w-0 ${
+                            targetAuthorFeed() ? "hover:opacity-90 active:opacity-75" : ""
+                          }`}
                         >
                           <SocialAvatar
                             avatar={meta().avatar}
@@ -647,8 +725,8 @@ export function SocialStreamView() {
                             <Text
                               class={
                                 isLongBody() && !bodyExpanded()
-                                  ? "line-clamp-5 text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
-                                  : "text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
+                                  ? "line-clamp-5 text-[15px] leading-[25px] text-foreground"
+                                  : "text-[15px] leading-[25px] text-foreground"
                               }
                               style={{ fontFamily: activeFontFamily() }}
                             >
@@ -656,15 +734,32 @@ export function SocialStreamView() {
                             </Text>
                             <If when={isLongBody()}>
                               <View
-                                onPress={() =>
-                                  expandedBodyIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
-                                }
+                                onPress={() => {
+                                  if (isWeiboTruncated()) {
+                                    void hydrateStreamWeibo(art(), false);
+                                    return;
+                                  }
+                                  expandedBodyIds.update((m) => ({ ...m, [art().id]: !m[art().id] }));
+                                }}
                                 role="button"
-                                style={{ cursor: "pointer", alignSelf: "flex-start" }}
-                                class="rounded-md px-2 py-0.5 bg-[#F5F3EE] dark:bg-[#23221E] hover:opacity-85 active:opacity-75"
+                                style={{
+                                  cursor: isHydrating() ? "default" : "pointer",
+                                  alignSelf: "flex-start",
+                                  opacity: isHydrating() ? 0.72 : 1,
+                                }}
+                                class="flex-row items-center gap-1 rounded-md px-2 py-0.5 bg-secondary hover:bg-accent active:opacity-75"
                               >
+                                <If when={isHydrating()}>
+                                  <SipSpinner size={10} color={SIP_ACCENT.mark} />
+                                </If>
                                 <Text class="text-[11px] font-medium text-sip-accent">
-                                  {bodyExpanded() ? "收起长文" : "展开全文"}
+                                  {isHydrating()
+                                    ? "加载中…"
+                                    : isWeiboTruncated()
+                                      ? "展开完整微博"
+                                      : bodyExpanded()
+                                        ? "收起长文"
+                                        : "展开全文"}
                                 </Text>
                               </View>
                             </If>
@@ -675,10 +770,12 @@ export function SocialStreamView() {
                           if (style() === "blur" && mode() === "bilingual" && !revealed()) {
                             return (
                               <View
-                                onPress={() => revealedCardIds.update((m) => ({ ...m, [art().id]: true }))}
+                                onPress={() =>
+                                  revealedCardIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
+                                }
                                 role="button"
                                 style={{ cursor: "pointer", alignSelf: "flex-start" }}
-                                class="rounded-lg bg-[#F3F0E9] dark:bg-[#1F1E1A] hover:bg-[#EAE5DC] px-3 py-1.5"
+                                class="rounded-lg bg-secondary hover:bg-accent active:opacity-75 px-3 py-1.5"
                               >
                                 <Text class="text-[12px] text-muted-foreground">
                                   点击显现中文对照
@@ -691,18 +788,32 @@ export function SocialStreamView() {
                             <Text
                               class={
                                 primary
-                                  ? "text-[15px] leading-[25px] text-[#1F1D1A] dark:text-[#EFECE6]"
+                                  ? "text-[15px] leading-[25px] text-foreground"
                                   : style() === "tint"
-                                    ? "text-[14px] leading-[23px] text-[#7A5230] dark:text-[#D4A87E]"
-                                    : "text-[14px] leading-[23px] text-[#5D5850] dark:text-[#A9A398]"
+                                    ? "text-[14px] leading-[23px] text-sip-accent"
+                                    : "text-[14px] leading-[23px] text-muted-foreground"
                               }
                               style={{ fontFamily: activeFontFamily() }}
                             >
                               {zhText()}
                             </Text>
                           );
+                          if (style() === "blur" && mode() === "bilingual") {
+                            return (
+                              <View
+                                onPress={() =>
+                                  revealedCardIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
+                                }
+                                role="button"
+                                style={{ cursor: "pointer" }}
+                                class="active:opacity-75"
+                              >
+                                {textEl}
+                              </View>
+                            );
+                          }
                           return style() === "paper" ? (
-                            <View class="rounded-xl bg-[#F8F5EF] dark:bg-[#1B1A17] px-3.5 py-2.5">
+                            <View class="rounded-xl bg-secondary px-3.5 py-2.5">
                               {textEl}
                             </View>
                           ) : textEl;
@@ -786,17 +897,37 @@ export function SocialStreamView() {
                               </Text>
                               <Text class="line-clamp-1 text-[11px] text-muted-foreground">{meta().quoted!.handle}</Text>
                             </View>
-                            <If when={meta().quoted!.text.length > 100 || Boolean(meta().quoted!.video)}>
+                            <If
+                              when={
+                                meta().quoted!.text.length > 100 ||
+                                meta().quoted!.images.length > 0 ||
+                                Boolean(meta().quoted!.video) ||
+                                (meta().platform === "weibo" && Boolean(meta().quoted!.truncated))
+                              }
+                            >
                               <View
-                                onPress={() =>
-                                  expandedQuoteIds.update((m) => ({ ...m, [art().id]: !m[art().id] }))
-                                }
+                                onPress={() => {
+                                  if (meta().platform === "weibo" && meta().quoted!.truncated) {
+                                    void hydrateStreamWeibo(art(), true);
+                                    return;
+                                  }
+                                  expandedQuoteIds.update((m) => ({ ...m, [art().id]: !m[art().id] }));
+                                }}
                                 role="button"
-                                style={{ cursor: "pointer" }}
-                                class="rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                                style={{ cursor: isHydrating() ? "default" : "pointer" }}
+                                class="flex-row items-center gap-1 rounded px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
                               >
+                                <If when={isHydrating()}>
+                                  <SipSpinner size={10} color={SIP_ACCENT.mark} />
+                                </If>
                                 <Text class="text-[10.5px] font-medium text-sip-accent">
-                                  {quoteExpanded() ? "收起" : "展开"}
+                                  {isHydrating()
+                                    ? "加载中…"
+                                    : meta().platform === "weibo" && meta().quoted!.truncated
+                                      ? "展开完整引用"
+                                      : quoteExpanded()
+                                        ? "收起"
+                                        : "展开"}
                                 </Text>
                               </View>
                             </If>
@@ -817,6 +948,27 @@ export function SocialStreamView() {
                               originUrl={meta().quoted!.url || art().link}
                             />
                           </If>
+                          <If
+                            when={
+                              meta().quoted!.images.length > 0 &&
+                              (quoteExpanded() || meta().quoted!.text.length <= 100)
+                            }
+                          >
+                            <View class="pt-1">
+                              <AdaptiveMediaGrid
+                                images={meta().quoted!.images}
+                                maxCount={4}
+                                maxSingleHeight={220}
+                                compact
+                                testID="social-quote-image-item"
+                                onOpen={(idx) =>
+                                  openImageLightbox(meta().quoted!.images, idx, {
+                                    originUrl: meta().quoted!.url || art().link,
+                                  })
+                                }
+                              />
+                            </View>
+                          </If>
                         </View>
                       </If>
 
@@ -826,7 +978,9 @@ export function SocialStreamView() {
                           images={meta().images}
                           maxCount={6}
                           maxSingleHeight={380}
-                          onOpen={(idx) => openLightbox(meta().images, idx)}
+                          onOpen={(idx) =>
+                            openImageLightbox(meta().images, idx, { originUrl: art().link })
+                          }
                         />
                       </If>
 
@@ -879,11 +1033,34 @@ export function SocialStreamView() {
                           <View
                             onPress={() => void handleQuotePost(art(), meta())}
                             role="button"
-                            style={{ cursor: "pointer" }}
+                            style={{ cursor: savingQuoteId() === art().id ? "default" : "pointer" }}
                             class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-accent active:opacity-75"
                           >
-                            <Ico icon={Highlighter} size={12} class="text-muted-foreground" />
-                            <Text class="text-[11.5px] text-muted-foreground">收金句</Text>
+                            <If
+                              when={savingQuoteId() === art().id}
+                              else={
+                                <Ico
+                                  icon={savedQuoteIds()[art().id] ? Check : Highlighter}
+                                  size={12}
+                                  class={savedQuoteIds()[art().id] ? SIP_ACCENT.icon : "text-muted-foreground"}
+                                />
+                              }
+                            >
+                              <SipSpinner size={11} color={SIP_ACCENT.mark} />
+                            </If>
+                            <Text
+                              class={
+                                savedQuoteIds()[art().id]
+                                  ? "text-[11.5px] font-medium text-sip-accent"
+                                  : "text-[11.5px] text-muted-foreground"
+                              }
+                            >
+                              {savingQuoteId() === art().id
+                                ? "收藏中…"
+                                : savedQuoteIds()[art().id]
+                                  ? "已收金句"
+                                  : "收金句"}
+                            </Text>
                           </View>
 
                           <View
@@ -928,19 +1105,6 @@ export function SocialStreamView() {
           </If>
         </View>
       </Scroll>
-
-      {/* Fullscreen Image Lightbox */}
-      <MediaLightbox
-        open={() => lightboxImages().length > 0}
-        images={() => lightboxImages()}
-        index={() => lightboxIndex()}
-        onIndexChange={(next) => lightboxIndex.set(next)}
-        onClose={() => {
-          lightboxImages.set([]);
-          lightboxIndex.set(0);
-          lightboxActive.set(false);
-        }}
-      />
     </View>
   );
 }

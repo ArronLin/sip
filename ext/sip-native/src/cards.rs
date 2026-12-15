@@ -1,9 +1,13 @@
 /**
- * [INPUT]: depends on card_art, tiny_skia, image, reqwest, regex, base64, dirs, book_server::allowed_proxy_referer, social::{build_article_ai_material, SocialPostMeta}, bundled CJK fonts (LXGW WenKai, Noto Serif SC, Noto Sans CJK SC, Smiley Sans), subcast_core::{ai, db, llm, ops, settings, ctx::NoopSink}, state::SipState
- * [OUTPUT]: exports blazing-fast Joka-grade 3:4 Xiaohongshu unlimited multi-slide deck generator for Episodes, RSS Articles, Social Posts, and Preview Clips (with social metadata, embedded photos, and anti-hotlink Referer fetching), cached-stage 1080×1440 renderer, parallel batch exporter, and Finder opener
- * [POS]: Native visual card deck engine inside ext/sip-native powering both MediaCompanionPanel and ArticleReader inline "卡片" tabs + full-screen Lightbox
+ * [INPUT]: depends on card_ai, card_art, tiny_skia, image, reqwest, regex, base64, dirs, book_server::allowed_proxy_referer, social::{build_article_ai_material, SocialPostMeta}, bundled CJK fonts (LXGW WenKai, Noto Serif SC, Noto Sans CJK SC, Smiley Sans), subcast_core::{ai, db, ops, shared}, state::SipState
+ * [OUTPUT]: exports blazing-fast Joka-grade 3:4 Xiaohongshu unlimited multi-slide deck generator for Episodes, RSS Articles, Social Posts, Books, and Preview Clips (with card_ai scenario routing, anti-cache-poisoning, social metadata, embedded photos, and anti-hotlink Referer fetching), cached-stage 1080×1440 renderer, parallel batch exporter, and Finder opener
+ * [POS]: Native visual card deck engine inside ext/sip-native powering MediaCompanionPanel, ArticleReader, and BookReaderInspector "卡片" tabs + full-screen Lightbox
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+use crate::card_ai::{
+    distill_cards_with_ai, has_ready_cards_provider, is_mechanical_fallback_deck, CardAiOutcome,
+    CardContentKind,
+};
 use crate::rss_db::RssArticle;
 use crate::state::SipState;
 use anyhow::{anyhow, Result};
@@ -22,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use subcast_core::{ai, ctx::NoopSink, db, llm, ops, settings, shared};
+use subcast_core::{ai, db, ops, shared};
 use tiny_skia::{FillRule, Pixmap, Transform, PremultipliedColorU8};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,13 +55,12 @@ static STAGE_CACHE: Lazy<Mutex<HashMap<&'static str, Pixmap>>> =
 static PHOTO_CACHE: Lazy<Mutex<HashMap<String, Option<Arc<Pixmap>>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-static PHOTO_HTTP: Lazy<reqwest::Client> = Lazy::new(|| {
-    reqwest::Client::builder()
+fn build_photo_client() -> reqwest::Client {
+    let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
-        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15")
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-});
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15");
+    crate::http_client::build_with_proxy(builder).unwrap_or_else(|_| crate::http_client::client())
+}
 
 fn format_mmss(secs: f64) -> String {
     let s = secs.max(0.0).round() as u64;
@@ -154,7 +157,9 @@ pub async fn generate_xhs_slides(
     cache_only: bool,
     provider_id: Option<&str>,
     model: Option<&str>,
+    stream_key: Option<&str>,
 ) -> Result<Value> {
+    let ai_ready = !fast && has_ready_cards_provider(state, provider_id, model);
     let (ep, transcript, zh, deep_article, cached_slides, cached_title_zh) = {
         let conn = state.subcast.db.lock();
         let ep = db::get_episode_resolved(&conn, episode_id)?
@@ -170,7 +175,8 @@ pub async fn generate_xhs_slides(
             None
         } else {
             db::get_blob(&conn, eid, "xhs-slides-v2")?
-                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .and_then(|raw| serde_json::from_str::<Vec<XhsSlide>>(&raw).ok())
+                .filter(|slides| !(ai_ready && is_mechanical_fallback_deck(slides)))
         };
         let title_zh = db::get_blob(&conn, eid, "title-zh")?;
         (ep, t, zh, deep, cached, title_zh)
@@ -195,7 +201,10 @@ pub async fn generate_xhs_slides(
     // Community shared card deck lookup (0s instant hit, 0 tokens, aligns with SubCast sharing!)
     let card_keys = episode_card_keys(&ep);
     if !regenerate && !fast {
-        if let Some(shared_slides) = lookup_shared_cards(&card_keys).await {
+        if let Some(shared_slides) = lookup_shared_cards(&card_keys)
+            .await
+            .filter(|s| !is_mechanical_fallback_deck(s))
+        {
             if let Ok(raw) = serde_json::to_string(&shared_slides) {
                 let _ = db::set_blob(&state.subcast.db.lock(), episode_id, "xhs-slides-v2", &raw);
             }
@@ -222,74 +231,57 @@ pub async fn generate_xhs_slides(
 
     let t = transcript.ok_or_else(|| anyhow!("该单集尚无字幕，请先在「字幕」栏获取或识别字幕"))?;
 
-    let mut ai_slides: Option<(Vec<XhsSlide>, String)> = None;
-    let mut ai_note: Option<&'static str> = None;
-    if !fast {
-        if let Ok(resolved) = settings::resolve_chat_provider(
-            &state.subcast,
-            provider_id.filter(|s| !s.is_empty()),
-            model.filter(|s| !s.is_empty()),
-        ) {
-            if settings::provider_ready(&resolved) {
-                // Prefer already-distilled deep article when available (4× faster, higher signal!)
-                let material = if let Some(ref deep) = deep_article {
-                    deep.chars().take(16_000).collect::<String>()
-                } else {
-                    ai::transcript_for_model(&t.segments, zh.as_deref(), 22_000)
-                };
-                let system = build_xhs_system_prompt(&show_title, &display_title, false, false);
-                let sink = NoopSink;
-                let req_id = format!("xhs-slides:{}", chrono::Utc::now().timestamp_millis());
-                let msgs = [llm::Message {
-                    role: "user".to_string(),
-                    content: format!("<content>\n{material}\n</content>\n\n请提炼完整小红书图文卡片 JSON 数组（按内容体量自然分卡，直接输出纯 JSON）。"),
-                }];
-                let fut = ops::llm_chat(
-                    &state.subcast,
-                    &req_id,
-                    &resolved.provider,
-                    &system,
-                    &msgs,
-                    Some(4096),
-                    None,
-                    None,
-                    &sink,
-                );
-                match tokio::time::timeout(Duration::from_secs(45), fut).await {
-                    Ok(Ok(raw)) => {
-                        if let Some(parsed) = parse_slides_json(&raw) {
-                            let label = if resolved.provider.protocol == "cli" {
-                                resolved.provider.id.trim_start_matches("cli-").to_string()
-                            } else {
-                                resolved.provider.model.clone()
-                            };
-                            ai_slides = Some((parsed, label));
-                        } else {
-                            ai_note = Some("全文智能切片（AI 格式回退）");
-                        }
-                    }
-                    Ok(Err(_)) => {
-                        ai_note = Some("全文智能切片（AI 暂不可用）");
-                    }
-                    Err(_) => {
-                        ai_note = Some("全文智能切片（AI 超时已回退）");
-                    }
-                }
-            }
-        }
-    }
-
-    let (slides, source, shared_model) = match ai_slides {
-        Some((s, model_name)) => (s, format!("AI 提炼 · {model_name}"), Some(model_name)),
-        None => (
+    let (slides, source, shared_model, ai_warning, should_persist) = if fast {
+        (
             build_fallback_slides(&display_title, &show_title, &t.segments, zh.as_deref()),
-            ai_note.unwrap_or(if fast { "极速全文切片" } else { "全文智能切片" }).to_string(),
+            "极速全文切片".to_string(),
             None,
-        ),
+            None,
+            true,
+        )
+    } else {
+        let material = if let Some(ref deep) = deep_article {
+            deep.chars().take(16_000).collect::<String>()
+        } else {
+            ai::transcript_for_model(&t.segments, zh.as_deref(), 22_000)
+        };
+        match distill_cards_with_ai(
+            state,
+            CardContentKind::Episode,
+            &show_title,
+            &display_title,
+            &material,
+            "全文智能切片",
+            provider_id,
+            model,
+            stream_key,
+        )
+        .await?
+        {
+            CardAiOutcome::Slides { slides, model_label } => (
+                slides,
+                format!("AI 提炼 · {model_label}"),
+                Some(model_label),
+                None,
+                true,
+            ),
+            CardAiOutcome::Fallback {
+                source_note,
+                warning,
+            } => (
+                build_fallback_slides(&display_title, &show_title, &t.segments, zh.as_deref()),
+                source_note,
+                None,
+                warning,
+                false,
+            ),
+        }
     };
 
-    if let Ok(raw) = serde_json::to_string(&slides) {
-        let _ = db::set_blob(&state.subcast.db.lock(), episode_id, "xhs-slides-v2", &raw);
+    if should_persist {
+        if let Ok(raw) = serde_json::to_string(&slides) {
+            let _ = db::set_blob(&state.subcast.db.lock(), episode_id, "xhs-slides-v2", &raw);
+        }
     }
     if let Some(ref mdl) = shared_model {
         upload_shared_cards(state, &card_keys, &display_title, &show_title, mdl, &slides).await;
@@ -300,47 +292,9 @@ pub async fn generate_xhs_slides(
         "showTitle": show_title,
         "episodeTitle": display_title,
         "source": source,
+        "aiWarning": ai_warning,
         "themes": themes_json(),
     }))
-}
-
-fn build_xhs_system_prompt(
-    source_name: &str,
-    title: &str,
-    is_article: bool,
-    is_social: bool,
-) -> String {
-    let kind_label = if is_social {
-        "社交媒体动态/长文"
-    } else if is_article {
-        "深度文章"
-    } else {
-        "播客/视频字幕"
-    };
-    let count_rule = if is_social {
-        "按内容干货密度自然决定张数（短动态 3-6 张，长帖/讨论 7-15 张）"
-    } else {
-        "按内容干货密度自然决定张数（短内容 5-8 张，长内容 9-18 张）"
-    };
-    format!(
-        "你是顶级小红书知识博主兼平面排版编辑。请把下面这篇{kind_label}拆解成一套 3:4 竖版小红书图文卡片 PPT（纯 JSON 数组）。\n\
-         来源：{source_name}\n\
-         标题：{title}\n\n\
-         核心要求：\n\
-         1. {count_rule}，不遗漏核心论点、反常识洞察、案例与关键数据。\n\
-         2. 每张卡片聚焦 1 个独立主题，文字精炼有呼吸感，适合手机一屏阅读。\n\
-         3. 严格输出纯 JSON 数组（禁止 markdown 代码块与多余解释），元素格式：\n\
-         {{\n\
-           \"kind\": \"cover\" | \"point\" | \"summary\",\n\
-           \"kicker\": \"短眉标（2-8字，如 深度拆解 / 观点 01 / 核心带走）\",\n\
-           \"title\": \"卡片大标题（封面≤22字有吸引力；内容卡≤18字直击要点）\",\n\
-           \"subtitle\": \"副标题或金句钩子（封面≤42字；内容卡可空或≤24字）\",\n\
-           \"bullets\": [\"精炼要点1（16-42字，含细节或数据）\", \"要点2\", \"要点3\"],\n\
-           \"quote\": \"一句值得划线转发的犀利金句（≤40字，可空）\",\n\
-           \"timestamp\": \"对应时间戳如 14:25（文章可空）\"\n\
-         }}\n\
-         4. 第 1 张为 kind=\"cover\"，最后 1 张为 kind=\"summary\"，中间均为 kind=\"point\"。全程自然流畅简体中文。"
-    )
 }
 
 fn is_usable_article_image(url: &str) -> bool {
@@ -624,7 +578,9 @@ pub async fn generate_article_xhs_slides(
     provider_id: Option<&str>,
     model: Option<&str>,
     article_fallback: Option<RssArticle>,
+    stream_key: Option<&str>,
 ) -> Result<Value> {
+    let ai_ready = !fast && has_ready_cards_provider(state, provider_id, model);
     let cache_key = format!("xhs_article_v2:{article_id}");
     let article = state
         .resolve_article_or_cache(article_id, article_fallback)?
@@ -636,7 +592,8 @@ pub async fn generate_article_xhs_slides(
             .rss_db
             .lock()
             .get_kv(&cache_key)
-            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .and_then(|raw| serde_json::from_str::<Vec<XhsSlide>>(&raw).ok())
+            .filter(|slides| !(ai_ready && is_mechanical_fallback_deck(slides)))
     };
 
     let show_title = article.source_name.trim().to_string();
@@ -661,7 +618,10 @@ pub async fn generate_article_xhs_slides(
     // Community shared article card deck lookup (0s instant hit, 0 tokens!)
     let card_keys = article_card_keys(&article);
     if !regenerate && !fast {
-        if let Some(shared_slides) = lookup_shared_cards(&card_keys).await {
+        if let Some(shared_slides) = lookup_shared_cards(&card_keys)
+            .await
+            .filter(|s| !is_mechanical_fallback_deck(s))
+        {
             prefetch_slide_images(&shared_slides).await;
             if let Ok(raw) = serde_json::to_string(&shared_slides) {
                 let _ = state.rss_db.lock().set_kv(&cache_key, &raw);
@@ -694,80 +654,61 @@ pub async fn generate_article_xhs_slides(
     }
     let article_images = extract_article_images(&article);
 
-    let mut ai_slides: Option<(Vec<XhsSlide>, String)> = None;
-    let mut ai_note: Option<&'static str> = None;
-    if !fast && !material_text.trim().is_empty() {
-        if let Ok(resolved) = settings::resolve_chat_provider(
-            &state.subcast,
-            provider_id.filter(|s| !s.is_empty()),
-            model.filter(|s| !s.is_empty()),
-        ) {
-            if settings::provider_ready(&resolved) {
-                let material = material_text;
-                let system = build_xhs_system_prompt(
-                    &show_title,
-                    &display_title,
-                    true,
-                    article.origin == "social",
-                );
-                let sink = NoopSink;
-                let req_id = format!("xhs-article:{}", chrono::Utc::now().timestamp_millis());
-                let msgs = [llm::Message {
-                    role: "user".to_string(),
-                    content: format!("<article>\n{material}\n</article>\n\n请提炼完整小红书图文卡片 JSON 数组（按内容体量自然分卡，直接输出纯 JSON）。"),
-                }];
-                let fut = ops::llm_chat(
-                    &state.subcast,
-                    &req_id,
-                    &resolved.provider,
-                    &system,
-                    &msgs,
-                    Some(4096),
-                    None,
-                    None,
-                    &sink,
-                );
-                match tokio::time::timeout(Duration::from_secs(45), fut).await {
-                    Ok(Ok(raw)) => {
-                        if let Some(parsed) = parse_slides_json(&raw) {
-                            let label = if resolved.provider.protocol == "cli" {
-                                resolved.provider.id.trim_start_matches("cli-").to_string()
-                            } else {
-                                resolved.provider.model.clone()
-                            };
-                            ai_slides = Some((parsed, label));
-                        } else {
-                            ai_note = Some("文章智能切片（AI 格式回退）");
-                        }
-                    }
-                    Ok(Err(_)) => {
-                        ai_note = Some("文章智能切片（AI 暂不可用）");
-                    }
-                    Err(_) => {
-                        ai_note = Some("文章智能切片（AI 超时已回退）");
-                    }
-                }
-            }
-        }
-    }
-
-    let (mut slides, source, shared_model) = match ai_slides {
-        Some((s, model_name)) => (s, format!("AI 提炼 · {model_name}"), Some(model_name)),
-        None => (
+    let (mut slides, source, shared_model, ai_warning, should_persist) = if fast {
+        (
             build_article_fallback_slides(&display_title, &show_title, &paragraphs),
-            ai_note
-                .unwrap_or(if fast { "极速全文切片" } else { "文章智能切片" })
-                .to_string(),
+            "极速全文切片".to_string(),
             None,
-        ),
+            None,
+            true,
+        )
+    } else {
+        let content_kind = if article.origin == "social" {
+            CardContentKind::Social
+        } else {
+            CardContentKind::Article
+        };
+        match distill_cards_with_ai(
+            state,
+            content_kind,
+            &show_title,
+            &display_title,
+            &material_text,
+            "文章智能切片",
+            provider_id,
+            model,
+            stream_key,
+        )
+        .await?
+        {
+            CardAiOutcome::Slides { slides, model_label } => (
+                slides,
+                format!("AI 提炼 · {model_label}"),
+                Some(model_label),
+                None,
+                true,
+            ),
+            CardAiOutcome::Fallback {
+                source_note,
+                warning,
+            } => (
+                build_article_fallback_slides(&display_title, &show_title, &paragraphs),
+                source_note,
+                None,
+                warning,
+                false,
+            ),
+        }
     };
 
     // Embed real images from the article into cover & key point cards
     assign_article_images(&mut slides, &article_images);
     prefetch_slide_images(&slides).await;
 
-    if let Ok(raw) = serde_json::to_string(&slides) {
-        let _ = state.rss_db.lock().set_kv(&cache_key, &raw);
+    if should_persist {
+        if let Ok(raw) = serde_json::to_string(&slides) {
+            let _ = state.rss_db.lock().set_kv(&cache_key, &raw);
+        }
     }
     if let Some(ref mdl) = shared_model {
         upload_shared_cards(state, &card_keys, &display_title, &show_title, mdl, &slides).await;
@@ -778,6 +719,7 @@ pub async fn generate_article_xhs_slides(
         "showTitle": show_title,
         "episodeTitle": display_title,
         "source": source,
+        "aiWarning": ai_warning,
         "themes": themes_json(),
     }))
 }
@@ -791,7 +733,9 @@ pub async fn generate_book_xhs_slides(state: &SipState, payload: &Value) -> Resu
     let fast = payload.get("fast").and_then(Value::as_bool).unwrap_or(false);
     let provider_id = payload.get("providerId").and_then(Value::as_str);
     let model = payload.get("model").and_then(Value::as_str);
+    let stream_key = payload.get("streamKey").and_then(Value::as_str);
     let chapter_text = payload.get("chapterText").and_then(Value::as_str).unwrap_or("");
+    let ai_ready = !fast && has_ready_cards_provider(state, provider_id, model);
 
     let book = state
         .book_db
@@ -802,7 +746,7 @@ pub async fn generate_book_xhs_slides(state: &SipState, payload: &Value) -> Resu
     if !regenerate {
         if let Some(raw) = state.book_db.lock().get_kv(&cache_key) {
             if let Ok(slides) = serde_json::from_str::<Vec<XhsSlide>>(&raw) {
-                if !slides.is_empty() {
+                if !slides.is_empty() && !(ai_ready && is_mechanical_fallback_deck(&slides)) {
                     return Ok(json!({
                         "slides": slides,
                         "showTitle": book.author,
@@ -842,70 +786,58 @@ pub async fn generate_book_xhs_slides(state: &SipState, payload: &Value) -> Resu
     let joined = material_parts.join("\n\n");
     let paragraphs = strip_markup_to_paragraphs(if joined.trim().is_empty() { &book.title } else { &joined });
 
-    let mut ai_slides: Option<(Vec<XhsSlide>, String)> = None;
-    let mut ai_note: Option<&'static str> = None;
-    if !fast && !paragraphs.is_empty() {
-        if let Ok(resolved) = settings::resolve_chat_provider(
-            &state.subcast,
-            provider_id.filter(|s| !s.is_empty()),
-            model.filter(|s| !s.is_empty()),
-        ) {
-            if settings::provider_ready(&resolved) {
-                let mat: String = paragraphs.join("\n\n").chars().take(18_000).collect();
-                let show_t = if book.author.is_empty() { "读书卡片".to_string() } else { book.author.clone() };
-                let system = build_xhs_system_prompt(&show_t, &book.title, true, false);
-                let sink = NoopSink;
-                let req_id = format!("xhs-book:{}", chrono::Utc::now().timestamp_millis());
-                let msgs = [llm::Message {
-                    role: "user".to_string(),
-                    content: format!("<book_excerpt>\n{mat}\n</book_excerpt>\n\n请提炼完整读书图文卡片 JSON 数组（直接输出纯 JSON）。"),
-                }];
-                let fut = ops::llm_chat(
-                    &state.subcast,
-                    &req_id,
-                    &resolved.provider,
-                    &system,
-                    &msgs,
-                    Some(4096),
-                    None,
-                    None,
-                    &sink,
-                );
-                match tokio::time::timeout(Duration::from_secs(45), fut).await {
-                    Ok(Ok(raw)) => {
-                        if let Some(parsed) = parse_slides_json(&raw) {
-                            let label = if resolved.provider.protocol == "cli" {
-                                resolved.provider.id.trim_start_matches("cli-").to_string()
-                            } else {
-                                resolved.provider.model.clone()
-                            };
-                            ai_slides = Some((parsed, label));
-                        } else {
-                            ai_note = Some("AI 输出格式回退 · 智能切片");
-                        }
-                    }
-                    Ok(Err(_)) => ai_note = Some("AI 暂不可用 · 智能切片"),
-                    Err(_) => ai_note = Some("AI 响应超时 · 智能切片"),
-                }
-            }
-        }
-    }
-
-    let (slides, source) = match ai_slides {
-        Some((s, mdl)) => (s, format!("AI 提炼 · {mdl}")),
-        None => (
+    let (slides, source, ai_warning, should_persist) = if fast || paragraphs.is_empty() {
+        (
             build_article_fallback_slides(&book.title, &book.author, &paragraphs),
-            ai_note.unwrap_or("读书笔记切片").to_string(),
-        ),
+            "读书笔记切片".to_string(),
+            None,
+            fast,
+        )
+    } else {
+        let mat: String = paragraphs.join("\n\n").chars().take(18_000).collect();
+        let show_t = if book.author.is_empty() {
+            "读书卡片".to_string()
+        } else {
+            book.author.clone()
+        };
+        match distill_cards_with_ai(
+            state,
+            CardContentKind::Book,
+            &show_t,
+            &book.title,
+            &mat,
+            "读书笔记切片",
+            provider_id,
+            model,
+            stream_key,
+        )
+        .await?
+        {
+            CardAiOutcome::Slides { slides, model_label } => {
+                (slides, format!("AI 提炼 · {model_label}"), None, true)
+            }
+            CardAiOutcome::Fallback {
+                source_note,
+                warning,
+            } => (
+                build_article_fallback_slides(&book.title, &book.author, &paragraphs),
+                source_note,
+                warning,
+                false,
+            ),
+        }
     };
-    if let Ok(raw) = serde_json::to_string(&slides) {
-        let _ = state.book_db.lock().set_kv(&cache_key, &raw);
+    if should_persist {
+        if let Ok(raw) = serde_json::to_string(&slides) {
+            let _ = state.book_db.lock().set_kv(&cache_key, &raw);
+        }
     }
     Ok(json!({
         "slides": slides,
         "showTitle": book.author,
         "episodeTitle": book.title,
         "source": source,
+        "aiWarning": ai_warning,
         "themes": themes_json(),
     }))
 }
@@ -939,7 +871,7 @@ async fn prefetch_slide_images(slides: &[XhsSlide]) {
 }
 
 async fn fetch_and_decode_photo(url: &str) -> Option<Arc<Pixmap>> {
-    let mut req = PHOTO_HTTP
+    let mut req = build_photo_client()
         .get(url)
         .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
         .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
@@ -983,21 +915,6 @@ async fn fetch_and_decode_photo(url: &str) -> Option<Arc<Pixmap>> {
         .unwrap_or(PremultipliedColorU8::TRANSPARENT);
     }
     Some(Arc::new(pm))
-}
-
-fn parse_slides_json(raw: &str) -> Option<Vec<XhsSlide>> {
-    let trimmed = raw.trim();
-    let start = trimmed.find('[')?;
-    let end = trimmed.rfind(']')?;
-    if end <= start {
-        return None;
-    }
-    let slice = &trimmed[start..=end];
-    let parsed: Vec<XhsSlide> = serde_json::from_str(slice).ok()?;
-    if parsed.len() < 2 {
-        return None;
-    }
-    Some(parsed.into_iter().take(40).collect())
 }
 
 fn build_fallback_slides(
@@ -1891,6 +1808,7 @@ mod tests {
                 url: None,
                 images: vec!["https://pbs.twimg.com/media/q1.jpg".to_string()],
                 video: None,
+                ..Default::default()
             }),
             ..Default::default()
         };

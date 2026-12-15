@@ -53,6 +53,13 @@ export function SettingsAsrSection() {
   const asrKeyInput = signal("");
   const saving = signal(false);
 
+  effect(() => {
+    const eng = asrEngine();
+    if (eng !== "local") {
+      selectedCloudAsr.set(String(eng));
+    }
+  });
+
   async function saveAsrMode(engine: string, model?: string) {
     const u = unifiedSettings();
     if (!u) return;
@@ -118,7 +125,7 @@ export function SettingsAsrSection() {
           class={
             asrEngine() === "local"
               ? "flex-1 rounded-2xl border-2 border-sip-dot bg-card p-4 gap-1 active:opacity-80"
-              : "flex-1 rounded-2xl border border-border bg-card hover:bg-accent p-4 gap-1 active:opacity-80"
+              : "flex-1 rounded-2xl border-2 border-border bg-card hover:bg-accent p-4 gap-1 active:opacity-80"
           }
         >
           <View class="flex-row items-center gap-2">
@@ -134,7 +141,7 @@ export function SettingsAsrSection() {
           class={
             asrEngine() !== "local"
               ? "flex-1 rounded-2xl border-2 border-sip-dot bg-card p-4 gap-1 active:opacity-80"
-              : "flex-1 rounded-2xl border border-border bg-card hover:bg-accent p-4 gap-1 active:opacity-80"
+              : "flex-1 rounded-2xl border-2 border-border bg-card hover:bg-accent p-4 gap-1 active:opacity-80"
           }
         >
           <View class="flex-row items-center gap-2">

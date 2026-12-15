@@ -1,27 +1,30 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on ArtControls, nsh primitives (Dialog, effect, Image, Scroll, signal, Text, View), sipApi, appStore (cardDeckNavTick, companionPrefs, notify, activeChatProviderId, activeChatModel, previewSession), Icons, SipArt (SipSpinner), SipButton, SipEmptyState
- * [OUTPUT]: exports MediaCardDeckPanel unified full-width Joka-style 3:4 Xiaohongshu multi-slide workspace for Media Episodes, RSS Articles, Social Posts, and Preview Clips (with snapshot fallback, keyboard ←/→ paging, and full-screen Lightbox)
+ * [INPUT]: Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on ArtControls, nsh primitives (Dialog, cleanup, computed, effect, Image, Scroll, signal, Text, View), sipApi, appStore (cardDeckNavTick, companionPrefs, hasAiReady, isProviderReadyInSettings, localAgents, notify, openSettingsPage, previewSession, sipSettings, startAiStreamPoll, unifiedSettings), Icons, SipAiCraftStage, SipArt (SipSpinner), SipButton, SipEmptyState
+ * [OUTPUT]: exports MediaCardDeckPanel and clearCardDeckMemoryCache unified full-width Joka-style 3:4 Xiaohongshu multi-slide workspace for Media Episodes, RSS Articles, Social Posts, and Preview Clips (honoring cardsProvider/cardsModel scenario routing, live CLI queue/progress & cancellation, anti-fallback cache healing, keyboard ←/→ paging, and full-screen Lightbox)
  * [POS]: Inline "卡片" tab inside both MediaCompanionPanel and ArticleReader right inspector
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Popup, popupAnchor } from "./Popup";
 import { SIP_ACCENT } from "../utils/tokens";
-import { cleanup, effect, Image, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, Image, Scroll, signal, Text, View } from "nsh";
 import { ArtFonts, DEFAULT_THEMES, type JokaThemeInfo } from "./ArtControls";
 import { Dialog } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
-  activeChatModel,
-  activeChatProviderId,
   cardDeckNavTick,
   companionPrefs,
   escapeDismissTick,
+  hasAiReady,
+  isProviderReadyInSettings,
   lightboxActive,
   lightboxNavTick,
+  localAgents,
   notify,
   openSettingsPage,
   previewSession,
   sipSettings,
+  startAiStreamPoll,
+  unifiedSettings,
 } from "../store/appStore";
 import type { RssArticle } from "../types";
 import {
@@ -60,10 +63,25 @@ interface CachedCardDeck {
   showTitle: string;
   episodeTitle: string;
   sourceLabel: string;
+  isFallback: boolean;
+  engineKey: string;
 }
 
 // Session-level LRU cache so switching tabs or revisiting articles/episodes opens cards in 0ms with zero spinner
 const DECK_MEMORY_CACHE = new Map<string, CachedCardDeck>();
+
+export function clearCardDeckMemoryCache() {
+  DECK_MEMORY_CACHE.clear();
+}
+
+function isFallbackSourceLabel(src: string): boolean {
+  if (!src) return false;
+  return (
+    !src.startsWith("AI 提炼") &&
+    src !== "本地缓存" &&
+    src !== "社区共享"
+  );
+}
 
 function rememberDeck(key: string, entry: CachedCardDeck) {
   if (DECK_MEMORY_CACHE.has(key)) DECK_MEMORY_CACHE.delete(key);
@@ -120,12 +138,54 @@ export function MediaCardDeckPanel(props: {
   const exporting = signal(false);
   const exportedDir = signal<string | null>(null);
   const errorMsg = signal<string | null>(null);
+  const aiWarning = signal<string | null>(null);
+  const queueStatus = signal("");
+  const streamChars = signal(0);
 
+  let activeStreamKey: string | null = null;
+  let stopStreamPoll: (() => void) | null = null;
   let lastTargetKey: string | null = null;
+  let lastEngineKey = "";
   let loadSeq = 0;
   let lastNavN = cardDeckNavTick().n;
   let lastLightboxNavN = lightboxNavTick().n;
   let lastEscTick = escapeDismissTick();
+
+  const resolvedCardsEngine = computed(() => {
+    const u = unifiedSettings();
+    const sub = (u?.subcast ?? {}) as Record<string, unknown>;
+    const savedProvs =
+      (sub.providers as Record<string, Record<string, unknown>> | undefined) ?? {};
+    const cardsP = typeof sub.cardsProvider === "string" ? sub.cardsProvider.trim() : "";
+    const defP =
+      typeof sub.defaultProvider === "string" && sub.defaultProvider.trim()
+        ? sub.defaultProvider.trim()
+        : "deepseek";
+    const useCardsP =
+      Boolean(cardsP) &&
+      (isProviderReadyInSettings(u, cardsP) || !isProviderReadyInSettings(u, defP));
+    const pid = useCardsP ? cardsP : defP;
+    const ready = isProviderReadyInSettings(u, pid);
+    const cardsM = typeof sub.cardsModel === "string" ? sub.cardsModel.trim() : "";
+    const defM = typeof sub.defaultModel === "string" ? sub.defaultModel.trim() : "";
+    const savedM =
+      typeof savedProvs[pid]?.model === "string" ? String(savedProvs[pid].model).trim() : "";
+    const preset = u?.providers?.find((x) => x.id === pid);
+    const mdl = (useCardsP ? cardsM : cardsM || defM) || savedM || preset?.model || "";
+    let name = pid;
+    if (pid.startsWith("cli-")) {
+      name = localAgents().find((a) => a.id === pid)?.name || pid.replace(/^cli-/, "");
+    } else if (preset?.name) {
+      name = preset.name;
+    }
+    const label = mdl && mdl !== "default" ? `${name} · ${mdl}` : name;
+    return { key: `${pid}|${mdl}`, label: label || "AI 引擎", ready };
+  });
+
+  cleanup(() => {
+    stopStreamPoll?.();
+    stopStreamPoll = null;
+  });
 
   effect(() => {
     lightboxActive.set(lightboxOpen());
@@ -147,6 +207,7 @@ export function MediaCardDeckPanel(props: {
   function syncMemoryCache() {
     const key = `${kind()}:${targetId()}`;
     if (!targetId() || slides().length === 0 || images().length === 0) return;
+    if (aiWarning()) return;
     rememberDeck(key, {
       slides: slides(),
       images: images(),
@@ -156,6 +217,8 @@ export function MediaCardDeckPanel(props: {
       showTitle: showTitle(),
       episodeTitle: episodeTitle(),
       sourceLabel: sourceLabel(),
+      isFallback: isFallbackSourceLabel(sourceLabel()),
+      engineKey: resolvedCardsEngine().key,
     });
   }
 
@@ -215,14 +278,35 @@ export function MediaCardDeckPanel(props: {
     if (!id) return;
     const reqSeq = ++loadSeq;
     const currentKind = kind();
+    stopStreamPoll?.();
+    stopStreamPoll = null;
+    queueStatus.set("");
+    streamChars.set(0);
     if (!cacheOnly) {
       generating.set(true);
+      aiWarning.set(null);
     }
     notGenerated.set(false);
     errorMsg.set(null);
     exportedDir.set(null);
     if (regenerate) {
+      DECK_MEMORY_CACHE.delete(`${currentKind}:${id}`);
       images.set([]);
+    }
+    const streamKey =
+      !cacheOnly && !fast ? `xhs:${currentKind}:${id}:${Date.now()}` : undefined;
+    activeStreamKey = streamKey ?? null;
+    if (streamKey) {
+      stopStreamPoll = startAiStreamPoll(
+        streamKey,
+        (txt) => {
+          if (reqSeq === loadSeq) streamChars.set(txt.length);
+        },
+        (st) => {
+          if (reqSeq === loadSeq) queueStatus.set(st);
+        },
+        180
+      );
     }
     try {
       const curArt = props.article?.();
@@ -238,19 +322,21 @@ export function MediaCardDeckPanel(props: {
           ? await sipApi.generateArticleXhsSlides(
               id,
               regenerate,
-              activeChatProviderId() || undefined,
-              activeChatModel() || undefined,
+              undefined,
+              undefined,
               fast,
               cacheOnly,
-              articleSnap
+              articleSnap,
+              streamKey
             )
           : await sipApi.generateXhsSlides(
               id,
               regenerate,
-              activeChatProviderId() || undefined,
-              activeChatModel() || undefined,
+              undefined,
+              undefined,
               fast,
-              cacheOnly
+              cacheOnly,
+              streamKey
             );
       if (reqSeq !== loadSeq || targetId() !== id) return;
       if (res.themes && res.themes.length > 0) {
@@ -264,6 +350,11 @@ export function MediaCardDeckPanel(props: {
         notGenerated.set(true);
         return;
       }
+      const warn = typeof res.aiWarning === "string" && res.aiWarning.trim() ? res.aiWarning.trim() : null;
+      aiWarning.set(warn);
+      if (warn) {
+        notify(warn, "error");
+      }
       slides.set(res.slides);
       showTitle.set(res.showTitle);
       episodeTitle.set(res.episodeTitle);
@@ -272,10 +363,20 @@ export function MediaCardDeckPanel(props: {
       await renderDeck(res.slides, activeTheme(), activeFont(), res.showTitle, res.episodeTitle);
     } catch (e) {
       if (reqSeq === loadSeq) {
-        errorMsg.set(String(e));
+        const msg = String(e);
+        if (msg.includes("已取消")) {
+          if (images().length === 0) notGenerated.set(true);
+        } else {
+          errorMsg.set(msg);
+        }
       }
     } finally {
       if (reqSeq === loadSeq) {
+        stopStreamPoll?.();
+        stopStreamPoll = null;
+        activeStreamKey = null;
+        queueStatus.set("");
+        streamChars.set(0);
         generating.set(false);
       }
     }
@@ -284,14 +385,18 @@ export function MediaCardDeckPanel(props: {
   effect(() => {
     const id = targetId();
     const key = `${kind()}:${id}`;
+    const eng = resolvedCardsEngine();
     if (id && key !== lastTargetKey) {
       lastTargetKey = key;
+      lastEngineKey = eng.key;
       exportedDir.set(null);
       lightboxOpen.set(false);
       errorMsg.set(null);
+      aiWarning.set(null);
       notGenerated.set(false);
       const cached = DECK_MEMORY_CACHE.get(key);
-      if (cached && cached.images.length > 0) {
+      const staleFallback = Boolean(cached?.isFallback && eng.ready && cached.engineKey !== eng.key);
+      if (cached && cached.images.length > 0 && !staleFallback) {
         slides.set(cached.slides);
         images.set(cached.images);
         activeTheme.set(cached.themeId);
@@ -302,9 +407,25 @@ export function MediaCardDeckPanel(props: {
         sourceLabel.set(cached.sourceLabel);
         return;
       }
+      if (staleFallback) {
+        DECK_MEMORY_CACHE.delete(key);
+      }
       slides.set([]);
       images.set([]);
       currentIdx.set(0);
+      const shouldAuto = Boolean(sipSettings().autoGenerateCards);
+      void loadDeck(id, false, false, !shouldAuto);
+      return;
+    }
+    if (
+      id &&
+      eng.key !== lastEngineKey &&
+      eng.ready &&
+      !generating() &&
+      isFallbackSourceLabel(sourceLabel())
+    ) {
+      lastEngineKey = eng.key;
+      DECK_MEMORY_CACHE.delete(key);
       const shouldAuto = Boolean(sipSettings().autoGenerateCards);
       void loadDeck(id, false, false, !shouldAuto);
     }
@@ -552,6 +673,28 @@ export function MediaCardDeckPanel(props: {
                   }
                 >
                   <View class="w-full items-center gap-3">
+                  <If when={Boolean(aiWarning())}>
+                    <View class="w-full rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2.5 gap-2">
+                      <Text class="text-[11.5px] leading-relaxed text-amber-900 dark:text-amber-200">
+                        {aiWarning()}
+                      </Text>
+                      <View class="flex-row items-center justify-end gap-1.5">
+                        <SipButton
+                          label="AI 设置"
+                          size="xs"
+                          variant="ghost"
+                          onPress={() => openSettingsPage("ai")}
+                        />
+                        <SipButton
+                          label="重试 AI 提炼"
+                          icon={RefreshCw}
+                          size="xs"
+                          variant="secondary"
+                          onPress={() => void loadDeck(targetId(), true, false)}
+                        />
+                      </View>
+                    </View>
+                  </If>
                   {/* Full-width 3:4 High-DPI Rendered Card (click anywhere on card to open Full-Screen Lightbox) */}
                   <View
                     onPress={() => lightboxOpen.set(true)}
@@ -594,11 +737,11 @@ export function MediaCardDeckPanel(props: {
                           <View
                             onPress={() => currentIdx.set(idx())}
                             role="button"
-                            style={{ cursor: "pointer" }}
+                            style={{ cursor: "pointer", minWidth: 22 }}
                             class={
                               currentIdx() === idx()
-                                ? "rounded-full bg-[#B74C09] px-2 py-0.5"
-                                : "rounded-full bg-[#E5E2DA] dark:bg-[#2B2926] hover:bg-[#D4D0C7] px-1.5 py-0.5"
+                                ? "rounded-full bg-sip-dot px-1.5 py-0.5 items-center justify-center active:opacity-75"
+                                : "rounded-full bg-muted hover:bg-accent px-1.5 py-0.5 items-center justify-center active:opacity-75"
                             }
                           >
                             <Text
@@ -614,7 +757,7 @@ export function MediaCardDeckPanel(props: {
                         )}
                       </Each>
                     </View>
-                    <Text class="text-[10.5px] text-[#9A958E]">
+                    <Text class="text-[10.5px] text-muted-foreground">
                       按 ← / → 键翻页 · 点击卡片全屏查看
                     </Text>
                   </View>
@@ -625,7 +768,29 @@ export function MediaCardDeckPanel(props: {
               <View class="w-full items-center justify-center py-6 px-1">
                 <SipAiCraftStage
                   kind="cards"
-                  modelLabel={activeChatModel() || activeChatProviderId() || "AI 引擎"}
+                  modelLabel={resolvedCardsEngine().label}
+                  subtitle={
+                    streamChars() > 0
+                      ? `已接收 AI 结构化草稿 ${streamChars()} 字…`
+                      : undefined
+                  }
+                  queueStatus={queueStatus}
+                  onCancel={() => {
+                    loadSeq++;
+                    const keyToCancel = activeStreamKey;
+                    activeStreamKey = null;
+                    stopStreamPoll?.();
+                    stopStreamPoll = null;
+                    queueStatus.set("");
+                    streamChars.set(0);
+                    if (keyToCancel) {
+                      void sipApi.cancelAiJob({ requestId: keyToCancel });
+                    }
+                    generating.set(false);
+                    if (images().length === 0) {
+                      notGenerated.set(true);
+                    }
+                  }}
                 />
               </View>
             </If>
@@ -635,18 +800,28 @@ export function MediaCardDeckPanel(props: {
             <Text class="text-[12.5px] text-red-700 dark:text-red-300 text-center">
               {errorMsg()}
             </Text>
-            <SipButton
-              label="重新尝试"
-              size="sm"
-              variant="secondary"
-              onPress={() => void loadDeck(targetId(), false, false)}
-            />
+            <View class="flex-row items-center gap-2">
+              <If when={!hasAiReady()}>
+                <SipButton
+                  label="去配置 AI 模型"
+                  size="sm"
+                  variant="primary"
+                  onPress={() => openSettingsPage("ai")}
+                />
+              </If>
+              <SipButton
+                label="重新尝试"
+                size="sm"
+                variant="secondary"
+                onPress={() => void loadDeck(targetId(), false, false)}
+              />
+            </View>
           </View>
         </If>
       </Scroll>
 
       {/* Clean Minimal Export Footer (export path lives quietly in Settings!) */}
-      <View class="px-3.5 py-2.5 border-t border-border bg-white dark:bg-[#161513] flex-row items-center justify-between gap-2">
+      <View class="px-3.5 py-2.5 border-t border-border bg-card flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-1.5">
           <If when={Boolean(exportedDir())}>
             <SipButton
@@ -842,11 +1017,11 @@ export function MediaCardDeckPanel(props: {
                   <View
                     onPress={() => currentIdx.set(idx())}
                     role="button"
-                    style={{ cursor: "pointer" }}
+                    style={{ cursor: "pointer", minWidth: 28 }}
                     class={
                       currentIdx() === idx()
-                        ? "rounded-full bg-[#B74C09] px-2.5 py-0.5"
-                        : "rounded-full bg-white/14 hover:bg-white/24 px-2 py-0.5"
+                        ? "rounded-full bg-sip-dot px-2 py-0.5 items-center justify-center active:opacity-75"
+                        : "rounded-full bg-white/14 hover:bg-white/24 px-2 py-0.5 items-center justify-center active:opacity-75"
                     }
                   >
                     <Text class="text-[11px] font-mono text-white">{idx() + 1}</Text>

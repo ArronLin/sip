@@ -12,6 +12,7 @@ export interface HighlightColorDef {
   label: string;
   dot: string;
   bg: string;
+  darkBg: string;
   cardClass: string;
 }
 
@@ -25,6 +26,7 @@ export const HIGHLIGHT_PALETTE: readonly HighlightColorDef[] = [
     label: "暖黄",
     dot: "#F59E0B",
     bg: "#FEF08A",
+    darkBg: "#4A3B12",
     cardClass: "bg-[#FFFBEB] dark:bg-[#272113] border border-[#F5E3A8] dark:border-[#463A1D]",
   },
   {
@@ -32,6 +34,7 @@ export const HIGHLIGHT_PALETTE: readonly HighlightColorDef[] = [
     label: "柔红",
     dot: "#EF4444",
     bg: "#FECDD3",
+    darkBg: "#4C1D24",
     cardClass: "bg-[#FFF5F5] dark:bg-[#2A191B] border border-[#FAD2D5] dark:border-[#4D282C]",
   },
   {
@@ -39,6 +42,7 @@ export const HIGHLIGHT_PALETTE: readonly HighlightColorDef[] = [
     label: "淡紫",
     dot: "#8B5CF6",
     bg: "#DDD6FE",
+    darkBg: "#352554",
     cardClass: "bg-[#F9F6FF] dark:bg-[#231C32] border border-[#E2D8FA] dark:border-[#3E305C]",
   },
   {
@@ -46,6 +50,7 @@ export const HIGHLIGHT_PALETTE: readonly HighlightColorDef[] = [
     label: "晴蓝",
     dot: "#3B82F6",
     bg: "#BFDBFE",
+    darkBg: "#1E3A5F",
     cardClass: "bg-[#F4F9FF] dark:bg-[#172334] border border-[#CFE3FA] dark:border-[#293E5C]",
   },
   {
@@ -53,6 +58,7 @@ export const HIGHLIGHT_PALETTE: readonly HighlightColorDef[] = [
     label: "浅翠",
     dot: "#10B981",
     bg: "#A7F3D0",
+    darkBg: "#164434",
     cardClass: "bg-[#F2FBF7] dark:bg-[#152820] border border-[#C6EEDF] dark:border-[#25493A]",
   },
 ] as const;
@@ -133,10 +139,12 @@ interface HighlightNeedle {
   bg: string;
 }
 
-function buildNeedles(items: HighlightItem[]): HighlightNeedle[] {
+function buildNeedles(items: HighlightItem[], scheme: "light" | "dark" = "light"): HighlightNeedle[] {
   const needles: HighlightNeedle[] = [];
+  const isDark = scheme === "dark";
   for (const h of items) {
     const color = parseHighlightColor(h.color, h.note || "");
+    const fill = isDark ? color.darkBg : color.bg;
     const raw = (h.quoteOrig || "").trim();
     if (!raw) continue;
     // Split multi-paragraph selections into individual matchable lines so each paragraph lights up cleanly
@@ -145,7 +153,7 @@ function buildNeedles(items: HighlightItem[]): HighlightNeedle[] {
       .map((s) => s.trim())
       .filter((s) => s.length >= 2);
     for (const line of lines) {
-      needles.push({ text: line, bg: color.bg });
+      needles.push({ text: line, bg: fill });
     }
   }
   // Longer quotes first to avoid partial shadowing
@@ -302,10 +310,11 @@ function mapBlocks(blocks: TextViewBlock[], needles: HighlightNeedle[]): TextVie
 
 export function applyHighlightsToDocument(
   doc: TextViewDocument,
-  items: HighlightItem[]
+  items: HighlightItem[],
+  scheme: "light" | "dark" = "light"
 ): TextViewDocument {
   if (!items || items.length === 0) return doc;
-  const needles = buildNeedles(items);
+  const needles = buildNeedles(items, scheme);
   if (needles.length === 0) return doc;
   return {
     ...doc,

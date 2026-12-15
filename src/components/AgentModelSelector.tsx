@@ -102,7 +102,7 @@ export function AgentModelSelector(props: {
                     </View>
                   }
                 >
-                  <View class="flex-row items-center gap-1 rounded-md bg-[#E96F1A]/12 border border-sip-dot/40 pl-2 pr-1 py-0.5">
+                  <View class="flex-row items-center gap-1 rounded-md bg-sip-dot/12 border border-sip-dot/40 pl-2 pr-1 py-0.5">
                     <Text class="text-[11px] font-mono font-medium text-sip-accent">
                       {selectedParts().shortName}
                     </Text>
@@ -211,7 +211,7 @@ export function AgentModelSelector(props: {
                       style={{ cursor: "pointer" }}
                       class={
                         !props.selectedModel()
-                          ? "flex-row items-center justify-between gap-2 rounded-lg bg-[#FAF5F0] dark:bg-[#241F1B] border border-[#E7D8CC] dark:border-[#3A2E25] px-2.5 py-1.5"
+                          ? "flex-row items-center justify-between gap-2 rounded-lg bg-sip-dot/10 border border-sip-dot/35 px-2.5 py-1.5"
                           : "flex-row items-center justify-between gap-2 rounded-lg border border-transparent hover:bg-accent px-2.5 py-1.5 active:opacity-75"
                       }
                     >
@@ -246,7 +246,7 @@ export function AgentModelSelector(props: {
                             style={{ cursor: "pointer" }}
                             class={
                               selected()
-                                ? "flex-row items-center justify-between gap-2 rounded-lg bg-[#FAF5F0] dark:bg-[#241F1B] border border-[#E7D8CC] dark:border-[#3A2E25] px-2.5 py-1.5"
+                                ? "flex-row items-center justify-between gap-2 rounded-lg bg-sip-dot/10 border border-sip-dot/35 px-2.5 py-1.5"
                                 : "flex-row items-center justify-between gap-2 rounded-lg border border-transparent hover:bg-accent px-2.5 py-1.5 active:opacity-75"
                             }
                           >

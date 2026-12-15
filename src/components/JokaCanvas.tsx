@@ -1,10 +1,10 @@
 /**
  * [INPUT]: 本机书籍服务提供 Joka 页面。WKWebView 的消息桥传递金句和 PNG。
- * [OUTPUT]: createJokaCanvas 为单个海报工作台提供 Host 和 render。
+ * [OUTPUT]: createJokaCanvas 为单个海报工作台提供 Host 和 render（透传离线字体自动回退霞鹜文楷的 `fallbackFont` 标记）。
  * [POS]: 仅在第一次请求时加载。新的参数取代旧任务，过期结果不能覆盖预览。超时可重试，禁止换模板。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { signal, WebView, type WebViewRef } from "nsh";
+import { cleanup, signal, WebView, type WebViewRef } from "nsh";
 import { sipApi } from "../api/client";
 import { bookServer } from "../store/bookStore";
 import type { PosterResult } from "../types";
@@ -17,18 +17,28 @@ export function createJokaCanvas() {
   let next=0;
   let job:{ticket:number;payload:Input;resolve:(r:PosterResult)=>void;reject:(e:Error)=>void}|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined;
+  cleanup(()=>{
+    if(timer)clearTimeout(timer);
+    job=undefined;
+    view=null;
+  });
   function dispatch() {
     if(view && ready && job) view.postMessage(JSON.stringify({type:"render",ticket:job.ticket,payload:job.payload}));
   }
   function receive(e:{data:string}){
-    const msg=JSON.parse(e.data);
+    let msg:Record<string,any>;
+    try {
+      msg=JSON.parse(e.data);
+    } catch {
+      return;
+    }
     if(msg.type==="ready"){ready=true;dispatch();return;}
     if(!job || msg.ticket!==job.ticket)return;
     if(timer)clearTimeout(timer);
     const current=job;
     job=undefined;
     if(msg.type==="png" && msg.dataUri?.startsWith("data:image/png;base64,")){
-      current.resolve({width:msg.width,height:msg.height,dataUri:msg.dataUri,bytes:Math.floor((msg.dataUri.length-22)*0.75)});
+      current.resolve({width:msg.width,height:msg.height,dataUri:msg.dataUri,bytes:Math.floor((msg.dataUri.length-22)*0.75),fallbackFont:Boolean(msg.fallbackFont)});
     }else current.reject(new Error(msg.message||"海报排版失败"));
   }
   async function render(payload:Input):Promise<PosterResult>{

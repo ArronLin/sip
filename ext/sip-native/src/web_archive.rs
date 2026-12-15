@@ -124,7 +124,7 @@ pub async fn archive_article_offline(state: &SipState, article_id: &str) -> Resu
         if replacements.iter().any(|(src, _)| src == raw_src) {
             continue;
         }
-        if let Ok(resp) = state.http.get(&abs_url).send().await {
+        if let Ok(resp) = state.http().get(&abs_url).send().await {
             if resp.status().is_success() {
                 let ct = resp
                     .headers()

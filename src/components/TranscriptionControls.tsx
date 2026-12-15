@@ -5,73 +5,77 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { computed, Scroll, signal, Text, View } from "nsh";
-import { Dialog } from "nsh/base";
 import { sipApi } from "../api/client";
 import { activeTasks, notify, openSettingsPage, unifiedSettings } from "../store/appStore";
 import { recognition } from "../store/transcription";
 import type { TaskStatus } from "../types";
+import { SIP_ACCENT } from "../utils/tokens";
 import { SipButton } from "./SipButton";
+import { SipDialog } from "./SipDialog";
 
-const label="text-[13px] font-semibold text-[#24211F] dark:text-[#F6F4EE]";
-const hint="text-[12px] text-[#68655E] dark:text-[#BCBAB3]";
+const label="text-[13px] font-semibold text-foreground";
+const hint="text-[12px] text-muted-foreground";
 const languages=[["auto","自动"],["zh","中文"],["en","英语"],["ja","日语"],["ko","韩语"]];
 
 export function EngineDialog(p:{existing:boolean;close:()=>void;start:(choice:string,language:string)=>void}){
-  const cfg=unifiedSettings();
-  const current=recognition(cfg);
-  const cloud=signal(current.engine!=="local");
-  const model=signal(current.model);
-  const services=cfg?.asrPresets??[];
-  const ready=(id:string)=>services.some(s=>s.id===id&&(!s.needsKey||s.hasKey));
-  const service=signal(cloud()?current.engine:(services.find(s=>ready(s.id))??services[0])?.id??"");
-  const lang=signal(current.language);
-  const available=()=>cloud()?ready(service()):!!cfg?.localModels?.some(m=>m.id===model()&&m.installed);
-  const options=computed(()=>cloud()
-    ?services.map(s=>({id:s.id,name:s.name,note:ready(s.id)?"":"未配置"}))
-    :(cfg?.localModels??[]).map(m=>({id:m.id,name:m.name.replace(/（(中文)?推荐）/,""),note:!m.installed?"需下载 "+m.sizeMb+" MB":m.id==="qwen3-asr"?"中文推荐":""})));
-  const selected=()=>cloud()?service():model();
+  const cfg = () => unifiedSettings();
+  const initialCurrent = recognition(cfg());
+  const cloud = signal(initialCurrent.engine !== "local");
+  const model = signal(initialCurrent.model);
+  const services = () => cfg()?.asrPresets ?? [];
+  const ready = (id:string) => services().some(s=>s.id===id&&(!s.needsKey||s.hasKey));
+  const service = signal(cloud()?initialCurrent.engine:(services().find(s=>ready(s.id))??services()[0])?.id??"");
+  const lang = signal(initialCurrent.language);
+  const available = () => cloud()?ready(service()):!!cfg()?.localModels?.some(m=>m.id===model()&&m.installed);
+  const options = computed(()=>cloud()
+    ?services().map(s=>({id:s.id,name:s.name,note:ready(s.id)?"":"未配置"}))
+    :(cfg()?.localModels??[]).map(m=>({id:m.id,name:m.name.replace(/（(中文)?推荐）/,""),note:!m.installed?"需下载 "+m.sizeMb+" MB":m.id==="qwen3-asr"?"中文推荐":""})));
+  const selected = ()=>cloud()?service():model();
+  const langChoices = computed(() => {
+    const curLang = recognition(cfg()).language;
+    return languages.some(([id])=>id===curLang)?languages:[...languages,[curLang,curLang]];
+  });
   function settings(){p.close();openSettingsPage("asr");}
-  return <Dialog open={true} closeOnBackdropPress={false} onOpenChange={e=>{if(!e.open)p.close()}} animation="fade"
-    backdropStyle={{backgroundColor:"rgba(18,17,15,0.32)"}} class="flex-1 items-center justify-center relative">
-    <View class="absolute inset-0" focusable={false} onPress={p.close} />
-    <View testID="engine-dialog" onPress={()=>{}} class="rounded-2xl bg-card shadow-2xl gap-3 p-5"
-      style={{width:456,maxWidth:"91%",height:470,maxHeight:"90%"}}>
-      <Text class="text-[16px] font-semibold text-[#24211F] dark:text-white">{p.existing?"重新识别字幕":"选择识别引擎"}</Text>
-      <If when={p.existing}><Text class={hint}>识别期间可继续阅读。新版需重新翻译和精读。每期只保留上一版，可随时切回。</Text></If>
-      <View class="flex-row items-center gap-2">
-        <SipButton testID="engine-local" label="本机" variant={()=>cloud()?"secondary":"primary"} onPress={()=>cloud.set(false)}/>
-        <SipButton testID="engine-cloud" label="云端" variant={()=>cloud()?"primary":"secondary"} onPress={()=>cloud.set(true)}/>
-        <Text class={hint}>{cloud()?"音频将发送给所选服务":"在这台 Mac 上识别"}</Text>
-      </View>
-      <Scroll class="flex-1" contentClass="gap-1">
-        <Each of={options()}>{o=><View testID={"engine-"+o().id} role="button" onPress={()=> (cloud()?service:model).set(o().id)}
-          class={"flex-row px-3 py-2 items-center rounded-lg gap-2 "+(selected()===o().id?"bg-sip-dot/12":"hover:bg-black/[0.04]")}>
-          <Text class={"flex-1 "+label}>{o().name}</Text>
-          <Text class={hint}>{o().note}</Text>
-          <Text class="text-[13px] font-semibold text-[#B74C09] dark:text-[#FFAC69]">{selected()===o().id?"✓":" "}</Text>
-        </View>}</Each>
-        <If when={!options().length}><Text class={hint}>请先在识别设置中添加服务。</Text></If>
-      </Scroll>
-      <View class="flex-row items-center gap-1">
-        <Text class={hint}>音频语言　</Text>
-        <Each of={languages.some(([id])=>id===current.language)?languages:[...languages,[current.language,current.language]]}>{l=>
-          <SipButton size="xs" testID={"asr-lang-"+l()[0]} label={l()[1]} variant={()=>lang()===l()[0]?"primary":"ghost"} onPress={()=>lang.set(l()[0])}/>
-        }</Each>
-      </View>
-      <View class="flex-row items-center gap-2 pt-3 border-t border-border">
-        <SipButton variant="ghost" label="识别设置" onPress={settings}/>
-        <View class="flex-1"/>
-        <SipButton variant="secondary" label="取消" onPress={p.close}/>
-        <SipButton variant="primary" testID="engine-submit"
-          label={()=>available()?(p.existing?"重新识别":"开始识别"):cloud()?"配置服务":"下载模型"}
-          onPress={()=>{
-            if(!available())return settings();
-            const choice=cloud()?service():"local:"+model();
-            p.start(choice,lang());p.close();
-          }}/>
-      </View>
+  return <SipDialog
+    testID="engine-dialog"
+    title={p.existing?"重新识别字幕":"选择识别引擎"}
+    subtitle={p.existing?"识别期间可继续阅读。新版需重新翻译和精读。每期只保留上一版，可随时切回。":undefined}
+    width={456}
+    height={470}
+    onClose={p.close}
+    footerLeft={<SipButton variant="ghost" label="识别设置" onPress={settings}/>}
+    footerRight={<>
+      <SipButton variant="secondary" label="取消" onPress={p.close}/>
+      <SipButton variant="primary" testID="engine-submit"
+        label={()=>available()?(p.existing?"重新识别":"开始识别"):cloud()?"配置服务":"下载模型"}
+        onPress={()=>{
+          if(!available())return settings();
+          const choice=cloud()?service():"local:"+model();
+          p.start(choice,lang());p.close();
+        }}/>
+    </>}
+  >
+    <View class="flex-row items-center gap-2">
+      <SipButton testID="engine-local" label="本机" variant={()=>cloud()?"secondary":"primary"} onPress={()=>cloud.set(false)}/>
+      <SipButton testID="engine-cloud" label="云端" variant={()=>cloud()?"primary":"secondary"} onPress={()=>cloud.set(true)}/>
+      <Text class={hint}>{cloud()?"音频将发送给所选服务":"在这台 Mac 上识别"}</Text>
     </View>
-  </Dialog>;
+    <Scroll class="flex-1 min-h-0" contentClass="gap-1">
+      <Each of={options()}>{o=><View testID={"engine-"+o().id} role="button" style={{ cursor: "pointer" }} onPress={()=> (cloud()?service:model).set(o().id)}
+        class={"flex-row px-3 py-2 items-center rounded-lg gap-2 "+(selected()===o().id?"bg-sip-dot/12":"hover:bg-accent active:opacity-75")}>
+        <Text class={"flex-1 "+label}>{o().name}</Text>
+        <Text class={hint}>{o().note}</Text>
+        <Text class={`text-[13px] font-semibold ${SIP_ACCENT.text}`}>{selected()===o().id?"✓":" "}</Text>
+      </View>}</Each>
+      <If when={!options().length}><Text class={hint}>请先在识别设置中添加服务。</Text></If>
+    </Scroll>
+    <View class="flex-row items-center gap-1 flex-wrap">
+      <Text class={hint}>音频语言　</Text>
+      <Each of={langChoices()}>{l=>
+        <SipButton size="xs" testID={"asr-lang-"+l()[0]} label={l()[1]} variant={()=>lang()===l()[0]?"primary":"ghost"} onPress={()=>lang.set(l()[0])}/>
+      }</Each>
+    </View>
+  </SipDialog>;
 }
 
 export function TranscriptionProgress(p:{task:()=>TaskStatus}){
@@ -89,10 +93,10 @@ export function TranscriptionProgress(p:{task:()=>TaskStatus}){
     }catch(e){notify(String(e),"error");}
     finally{pending.set(false);}
   }
-  return <View class="px-3 py-2 gap-2 rounded-lg bg-[#FAF8F4] dark:bg-[#24221E]">
+  return <View class="px-3 py-2 gap-2 rounded-lg bg-secondary border border-border/60">
     <View class="flex-row items-center gap-1.5">
       <Text class={"flex-1 min-w-0 line-clamp-1 "+hint}>{p.task().message}</Text>
-      <Text class={hint}>{pct()+"%"}</Text>
+      <Text class={hint} style={{ fontVariant: ["tabular-nums"] }}>{pct()+"%"}</Text>
       <If when={stage()==="paused"||stage()==="cohere"}>
         <SipButton size="xs" testID="asr-pause" disabled={pending} label={()=>stage()==="paused"?"继续":"暂停"}
           onPress={()=>send(stage()==="paused"?"resume":"pause")}/>

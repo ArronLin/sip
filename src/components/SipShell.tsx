@@ -1,10 +1,10 @@
 /**
- * [INPUT]: FontPicker 提供全局本机字体选择器。自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
- * [OUTPUT]: L 仅在媒体页快进。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with global keyboard shortcuts and zero redundant top TitleBar
+ * [INPUT]: FontPicker 提供全局本机字体选择器。自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。MediaLightbox 提供全局全屏图片灯箱。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
+ * [OUTPUT]: 窗口前后台切换同步触发阅读心跳刷盘（`handleAppLifecycleChange`）。L 仅在媒体页快进，灯箱激活时 ←/→/H/L/Home/End 切图、=/−/0 缩放、O 打开原图、Esc 优先退出灯箱。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。漫步页支持 ←/→、J/K 与空格切换并受弹层守卫拦截。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with global keyboard shortcuts and zero redundant top TitleBar
  * [POS]: Top-level UI shell orchestrating full-height 3-pane layout, Knowledge Studio views, global keymap, and modals
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Clipboard, colorScheme, createMotion, effect, keymap, lifecycle, openUrl, signal, Text, View } from "nsh";
+import { Clipboard, cleanup, colorScheme, createMotion, effect, keymap, lifecycle, openUrl, signal, Text, View } from "nsh";
 import { activeThemePalette } from "../utils/tokens";
 import { classifyClipboardUrl, type ClassifiedClipboardUrl } from "../utils/format";
 import { configuringTools } from "../store/selection";
@@ -18,15 +18,20 @@ import {
   articleVersion,
   bootstrapApp,
   cardDeckNavTick,
+  closeImageLightbox,
   commandOpen,
   escapeDismissTick,
+  handleAppLifecycleChange,
+  imageLightbox,
   inspectorTab,
   inspectorVisible,
   initSavedAppearance,
+  lightboxActionTick,
   lightboxActive,
   lightboxNavTick,
   mediaFullscreen,
   navigateStream,
+  notify,
   onboardingOpen,
   openSettingsPage,
   openSingleUrlInReader,
@@ -34,6 +39,7 @@ import {
   posterDraft,
   searchOpen,
   selectChannel,
+  setImageLightboxIndex,
   settingsOpen,
   settingsSection,
   sidebarCollapsed,
@@ -49,6 +55,7 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import { bilingualToggleTick } from "../utils/bilingual";
+import { showCiteStamps } from "../store/study";
 import { walk } from "../store/walk";
 import { isFromWalk, WalkView } from "./WalkView";
 import { ArticleReader } from "./ArticleReader";
@@ -58,10 +65,14 @@ import { BookReaderWorkspace } from "./BookReaderWorkspace";
 import { BookshelfView } from "./BookshelfView";
 import { CalibreImportModal, KindleSendModal } from "./CalibreKindleModals";
 import { WebDavBrowserModal } from "./WebDavBrowserModal";
-import { CommandModal } from "./CommandModal";
+import { CommandModal, dismissCommandStep } from "./CommandModal";
+import { closeTopPopup, openPopupCount } from "./Popup";
+import { dismissTopSipDialog, openSipDialogCount } from "./SipDialog";
+import { SipTooltip } from "./SipTooltip";
 import { DiscoverView } from "./DiscoverView";
 import { ForYouView } from "./ForYouView";
 import { KnowledgeHub } from "./KnowledgeHub";
+import { MediaLightbox } from "./MediaLightbox";
 import { MediaWorkspace } from "./MediaWorkspace";
 import { OnboardingOverlay } from "./OnboardingOverlay";
 import { XBookmarkDeleteDialog } from "./XBookmarkDeleteDialog";
@@ -97,6 +108,12 @@ export function SipShell(props: PosterOptions = {}) {
   let lastMagicClipUrl = "";
   let magicClipTimer: ReturnType<typeof setTimeout> | null = null;
   let prevLifecycle = lifecycle();
+  cleanup(() => {
+    if (magicClipTimer) {
+      clearTimeout(magicClipTimer);
+      magicClipTimer = null;
+    }
+  });
 
   function showMagicClip(hit: ClassifiedClipboardUrl) {
     if (magicClipTimer) clearTimeout(magicClipTimer);
@@ -131,6 +148,7 @@ export function SipShell(props: PosterOptions = {}) {
 
   effect(() => {
     const state = lifecycle();
+    handleAppLifecycleChange(state);
     const becameActive = state === "active" && prevLifecycle !== "active";
     prevLifecycle = state;
     if (!becameActive) return;
@@ -146,12 +164,39 @@ export function SipShell(props: PosterOptions = {}) {
       .catch(() => {});
   });
 
+  let prevChannelMode = activeChannel().mode;
+  let prevArticleId = activeArticle()?.id ?? null;
+  effect(() => {
+    const mode = activeChannel().mode;
+    const artId = activeArticle()?.id ?? null;
+    if ((mode !== prevChannelMode || artId !== prevArticleId) && imageLightbox()) {
+      closeImageLightbox();
+    }
+    prevChannelMode = mode;
+    prevArticleId = artId;
+  });
+
   const fromWalk = isFromWalk;
   const walking = () => activeChannel().mode === "walk";
+  const overlayBlocked = () =>
+    Boolean(
+      lightboxActive() ||
+      openPopupCount() > 0 ||
+      openSipDialogCount() > 0 ||
+      configuringTools() ||
+      translatingSelection() ||
+      wordCardVisible() ||
+      commandOpen() ||
+      posterDraft() ||
+      settingsOpen() ||
+      searchOpen() ||
+      groupDialogOpen() ||
+      onboardingOpen() ||
+      socialLoginPrompt()
+    );
   function media(action:PlayerAction){
     if(activeChannel().mode!=="media")return false;
-    if(!configuringTools() && !translatingSelection() && !wordCardVisible() && !commandOpen() && !posterDraft() &&
-       !settingsOpen() && !searchOpen() && !groupDialogOpen() && !onboardingOpen() && !lightboxActive())playerAction(action);
+    if(!overlayBlocked())playerAction(action);
     return true;
   }
   // Global Readwise-style keyboard shortcuts (safely ignored while editing inputs)
@@ -184,8 +229,25 @@ export function SipShell(props: PosterOptions = {}) {
   keymap.bind(
     "escape",
     () => {
+      if (lightboxActive()) {
+        if (imageLightbox()) {
+          closeImageLightbox();
+          return;
+        }
+        escapeDismissTick.update((n) => n + 1);
+        return;
+      }
+      if (openPopupCount() > 0) {
+        closeTopPopup();
+        escapeDismissTick.update((n) => n + 1);
+        return;
+      }
       if (configuringTools()) { configuringTools.set(false); return; }
       if (magicClip()) { magicClip.set(null); return; }
+      if (commandOpen()) {
+        dismissCommandStep();
+        return;
+      }
       if (socialLoginPrompt()) { socialLoginPrompt.set(null); return; }
       if (closeTranslation() || closeWordCard() || dismissFolderDialog()) return;
       if (groupDialogOpen()) { groupDialogOpen.set(false); return; }
@@ -193,12 +255,12 @@ export function SipShell(props: PosterOptions = {}) {
         onboardingOpen.set(false);
         return;
       }
-      if (commandOpen()) {
-        commandOpen.set(false);
-        return;
-      }
       if (posterDraft()) {
         posterDraft.set(null);
+        return;
+      }
+      if (openSipDialogCount() > 0) {
+        dismissTopSipDialog();
         return;
       }
       if (settingsOpen()) {
@@ -211,10 +273,6 @@ export function SipShell(props: PosterOptions = {}) {
       }
       if (pane()) { pane.set(null); return; }
       if (finding()) { finding.set(false); return; }
-      if (lightboxActive()) {
-        escapeDismissTick.update((n) => n + 1);
-        return;
-      }
       if (fromWalk() && !mediaFullscreen()) {
         void selectChannel({ mode: "walk", label: "随机漫步" });
         return;
@@ -227,54 +285,83 @@ export function SipShell(props: PosterOptions = {}) {
   keymap.bind(
     {
       j: () => {
-        if (lightboxActive()) return;
+        if (walking()) {
+          if (!overlayBlocked()) void walk.next();
+          return;
+        }
+        if (overlayBlocked()) return;
         if (!media("back")) navigateStream(1);
       },
       k: () => {
-        if (lightboxActive()) return;
+        if (walking()) {
+          if (!overlayBlocked()) walk.previous();
+          return;
+        }
+        if (overlayBlocked()) return;
         if (!media("toggle")) navigateStream(-1);
       },
       down: () => {
-        if (lightboxActive()) return;
+        if (overlayBlocked()) return;
         if (!media("next")) navigateStream(1);
       },
       up: () => {
-        if (lightboxActive()) return;
+        if (overlayBlocked()) return;
         if (!media("previous")) navigateStream(-1);
       },
       "shift+left": () => {
-        if (!lightboxActive()) media("shortBack");
+        if (!overlayBlocked()) media("shortBack");
       },
       "shift+right": () => {
-        if (!lightboxActive()) media("shortForward");
+        if (!overlayBlocked()) media("shortForward");
       },
       "=": () => {
-        if (!lightboxActive()) media("louder");
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "zoomIn", n: s.n + 1 }));
+          return;
+        }
+        if (!overlayBlocked()) media("louder");
       },
       "-": () => {
-        if (!lightboxActive()) media("quieter");
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "zoomOut", n: s.n + 1 }));
+          return;
+        }
+        if (!overlayBlocked()) media("quieter");
       },
       "mod+=": () => {
-        if (!lightboxActive()) media("larger");
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "zoomIn", n: s.n + 1 }));
+          return;
+        }
+        if (!overlayBlocked()) media("larger");
       },
       "mod+-": () => {
-        if (!lightboxActive()) media("smaller");
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "zoomOut", n: s.n + 1 }));
+          return;
+        }
+        if (!overlayBlocked()) media("smaller");
       },
       "shift+.": () => {
-        if (!lightboxActive()) media("faster");
+        if (!overlayBlocked()) media("faster");
       },
       "shift+,": () => {
-        if (!lightboxActive()) media("slower");
+        if (!overlayBlocked()) media("slower");
       },
       n: () => {
-        if (!lightboxActive()) navigateStream(1);
+        if (!overlayBlocked()) navigateStream(1);
       },
       p: () => {
-        if (!lightboxActive()) navigateStream(-1);
+        if (!overlayBlocked()) navigateStream(-1);
       },
       left: () => {
         if (lightboxActive()) {
           lightboxNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
+          return;
+        }
+        if (overlayBlocked()) return;
+        if (walking()) {
+          walk.previous();
           return;
         }
         if (!media("back")) {
@@ -284,6 +371,11 @@ export function SipShell(props: PosterOptions = {}) {
       right: () => {
         if (lightboxActive()) {
           lightboxNavTick.update((s) => ({ dir: 1, n: s.n + 1 }));
+          return;
+        }
+        if (overlayBlocked()) return;
+        if (walking()) {
+          void walk.next();
           return;
         }
         if (!media("forward")) {
@@ -296,7 +388,7 @@ export function SipShell(props: PosterOptions = {}) {
   keymap.bind(
     {
       "[": () => {
-        if (lightboxActive()) return;
+        if (overlayBlocked()) return;
         if (!sidebarVisible()) {
           sidebarVisible.set(true);
           sidebarCollapsed.set(false);
@@ -305,69 +397,99 @@ export function SipShell(props: PosterOptions = {}) {
         }
       },
       "]": () => {
-        if (!lightboxActive()) inspectorVisible.update((v) => !v);
+        if (!overlayBlocked()) inspectorVisible.update((v) => !v);
       },
       "/": () => {
-        if (!lightboxActive()) searchOpen.set(true);
+        if (!overlayBlocked()) searchOpen.set(true);
       },
       e: () => {
-        if (!lightboxActive() && !walking() && !fromWalk()) void archiveAndAdvance();
+        if (!overlayBlocked() && !walking() && !fromWalk()) void archiveAndAdvance();
       },
       s: () => {
-        if (lightboxActive() || walking()) return;
+        if (overlayBlocked() || walking()) return;
         const art = activeArticle();
         if (art) void toggleArticleBookmark(art);
       },
       b: () => {
-        if (lightboxActive() || walking()) return;
+        if (overlayBlocked() || walking()) return;
         const art = activeArticle();
         if (art) void toggleArticleBookmark(art);
       },
       f: () => {
-        if (!lightboxActive()) media("full");
+        if (!overlayBlocked()) media("full");
       },
       c: () => {
-        if (!lightboxActive()) media("captions");
+        if (!overlayBlocked()) media("captions");
       },
       l: () => {
         if (lightboxActive()) {
           lightboxNavTick.update((s) => ({ dir: 1, n: s.n + 1 }));
           return;
         }
-        media("forward");
+        if (!overlayBlocked()) media("forward");
       },
       m: () => {
-        if (lightboxActive() || media("mute") || walking()) return;
+        if (overlayBlocked() || media("mute") || walking()) return;
         const art = activeArticle();
         if (art) void toggleArticleRead(art);
       },
       o: () => {
-        if (lightboxActive() || walking()) return;
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "openExternal", n: s.n + 1 }));
+          return;
+        }
+        if (overlayBlocked() || walking()) return;
         const art = activeArticle();
         if (art?.link) void openUrl(art.link);
       },
+      "0": () => {
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "zoomReset", n: s.n + 1 }));
+        }
+      },
+      "mod+0": () => {
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "zoomReset", n: s.n + 1 }));
+        }
+      },
+      home: () => {
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "first", n: s.n + 1 }));
+        }
+      },
+      end: () => {
+        if (lightboxActive()) {
+          lightboxActionTick.update((s) => ({ kind: "last", n: s.n + 1 }));
+        }
+      },
       r: () => {
-        if (lightboxActive() || walking()) return;
+        if (overlayBlocked() || walking()) return;
         if (activeChannel().mode !== "media" && activeArticle()) {
           articleReadAloudTick.update((n) => n + 1);
         }
       },
       t: () => {
-        if (lightboxActive() || walking()) return;
-        if (activeChannel().mode !== "media" && activeArticle()) {
+        if (overlayBlocked() || walking()) return;
+        if (activeChannel().mode === "media") {
+          const next = !showCiteStamps();
+          showCiteStamps.set(next);
+          notify(next ? "已显示正文时间戳" : "已隐藏正文时间戳");
+          return;
+        }
+        if (activeChannel().mode === "social" || activeArticle()) {
           bilingualToggleTick.update((n) => n + 1);
         }
       },
       "1": () => {
-        if (lightboxActive() || walking()) return;
+        if (overlayBlocked() || walking()) return;
         if (activeArticle()?.rewriteBody) articleVersion.set("rewrite");
       },
       "2": () => {
-        if (lightboxActive() || walking()) return;
+        if (overlayBlocked() || walking()) return;
         if (activeArticle()?.translationMd) articleVersion.set("translation");
       },
       "3": () => {
-        if (lightboxActive() || walking()) return;
+        if (overlayBlocked() || walking()) return;
         if (activeArticle()) articleVersion.set("original");
       },
       h: () => {
@@ -375,25 +497,12 @@ export function SipShell(props: PosterOptions = {}) {
           lightboxNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
           return;
         }
-        if (walking()) return;
+        if (overlayBlocked() || walking()) return;
         inspectorTab.set("notes");
         inspectorVisible.set(true);
       },
       space: () => {
-        if (
-          lightboxActive() ||
-          configuringTools() ||
-          translatingSelection() ||
-          wordCardVisible() ||
-          commandOpen() ||
-          posterDraft() ||
-          settingsOpen() ||
-          searchOpen() ||
-          groupDialogOpen() ||
-          onboardingOpen() ||
-          socialLoginPrompt()
-        )
-          return;
+        if (overlayBlocked()) return;
         if (walking()) {
           void walk.next();
           return;
@@ -509,6 +618,15 @@ export function SipShell(props: PosterOptions = {}) {
       <SystemFontModal />
       <XBookmarkDeleteDialog />
       <OnboardingOverlay />
+      <MediaLightbox
+        open={() => Boolean(imageLightbox())}
+        images={() => imageLightbox()?.images ?? []}
+        captions={() => imageLightbox()?.captions ?? []}
+        index={() => imageLightbox()?.index ?? 0}
+        originUrl={() => imageLightbox()?.originUrl ?? null}
+        onIndexChange={(next) => setImageLightboxIndex(next)}
+        onClose={() => closeImageLightbox()}
+      />
       <SocialLoginDialog
         platform={() => socialLoginPrompt()?.platform ?? null}
         reason={() => socialLoginPrompt()?.reason ?? null}
@@ -524,7 +642,7 @@ export function SipShell(props: PosterOptions = {}) {
       <If when={magicClip()}>
         {(clip) => {
           const motion = createMotion({ enter: "fadeInUp", duration: 220 });
-          const isPost = () => clip().kind === "single_post" || clip().kind === "article";
+          const isPost = () => clip()?.kind === "single_post" || clip()?.kind === "article";
           return (
             <View
               testID="clipboard-magic-capsule"
@@ -539,15 +657,15 @@ export function SipShell(props: PosterOptions = {}) {
               ]}
               class="rounded-xl border border-border bg-card px-3.5 py-2.5 flex-row items-center gap-2.5 shadow-xl"
             >
-              <If when={Boolean(clip().platform)}>
-                <PlatformIcon platform={clip().platform!} size={15} variant="badge" />
+              <If when={Boolean(clip()?.platform)}>
+                <PlatformIcon platform={clip()?.platform ?? "rss"} size={15} variant="badge" />
               </If>
               <View class="flex-1 min-w-0">
                 <Text class="text-[12px] font-medium text-foreground line-clamp-1">
-                  {`检测到${clip().label}`}
+                  {`检测到${clip()?.label ?? ""}`}
                 </Text>
                 <Text class="text-[11px] text-muted-foreground line-clamp-1">
-                  {clip().url.replace(/^https?:\/\//, "")}
+                  {(clip()?.url ?? "").replace(/^https?:\/\//, "")}
                 </Text>
               </View>
               <If
@@ -555,7 +673,7 @@ export function SipShell(props: PosterOptions = {}) {
                 else={
                   <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
                     <View
-                      onPress={() => routeClipboardHit(clip(), false)}
+                      onPress={() => clip() && routeClipboardHit(clip()!, false)}
                       role="button"
                       style={{ cursor: "pointer" }}
                       class="rounded-lg border border-border bg-background hover:bg-accent px-2.5 py-1 active:opacity-75"
@@ -563,7 +681,7 @@ export function SipShell(props: PosterOptions = {}) {
                       <Text class="text-[11.5px] font-medium text-foreground">预览</Text>
                     </View>
                     <View
-                      onPress={() => routeClipboardHit(clip(), true)}
+                      onPress={() => clip() && routeClipboardHit(clip()!, true)}
                       role="button"
                       style={{ cursor: "pointer" }}
                       class="rounded-lg bg-primary px-2.5 py-1 hover:opacity-90 active:opacity-75"
@@ -585,8 +703,10 @@ export function SipShell(props: PosterOptions = {}) {
               <View
                 onPress={() => magicClip.set(null)}
                 role="button"
+                accessibilityLabel="关闭剪贴板提示"
+                tooltip={<SipTooltip label="忽略" placement="top" />}
                 style={{ cursor: "pointer", flexShrink: 0 }}
-                class="p-1 rounded-md hover:bg-accent"
+                class="p-1 rounded-md hover:bg-accent active:opacity-75"
               >
                 <Text class="text-[12px] text-muted-foreground">✕</Text>
               </View>
@@ -595,10 +715,19 @@ export function SipShell(props: PosterOptions = {}) {
         }}
       </If>
 
-      {/* Warm Espresso Floating Toast with Smooth Spring Entrance */}
+      {/* Theme-Adaptive Floating Toast with Smooth Spring Entrance & Accessible Dark-Mode Contrast */}
       <If when={toastMessage()}>
         {(toast) => {
           const motion = createMotion({ enter: "fadeInUp", duration: 220 });
+          const isError = () => toast().tone === "error";
+          const pal = () => activeThemePalette(colorScheme());
+          const fgColor = () => (isError() ? "#FFFFFF" : pal().btnFg);
+          const actionBg = () =>
+            isError()
+              ? "rgba(255, 255, 255, 0.16)"
+              : colorScheme() === "dark"
+                ? "rgba(0, 0, 0, 0.12)"
+                : "rgba(255, 255, 255, 0.16)";
           return (
             <View
               class="absolute right-5 rounded-xl px-4 py-2.5 border flex-row items-center gap-2 shadow-xl"
@@ -608,17 +737,16 @@ export function SipShell(props: PosterOptions = {}) {
                   bottom: walking() ? 98 : 20,
                   maxWidth: "70%",
                   pointerEvents: toast().action ? "auto" : "none",
-                  backgroundColor: toast().tone === "error" ? "#991B1B" : activeThemePalette(colorScheme()).btnBg,
-                  borderColor:
-                    toast().tone === "error"
-                      ? "rgba(248, 113, 113, 0.35)"
-                      : activeThemePalette(colorScheme()).border,
+                  backgroundColor: isError() ? "#991B1B" : pal().btnBg,
+                  borderColor: isError()
+                    ? "rgba(248, 113, 113, 0.35)"
+                    : pal().border,
                 },
               ]}
             >
               <Text
                 class="text-[12px] font-medium shrink leading-[18px]"
-                style={{ color: toast().tone === "error" ? "#FFFFFF" : activeThemePalette(colorScheme()).btnFg }}
+                style={{ color: fgColor() }}
               >
                 {toast().text}
               </Text>
@@ -626,9 +754,13 @@ export function SipShell(props: PosterOptions = {}) {
                 <View
                   onPress={() => toast().action?.onPress()}
                   role="button"
-                  class="ml-1 rounded-md bg-white/15 hover:bg-white/25 px-2.5 py-1"
+                  style={{ cursor: "pointer", backgroundColor: actionBg() }}
+                  class="ml-1 rounded-md px-2.5 py-1 hover:opacity-85 active:opacity-70"
                 >
-                  <Text class="text-[11.5px] font-semibold text-white">
+                  <Text
+                    class="text-[11.5px] font-semibold"
+                    style={{ color: fgColor() }}
+                  >
                     {toast().action?.label}
                   </Text>
                 </View>

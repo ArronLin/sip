@@ -275,9 +275,11 @@ export function SettingsAiAgents() {
                     <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
                       <View
                         class={
-                          ag().login === "needsLogin"
+                          rowResult()?.ok === false || ag().login === "needsLogin"
                             ? "w-2 h-2 rounded-full bg-amber-500"
-                            : "w-2 h-2 rounded-full bg-emerald-500"
+                            : rowResult()?.ok === true || ag().login === "ready"
+                              ? "w-2 h-2 rounded-full bg-emerald-500"
+                              : "w-2 h-2 rounded-full bg-slate-400 dark:bg-slate-500"
                         }
                         style={{ flexShrink: 0 }}
                       />

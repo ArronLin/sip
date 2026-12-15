@@ -269,7 +269,7 @@ async fn exchange_x_oauth_code(
     code_verifier: &str,
 ) -> Result<String> {
     let resp = state
-        .http
+        .http()
         .post("https://api.x.com/2/oauth2/token")
         .form(&[
             ("code", code),
@@ -311,7 +311,7 @@ async fn exchange_x_oauth_code(
 
     // Fetch /2/users/me
     let me_resp = state
-        .http
+        .http()
         .get("https://api.x.com/2/users/me")
         .bearer_auth(access_token)
         .send()
@@ -371,7 +371,7 @@ pub(crate) async fn ensure_fresh_x_api_token(state: &SipState) -> Result<(String
     let now = chrono::Utc::now().timestamp();
     let token = if exp > 0 && now >= exp && !refresh.trim().is_empty() && !settings.api_client_id.is_empty() {
         let resp = state
-            .http
+            .http()
             .post("https://api.x.com/2/oauth2/token")
             .form(&[
                 ("refresh_token", refresh.as_str()),
@@ -407,7 +407,7 @@ pub(crate) async fn ensure_fresh_x_api_token(state: &SipState) -> Result<(String
         settings.api_user_id
     } else {
         let me: Value = state
-            .http
+            .http()
             .get("https://api.x.com/2/users/me")
             .bearer_auth(&token)
             .send()
@@ -537,6 +537,7 @@ pub(crate) fn x_inputs_to_social_articles(
                 .map(|m| normalize_social_media_url(&m.url))
                 .collect(),
             video: None,
+            ..Default::default()
         });
 
         let text = item.text.trim().to_string();
@@ -621,7 +622,7 @@ pub(crate) async fn fetch_x_user_via_official_api(
         "https://api.x.com/2/users/by/username/{}?user.fields=name,username,profile_image_url",
         urlencoding::encode(clean)
     );
-    let user_resp = state.http.get(&user_url).bearer_auth(&token).send().await?;
+    let user_resp = state.http().get(&user_url).bearer_auth(&token).send().await?;
     let user_status = user_resp.status();
     let user_body: Value = user_resp.json().await.unwrap_or_else(|_| json!({}));
     if !user_status.is_success() {
@@ -656,7 +657,7 @@ pub(crate) async fn fetch_x_user_via_official_api(
         "https://api.x.com/2/users/{}/tweets?max_results=20&exclude=replies&tweet.fields=id,text,note_tweet,created_at,author_id,entities,attachments,referenced_tweets,public_metrics&expansions=author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id&user.fields=name,username,profile_image_url&media.fields=url,preview_image_url,type,alt_text,variants",
         urlencoding::encode(user_id)
     );
-    let tweets_resp = state.http.get(&tweets_url).bearer_auth(&token).send().await?;
+    let tweets_resp = state.http().get(&tweets_url).bearer_auth(&token).send().await?;
     let tweets_status = tweets_resp.status();
     let tweets_body: Value = tweets_resp.json().await.unwrap_or_else(|_| json!({}));
     if !tweets_status.is_success() {
@@ -696,7 +697,7 @@ pub async fn sync_via_x_api_v2(state: &SipState, max_pages: usize) -> Result<Val
     // Optional: fetch bookmark folders (best-effort; requires X Premium on some accounts)
     let mut folder_tweet_map: HashMap<String, (String, String)> = HashMap::new();
     if let Ok(resp) = state
-        .http
+        .http()
         .get(format!("https://api.x.com/2/users/{uid}/bookmarks/folders"))
         .bearer_auth(&token)
         .send()
@@ -712,7 +713,7 @@ pub async fn sync_via_x_api_v2(state: &SipState, max_pages: usize) -> Result<Val
                             continue;
                         }
                         if let Ok(fr) = state
-                            .http
+                            .http()
                             .get(format!(
                                 "https://api.x.com/2/users/{uid}/bookmarks/folders/{fid}"
                             ))
@@ -752,7 +753,7 @@ pub async fn sync_via_x_api_v2(state: &SipState, max_pages: usize) -> Result<Val
             url.push_str(&urlencoding::encode(pt));
         }
 
-        let resp = state.http.get(&url).bearer_auth(&token).send().await?;
+        let resp = state.http().get(&url).bearer_auth(&token).send().await?;
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
         if !status.is_success() {
@@ -806,7 +807,7 @@ pub async fn sync_via_x_api_v2(state: &SipState, max_pages: usize) -> Result<Val
 pub async fn unbookmark_via_x_api_v2(state: &SipState, tweet_id: &str) -> Result<()> {
     let (token, uid, _) = ensure_fresh_x_api_token(state).await?;
     let resp = state
-        .http
+        .http()
         .delete(format!(
             "https://api.x.com/2/users/{uid}/bookmarks/{}",
             tweet_id.trim()
@@ -905,7 +906,7 @@ pub async fn enrich_x_bookmark_external_link(state: &SipState, article_id: &str)
         .ok_or_else(|| anyhow!("这条书签没有可抓取的外部网页链接"))?;
 
     let resp = state
-        .http
+        .http()
         .get(&url)
         .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15")
         .send()

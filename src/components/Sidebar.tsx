@@ -557,7 +557,7 @@ export function Sidebar() {
                   {Math.round(task().progress * 100)}%
                 </Text>
               </View>
-              <View class="h-1 rounded-full bg-muted overflow-hidden">
+              <View class="h-1 rounded-full bg-border overflow-hidden">
                 <View
                   class="h-full rounded-full bg-sip-dot"
                   style={{ width: `${Math.max(4, Math.round(task().progress * 100))}%` }}

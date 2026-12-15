@@ -88,7 +88,7 @@ export function SettingsSwitchRow(props: {
         class={
           props.checked()
             ? "rounded-full bg-sip-dot justify-center px-0.5"
-            : "rounded-full bg-[#D8D4CC] dark:bg-[#35332E] justify-center px-0.5"
+            : "rounded-full bg-border justify-center px-0.5"
         }
         style={{
           width: 34,

@@ -7,13 +7,14 @@
 import {build} from "../../qiaomu-reader/node_modules/esbuild/lib/main.js";
 import {chromium} from "playwright";
 import {readFile,writeFile} from "node:fs/promises";
+import {gzipSync} from "node:zlib";
 import {fileURLToPath} from "node:url";
 process.chdir(fileURLToPath(new URL("..",import.meta.url)));
 const license=await readFile("../joka-mobile/LICENSE","utf8");
 const bundle=await build({entryPoints:["book-engine/src/sip-joka.js"],bundle:true,minify:true,write:false,
   target:"safari16",banner:{js:`/*! Joka\n${license} */`}});
 const js=bundle.outputFiles[0].text.replaceAll("JOKA JOURNAL","THE JOURNAL").replaceAll("JOKA // RECEIPT NOTE","READING // RECEIPT NOTE");
-await writeFile("ext/sip-native/assets/sip-joka.js",js);
+await writeFile("ext/sip-native/assets/sip-joka.js.gz",gzipSync(Buffer.from(js,"utf8"),{level:9}));
 const browser=await chromium.launch({channel:"chrome",headless:true});
 try{
   const page=await browser.newPage();

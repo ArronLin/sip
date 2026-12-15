@@ -1,13 +1,13 @@
 /**
  * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。PlatformIcon、SocialAvatar、extractArticleThumbnail、extractArticleMediaFlags 与 dedupeSocialSummary 渲染统一平台品牌图标、媒体微标、摘要去重与多级缩略图。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState, SipSpinner
- * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页，动态条目以矢量品牌图标、媒体微标、去重摘要、兼容紧凑/舒适模式的缩略图与轻文本附件呈现，仅在聚合「全部动态」顶栏轻量化展示发现博主按钮；Hacker News 频道展示话题切换芯片与点数/评论热度。exports StreamList quiet Readwise-style triage column with custom icon tooltips, self-evident view customization drawer, and conditional filter bar
+ * [OUTPUT]: 文章/动态/收藏/X书签与音视频节目列表统一采用原生虚拟 `<List>` 按视口绘制，滚到底部无感加载下一页（`loadOlderArticles` / `loadOlderEpisodes`），动态条目以矢量品牌图标、媒体微标、去重摘要、兼容紧凑/舒适模式的缩略图与轻文本附件呈现，仅在聚合「全部动态」顶栏轻量化展示发现博主按钮；Hacker News 频道展示话题切换芯片与点数/评论热度。exports StreamList quiet Readwise-style triage column with custom icon tooltips, self-evident view customization drawer, and conditional filter bar
  * [POS]: Middle column of SipShell providing calm scannable reading/listening triage with progressive disclosure
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {enqueue,upNext} from "../store/study";
 import { Popup, popupAnchor } from "./Popup";
 import { SIP_ACCENT } from "../utils/tokens";
-import { computed, effect, Image, List, openUrl, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, Image, List, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
 import {
@@ -17,11 +17,13 @@ import {
   episodes,
   escapeDismissTick,
   loadCurrentStream,
+  loadOlderArticles,
   markCurrentAllRead,
+  moreArticles,
   notify,
   openArticle,
   openDiscoverPage,
-  openEpisode, loadOlderEpisodes, moreEpisodes, pagingEpisodes,
+  openEpisode, loadOlderEpisodes, moreEpisodes, pagingArticles, pagingEpisodes,
   openSettingsPage,
   searchOpen,
   searchQuery,
@@ -60,6 +62,7 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
+  ChevronUp,
   Ellipsis,
   ExternalLink,
   Feather,
@@ -70,6 +73,7 @@ import {
   ImageIcon,
   Layers,
   Link2,
+  MessageSquare,
   Play,
   Plus,
   RefreshCw,
@@ -87,11 +91,6 @@ const HN_TOPICS: { id: HnTopicId; label: string }[] = [
   { id: "rising", label: "升温榜" },
   { id: "productRadar", label: "产品雷达" },
   { id: "active", label: "热议" },
-  { id: "show", label: "Show HN" },
-  { id: "launches", label: "Launch HN" },
-  { id: "claude", label: "Claude" },
-  { id: "gpt", label: "GPT" },
-  { id: "skill", label: "Skill" },
 ];
 
 export function StreamList() {
@@ -152,13 +151,23 @@ export function StreamList() {
     }
   });
 
+  let hnReqSeq = 0;
+  let streamSearchTimer: ReturnType<typeof setTimeout> | null = null;
+  cleanup(() => {
+    if (streamSearchTimer) {
+      clearTimeout(streamSearchTimer);
+      streamSearchTimer = null;
+    }
+  });
+
   async function switchHnTopic(topic: HnTopicId) {
-    if (hnTopicLoading()) return;
+    const seq = ++hnReqSeq;
     hnTopic.set(topic);
     hnTopicLoading.set(true);
     try {
       const feedId = activeHnFeed()?.id;
       const res = await sipApi.fetchHnStories({ topic, feedId });
+      if (seq !== hnReqSeq || !isHnView()) return;
       articles.set(res.articles);
       ensureBilingualTitles(
         res.articles
@@ -169,9 +178,13 @@ export function StreamList() {
         void openArticle(res.articles[0].id);
       }
     } catch (e) {
-      notify(`切换 HN 榜单失败：${String(e)}`, "error");
+      if (seq === hnReqSeq) {
+        notify(`切换 HN 榜单失败：${String(e)}`, "error");
+      }
     } finally {
-      hnTopicLoading.set(false);
+      if (seq === hnReqSeq) {
+        hnTopicLoading.set(false);
+      }
     }
   }
 
@@ -535,7 +548,13 @@ export function StreamList() {
                 autoFocus
                 onChange={(e) => {
                   searchQuery.set(e.value);
-                  if (!isMedia()) void loadCurrentStream(false);
+                  if (!isMedia()) {
+                    if (streamSearchTimer) clearTimeout(streamSearchTimer);
+                    streamSearchTimer = setTimeout(() => {
+                      streamSearchTimer = null;
+                      void loadCurrentStream(false);
+                    }, 160);
+                  }
                 }}
                 class="flex-1 text-[12px] text-foreground"
               />
@@ -761,10 +780,10 @@ export function StreamList() {
 
       {/* Feed / Episode Rows (Airy floating cards — zero left vertical bar!) */}
       <If when={isMedia()} else={
-        <Scroll class="flex-1" contentClass="py-1.5 pb-10">
-            <If
-              when={visibleArticles().length > 0}
-              else={
+          <If
+            when={visibleArticles().length > 0}
+            else={
+              <Scroll class="flex-1" contentClass="py-1.5 pb-10">
                 <If
                   when={streamLoading()}
                   else={
@@ -809,19 +828,52 @@ export function StreamList() {
                 >
                   <SipListSkeleton rows={6} />
                 </If>
+              </Scroll>
+            }
+          >
+            <List
+              class="flex-1"
+              testID="article-stream-list"
+              contentClass="py-1.5 pb-10"
+              each={visibleArticles()}
+              keyExtractor={(a) => a.id}
+              estimatedItemSize={isCompact() ? 76 : 104}
+              onLoadMore={() => void loadOlderArticles()}
+              footer={
+                <If when={moreArticles()}>
+                  <View
+                    testID="article-load-more-btn"
+                    role="button"
+                    style={{ cursor: pagingArticles() ? "default" : "pointer" }}
+                    class="py-4 items-center flex-row justify-center gap-1.5 hover:opacity-85 active:opacity-75"
+                    onPress={() => void loadOlderArticles()}
+                  >
+                    <If when={pagingArticles()}>
+                      <SipSpinner size={12} color={SIP_ACCENT.mark} />
+                    </If>
+                    <Text class="text-[12px] text-muted-foreground">
+                      {pagingArticles() ? "加载中…" : "加载更多"}
+                    </Text>
+                  </View>
+                </If>
               }
             >
-              <Each of={visibleArticles()}>
-                {(item) => {
+              {(item) => {
                   const selected = () => selectedArticleId() === item().id;
-                  const sMeta = () => parseSocialMeta(item().socialMetaJson);
+                  const sMeta = computed(() => parseSocialMeta(item().socialMetaJson));
                   const isSingleSocialAuthor = () => {
                     const ch = activeChannel();
                     return ch.mode === "social" && Boolean(ch.feedId);
                   };
-                  const cleanSummary = () => {
+                  const cleanSummary = computed(() => {
                     const m = sMeta();
                     if (m) {
+                      if (
+                        m.platform === "hn" &&
+                        (item().summary || "").includes("中文翻译暂未准备")
+                      ) {
+                        return "";
+                      }
                       const rawPlain = extractSocialPlainText(
                         stripLegacyQuotedTail(item().summary || item().contentHtml || "", Boolean(m.quoted))
                       );
@@ -834,9 +886,9 @@ export function StreamList() {
                     return item().origin === "obsidian"
                       ? item().summary.replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, "$1").replace(/<\/?mark\b[^>]*>/gi, "")
                       : item().summary;
-                  };
-                  const thumbInfo = () => extractArticleThumbnail(item(), sMeta());
-                  const mediaFlags = () => extractArticleMediaFlags(item(), sMeta());
+                  });
+                  const thumbInfo = computed(() => extractArticleThumbnail(item(), sMeta()));
+                  const mediaFlags = computed(() => extractArticleMediaFlags(item(), sMeta()));
                   const linkDomain = () => sMeta()?.linkCard?.domain || sMeta()?.links?.[0]?.domain || "";
                   const durationLabel = () => {
                     const ms = mediaFlags().videoDurationMs;
@@ -873,10 +925,11 @@ export function StreamList() {
                         role="button"
                         class={
                           selected()
-                            ? "rounded-xl bg-card border border-border px-3"
-                            : "rounded-xl border border-transparent hover:bg-accent px-3"
+                            ? "rounded-xl bg-card border border-border px-3 active:opacity-85"
+                            : "rounded-xl border border-transparent hover:bg-accent active:opacity-80 px-3"
                         }
                         style={{
+                          cursor: "pointer",
                           paddingTop: isCompact() ? 8 : 11,
                           paddingBottom: isCompact() ? 8 : 11,
                         }}
@@ -912,7 +965,7 @@ export function StreamList() {
                                   else={
                                     <View testID="stream-single-author-badge">
                                       <PlatformIcon
-                                        platform={sMeta()!.platform}
+                                        platform={sMeta()?.platform ?? "rss"}
                                         size={15}
                                         variant="badge"
                                       />
@@ -920,9 +973,9 @@ export function StreamList() {
                                   }
                                 >
                                   <SocialAvatar
-                                    avatar={sMeta()!.avatar}
-                                    author={sMeta()!.author || item().sourceName}
-                                    platform={sMeta()!.platform}
+                                    avatar={sMeta()?.avatar}
+                                    author={sMeta()?.author || item().sourceName}
+                                    platform={sMeta()?.platform ?? "rss"}
                                     size={20}
                                     ringBgClass={
                                       selected()
@@ -931,7 +984,7 @@ export function StreamList() {
                                     }
                                   />
                                 </If>
-                                <If when={!isSingleSocialAuthor() || sMeta()!.isRepost}>
+                                <If when={!isSingleSocialAuthor() || Boolean(sMeta()?.isRepost)}>
                                   <Text
                                     class={
                                       selected()
@@ -941,7 +994,7 @@ export function StreamList() {
                                   >
                                     {isSingleSocialAuthor()
                                       ? "转发"
-                                      : sMeta()!.author || item().sourceName}
+                                      : sMeta()?.author || item().sourceName}
                                   </Text>
                                 </If>
                               </View>
@@ -1028,7 +1081,7 @@ export function StreamList() {
                                   <View class="flex-row items-center gap-1.5 flex-wrap flex-1 min-w-0">
                                     <If when={Boolean(sMeta()?.quoted)}>
                                       <Text class="line-clamp-1 text-[11px] text-muted-foreground">
-                                        {`↳ ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`}
+                                        {`↳ ${sMeta()?.quoted?.author || sMeta()?.quoted?.handle || ""}`}
                                       </Text>
                                     </If>
                                     <If when={Boolean(linkDomain())}>
@@ -1040,20 +1093,31 @@ export function StreamList() {
                                       </View>
                                     </If>
                                     <If when={sMeta()?.platform === "hn"}>
-                                      <Text class="text-[11px] font-mono text-muted-foreground">
-                                        {`▲ ${sMeta()!.likes} · 💬 ${sMeta()!.replies}`}
-                                      </Text>
-                                      <If when={Boolean(sMeta()!.hn?.articleReady)}>
+                                      <View class="flex-row items-center gap-2">
+                                        <View class="flex-row items-center gap-0.5">
+                                          <Ico icon={ChevronUp} size={11.5} class="text-muted-foreground" />
+                                          <Text class="text-[11px] font-mono tabular-nums text-muted-foreground">
+                                            {`${sMeta()?.likes ?? 0}`}
+                                          </Text>
+                                        </View>
+                                        <View class="flex-row items-center gap-1">
+                                          <Ico icon={MessageSquare} size={10} class="text-muted-foreground" />
+                                          <Text class="text-[11px] font-mono tabular-nums text-muted-foreground">
+                                            {`${sMeta()?.replies ?? 0}`}
+                                          </Text>
+                                        </View>
+                                      </View>
+                                      <If when={Boolean(sMeta()?.hn?.articleReady)}>
                                         <View class="rounded bg-[#FFF3EB] dark:bg-[#2F2117] px-1.5 py-0.5">
                                           <Text class="text-[10px] font-medium text-[#C85A17] dark:text-[#FFA266]">
                                             速读
                                           </Text>
                                         </View>
                                       </If>
-                                      <If when={Boolean(sMeta()!.hn?.reason)}>
+                                      <If when={Boolean(sMeta()?.hn?.reason)}>
                                         <View class="rounded bg-muted px-1.5 py-0.5">
                                           <Text class="text-[10px] text-muted-foreground">
-                                            {sMeta()!.hn!.reason}
+                                            {sMeta()?.hn?.reason ?? ""}
                                           </Text>
                                         </View>
                                       </If>
@@ -1128,7 +1192,7 @@ export function StreamList() {
                               {(() => {
                                 const isVisual =
                                   Boolean(sMeta()) &&
-                                  platformBadgeMeta(sMeta()!.platform).displayHint === "visual";
+                                  platformBadgeMeta(sMeta()?.platform ?? "rss").displayHint === "visual";
                                 const thumbSide = isCompact() ? 42 : isVisual ? 64 : 56;
                                 return (
                                   <View
@@ -1137,11 +1201,11 @@ export function StreamList() {
                                     style={{ width: thumbSide, height: thumbSide, flexShrink: 0 }}
                                   >
                                     <Image
-                                      src={thumbInfo()!.url}
+                                      src={thumbInfo()?.url ?? ""}
                                       class="object-cover"
                                       style={{ width: thumbSide, height: thumbSide }}
                                     />
-                                    <If when={thumbInfo()!.kind === "video"}>
+                                    <If when={thumbInfo()?.kind === "video"}>
                                       <View
                                         class="absolute inset-0 items-center justify-center"
                                         style={{ backgroundColor: "rgba(18, 17, 15, 0.28)" }}
@@ -1158,15 +1222,15 @@ export function StreamList() {
                                         </View>
                                       </View>
                                     </If>
-                                    <If when={thumbInfo()!.kind === "image" && thumbInfo()!.extraCount > 0}>
+                                    <If when={thumbInfo()?.kind === "image" && (thumbInfo()?.extraCount ?? 0) > 0}>
                                       <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
-                                        <Text class="text-[9px] text-white font-medium">{`+${thumbInfo()!.extraCount}`}</Text>
+                                        <Text class="text-[9px] text-white font-medium">{`+${thumbInfo()?.extraCount ?? 0}`}</Text>
                                       </View>
                                     </If>
-                                    <If when={thumbInfo()!.kind === "quoted"}>
+                                    <If when={thumbInfo()?.kind === "quoted"}>
                                       <View class="absolute right-0.5 bottom-0.5 rounded bg-black/65 px-1">
                                         <Text class="text-[9px] text-white font-medium">
-                                          {thumbInfo()!.extraCount > 0 ? `↳ +${thumbInfo()!.extraCount}` : "↳"}
+                                          {(thumbInfo()?.extraCount ?? 0) > 0 ? `↳ +${thumbInfo()?.extraCount ?? 0}` : "↳"}
                                         </Text>
                                       </View>
                                     </If>
@@ -1180,9 +1244,8 @@ export function StreamList() {
                     </View>
                   );
                 }}
-              </Each>
-            </If>
-        </Scroll>
+            </List>
+          </If>
       }>
           {/* Media Episode List (Floating rounded cards — zero left vertical bar!) */}
           <If
@@ -1216,8 +1279,9 @@ export function StreamList() {
           >
             <List class="flex-1" each={filteredEpisodes()} keyExtractor={ep=>ep.id}
               estimatedItemSize={108} onLoadMore={()=>void loadOlderEpisodes()}
-              footer={<If when={moreEpisodes()}><View role="button" class="py-4 items-center" onPress={()=>void loadOlderEpisodes()}>
-                <Text class="text-[12px] text-[#827C75]">{pagingEpisodes()?"加载中…":"加载更多"}</Text>
+              footer={<If when={moreEpisodes()}><View role="button" style={{ cursor: pagingEpisodes() ? "default" : "pointer" }} class="py-4 items-center flex-row justify-center gap-1.5 hover:opacity-85 active:opacity-75" onPress={()=>void loadOlderEpisodes()}>
+                <If when={pagingEpisodes()}><SipSpinner size={12} color={SIP_ACCENT.mark} /></If>
+                <Text class="text-[12px] text-muted-foreground">{pagingEpisodes()?"加载中…":"加载更多"}</Text>
               </View></If>}>
               {(ep) => {
                 const selected = () => selectedEpisodeId() === ep().id;
@@ -1228,10 +1292,11 @@ export function StreamList() {
                       role="button"
                       class={
                         selected()
-                          ? "rounded-xl bg-card border border-border px-3"
-                          : "rounded-xl border border-transparent hover:bg-accent px-3"
+                          ? "rounded-xl bg-card border border-border px-3 active:opacity-85"
+                          : "rounded-xl border border-transparent hover:bg-accent active:opacity-80 px-3"
                       }
                       style={{
+                        cursor: "pointer",
                         paddingTop: isCompact() ? 8 : 11,
                         paddingBottom: isCompact() ? 8 : 11,
                       }}
@@ -1259,12 +1324,12 @@ export function StreamList() {
                             </Text>
                           </View>
                           <If when={!selected()}>
-                            <View testID={"queue-"+ep().id} role="button" accessibilityLabel="下一集播放" class="px-1 hover:bg-black/[0.06] rounded" onPress={()=>{
+                            <View testID={"queue-"+ep().id} role="button" accessibilityLabel="下一集播放" style={{ cursor: "pointer" }} class="px-1.5 py-0.5 hover:bg-muted active:opacity-75 rounded" onPress={()=>{
                               const item=ep();
                               if(upNext().some(e=>e.id===item.id))upNext.set(upNext().filter(e=>e.id!==item.id));
                               else enqueue({id:item.id,title:item.title},true);
                             }}>
-                              <Text class="text-[11px] text-[#82796D] dark:text-[#C4BFB4]">{upNext().some(e=>e.id===ep().id)?"已排队":"＋待播"}</Text>
+                              <Text class="text-[11px] text-muted-foreground">{upNext().some(e=>e.id===ep().id)?"已排队":"＋待播"}</Text>
                             </View>
                           </If>
                           <Text class="text-[11px] text-muted-foreground">

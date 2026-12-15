@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on SocialPostMeta, SocialVideoMeta, SocialLinkCard, RssArticle from ../types and bookServer from ../store/bookStore
- * [OUTPUT]: exports SHOW_XHS_UI_ENTRY, MAC_SAFARI_UA, SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, extractSocialThumbnail, extractArticleThumbnail, extractArticleMediaFlags, parseSocialMeta, platformBadgeMeta, inferSocialAuthPlatform, stripLegacyQuotedTail, extractSocialPlainText, prepareSocialArticleView, formatDisplaySocialHandle, and dedupeSocialSummary
+ * [OUTPUT]: exports SHOW_XHS_UI_ENTRY, MAC_SAFARI_UA, SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, unwrapSocialProxyUrl, extractSocialThumbnail, extractArticleThumbnail, extractArticleMediaFlags, parseSocialMeta, platformBadgeMeta, inferSocialAuthPlatform, stripLegacyQuotedTail, extractSocialPlainText, prepareSocialArticleView, formatDisplaySocialHandle, and dedupeSocialSummary
  * [POS]: Single source of truth for parsing structured social envelopes, normalizing/re-signing proxy media URLs, inferring auth prompts, cleaning legacy quote pollution, and deduplicating social headlines across StreamList, ArticleReader, SocialStreamView, Sidebar, PreviewDrawer, DiscoverView, and SocialLoginDialog
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -483,7 +483,7 @@ const REFERER_PROXY_HOSTS = [
   "twimg.com",
 ];
 
-function unwrapLegacyLocalProxy(raw: string): string {
+export function unwrapSocialProxyUrl(raw: string): string {
   const m = raw.match(
     /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/(?:img-proxy|media-proxy)(?:\/[^?]+)?\?([^#]+)/i,
   );
@@ -498,7 +498,7 @@ function unwrapLegacyLocalProxy(raw: string): string {
 }
 
 function normalizeCanonicalSocialUrl(raw: string): string {
-  let u = unwrapLegacyLocalProxy(raw.trim());
+  let u = unwrapSocialProxyUrl(raw.trim());
   if (u.startsWith("http://") && (u.includes("sinaimg.cn") || u.includes("twimg.com") || u.includes("bsky.app") || u.includes("jike.city") || u.includes("ruguoapp.com") || u.includes("jellow.site"))) {
     u = `https://${u.slice("http://".length)}`;
   }
@@ -595,11 +595,20 @@ function resolveLinkCard(c?: SocialLinkCard | null): SocialLinkCard | null {
   };
 }
 
+const parsedSocialMetaCache = new Map<string, SocialPostMeta | null>();
+const MAX_SOCIAL_META_CACHE = 2000;
+
 export function parseSocialMeta(raw?: string | null): SocialPostMeta | null {
   if (!raw) return null;
+  if (parsedSocialMetaCache.has(raw)) {
+    return parsedSocialMetaCache.get(raw) ?? null;
+  }
   try {
     const parsed = JSON.parse(raw) as SocialPostMeta;
-    if (!parsed || typeof parsed !== "object") return null;
+    if (!parsed || typeof parsed !== "object") {
+      parsedSocialMetaCache.set(raw, null);
+      return null;
+    }
     const rawLinks = Array.isArray(parsed.links) ? parsed.links : [];
     const primaryCard = resolveLinkCard(parsed.linkCard ?? null);
     const mergedLinks: SocialLinkCard[] = [];
@@ -611,7 +620,7 @@ export function parseSocialMeta(raw?: string | null): SocialPostMeta | null {
         mergedLinks.push(resolved);
       }
     }
-    return {
+    const normalized: SocialPostMeta = {
       ...parsed,
       avatar: parsed.avatar ? resolveSocialMediaUrl(parsed.avatar, "image") : null,
       images: (Array.isArray(parsed.images) ? parsed.images : [])
@@ -625,12 +634,22 @@ export function parseSocialMeta(raw?: string | null): SocialPostMeta | null {
               .map((img) => resolveSocialMediaUrl(img, "image"))
               .filter(Boolean),
             video: resolveVideoMeta(parsed.quoted.video ?? null),
+            truncated: Boolean(parsed.quoted.truncated),
           }
         : null,
       linkCard: mergedLinks[0] ?? null,
       links: mergedLinks,
+      truncated: Boolean(parsed.truncated),
+      longtextChecked: Boolean(parsed.longtextChecked),
     };
+    if (parsedSocialMetaCache.size >= MAX_SOCIAL_META_CACHE) {
+      const oldest = parsedSocialMetaCache.keys().next().value;
+      if (oldest !== undefined) parsedSocialMetaCache.delete(oldest);
+    }
+    parsedSocialMetaCache.set(raw, normalized);
+    return normalized;
   } catch {
+    parsedSocialMetaCache.set(raw, null);
     return null;
   }
 }

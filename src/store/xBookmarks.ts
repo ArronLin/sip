@@ -4,7 +4,7 @@
  * [POS]: Dedicated X Bookmarks state and orchestration module in src/store
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { signal } from "nsh";
+import { lifecycle, signal } from "nsh";
 import { sipApi } from "../api/client";
 import type { RssArticle, XBookmarksStatus, XTombstone } from "../types";
 
@@ -47,6 +47,7 @@ export async function loadXTombstones(): Promise<XTombstone[]> {
 export function startXBookmarksWatcher(onCountChanged?: () => void) {
   if (watcherTimer) return;
   watcherTimer = setInterval(() => {
+    if (lifecycle() !== "active") return;
     void (async () => {
       const prev = xBookmarkCount();
       const st = await refreshXStatus(false);

@@ -492,6 +492,7 @@ class SipBookController {
     this.pdfRenderedPages.clear();
     this.pdfTextCache.clear();
     this.pdfPageMeta = [];
+    this.paintedFoliateCfis = new Set();
     const fHost = document.getElementById("sip-foliate-host");
     const pHost = document.getElementById("sip-pdf-host");
     if (fHost) { fHost.replaceChildren(); fHost.hidden = true; }
@@ -827,6 +828,18 @@ class SipBookController {
   repaintFoliateHighlights(targetIndex) {
     const view = this.foliateView;
     if (!view) return;
+    if (!this.paintedFoliateCfis) this.paintedFoliateCfis = new Set();
+    const nextCfis = new Set();
+    for (const h of this.highlights) {
+      if (h.locationCfi) nextCfis.add(h.locationCfi);
+    }
+    for (const oldCfi of this.paintedFoliateCfis) {
+      if (!nextCfis.has(oldCfi)) {
+        try {
+          view.deleteAnnotation?.({ value: oldCfi });
+        } catch {}
+      }
+    }
     for (const h of this.highlights) {
       if (!h.locationCfi) continue;
       try {
@@ -837,6 +850,7 @@ class SipBookController {
         });
       } catch {}
     }
+    this.paintedFoliateCfis = nextCfis;
     void targetIndex;
   }
 
@@ -1356,24 +1370,37 @@ class SipBookController {
 
   async extractAiContext(mode = "auto") {
     if (this.mode === "pdf" && this.pdfDoc) {
+      const targetBookId = this.bookId;
       if (mode === "page") {
-        const text = this.pdfTextCache.get(this.pdfPage) || "";
+        let text = this.pdfTextCache.get(this.pdfPage);
+        if (text === undefined) {
+          try {
+            const page = await this.pdfDoc.getPage(this.pdfPage);
+            const content = await page.getTextContent();
+            text = pdfPageTextForAi(content.items);
+            this.pdfTextCache.set(this.pdfPage, text);
+          } catch {
+            text = "";
+          }
+        }
+        if (this.bookId !== targetBookId) return;
         postToHost("aiContextReady", {
           kind: "page",
           label: `当前页（第 ${this.pdfPage} 页）`,
-          text,
+          text: text || "",
           pageCount: 1,
-          sourceChars: text.length,
+          sourceChars: (text || "").length,
           truncated: false,
           cfi: `pdf-page:${this.pdfPage}`,
           page: this.pdfPage,
         });
         return;
       }
-      // Full PDF extraction (up to 180k chars, even-page sampling when larger)
+      // Full PDF extraction (chunked with event-loop yields + page.cleanup() to avoid main-thread stalls)
       const pages = [];
       const limit = Math.min(this.pdfTotalPages, 1200);
       for (let p = 1; p <= limit; p++) {
+        if (this.bookId !== targetBookId || !this.pdfDoc) return;
         let text = this.pdfTextCache.get(p);
         if (text === undefined) {
           try {
@@ -1381,12 +1408,19 @@ class SipBookController {
             const content = await page.getTextContent();
             text = pdfPageTextForAi(content.items);
             this.pdfTextCache.set(p, text);
+            if (!this.pdfRenderedPages.has(p)) {
+              try { page.cleanup?.(); } catch {}
+            }
           } catch {
             text = "";
           }
         }
         if (text) pages.push({ page: p, text });
+        if (p % 12 === 0) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
+      if (this.bookId !== targetBookId) return;
       const packed = packPdfDocumentContext(pages);
       postToHost("aiContextReady", {
         kind: packed.truncated ? "pdfFullTrimmed" : "pdfFull",

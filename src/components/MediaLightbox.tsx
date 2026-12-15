@@ -1,19 +1,23 @@
 /**
- * [INPUT]: depends on Image/openUrl/signal/effect/Text/Video/View/WebView from "nsh", Dialog from "nsh/base", Icons (ChevronLeft, ChevronRight, ExternalLink, Globe, Ico, X), SocialVideoMeta from "../types", escapeDismissTick & lightboxNavTick from "../store/appStore", and MAC_SAFARI_UA & resolveSocialMediaUrl from "../utils/socialMeta"
- * [OUTPUT]: exports MediaLightbox component for full-screen image gallery zoom (←/→ keyboard + click blank to close) and full-screen video playback with Safari WKWebView fallback
- * [POS]: Shared full-screen Dialog lightbox across ArticleReader, SocialStreamView, and SocialVideoPlayer
+ * [INPUT]: depends on Image/openUrl/signal/effect/Text/Video/View/WebView from "nsh", Dialog from "nsh/base", Icons (ChevronLeft, ChevronRight, ExternalLink, Globe, Ico, X), SocialVideoMeta from "../types", escapeDismissTick/lightboxNavTick/lightboxActionTick from "../store/appStore", and MAC_SAFARI_UA/resolveSocialMediaUrl/unwrapSocialProxyUrl from "../utils/socialMeta"
+ * [OUTPUT]: exports MediaLightbox component for full-screen image gallery zoom (←/→/H/L/Home/End + =/-/0 zoom + O open external + optional captions + click blank to close) and full-screen video playback with Safari WKWebView fallback
+ * [POS]: Shared full-screen Dialog lightbox mounted globally in SipShell and for video playback in SocialVideoPlayer
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { effect, Image, openUrl, signal, Text, Video, View, WebView } from "nsh";
 import { Dialog } from "nsh/base";
-import { escapeDismissTick, lightboxNavTick } from "../store/appStore";
+import { escapeDismissTick, lightboxActionTick, lightboxNavTick } from "../store/appStore";
 import type { SocialVideoMeta } from "../types";
-import { MAC_SAFARI_UA, resolveSocialMediaUrl } from "../utils/socialMeta";
+import { MAC_SAFARI_UA, resolveSocialMediaUrl, unwrapSocialProxyUrl } from "../utils/socialMeta";
 import { ChevronLeft, ChevronRight, ExternalLink, Globe, Ico, X } from "./Icons";
+import { SipTooltip } from "./SipTooltip";
+
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const;
 
 export interface MediaLightboxProps {
   open: () => boolean;
   images?: () => string[];
+  captions?: () => (string | null | undefined)[];
   index?: () => number;
   onIndexChange?: (nextIdx: number) => void;
   video?: () => SocialVideoMeta | null;
@@ -25,6 +29,7 @@ export function MediaLightbox(props: MediaLightboxProps) {
   const videoFailed = signal(false);
   const webFallback = signal(false);
   const webError = signal(false);
+  const zoom = signal(1);
 
   const imageList = () => props.images?.() ?? [];
   const activeVideo = () => props.video?.() ?? null;
@@ -36,9 +41,31 @@ export function MediaLightbox(props: MediaLightboxProps) {
     return Math.max(0, Math.min(total - 1, raw));
   };
   const activeImageSrc = () => imageList()[activeIdx()] ?? "";
+  const activeCaption = () => (props.captions?.()[activeIdx()] ?? "").trim();
 
   let lastNavN = lightboxNavTick().n;
+  let lastActionN = lightboxActionTick().n;
   let lastEscTick = escapeDismissTick();
+
+  function zoomIn() {
+    const cur = zoom();
+    const next = ZOOM_STEPS.find((s) => s > cur + 0.01);
+    if (next !== undefined) zoom.set(next);
+  }
+
+  function zoomOut() {
+    const cur = zoom();
+    for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+      if (ZOOM_STEPS[i] < cur - 0.01) {
+        zoom.set(ZOOM_STEPS[i]);
+        return;
+      }
+    }
+  }
+
+  function zoomReset() {
+    zoom.set(1);
+  }
 
   effect(() => {
     const _v = activeVideo()?.url;
@@ -49,11 +76,38 @@ export function MediaLightbox(props: MediaLightboxProps) {
   });
 
   effect(() => {
+    const _o = props.open();
+    const _i = activeIdx();
+    zoom.set(1);
+  });
+
+  effect(() => {
     const tick = lightboxNavTick();
     if (tick.n !== lastNavN) {
       lastNavN = tick.n;
       if (props.open() && !activeVideo() && totalImages() > 1) {
         stepImage(tick.dir);
+      }
+    }
+  });
+
+  effect(() => {
+    const act = lightboxActionTick();
+    if (act.n !== lastActionN) {
+      lastActionN = act.n;
+      if (!props.open()) return;
+      if (act.kind === "openExternal") {
+        const href = externalHref();
+        if (href) void openUrl(href);
+        return;
+      }
+      if (activeVideo()) return;
+      if (act.kind === "zoomIn") zoomIn();
+      else if (act.kind === "zoomOut") zoomOut();
+      else if (act.kind === "zoomReset") zoomReset();
+      else if (act.kind === "first" && totalImages() > 1) props.onIndexChange?.(0);
+      else if (act.kind === "last" && totalImages() > 1) {
+        props.onIndexChange?.(totalImages() - 1);
       }
     }
   });
@@ -70,8 +124,15 @@ export function MediaLightbox(props: MediaLightboxProps) {
 
   const externalHref = () => {
     const v = activeVideo();
-    if (v) return props.originUrl?.() || v.url;
-    return props.originUrl?.() || activeImageSrc();
+    if (v) return props.originUrl?.() || unwrapSocialProxyUrl(v.url);
+    const unwrapped = unwrapSocialProxyUrl(activeImageSrc());
+    if (
+      /^https?:\/\//i.test(unwrapped) &&
+      !/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(unwrapped)
+    ) {
+      return unwrapped;
+    }
+    return props.originUrl?.() || "";
   };
 
   function stepImage(delta: number) {
@@ -80,6 +141,19 @@ export function MediaLightbox(props: MediaLightboxProps) {
     const next = (activeIdx() + delta + total) % total;
     props.onIndexChange(next);
   }
+
+  const visiblePageIndices = () => {
+    const total = totalImages();
+    if (total <= 15) {
+      return Array.from({ length: total }, (_, i) => i);
+    }
+    const cur = activeIdx();
+    const set = new Set<number>([0, total - 1]);
+    const start = Math.max(0, Math.min(total - 7, cur - 3));
+    const end = Math.min(total - 1, start + 6);
+    for (let i = start; i <= end; i++) set.add(i);
+    return Array.from(set).sort((a, b) => a - b);
+  };
 
   return (
     <If when={props.open()}>
@@ -118,7 +192,10 @@ export function MediaLightbox(props: MediaLightboxProps) {
             onPress={() => {}}
             focusable={false}
           >
-            <Text class="text-[12px] font-medium text-white">
+            <Text
+              class="text-[12px] font-medium text-white"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
               {activeVideo()
                 ? "视频全屏播放"
                 : totalImages() > 1
@@ -133,6 +210,49 @@ export function MediaLightbox(props: MediaLightboxProps) {
             onPress={() => {}}
             focusable={false}
           >
+            <If when={!activeVideo()}>
+              <View class="flex-row items-center rounded-full bg-white/12 border border-white/18 px-1 py-0.5">
+                <View
+                  testID="media-lightbox-zoom-out"
+                  accessibilityLabel="缩小图片"
+                  tooltip={<SipTooltip label="缩小" shortcut="-" placement="bottom" />}
+                  onPress={zoomOut}
+                  role="button"
+                  style={{ cursor: zoom() <= ZOOM_STEPS[0] ? "default" : "pointer", opacity: zoom() <= ZOOM_STEPS[0] ? 0.45 : 1 }}
+                  class={`w-6 h-6 rounded-full items-center justify-center ${
+                    zoom() > ZOOM_STEPS[0] ? "hover:bg-white/20 active:opacity-75" : ""
+                  }`}
+                >
+                  <Text class="text-[13px] font-medium text-white">−</Text>
+                </View>
+                <View
+                  testID="media-lightbox-zoom-reset"
+                  accessibilityLabel="重置缩放"
+                  tooltip={<SipTooltip label="重置缩放" shortcut="0" placement="bottom" />}
+                  onPress={zoomReset}
+                  role="button"
+                  style={{ cursor: "pointer", minWidth: 44 }}
+                  class="px-1.5 h-6 rounded-full hover:bg-white/20 active:opacity-75 items-center justify-center"
+                >
+                  <Text class="text-[11px] font-mono text-white">
+                    {`${Math.round(zoom() * 100)}%`}
+                  </Text>
+                </View>
+                <View
+                  testID="media-lightbox-zoom-in"
+                  accessibilityLabel="放大图片"
+                  tooltip={<SipTooltip label="放大" shortcut="+" placement="bottom" />}
+                  onPress={zoomIn}
+                  role="button"
+                  style={{ cursor: zoom() >= ZOOM_STEPS[ZOOM_STEPS.length - 1] ? "default" : "pointer", opacity: zoom() >= ZOOM_STEPS[ZOOM_STEPS.length - 1] ? 0.45 : 1 }}
+                  class={`w-6 h-6 rounded-full items-center justify-center ${
+                    zoom() < ZOOM_STEPS[ZOOM_STEPS.length - 1] ? "hover:bg-white/20 active:opacity-75" : ""
+                  }`}
+                >
+                  <Text class="text-[13px] font-medium text-white">+</Text>
+                </View>
+              </View>
+            </If>
             <If when={Boolean(externalHref())}>
               <View
                 onPress={() => {
@@ -149,6 +269,8 @@ export function MediaLightbox(props: MediaLightboxProps) {
             </If>
             <View
               testID="media-lightbox-close"
+              accessibilityLabel="关闭预览"
+              tooltip={<SipTooltip label="关闭预览" shortcut="Esc" placement="bottom" />}
               onPress={props.onClose}
               role="button"
               style={{ cursor: "pointer" }}
@@ -176,12 +298,17 @@ export function MediaLightbox(props: MediaLightboxProps) {
                     testID="media-lightbox-image"
                     src={activeImageSrc()}
                     class="w-full h-full object-contain rounded-xl"
-                    style={{ pointerEvents: "none" }}
+                    style={{
+                      pointerEvents: "none",
+                      ...(zoom() !== 1 ? { scale: zoom() } : {}),
+                    }}
                   />
                 </If>
                 <If when={totalImages() > 1}>
                   <View
                     testID="media-lightbox-prev"
+                    accessibilityLabel="上一张图片"
+                    tooltip={<SipTooltip label="上一张" shortcut="←" placement="right" />}
                     onPress={() => stepImage(-1)}
                     role="button"
                     style={{ cursor: "pointer", position: "absolute", left: 8, pointerEvents: "auto" }}
@@ -191,6 +318,8 @@ export function MediaLightbox(props: MediaLightboxProps) {
                   </View>
                   <View
                     testID="media-lightbox-next"
+                    accessibilityLabel="下一张图片"
+                    tooltip={<SipTooltip label="下一张" shortcut="→" placement="left" />}
                     onPress={() => stepImage(1)}
                     role="button"
                     style={{ cursor: "pointer", position: "absolute", right: 8, pointerEvents: "auto" }}
@@ -301,8 +430,20 @@ export function MediaLightbox(props: MediaLightboxProps) {
           </If>
         </View>
 
-        {/* Bottom Page Pills & Keyboard Hint */}
+        {/* Bottom Caption, Page Pills & Keyboard Hint */}
         <View class="w-full items-center gap-2" style={{ pointerEvents: "box-none" }}>
+          <If when={!activeVideo() && Boolean(activeCaption())}>
+            <View
+              class="rounded-xl bg-black/55 border border-white/15 px-3.5 py-1.5"
+              style={{ maxWidth: 680, pointerEvents: "auto" }}
+              onPress={() => {}}
+              focusable={false}
+            >
+              <Text class="line-clamp-2 text-center text-[12px] leading-[18px] text-white/85">
+                {activeCaption()}
+              </Text>
+            </View>
+          </If>
           <If when={!activeVideo() && totalImages() > 1}>
             <View
               onPress={() => {}}
@@ -310,28 +451,30 @@ export function MediaLightbox(props: MediaLightboxProps) {
               class="flex-row flex-wrap items-center justify-center gap-1.5"
               style={{ pointerEvents: "auto" }}
             >
-              <Each of={imageList()}>
-                {(_img, idx) => (
+              <Each of={visiblePageIndices()}>
+                {(pageIdx) => (
                   <View
-                    onPress={() => props.onIndexChange?.(idx())}
+                    onPress={() => props.onIndexChange?.(pageIdx())}
                     role="button"
-                    style={{ cursor: "pointer" }}
+                    style={{ cursor: "pointer", minWidth: 28 }}
                     class={
-                      activeIdx() === idx()
-                        ? "rounded-full bg-[#B74C09] px-2.5 py-0.5"
-                        : "rounded-full bg-white/14 hover:bg-white/24 px-2 py-0.5"
+                      activeIdx() === pageIdx()
+                        ? "rounded-full bg-sip-dot px-2 py-0.5 items-center justify-center active:opacity-75"
+                        : "rounded-full bg-white/14 hover:bg-white/24 px-2 py-0.5 items-center justify-center active:opacity-75"
                     }
                   >
-                    <Text class="text-[11px] font-mono text-white">{idx() + 1}</Text>
+                    <Text class="text-[11px] font-mono text-white">{pageIdx() + 1}</Text>
                   </View>
                 )}
               </Each>
             </View>
           </If>
           <Text class="text-[11px] text-white/55" style={{ pointerEvents: "none" }}>
-            {!activeVideo() && totalImages() > 1
-              ? "← / → 切换图片 · 点击空白处或 Esc 退出"
-              : "点击空白处或 Esc 退出"}
+            {activeVideo()
+              ? "点击空白处或 Esc 退出"
+              : totalImages() > 1
+                ? "← / → 或 H / L 切换 · + / - / 0 缩放 · 点击空白处或 Esc 退出"
+                : "+ / - / 0 缩放 · 点击空白处或 Esc 退出"}
           </Text>
         </View>
       </View>

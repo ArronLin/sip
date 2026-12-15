@@ -1,11 +1,12 @@
 /**
  * [INPUT]: depends on nsh primitives (computed, effect, Scroll, signal, Text, View), appStore (sipSettings), discoverSearch (buildLinkDirectSpec, countSocialByPlatform, isPersonSearchIntent, CommandSearchScope), socialMeta (platformBadgeMeta), CommandSearchCards, SipArt (SipSpinner), SipButton, Icons, types
- * [OUTPUT]: exports CommandSearchCanvas rendering sticky Scope Pills, secondary platform sub-filter, intent-ordered overview (4–6 → 10), and single-category progressive expansion (10 → 20 → 搜索更多结果) inside Cmd+K Spotlight
+ * [OUTPUT]: exports CommandSearchCanvas (with CommandNavItem ordered flat keyboard-navigation projection and selectedKey pass-through) rendering sticky Scope Pills, secondary platform sub-filter, intent-ordered overview (4–6 → 10), and single-category progressive expansion (10 → 20 → 搜索更多结果) inside Cmd+K Spotlight
  * [POS]: Wide search result canvas rendered inside CommandModal when searching keywords or pasting links
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { colorScheme, computed, effect, Scroll, signal, Text, View } from "nsh";
 import { sipSettings } from "../store/appStore";
+import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import type {
   BrainSearchHit,
   DiscoverPreviewTarget,
@@ -20,6 +21,7 @@ import {
   type CommandSearchScope,
   countSocialByPlatform,
   isPersonSearchIntent,
+  normDiscoverUrl,
 } from "../utils/discoverSearch";
 import { platformBadgeMeta } from "../utils/socialMeta";
 import {
@@ -36,6 +38,11 @@ import {
 import { Compass, Ico, Search } from "./Icons";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
+
+export interface CommandNavItem {
+  key: string;
+  run: () => void;
+}
 
 export interface CommandSearchCanvasProps {
   query: () => string;
@@ -56,6 +63,9 @@ export interface CommandSearchCanvasProps {
   qiaomuMatches: () => QiaomuSource[];
   bookMatches: () => HackerBookEntry[];
   subscribingKey: () => string | null;
+  linkSubscribing?: () => boolean;
+  selectedKey?: () => string | null;
+  onNavItemsChange?: (items: CommandNavItem[]) => void;
   onOpenLocalHit: (hit: BrainSearchHit) => void;
   onPreviewTarget: (target: DiscoverPreviewTarget) => void;
   onSubscribeSource: (opts: SubscribeSourceArgs) => void;
@@ -117,6 +127,138 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
       : ["local", "media", "social", "qiaomu", "rss", "books"]
   );
 
+  const navItems = computed<CommandNavItem[]>(() => {
+    if (props.isLinkMode()) {
+      const spec = linkSpec();
+      const raw = trimmedQ();
+      const items: CommandNavItem[] = [];
+      if (spec.isSinglePost) {
+        items.push({ key: "link:single", run: () => props.onLinkSingleRead(raw) });
+      }
+      items.push({ key: "link:preview", run: () => props.onPreviewTarget(spec.previewTarget) });
+      items.push({
+        key: "link:subscribe",
+        run: () => props.onLinkSubscribe(spec.normalizedUrl, spec.kind),
+      });
+      return items;
+    }
+
+    const pushLocal = (out: CommandNavItem[], list: BrainSearchHit[]) => {
+      for (const h of list) {
+        out.push({ key: `local:${h.kind}:${h.id}`, run: () => props.onOpenLocalHit(h) });
+      }
+    };
+    const pushMedia = (out: CommandNavItem[], list: MediaSearchResult[]) => {
+      for (const r of list) {
+        const uKey = normDiscoverUrl(r.feedUrl);
+        out.push({
+          key: `media:${uKey}`,
+          run: () =>
+            props.onPreviewTarget({
+              kind: "media",
+              input: r.feedUrl,
+              title: r.title,
+              subtitle: r.author,
+              intro: r.intro,
+              cover: r.cover,
+              isVideo: r.isVideo,
+              hasDeep: r.hasDeep,
+            }),
+        });
+      }
+    };
+    const pushSocial = (out: CommandNavItem[], list: SocialSearchPerson[]) => {
+      for (const p of list) {
+        out.push({
+          key: `soc:${p.platform}:${p.id}`,
+          run: () =>
+            props.onPreviewTarget({
+              kind: "social",
+              input: p.inputUrl,
+              title: p.name,
+              platform: p.platform,
+              handle: p.handle,
+              avatar: p.avatar,
+              bio: p.bio,
+            }),
+        });
+      }
+    };
+    const pushQiaomu = (out: CommandNavItem[], list: QiaomuSource[]) => {
+      for (const src of list) {
+        out.push({
+          key: `qm:${src.id}`,
+          run: () =>
+            props.onPreviewTarget({
+              kind: "qiaomu",
+              sourceId: src.id,
+              title: src.name,
+              divider: src.divider,
+              siteUrl: src.siteUrl,
+            }),
+        });
+      }
+    };
+    const pushRss = (out: CommandNavItem[], list: DiscoveryItem[]) => {
+      for (const it of list) {
+        out.push({
+          key: `rss:${normDiscoverUrl(it.url)}`,
+          run: () =>
+            props.onPreviewTarget({
+              kind: "rss",
+              url: it.url,
+              title: it.name,
+              subtitle: it.subtitle,
+              description: it.description,
+            }),
+        });
+      }
+    };
+    const pushBooks = (out: CommandNavItem[], list: HackerBookEntry[]) => {
+      for (const b of list) {
+        out.push({
+          key: `book:${b.id}`,
+          run: () => props.onOpenBookDiscover(b.tz || b.t),
+        });
+      }
+    };
+
+    const out: CommandNavItem[] = [];
+    const sc = activeScope();
+    if (sc === "all") {
+      for (const sec of allSectionOrder()) {
+        if (sec === "local") pushLocal(out, props.knowledgeHits().slice(0, sectionCap("local", 4)));
+        else if (sec === "media") pushMedia(out, props.mediaResults().slice(0, sectionCap("media", 4)));
+        else if (sec === "social" && socialVisible()) {
+          pushSocial(out, props.socialResults().slice(0, sectionCap("social", 6)));
+        } else if (sec === "qiaomu") {
+          pushQiaomu(out, props.qiaomuMatches().slice(0, sectionCap("qiaomu", 4)));
+        } else if (sec === "rss") {
+          pushRss(out, props.rssResults().slice(0, sectionCap("rss", 4)));
+        } else if (sec === "books") {
+          pushBooks(out, props.bookMatches().slice(0, sectionCap("books", 4)));
+        }
+      }
+      return out;
+    }
+    const lim = scopeVisibleLimit();
+    if (sc === "local") pushLocal(out, props.knowledgeHits().slice(0, lim));
+    else if (sc === "media") pushMedia(out, props.mediaResults().slice(0, lim));
+    else if (sc === "social" && socialVisible()) pushSocial(out, filteredSocialResults().slice(0, lim));
+    else if (sc === "rss") {
+      const qm = props.qiaomuMatches().slice(0, lim);
+      pushQiaomu(out, qm);
+      pushRss(out, props.rssResults().slice(0, Math.max(0, lim - qm.length)));
+    } else if (sc === "books") {
+      pushBooks(out, props.bookMatches().slice(0, lim));
+    }
+    return out;
+  });
+
+  effect(() => {
+    props.onNavItemsChange?.(navItems());
+  });
+
   function switchScope(next: CommandSearchScope) {
     activeScope.set(next);
     scopeVisibleLimit.set(10);
@@ -165,7 +307,10 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
           {p.label}
         </Text>
         <If when={Boolean(p.loading?.())}>
-          <SipSpinner size={10} color={p.active() ? "#F5F3EE" : "#E96F1A"} />
+          <SipSpinner
+            size={10}
+            color={p.active() ? activeThemePalette(colorScheme()).paper : SIP_ACCENT.mark}
+          />
         </If>
       </View>
     );
@@ -186,7 +331,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
           <Text class="text-[13px] font-semibold text-foreground">{p.title()}</Text>
           <If when={Boolean(p.loading?.())}>
             <View class="flex-row items-center gap-1.5">
-              <SipSpinner size={11} color="#E96F1A" />
+              <SipSpinner size={11} color={SIP_ACCENT.mark} />
               <Text class="text-[11px] text-muted-foreground">
                 {p.loadingLabel || "检索中…"}
               </Text>
@@ -317,6 +462,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
               <LocalHitsGrid
                 items={() => props.knowledgeHits().slice(0, sectionCap("local", 4))}
                 onOpenLocalHit={props.onOpenLocalHit}
+                selectedKey={props.selectedKey}
               />
               <SectionFooter
                 sectionKey="local"
@@ -350,6 +496,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                 onPreviewTarget={props.onPreviewTarget}
                 onSubscribeSource={props.onSubscribeSource}
                 onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                selectedKey={props.selectedKey}
               />
               <SectionFooter
                 sectionKey="media"
@@ -382,6 +529,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                 onPreviewTarget={props.onPreviewTarget}
                 onSubscribeSource={props.onSubscribeSource}
                 onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                selectedKey={props.selectedKey}
               />
               <SectionFooter
                 sectionKey="social"
@@ -411,6 +559,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
               onPreviewTarget={props.onPreviewTarget}
               onSubscribeSource={props.onSubscribeSource}
               onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+              selectedKey={props.selectedKey}
             />
             <SectionFooter
               sectionKey="qiaomu"
@@ -440,6 +589,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
               onPreviewTarget={props.onPreviewTarget}
               onSubscribeSource={props.onSubscribeSource}
               onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+              selectedKey={props.selectedKey}
             />
             <SectionFooter
               sectionKey="rss"
@@ -464,6 +614,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
           <BooksGrid
             items={() => props.bookMatches().slice(0, sectionCap("books", 4))}
             onOpenBookDiscover={props.onOpenBookDiscover}
+            selectedKey={props.selectedKey}
           />
           <SectionFooter
             sectionKey="books"
@@ -567,6 +718,8 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
             <LinkDirectView
               trimmedQuery={trimmedQ}
               linkSpec={linkSpec}
+              subscribing={props.linkSubscribing}
+              selectedKey={props.selectedKey}
               onLinkSingleRead={props.onLinkSingleRead}
               onPreviewTarget={props.onPreviewTarget}
               onLinkSubscribe={props.onLinkSubscribe}
@@ -592,6 +745,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                           onPreviewTarget={props.onPreviewTarget}
                           onSubscribeSource={props.onSubscribeSource}
                           onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                          selectedKey={props.selectedKey}
                         />
                       </If>
                       <SingleScopeFooter
@@ -617,6 +771,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                           onPreviewTarget={props.onPreviewTarget}
                           onSubscribeSource={props.onSubscribeSource}
                           onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                          selectedKey={props.selectedKey}
                         />
                       </If>
                       <SingleScopeFooter
@@ -645,6 +800,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                         <LocalHitsGrid
                           items={() => props.knowledgeHits().slice(0, scopeVisibleLimit())}
                           onOpenLocalHit={props.onOpenLocalHit}
+                          selectedKey={props.selectedKey}
                         />
                       </If>
                       <SingleScopeFooter
@@ -666,6 +822,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                             onPreviewTarget={props.onPreviewTarget}
                             onSubscribeSource={props.onSubscribeSource}
                             onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                            selectedKey={props.selectedKey}
                           />
                         </View>
                       </If>
@@ -684,6 +841,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                             onPreviewTarget={props.onPreviewTarget}
                             onSubscribeSource={props.onSubscribeSource}
                             onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                            selectedKey={props.selectedKey}
                           />
                         </View>
                       </If>
@@ -701,6 +859,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                       <BooksGrid
                         items={() => props.bookMatches().slice(0, scopeVisibleLimit())}
                         onOpenBookDiscover={props.onOpenBookDiscover}
+                        selectedKey={props.selectedKey}
                       />
                       <SingleScopeFooter
                         scope="books"

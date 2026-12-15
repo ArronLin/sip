@@ -5,6 +5,8 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { expect, open, test } from "nsh/test";
+import { TextView } from "nsh/base";
+import { prepareDocumentImages } from "../src/utils/articleImages";
 import { classifyClipboardUrl } from "../src/utils/format";
 import {
   dedupeSocialSummary,
@@ -54,14 +56,31 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.waitFor("text:引用译文");
   await app.wait(250);
 
-  // 1a. 点击动态配图打开全屏图片灯箱：支持 ← / → 快捷键翻页、Esc 与点击空白遮罩关闭
+  // 1a. 点击动态配图打开全屏图片灯箱：支持 ← / → / H / L / = / - / 0 / Home / End 快捷键与点击空白遮罩关闭
   await app.waitFor("id:social-image-item >> nth=0");
   await app.press("id:social-image-item >> nth=0");
   await app.waitFor("id:media-lightbox-image");
   await app.waitFor("text:图片预览 · 1 / 2");
+  await app.waitFor("text:100%");
   await app.keyboard.press("right");
   await app.waitFor("text:图片预览 · 2 / 2");
   await app.keyboard.press("left");
+  await app.waitFor("text:图片预览 · 1 / 2");
+  await app.keyboard.press("l");
+  await app.waitFor("text:图片预览 · 2 / 2");
+  await app.keyboard.press("h");
+  await app.waitFor("text:图片预览 · 1 / 2");
+  await app.keyboard.press("=");
+  await app.waitFor("text:125%");
+  await app.keyboard.press("-");
+  await app.waitFor("text:100%");
+  await app.keyboard.press("=");
+  await app.waitFor("text:125%");
+  await app.keyboard.press("0");
+  await app.waitFor("text:100%");
+  await app.keyboard.press("end");
+  await app.waitFor("text:图片预览 · 2 / 2");
+  await app.keyboard.press("home");
   await app.waitFor("text:图片预览 · 1 / 2");
   await app.press("id:media-lightbox-backdrop");
   await app.wait(200);
@@ -106,9 +125,15 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.press("id:social-link-reader-btn");
   await app.waitFor("text:这是在线抓取的外链正文全文字段。");
 
-  // 2. 支持一键切到「卡片速览」并切回三栏，以及进入发现页按即刻/人名搜博主
+  // 2. 支持一键切到「卡片速览」并查看引用配图灯箱，切回后进入发现页按即刻/人名搜博主
   await app.press("id:social-view-cards-btn");
   await app.waitFor("id:social-stream-view");
+  await app.waitFor("id:social-quote-image-item >> nth=0");
+  await app.press("id:social-quote-image-item >> nth=0");
+  await app.waitFor("id:media-lightbox-image");
+  await app.keyboard.press("escape");
+  await app.wait(200);
+  expect(app.shows("id:media-lightbox-image")).toBe(false);
   await app.press("id:social-add-btn");
   await app.waitFor("id:discover-social-tab");
   await app.waitFor("text:雷军");
@@ -144,10 +169,20 @@ test("公众号与 RSS 预览列表支持点击进入单篇正文阅读，并可
   await app.waitFor("id:discover-preview-panel");
   await app.waitFor("id:preview-rss-item-prev-1");
 
-  // 点击单篇预览直接进入正文阅读，并显示顶部预览返回与订阅条
+  // 点击单篇预览直接进入正文阅读，点击正文内联图片（含 <a> 包裹的图片）直达全屏灯箱并支持翻页，随后返回发现预览
   await app.press("id:preview-rss-item-prev-1");
   await app.waitFor("id:article-preview-banner");
   await app.waitFor("text:实测跨模态阅读工作流：从播客到书房沉淀");
+  await app.press("label:正文架构图");
+  await app.waitFor("id:media-lightbox-image");
+  await app.waitFor("text:图片预览 · 1 / 2");
+  await app.waitFor("text:正文架构图");
+  await app.keyboard.press("right");
+  await app.waitFor("text:图片预览 · 2 / 2");
+  await app.waitFor("text:数据对比图");
+  await app.keyboard.press("escape");
+  await app.wait(200);
+  expect(app.shows("id:media-lightbox-image")).toBe(false);
   await app.press("text:← 返回探索发现");
   await app.waitFor("id:discover-preview-panel");
 });
@@ -454,4 +489,38 @@ test("formatDisplaySocialHandle 与 dedupeSocialSummary 自动隐藏内部 UID �
       "模型能力趋同之后，产品体验与工作流打磨才是决定性优势。",
     ),
   ).toBe("模型能力趋同之后，产品体验与工作流打磨才是决定性优势。");
+});
+
+test("prepareDocumentImages 归一化相对与防盗链图片、解包独立图片链接并跳过跟踪像素与徽标", () => {
+  const html = [
+    '<p><a href="https://example.com/posts/hero-full.png"><img src="/assets/hero.png" alt="正文架构图" /></a></p>',
+    '<p><img src="//cdn.example.com/chart.webp" alt="image" /></p>',
+    '<p><img src="https://example.com/pixel.gif" width="1" height="1" alt="tracker" /></p>',
+    '<p><a href="https://github.com/org/repo"><img src="https://img.shields.io/badge/build-passing-green.svg" alt="build" /></a></p>',
+    '<p>查看 <a href="https://example.com/docs">文档<img src="https://example.com/inline-icon.png" width="16" height="16" alt="icon" /></a></p>',
+  ].join("");
+
+  const parsed = TextView.parseHtml(html);
+  const prepared = prepareDocumentImages(parsed, { baseUrl: "https://example.com/articles/1" });
+
+  expect(prepared.images.length).toBe(2);
+  expect(prepared.images[0].src).toBe("https://example.com/assets/hero.png");
+  expect(prepared.images[0].caption).toBe("正文架构图");
+  expect(prepared.images[1].src).toBe("https://cdn.example.com/chart.webp");
+  // Generic alt="image" is filtered out
+  expect(prepared.images[1].caption).toBeNull();
+
+  // First paragraph's link-wrapped standalone image is unwrapped directly into an image node
+  const p0 = prepared.doc.blocks[0];
+  expect(p0.type).toBe("paragraph");
+  if (p0.type === "paragraph") {
+    expect(p0.content[0].type).toBe("image");
+  }
+
+  // GitHub badge link remains a link (not unwrapped)
+  const p3 = prepared.doc.blocks[3];
+  expect(p3.type).toBe("paragraph");
+  if (p3.type === "paragraph") {
+    expect(p3.content[0].type).toBe("link");
+  }
 });

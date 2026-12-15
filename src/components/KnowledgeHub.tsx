@@ -24,6 +24,7 @@ import {
   PanelLeftOpen,
 } from "./Icons";
 import { StatsView } from "./StatsView";
+import { SipTooltip } from "./SipTooltip";
 import { VocabView } from "./VocabView";
 
 type KnowledgeTabId = "highlights" | "vocab" | "stats";
@@ -68,8 +69,10 @@ export function KnowledgeHub() {
             <View
               onPress={() => sidebarVisible.update((v) => !v)}
               role="button"
+              accessibilityLabel={sidebarVisible() ? "收起边栏" : "展开边栏"}
+              tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起边栏" : "展开边栏")} />}
               style={{ cursor: "pointer" }}
-              class="p-1.5 rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
+              class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
             >
               <Ico
                 icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}

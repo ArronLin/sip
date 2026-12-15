@@ -4,8 +4,8 @@
  * [POS]: Shared engaging AI processing stage mounted inside MediaCardDeckPanel and MediaCompanionPanel
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { SIP_ACCENT } from "../utils/tokens";
-import { Animated, AnimatedValue, Canvas, cleanup, signal, Text, View } from "nsh";
+import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
+import { Animated, AnimatedValue, Canvas, cleanup, colorScheme, signal, Text, View } from "nsh";
 
 const CRAFT_QUOTES: readonly { text: string; by: string }[] = [
   { text: "把百本好书读透，胜过草草翻千本。", by: "纳瓦尔" },
@@ -159,7 +159,7 @@ function SipCraftArtwork(props: { kind: "cards" | "deep" | "guide" }) {
           cx.beginPath();
           cx.arc(sway.mul(3.4).add(60), lift.mul(2.4).add(22), 3.4, 0, Math.PI * 2);
           cx.fill();
-          cx.fillStyle = "#181715";
+          cx.fillStyle = activeThemePalette(colorScheme()).ink;
           cx.beginPath();
           cx.arc(sway.mul(-3.2).add(60), lift.mul(-2.2).add(52), 3.0, 0, Math.PI * 2);
           cx.fill();

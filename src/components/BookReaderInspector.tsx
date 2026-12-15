@@ -1,12 +1,12 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input/TextView from "nsh/base", sipApi, appStore, bookStore.bookNotes, fonts, ChatModelPicker, AiChatEmptyIntro, textHighlights, Icons, SipButton
- * [OUTPUT]: exports BookReaderInspector 4-tab right reading companion (AI 伴读 with full Markdown TextView rendering + 20 custom prompts + slash menu + drafts + save-as-note | 目录与书签与书内搜索 | 本书笔记 | 知识卡片)
+ * [OUTPUT]: exports BookReaderInspector 4-tab right reading companion (AI 伴读 with full Markdown TextView rendering + 20 custom prompts + slash menu + drafts + save-as-note | 目录与书签与书内搜索 | 本书笔记 | 遵循 `cardsProvider`/`defaultProvider` 场景路由的知识卡片)
  * [POS]: Right resizable inspector column paired with BookReaderWorkspace
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { colorScheme } from "nsh";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
-import { Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Input, TextView } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -138,7 +138,17 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
 
   let lastBookId = "";
   let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeStopPoll: (() => void) | null = null;
   const autoCardsBooks = new Set<string>();
+
+  cleanup(() => {
+    if (draftSaveTimer) {
+      clearTimeout(draftSaveTimer);
+      draftSaveTimer = null;
+    }
+    activeStopPoll?.();
+    activeStopPoll = null;
+  });
 
   effect(() => {
     const b = props.book();
@@ -199,8 +209,10 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
     );
   });
 
-  const chatMarkdownStyles = () => {
+  const chatMarkdownStyles = computed(() => {
     const cp = companionPrefs();
+    const scheme = colorScheme();
+    const pal = activeThemePalette(scheme);
     const fs = Math.max(12.5, Math.min(18, cp.chatFontSize || 13.5));
     const lh = Math.round(fs * (cp.chatLineHeight || 1.65));
     const ff = resolveFontFamily(cp.chatFont);
@@ -224,9 +236,8 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       heading3: { fontSize: Math.round(fs * 1.07), lineHeight: Math.round(fs * 1.45) },
       blockquote: {
         borderLeftWidth: 0,
-        backgroundColor: activeThemePalette(colorScheme()).list,
-        borderWidth: 1,
-        borderColor: activeThemePalette(colorScheme()).border,
+        borderWidth: 0,
+        backgroundColor: pal.list,
         borderRadius: 10,
         paddingLeft: 12,
         paddingRight: 12,
@@ -235,29 +246,29 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
         marginTop: 6,
         marginBottom: 8,
       },
-      link: { color: SIP_ACCENT.link(colorScheme()) },
+      link: { color: SIP_ACCENT.link(scheme) },
       code: {
-        backgroundColor: activeThemePalette(colorScheme()).card,
+        backgroundColor: pal.card,
         paddingHorizontal: 4,
         paddingVertical: 1,
         borderRadius: 4,
       },
       codeBlock: {
-        backgroundColor: activeThemePalette(colorScheme()).list,
+        backgroundColor: pal.list,
         borderWidth: 1,
-        borderColor: activeThemePalette(colorScheme()).border,
+        borderColor: pal.border,
         borderRadius: 8,
         padding: 10,
         marginTop: 6,
         marginBottom: 8,
       },
       rule: {
-        borderTopColor: activeThemePalette(colorScheme()).border,
+        borderTopColor: pal.border,
         marginTop: 12,
         marginBottom: 12,
       },
     };
-  };
+  });
 
   function onDraftChange(next: string) {
     draft.set(next);
@@ -271,26 +282,31 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   async function sendQuestion(explicitPrompt?: string) {
     const q = (explicitPrompt ?? draft()).trim();
     if (!q || sending()) return;
+    const reqBookId = props.book().id;
     if (!explicitPrompt) {
       draft.set("");
-      void sipApi.saveBookDraft(props.book().id, "");
+      void sipApi.saveBookDraft(reqBookId, "");
     }
     morePromptsOpen.set(false);
     sending.set(true);
     streamText.set("");
 
-    const streamKey = `book:${props.book().id}:${Date.now()}`;
+    const streamKey = `book:${reqBookId}:${Date.now()}`;
+    activeStopPoll?.();
     const stopPoll = startAiStreamPoll(
       streamKey,
-      (text) => streamText.set(text),
+      (text) => {
+        if (props.book().id === reqBookId) streamText.set(text);
+      },
       undefined,
       120
     );
+    activeStopPoll = stopPoll;
 
     try {
       const ctx = props.aiContext();
       const res = await sipApi.askBook({
-        bookId: props.book().id,
+        bookId: reqBookId,
         sessionId: activeSessionId() || undefined,
         question: q,
         contextText: ctx?.text ?? "",
@@ -302,12 +318,17 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
         model: activeChatModel() || undefined,
         streamKey,
       });
-      props.onChatsChanged(res.sessions);
-      activeSessionId.set(res.session.id);
+      if (props.book().id === reqBookId) {
+        props.onChatsChanged(res.sessions);
+        activeSessionId.set(res.session.id);
+      }
     } catch (e) {
-      notify(`AI 伴读失败：${String(e)}`, "error");
+      if (props.book().id === reqBookId) {
+        notify(`AI 伴读失败：${String(e)}`, "error");
+      }
     } finally {
       stopPoll();
+      if (activeStopPoll === stopPoll) activeStopPoll = null;
       sending.set(false);
       streamText.set("");
     }
@@ -390,21 +411,27 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
 
   async function handleGenerateBookCards(regenerate = false) {
     if (cardsLoading()) return;
+    const reqBookId = props.book().id;
     cardsLoading.set(true);
     try {
       const chText = await props.onRequestChapterText();
+      if (props.book().id !== reqBookId) return;
       const res = await sipApi.generateBookXhsSlides({
-        id: props.book().id,
+        id: reqBookId,
         chapterText: chText,
         regenerate,
-        providerId: activeChatProviderId() || undefined,
-        model: activeChatModel() || undefined,
       });
+      if (props.book().id !== reqBookId) return;
       cardsSlides.set(res.slides);
       cardsSource.set(res.source);
       cardIndex.set(0);
+      if (res.aiWarning) {
+        notify(res.aiWarning, "error");
+      }
     } catch (e) {
-      notify(`生成读书卡片失败：${String(e)}`, "error");
+      if (props.book().id === reqBookId) {
+        notify(`生成读书卡片失败：${String(e)}`, "error");
+      }
     } finally {
       cardsLoading.set(false);
     }
@@ -438,7 +465,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       style={{ width: props.width(), flexShrink: 0 }}
     >
       {/* 4 Clean Underline Tabs */}
-      <View class="flex-row items-center border-b border-border px-2 bg-white dark:bg-[#161514]" style={{ height: 44 }}>
+      <View class="flex-row items-center border-b border-border px-2 bg-card" style={{ height: 44 }}>
         {(
           [
             ["ai", "AI 伴读", Feather],
@@ -454,7 +481,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             class={
               props.tab() === key
                 ? "flex-1 flex-row items-center justify-center gap-1 border-b-2 border-sip-dot dark:border-[#FFA45C]"
-                : "flex-1 flex-row items-center justify-center gap-1 border-b-2 border-transparent hover:bg-[#F6F5F2] dark:hover:bg-[#1E1D1B]"
+                : "flex-1 flex-row items-center justify-center gap-1 border-b-2 border-transparent hover:bg-accent"
             }
           >
             <Ico
@@ -480,7 +507,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       <If when={props.tab() === "ai"}>
         <View class="flex-1 flex-col overflow-hidden">
           {/* Session Bar */}
-          <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2 bg-white/70 dark:bg-[#161514]">
+          <View class="px-3 py-2 border-b border-border flex-row items-center justify-between gap-2 bg-card/80">
             <Scroll horizontal class="flex-1" contentStyle={{ gap: 6, flexDirection: "row", alignItems: "center" }}>
               <View
                 onPress={() => activeSessionId.set("")}
@@ -593,6 +620,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         <TextView
                           markdown={turn().content}
                           selectable
+                          links="open"
                           styles={chatMarkdownStyles()}
                           class="text-foreground"
                         />
@@ -667,10 +695,10 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
               <View class="mx-3 mb-2 rounded-xl border border-border bg-card p-2.5 gap-1">
                 <View class="flex-row items-center justify-between">
                   <Text class="text-[11px] font-semibold text-muted-foreground">
-                    {ctx().label} · {ctx().sourceChars} 字
+                    {ctx()?.label ?? ""} · {ctx()?.sourceChars ?? 0} 字
                   </Text>
                   <View class="flex-row items-center gap-2">
-                    <If when={ctx().kind === "selection" && ctx().text.length > 120}>
+                    <If when={ctx()?.kind === "selection" && (ctx()?.text.length ?? 0) > 120}>
                       <View
                         onPress={() => contextExpanded.update((v) => !v)}
                         role="button"
@@ -686,7 +714,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     </View>
                   </View>
                 </View>
-                <If when={ctx().kind === "selection" || ctx().kind === "page"}>
+                <If when={ctx()?.kind === "selection" || ctx()?.kind === "page"}>
                   <Text
                     class={
                       contextExpanded()
@@ -694,7 +722,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         : "line-clamp-3 text-[11.5px] leading-[17px] text-muted-foreground"
                     }
                   >
-                    {ctx().text.slice(0, contextExpanded() ? 1200 : 260)}
+                    {(ctx()?.text ?? "").slice(0, contextExpanded() ? 1200 : 260)}
                   </Text>
                 </If>
               </View>
@@ -961,8 +989,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     height: 16,
                     borderRadius: 99,
                     backgroundColor: c.dot,
-                    borderWidth: colorFilter() === c.id ? 2 : 0,
-                    borderColor: "#181715",
+                    borderWidth: 2,
+                    borderColor:
+                      colorFilter() === c.id
+                        ? activeThemePalette(colorScheme()).ink
+                        : "transparent",
                   }}
                 />
               ))}
@@ -972,7 +1003,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
 
           <Scroll class="flex-1" contentStyle={{ padding: 12, gap: 10 }}>
             <If when={bookHighlights().length === 0}>
-              <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-4 gap-1.5">
+              <View class="rounded-xl border border-border bg-card p-4 gap-1.5">
                 <Text class="text-[12.5px] font-semibold text-foreground">
                   还没有本书划线或笔记
                 </Text>
@@ -986,7 +1017,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 const cleanNote = () => stripHighlightColorTag(hl().note);
                 const pal = () => parseHighlightColor(hl().color, hl().note);
                 return (
-                  <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-3.5 gap-2">
+                  <View class="rounded-xl border border-border bg-card p-3.5 gap-2">
                     <View class="flex-row items-center justify-between">
                       <View class="flex-row items-center gap-1.5">
                         <View class="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: pal().dot }} />

@@ -15,6 +15,7 @@ export type Display="orig"|"zh"|"both";
 export const findTick=signal(0);
 export const loopLine=signal<number|null>(null);
 export const shadowMode=signal(false);
+export const shadowTriggerSignal=signal<{idx:number;text:string;duration:number;nonce:number}|null>(null);
 export const playhead=signal(0);
 export const sleepUntil=signal(0);
 export const upNext=signal<{id:string;title:string}[]>([]);
@@ -45,14 +46,21 @@ export function matches(lines:TranscriptSegment[],zh:EpisodeDetail["zh"],query:s
   lines.forEach((s,i)=>{if(s.text.toLowerCase().includes(q)||zh?.[i]?.toLowerCase().includes(q))hits.push(i);});
   return hits;
 }
+const RE_CUE_NOISE = /\[[^\]]+\]|\([^)]*\)|♪/g;
+const RE_HAS_LETTER = /\p{L}/u;
+const RE_HAS_HAN = /[\u3400-\u9fff]/;
+const RE_HAS_KANA = /[ぁ-ヿ]/;
+const RE_NON_ALNUM = /[^\p{L}\p{N}]/gu;
+const RE_WS = /\s+/;
+
 export function missing(d:EpisodeDetail){
   const result:number[]=[];
+  const norm=(v:string)=>v.toLowerCase().replace(RE_NON_ALNUM,"");
   d.transcript?.segments.forEach((s,i)=>{
-    const raw=s.text.replace(/\[[^\]]+\]|\([^)]*\)|♪/g,"").trim();
-    if(!/\p{L}/u.test(raw)||(/[\u3400-\u9fff]/.test(raw)&&!/[ぁ-ヿ]/.test(raw)))return;
+    const raw=s.text.replace(RE_CUE_NOISE,"").trim();
+    if(!RE_HAS_LETTER.test(raw)||(RE_HAS_HAN.test(raw)&&!RE_HAS_KANA.test(raw)))return;
     const value=d.zh?.[i]?.trim();
-    const norm=(v:string)=>v.toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
-    if(!value || (raw.split(/\s+/).length>=4 && norm(raw)===norm(value)))result.push(i);
+    if(!value || (raw.split(RE_WS).length>=4 && norm(raw)===norm(value)))result.push(i);
   });
   return result;
 }
@@ -94,15 +102,38 @@ export function serialize(d:EpisodeDetail,format:OutputFormat,display:Display){
 export const pane=signal<"章节"|"校准"|"字幕"|"导出"|"播放"|"校订"|null>(null);
 export const editLine=signal<number|null>(null);
 export const finding=signal(false);
+export const showCiteStamps=signal(true);
 
-// 保留代码和已有链接。只把有原声依据的时间变成可点击的文内锚点。
+// 保留代码和已有链接。只把有原声依据的时间变成可点击的文内锚点（有序时间轴走 O(log N) 二分查找）。
+const orderedSegmentsCache = new WeakMap<TranscriptSegment[], boolean>();
+function areSegmentsOrdered(segs: TranscriptSegment[]): boolean {
+  let cached = orderedSegmentsCache.get(segs);
+  if (cached === undefined) {
+    cached = segs.every((s, i) => i === 0 || segs[i - 1].start <= s.start && segs[i - 1].end <= s.end);
+    orderedSegmentsCache.set(segs, cached);
+  }
+  return cached;
+}
+
 export function hasCue(d:EpisodeDetail,at:number){
   const max=d.episode.duration??0;
-  return Number.isFinite(at)&&at>=0&&(!max||at<=max)&&
-    !!d.transcript?.segments.some(s=>s.start-0.5<=at&&s.end>=at);
+  const segs=d.transcript?.segments;
+  if(!segs?.length||!Number.isFinite(at)||at<0||(max>0&&at>max))return false;
+  if(!areSegmentsOrdered(segs)){
+    return segs.some(s=>s.start-0.5<=at&&s.end>=at);
+  }
+  let lo=0, hi=segs.length-1;
+  while(lo<=hi){
+    const mid=(lo+hi)>>1;
+    const s=segs[mid];
+    if(at<s.start-0.5) hi=mid-1;
+    else if(at>s.end) lo=mid+1;
+    else return true;
+  }
+  return false;
 }
-export function citeTimes(text:string,d:EpisodeDetail){
-  if(!d.transcript?.segments.length || !text.includes(":"))return text;
+export function citeTimes(text:string,d:EpisodeDetail,enabled=true){
+  if(!enabled || !d.transcript?.segments.length || !text.includes(":"))return text;
   const tokens=/```[\s\S]*?(?:```|$)|`[^`\n]*`|!?\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|(?:\[(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)\])|(?<![\d:])(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)(?![\d:])/g;
   return text.replace(tokens,(whole,h1,m1,s1,h2,m2,s2)=>{
     const h=h1??h2,m=m1??m2,s=s1??s2;

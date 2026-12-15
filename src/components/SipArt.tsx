@@ -6,6 +6,7 @@
  */
 import { Animated, AnimatedValue, Canvas, cleanup, effect, Image, View } from "nsh";
 import sipLogoAsset from "../../assets/sip-logo.png";
+import { SIP_ACCENT } from "../utils/tokens";
 
 /**
  * Official Sip (细品) Brand Mark:
@@ -124,7 +125,7 @@ export function SipLiveEq(props: { playing: () => boolean; light?: boolean }) {
       draw={(cx) => {
         cx.lineCap = "round";
         cx.lineWidth = 2;
-        cx.strokeStyle = props.light ? "#F59E0B" : "#A64B1B";
+        cx.strokeStyle = SIP_ACCENT.mark;
         const active = props.playing();
         const cols = [
           { x: 3, h: h1 },
@@ -253,7 +254,7 @@ export function SipListSkeleton(props: { rows?: number }) {
               <View class="rounded bg-muted" style={{ width: "32%", height: 10 }} />
               <View class="rounded bg-muted" style={{ width: "16%", height: 10 }} />
             </View>
-            <View class="rounded bg-[#E8E5DF] dark:bg-[#2A2926]" style={{ width: "90%", height: 14 }} />
+            <View class="rounded bg-muted" style={{ width: "90%", height: 14 }} />
             <View class="rounded bg-muted" style={{ width: "68%", height: 12 }} />
           </View>
         )}

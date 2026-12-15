@@ -156,7 +156,7 @@ pub async fn fetch_detail(state: &SipState, book_id: Option<&str>) -> Result<Val
     let primary_url = format!("https://hackerbooks.qiaomu.ai/data/book/{work_id}.json");
     let mut normalized: Option<Value> = None;
     if let Ok(resp) = state
-        .http
+        .http()
         .get(&primary_url)
         .timeout(Duration::from_secs(10))
         .send()
@@ -172,7 +172,7 @@ pub async fn fetch_detail(state: &SipState, book_id: Option<&str>) -> Result<Val
     if normalized.is_none() {
         let ol_url = format!("https://openlibrary.org/works/{work_id}.json");
         if let Ok(resp) = state
-            .http
+            .http()
             .get(&ol_url)
             .timeout(Duration::from_secs(8))
             .send()

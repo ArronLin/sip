@@ -89,7 +89,7 @@ pub async fn ensure_runtime(state: &SipState, sink: &dyn ProgressSink) -> Result
         let mut last_err = anyhow::anyhow!("下载 Cohere 运行时组件失败");
         for url in mirrors {
             let resp = match state
-                .http
+                .http()
                 .get(&url)
                 .timeout(std::time::Duration::from_secs(45))
                 .send()
@@ -326,9 +326,10 @@ async fn audio(
             return Ok(out);
         }
         let ff = subcast_core::videoclip::find_ffmpeg(&ctx.data);
+        let data = ctx.data.clone();
         let result = asr::with_ytdlp(&ctx.data, |bin| {
-            let (dir, c, ff, v) = (work.to_owned(), cancel.clone(), ff.clone(), vid.to_owned());
-            async move { asr::youtube_audio(&bin, ff.as_deref(), &v, &dir, c, |_| {}).await }
+            let (d, dir, c, ff, v) = (data.clone(), work.to_owned(), cancel.clone(), ff.clone(), vid.to_owned());
+            async move { asr::youtube_audio_with_pot(&d, &bin, ff.as_deref(), &v, &dir, c, || {}, |_| {}).await }
         })
         .await;
         if result.is_ok() || ep.audio_url.is_none() {

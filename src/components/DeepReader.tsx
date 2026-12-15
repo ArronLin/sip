@@ -4,12 +4,15 @@
  * [POS]: 仅在精读面板朗读时挂载。切换节目或回到原声时销毁音频并使迟到的请求失效。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { AudioPlayer, cleanup, List, type ListRef, signal, Text, View } from "nsh";
+import { AudioPlayer, cleanup, effect, List, type ListRef, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
 import { companionPrefs, notify, openSettingsPage, sipSettings, unifiedSettings, updateSipTypography } from "../store/appStore";
 import { resolveFontFamily } from "../utils/fonts";
+import { SIP_ACCENT } from "../utils/tokens";
 import { Ico, Pause, Play, Settings, SkipBack, SkipForward, Square } from "./Icons";
 import { RateMenu } from "./PlaybackControls";
+import { SipTooltip } from "./SipTooltip";
+import { wordCardVisible } from "./WordCard";
 
 export function readSentences(markdown:string){
   const text=markdown.replace(/```[\s\S]*?```/g,"").replace(/!\[[^\]]*\]\([^)]*\)/g,"")
@@ -91,7 +94,8 @@ export function DeepReader(p:{id:string;lines:string[];close:()=>void}){
       });
       if(state()==="paused")return;
       await audio.play();
-      if(n!==token || state()==="paused")return;
+      if(n!==token){audio.dispose();return;}
+      if(state()==="paused"){audio.pause();return;}
       state.set("playing");
       if(i+1<lines.length){
         const next=synthesize(lines[i+1]);
@@ -108,34 +112,40 @@ export function DeepReader(p:{id:string;lines:string[];close:()=>void}){
     state.set("playing");
     void player.play().catch(()=>fail(n));
   }
+  effect(() => {
+    if (wordCardVisible() && (state() === "playing" || state() === "loading")) {
+      state.set("paused");
+      player?.pause();
+    }
+  });
   const running=()=>state()==="playing"||state()==="loading";
-  const button="w-7 h-7 rounded-md items-center justify-center hover:bg-black/5 dark:hover:bg-white/10";
-  const icon="text-[#504E49] dark:text-[#E8E5DC]";
+  const button="w-7 h-7 rounded-md items-center justify-center hover:bg-accent active:opacity-75";
+  const icon="text-muted-foreground";
   const status=()=>({loading:"准备中",playing:"朗读中",paused:"已暂停",error:"重试",ended:"读完了"}[state()]);
   const timer=setTimeout(()=>void start(index()),0);
   cleanup(()=>clearTimeout(timer));
   return <View class="flex-1" testID="read-panel">
-    <View class="px-3 py-2 border-b border-black/5 dark:border-white/10 gap-1">
+    <View class="px-3 py-2 border-b border-border gap-1">
       <View class="flex-row items-center justify-between">
-        <View role="button" testID="read-prev" tooltip="上一句" class={button} onPress={()=>void start(index()-1)}><Ico icon={SkipBack} size={15} class={icon}/></View>
-        <View role="button" testID="read-toggle" tooltip={running()?"暂停":"继续朗读"} class="w-8 h-8 items-center justify-center rounded-full bg-[#22211F] dark:bg-[#EFEBE6]" onPress={toggle}>
-          <Ico icon={running()?Pause:Play} size={15} class="text-white dark:text-[#22211F]"/>
+        <View role="button" testID="read-prev" accessibilityLabel="上一句" tooltip={<SipTooltip label="上一句" />} style={{ cursor: index() <= 0 ? "default" : "pointer", opacity: index() <= 0 ? 0.4 : 1 }} class={button} onPress={()=>void start(index()-1)}><Ico icon={SkipBack} size={15} class={icon}/></View>
+        <View role="button" testID="read-toggle" accessibilityLabel={running()?"暂停朗读":"继续朗读"} tooltip={<SipTooltip label={() => (running() ? "暂停" : "继续朗读")} />} style={{ cursor: "pointer" }} class="w-8 h-8 items-center justify-center rounded-full bg-primary hover:opacity-90 active:opacity-75" onPress={toggle}>
+          <Ico icon={running()?Pause:Play} size={15} class="text-primary-foreground"/>
         </View>
-        <View role="button" testID="read-next" tooltip="下一句" class={button} onPress={()=>void start(index()+1)}><Ico icon={SkipForward} size={15} class={icon}/></View>
+        <View role="button" testID="read-next" accessibilityLabel="下一句" tooltip={<SipTooltip label="下一句" />} style={{ cursor: index() >= lines.length - 1 ? "default" : "pointer", opacity: index() >= lines.length - 1 ? 0.4 : 1 }} class={button} onPress={()=>void start(index()+1)}><Ico icon={SkipForward} size={15} class={icon}/></View>
         <RateMenu rate={rate} reading change={r=>{rate.set(r);if(player)player.rate=r;void updateSipTypography({readRate:r});}}/>
-        <View role="button" tooltip="朗读与音色" class={button} onPress={()=>{p.close();openSettingsPage("tts");}}><Ico icon={Settings} size={15} class={icon}/></View>
-        <View role="button" testID="read-stop" tooltip="停止朗读" class={button} onPress={p.close}><Ico icon={Square} size={14} class={icon}/></View>
+        <View role="button" accessibilityLabel="朗读与音色设置" tooltip={<SipTooltip label="朗读与音色" />} style={{ cursor: "pointer" }} class={button} onPress={()=>{p.close();openSettingsPage("tts");}}><Ico icon={Settings} size={15} class={icon}/></View>
+        <View role="button" testID="read-stop" accessibilityLabel="停止朗读" tooltip={<SipTooltip label="停止朗读" />} style={{ cursor: "pointer" }} class={button} onPress={p.close}><Ico icon={Square} size={14} class={icon}/></View>
       </View>
-      <View role="button" class="flex-row justify-between items-center px-2 py-1" onPress={()=>list?.scrollToIndex({index:index(),viewPosition:0.35})}>
-        <Text class="text-[11px] text-[#AA490B] dark:text-[#FFA45C]">{status()} · {index()+1} / {lines.length}</Text>
-        <Text class="text-[11px] text-[#86827B]">点任意一句开始朗读</Text>
+      <View role="button" style={{ cursor: "pointer" }} class="flex-row justify-between items-center px-2 py-1 rounded hover:bg-accent/50 active:opacity-75" onPress={()=>list?.scrollToIndex({index:index(),viewPosition:0.35})}>
+        <Text class={`text-[11px] font-medium ${SIP_ACCENT.text}`} style={{ fontVariant: ["tabular-nums"] }}>{status()} · {index()+1} / {lines.length}</Text>
+        <Text class="text-[11px] text-muted-foreground">点任意一句开始朗读</Text>
       </View>
     </View>
     <List ref={(r:ListRef)=>{list=r;}} class="flex-1" each={lines} estimatedItemSize={78}
       keyExtractor={(_,i)=>String(i)} initialScrollIndex={index()}>
-      {(line,i)=><View testID={"read-line-"+i()} class="px-4 py-0.5" role="button" onPress={()=>void start(i())}>
-        <View class={index()===i()?"rounded-lg px-3 py-2 bg-[#ED701B]/10":"rounded-lg px-3 py-2 hover:bg-black/5 dark:hover:bg-white/5"}>
-          <Text class={index()===i()?"text-[#9B4208] dark:text-[#FFAB61]":"text-[#37332F] dark:text-[#E9E5E0]"}
+      {(line,i)=><View testID={"read-line-"+i()} style={{ cursor: "pointer" }} class="px-4 py-0.5" role="button" onPress={()=>void start(i())}>
+        <View class={index()===i()?"rounded-lg px-3 py-2 bg-sip-dot/12":"rounded-lg px-3 py-2 hover:bg-accent active:opacity-80"}>
+          <Text class={index()===i()?`${SIP_ACCENT.text} font-medium`:"text-foreground"}
             style={{fontSize:companionPrefs().readFontSize,fontFamily:resolveFontFamily(companionPrefs().readFont),
               lineHeight:Math.round(companionPrefs().readFontSize*companionPrefs().readLineHeight)}}>{line()}</Text>
         </View>

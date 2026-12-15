@@ -1,10 +1,10 @@
 /**
- * [INPUT]: depends on colorScheme/signal/Text/View from "nsh", TextView/TextViewProps from "nsh/base", HighlightItem/BilingualDisplayMode/BilingualOrder/BilingualStyle from "../types", extractTranslatableBlocks from "../utils/bilingual", and applyHighlightsToDocument from "../utils/textHighlights"
- * [OUTPUT]: exports BilingualArticleBody component rendering publication-grade line-by-line/paragraph-by-paragraph bilingual blocks with 4 selectable styles (subtle/tint/paper/blur) and zero left vertical bars
- * [POS]: Replaces box-wall blockquote bilingual rendering inside ArticleReader while preserving TextView selection, lookup, links, and persistent colored highlights
+ * [INPUT]: depends on colorScheme/computed/signal/Text/View from "nsh", TextView/TextViewProps from "nsh/base", HighlightItem/BilingualDisplayMode/BilingualOrder/BilingualStyle from "../types", extractTranslatableBlocks from "../utils/bilingual", applyHighlightsToDocument from "../utils/textHighlights", and prepareDocumentImages/openDocumentImageLightbox from "../utils/articleImages"
+ * [OUTPUT]: exports BilingualArticleBody component rendering publication-grade line-by-line/paragraph-by-paragraph bilingual blocks with 4 selectable styles (subtle/tint/paper/blur), zero left vertical bars, and unified document-wide image Lightbox support
+ * [POS]: Replaces box-wall blockquote bilingual rendering inside ArticleReader while preserving TextView selection, lookup, links, inline image Lightbox zoom, and persistent colored highlights
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { colorScheme, effect, signal, Text, View } from "nsh";
+import { colorScheme, computed, effect, signal, Text, View } from "nsh";
 import { TextView, type TextViewProps } from "nsh/base";
 import type {
   BilingualDisplayMode,
@@ -12,12 +12,18 @@ import type {
   BilingualStyle,
   HighlightItem,
 } from "../types";
+import {
+  type ArticleImageItem,
+  openDocumentImageLightbox,
+  prepareDocumentImages,
+} from "../utils/articleImages";
 import { extractTranslatableBlocks, type TranslatableBlock } from "../utils/bilingual";
 import { applyHighlightsToDocument } from "../utils/textHighlights";
 import { activeThemePalette } from "../utils/tokens";
 
 export interface BilingualArticleBodyProps {
   rawHtml: () => string;
+  baseUrl?: () => string | null;
   translations: () => Record<string, string>;
   mode: () => BilingualDisplayMode;
   order: () => BilingualOrder;
@@ -33,11 +39,6 @@ export interface BilingualArticleBodyProps {
   onContextMenuSelect: TextViewProps["onContextMenuSelect"];
 }
 
-function buildSingleBlockDoc(rawHtml: string, highlights: HighlightItem[]) {
-  const parsed = TextView.parseHtml(rawHtml);
-  return highlights.length > 0 ? applyHighlightsToDocument(parsed, highlights) : parsed;
-}
-
 export function BilingualArticleBody(props: BilingualArticleBodyProps) {
   const revealedMap = signal<Record<number, boolean>>({});
 
@@ -47,7 +48,27 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
     revealedMap.set({});
   });
 
-  const blocks = () => extractTranslatableBlocks(props.rawHtml()).blocks;
+  const preparedState = computed(() => {
+    const rawBlocks = extractTranslatableBlocks(props.rawHtml()).blocks;
+    const base = props.baseUrl?.() ?? null;
+    const allImages: ArticleImageItem[] = [];
+    const seen = new Set<string>();
+    const items = rawBlocks.map((blk) => {
+      const parsed = TextView.parseHtml(blk.rawHtml);
+      const prepared = prepareDocumentImages(parsed, { baseUrl: base });
+      for (const img of prepared.images) {
+        if (!seen.has(img.src)) {
+          seen.add(img.src);
+          allImages.push(img);
+        }
+      }
+      return { blk, preparedDoc: prepared.doc };
+    });
+    return { items, allImages };
+  });
+
+  const blockItems = () => preparedState().items;
+  const allImages = () => preparedState().allImages;
 
   const isZhFirst = () => props.order() === "zh-first";
   const zhFont = () => {
@@ -74,7 +95,7 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
           onPress={() => toggleReveal(idx)}
           role="button"
           style={{ cursor: "pointer", alignSelf: "flex-start" }}
-          class="rounded-lg bg-[#F3F0E9] dark:bg-[#1F1E1A] hover:bg-accent px-3 py-1.5 active:opacity-75"
+          class="rounded-lg bg-secondary hover:bg-accent px-3 py-1.5 active:opacity-75"
         >
           <Text class="text-[12px] text-muted-foreground">
             点击显现中文对照
@@ -106,10 +127,7 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
 
     if (style === "paper") {
       return (
-        <View
-          onPress={style === "paper" ? undefined : undefined}
-          class="rounded-xl bg-[#F8F5EF] dark:bg-[#1B1A17] px-3.5 py-2.5"
-        >
+        <View class="rounded-xl bg-secondary px-3.5 py-2.5">
           {innerText}
         </View>
       );
@@ -132,9 +150,10 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
 
   return (
     <View testID="bilingual-article-body" class="flex-col" style={{ gap: 18 }}>
-      <Each of={blocks()}>
-        {(blk, index) => {
+      <Each of={blockItems()}>
+        {(item, index) => {
           const i = typeof index === "function" ? index() : index;
+          const blk = () => item().blk;
           const zh = () => props.translations()[blk().plainText]?.trim() ?? "";
           const showOrig = () =>
             props.mode() !== "zh" || !blk().translatable || !zh();
@@ -142,6 +161,11 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
             props.mode() !== "orig" && blk().translatable && Boolean(zh());
           const quietOrig = () =>
             props.mode() === "bilingual" && isZhFirst() && Boolean(zh());
+          const blockDoc = () => {
+            const hl = props.highlights();
+            const doc = item().preparedDoc;
+            return hl.length > 0 ? applyHighlightsToDocument(doc, hl) : doc;
+          };
 
           return (
             <View class="flex-col" style={{ gap: 5 }}>
@@ -154,12 +178,15 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
               <If when={showOrig()}>
                 <View style={quietOrig() ? { opacity: 0.72 } : undefined}>
                   <TextView
-                    document={buildSingleBlockDoc(blk().rawHtml, props.highlights())}
+                    document={blockDoc()}
                     selectable
                     links="open"
                     contextMenu={props.contextMenu()}
                     onSelectionChange={props.onSelectionChange}
                     onContextMenuSelect={props.onContextMenuSelect}
+                    onImagePress={({ image }) =>
+                      openDocumentImageLightbox(allImages(), image.src, props.baseUrl?.())
+                    }
                     styles={props.textStyles()}
                     class="text-foreground"
                   />

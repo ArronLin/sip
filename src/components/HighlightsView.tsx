@@ -1,11 +1,11 @@
 /**
  * [INPUT]: study 校准节目时间。SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供统一导出浮层菜单。depends on nsh primitives (Clipboard, openUrl), Input from "nsh/base", sipApi, appStore, fonts, Icons
- * [OUTPUT]: 金句页提供单行整合工具栏、导出菜单、分批展开及返回节目/原书/原文/海报操作。exports HighlightsView unified knowledge notebook for RSS article highlights and SubCast media quotes with one-click Poster Studio launch
+ * [OUTPUT]: 支持从 Cmd+K 精准定位任意历史金句并置顶高亮（`pendingHighlightFocus`）。金句页提供单行整合工具栏、导出菜单、分批展开及返回节目/原书/原文/海报操作。exports HighlightsView unified knowledge notebook for RSS article highlights and SubCast media quotes with one-click Poster Studio launch
  * [POS]: Dedicated Knowledge Studio view rendered inside KnowledgeHub (or standalone when sole tab) when activeChannel.mode === "highlights"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { SIP_ACCENT } from "../utils/tokens";
-import { Clipboard, computed, openUrl, Scroll, signal, Text, View } from "nsh";
+import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
+import { Clipboard, computed, effect, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -21,6 +21,7 @@ import {
   notify,
   openPosterForQuote,
   openSettingsPage,
+  pendingHighlightFocus,
   saveHighlight,
   sidebarVisible,
   sipSettings,
@@ -50,6 +51,7 @@ import {
 } from "./Icons";
 import { Popup, popupAnchor } from "./Popup";
 import { SipEmptyState } from "./SipEmptyState";
+import { SipTooltip } from "./SipTooltip";
 
 const PAGE_SIZE = 40;
 
@@ -89,7 +91,18 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
 
   const filterKind = signal<"all" | "article" | "media" | "book" | "obsidian" | "weread">("all");
   const query = signal("");
+  const focusedHighlightId = signal<string | null>(null);
   const displayLimit = signal(PAGE_SIZE);
+
+  effect(() => {
+    const target = pendingHighlightFocus();
+    if (!target) return;
+    pendingHighlightFocus.set(null);
+    filterKind.set("all");
+    query.set("");
+    displayLimit.set(PAGE_SIZE);
+    focusedHighlightId.set(target.id);
+  });
   const composeOpen = signal(false);
   const exportMenuOpen = signal(false);
   const exportAnchor = popupAnchor();
@@ -97,43 +110,56 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
   const newZh = signal("");
   const newSource = signal("");
   const newNote = signal("");
+  const savingManual = signal(false);
 
   const activeFontFamily = computed(() => resolveFontFamily(sipSettings().fontFamily));
 
+  const queryMatchedHighlights = computed(() => {
+    const q = query().trim().toLowerCase();
+    if (!q) return highlights();
+    return highlights().filter((h) => {
+      const hay = `${h.quoteOrig} ${h.quoteZh} ${h.note} ${h.sourceTitle} ${h.sourceAuthor}`.toLowerCase();
+      return hay.includes(q);
+    });
+  });
+
   const visibleHighlights = computed(() => {
     const k = filterKind();
-    const q = query().trim().toLowerCase();
-    return highlights().filter((h) => {
-      if (k !== "all" && h.sourceKind !== k) return false;
-      if (q) {
-        const hay = `${h.quoteOrig} ${h.quoteZh} ${h.note} ${h.sourceTitle} ${h.sourceAuthor}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    const base = queryMatchedHighlights();
+    const filtered = k === "all" ? base : base.filter((h) => h.sourceKind === k);
+    const focusId = focusedHighlightId();
+    if (!focusId || query().trim() !== "") return filtered;
+    const target = filtered.find((h) => h.id === focusId);
+    if (!target) return filtered;
+    return [target, ...filtered.filter((h) => h.id !== focusId)];
   });
 
   const pagedHighlights = computed(() => visibleHighlights().slice(0, displayLimit()));
   const remainingCount = computed(() => Math.max(0, visibleHighlights().length - pagedHighlights().length));
 
   async function handleAddManual() {
-    if (!newQuote().trim() && !newZh().trim()) return;
-    const created = await saveHighlight({
-      sourceKind: "article",
-      sourceId: "",
-      sourceTitle: newSource().trim() || "随手摘录",
-      sourceAuthor: "Sip · 细品",
-      sourceUrl: "",
-      quoteOrig: newQuote().trim(),
-      quoteZh: newZh().trim(),
-      note: newNote().trim(),
-    });
-    if (created) {
-      newQuote.set("");
-      newZh.set("");
-      newSource.set("");
-      newNote.set("");
-      composeOpen.set(false);
+    if (savingManual() || (!newQuote().trim() && !newZh().trim())) return;
+    savingManual.set(true);
+    try {
+      const created = await saveHighlight({
+        sourceKind: "article",
+        sourceId: "",
+        sourceTitle: newSource().trim() || "随手摘录",
+        sourceAuthor: "Sip · 细品",
+        sourceUrl: "",
+        quoteOrig: newQuote().trim(),
+        quoteZh: newZh().trim(),
+        note: newNote().trim(),
+      });
+      if (created) {
+        newQuote.set("");
+        newZh.set("");
+        newSource.set("");
+        newNote.set("");
+        composeOpen.set(false);
+      }
+    } finally {
+      savingManual.set(false);
     }
   }
 
@@ -154,15 +180,20 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
       <If when={!props.embedded}>
         <View
           desktop={{ windowDrag: true }}
-          class="flex-row items-center justify-between px-5 border-b border-border bg-sidebar/65"
-          style={{ height: 46 }}
+          class="flex-row items-center justify-between pr-5 border-b border-border bg-sidebar/65"
+          style={{
+            height: 46,
+            paddingLeft: sidebarVisible() ? 20 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+          }}
         >
           <View class="flex-row items-center gap-2.5">
             <View
               onPress={() => sidebarVisible.update((v) => !v)}
               role="button"
+              accessibilityLabel={sidebarVisible() ? "收起边栏" : "展开边栏"}
+              tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起边栏" : "展开边栏")} />}
               style={{ cursor: "pointer" }}
-              class="p-1.5 rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
+              class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
             >
               <Ico
                 icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
@@ -197,6 +228,7 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
                   <View
                     onPress={() => {
                       filterKind.set(f().id);
+                      focusedHighlightId.set(null);
                       displayLimit.set(PAGE_SIZE);
                     }}
                     role="button"
@@ -217,8 +249,8 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
                       {f().label}
                     </Text>
                     <If when={f().id === "all"}>
-                      <Text class="text-[11px] font-mono text-muted-foreground/80">
-                        {visibleHighlights().length}
+                      <Text class="text-[11px] font-mono tabular-nums text-muted-foreground/80">
+                        {queryMatchedHighlights().length}
                       </Text>
                     </If>
                   </View>
@@ -239,6 +271,7 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
                 placeholder="搜索金句或出处…"
                 onChange={(e) => {
                   query.set(e.value);
+                  focusedHighlightId.set(null);
                   displayLimit.set(PAGE_SIZE);
                 }}
                 class="flex-1 text-[12px] text-foreground"
@@ -371,10 +404,15 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
               <View
                 onPress={() => void handleAddManual()}
                 role="button"
-                style={{ cursor: "pointer" }}
+                style={{
+                  cursor: savingManual() || (!newQuote().trim() && !newZh().trim()) ? "default" : "pointer",
+                  opacity: savingManual() || (!newQuote().trim() && !newZh().trim()) ? 0.55 : 1,
+                }}
                 class="rounded-lg bg-primary px-4 py-1.5 hover:opacity-90 active:opacity-80"
               >
-                <Text class="text-[12px] font-medium text-primary-foreground">保存金句</Text>
+                <Text class="text-[12px] font-medium text-primary-foreground">
+                  {savingManual() ? "保存中…" : "保存金句"}
+                </Text>
               </View>
             </View>
           </View>
@@ -405,6 +443,7 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
           >
             <Each of={pagedHighlights()}>
               {(h) => {
+                const isFocused = () => focusedHighlightId() === h().id;
                 const pal = () => parseHighlightColor(h().color, h().note || "");
                 const cleanNote = () => stripHighlightColorTag(h().note || "");
                 const kindLabel = () => {
@@ -424,7 +463,14 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
                   }
                 };
                 return (
-                  <View class="rounded-xl border border-border/75 bg-card px-5 py-4 gap-2.5">
+                  <View
+                    testID={`highlight-card-${h().id}`}
+                    class={
+                      isFocused()
+                        ? "rounded-xl border border-sip-dot bg-sip-dot/5 px-5 py-4 gap-2.5"
+                        : "rounded-xl border border-border/75 bg-card px-5 py-4 gap-2.5"
+                    }
+                  >
                     {/* Meta Header */}
                     <View class="flex-row items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
@@ -432,6 +478,16 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
                           class="rounded-full"
                           style={{ width: 6, height: 6, backgroundColor: pal().dot, flexShrink: 0 }}
                         />
+                        <If when={isFocused()}>
+                          <View
+                            testID={`highlight-focused-badge-${h().id}`}
+                            class="rounded-md bg-sip-dot/15 px-2 py-0.5"
+                          >
+                            <Text class={`text-[10.5px] font-medium ${SIP_ACCENT.text}`}>
+                              检索定位
+                            </Text>
+                          </View>
+                        </If>
                         <View class="rounded-md bg-muted/65 px-2 py-0.5">
                           <Text class="text-[10.5px] font-medium text-muted-foreground">
                             {kindLabel()}

@@ -841,7 +841,35 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
               </If>
             </If>
           </View>
+
+          {/* Proximity Inline Feedback Right Next to Action Buttons */}
+          <If when={Boolean(feedback()) || Boolean(webDavStatus()?.config.lastSyncError)}>
+            <Text
+              testID="webdav-feedback"
+              class={
+                feedback()?.ok
+                  ? "text-[12px] text-[#2F7D4E] dark:text-[#6BCB8B]"
+                  : "text-[12px] text-[#C44234] dark:text-[#F08074]"
+              }
+            >
+              {feedback()?.text || `上次同步失败：${webDavStatus()?.config.lastSyncError}`}
+            </Text>
+          </If>
         </View>
+      </If>
+
+      {/* Proximity Inline Feedback When Configured Card Is Shown */}
+      <If when={!showForm() && (Boolean(feedback()) || Boolean(webDavStatus()?.config.lastSyncError))}>
+        <Text
+          testID="webdav-feedback"
+          class={
+            feedback()?.ok
+              ? "text-[12px] text-[#2F7D4E] dark:text-[#6BCB8B]"
+              : "text-[12px] text-[#C44234] dark:text-[#F08074]"
+          }
+        >
+          {feedback()?.text || `上次同步失败：${webDavStatus()?.config.lastSyncError}`}
+        </Text>
       </If>
 
       {/* Two Plain-Language Preference Toggles */}
@@ -880,20 +908,6 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
           </Text>
         </View>
       </View>
-
-      {/* Proximity Inline Feedback / Last Error */}
-      <If when={Boolean(feedback()) || Boolean(webDavStatus()?.config.lastSyncError)}>
-        <Text
-          testID="webdav-feedback"
-          class={
-            feedback()?.ok
-              ? "text-[12px] text-[#2F7D4E] dark:text-[#6BCB8B]"
-              : "text-[12px] text-[#C44234] dark:text-[#F08074]"
-          }
-        >
-          {feedback()?.text || `上次同步失败：${webDavStatus()?.config.lastSyncError}`}
-        </Text>
-      </If>
     </View>
   );
 }

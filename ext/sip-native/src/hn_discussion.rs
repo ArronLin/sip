@@ -62,7 +62,7 @@ async fn fetch_cloud_discussion(
 ) -> Result<HnDiscussionBundle> {
     let url = format!("{origin}/api/stories/{hn_id}/comments");
     let v: Value = state
-        .http
+        .http()
         .get(&url)
         .timeout(Duration::from_secs(CLOUD_TIMEOUT_SECS))
         .send()
@@ -135,7 +135,7 @@ async fn fetch_local_discussion(
     let mut comments = Vec::new();
 
     if let Ok(resp) = state
-        .http
+        .http()
         .get(format!("https://hn.algolia.com/api/v1/items/{hn_id}"))
         .timeout(Duration::from_secs(LOCAL_TIMEOUT_SECS))
         .send()
@@ -182,7 +182,7 @@ async fn fetch_local_discussion(
 
     if comments.is_empty() {
         if let Ok(resp) = state
-            .http
+            .http()
             .get(format!("https://hacker-news.firebaseio.com/v0/item/{hn_id}.json"))
             .timeout(Duration::from_secs(LOCAL_TIMEOUT_SECS))
             .send()
@@ -213,7 +213,7 @@ async fn fetch_local_discussion(
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_u64).take(MAX_COMMENTS).collect())
                     .unwrap_or_default();
-                for kv in fetch_firebase_items(&state.http, &kids).await {
+                for kv in fetch_firebase_items(&state.http(), &kids).await {
                     if kv.get("deleted").and_then(Value::as_bool) == Some(true)
                         || kv.get("dead").and_then(Value::as_bool) == Some(true)
                     {
@@ -386,9 +386,14 @@ pub async fn generate_hn_discussion_summary(
         return Err(anyhow!("当前帖子暂无可用评论，无法生成讨论速读"));
     }
 
-    let provider = settings::resolve_chat_provider(&state.subcast, None, None)
+    let provider = settings::resolve_guide_provider(&state.subcast, None, None)
         .ok()
         .filter(settings::provider_ready)
+        .or_else(|| {
+            settings::resolve_chat_provider(&state.subcast, None, None)
+                .ok()
+                .filter(settings::provider_ready)
+        })
         .or_else(|| {
             settings::resolve_translate_provider(&state.subcast, None, None)
                 .filter(settings::provider_ready)

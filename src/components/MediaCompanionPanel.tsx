@@ -1,6 +1,6 @@
 /**
- * [INPUT]: FontChipStrip 提供字幕/精读/问答本机与内置字体切换。SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
- * [OUTPUT]: 精读正文与朗读模式互切。exports MediaCompanionPanel SubCast-style right panel (.ep-right) with clean underline tabs (字幕/导读/问答), Aa popover, and collapse toggle
+ * [INPUT]: FontChipStrip 提供字幕/精读/问答本机与内置字体切换。SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。articleImages 提供 Markdown 图片点击直达全局灯箱。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
+ * [OUTPUT]: 精读正文与朗读模式互切，Markdown 正文图片支持点击灯箱放大。exports MediaCompanionPanel SubCast-style right panel (.ep-right) with clean underline tabs (字幕/导读/问答), Aa popover, and collapse toggle
  * [POS]: Resizable right companion column of MediaWorkspace paired with MediaWorkspace's left player stage via Splitter
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,7 +12,9 @@ import {companionPassage,type Passage} from "../store/selection";
 import {sentenceFor} from "./WordCard";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
-import { citeTimes,hasCue,playbackTime } from "../store/study";
+import { citeTimes,hasCue,playbackTime,showCiteStamps } from "../store/study";
+import { sipApi } from "../api/client";
+import { buildChatPdfHtml, buildEpisodePdfHtml } from "../utils/exportPdfHtml";
 import { Input, TextView } from "nsh/base";
 import {
   askActiveEpisode,
@@ -37,6 +39,7 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import type { EpisodeDetail } from "../types";
+import { openMarkdownImageLightbox } from "../utils/articleImages";
 import { resolveFontFamily } from "../utils/fonts";
 import { formatDuration } from "../utils/format";
 import {
@@ -45,6 +48,7 @@ import {
   Check,
   Columns2,
   Copy,
+  Download,
   Feather,
   Ico,
   Layers,
@@ -59,6 +63,7 @@ import { AiChatEmptyIntro, AiQuickPromptMenu, AiStreamCaret } from "./AiChatEmpt
 import { ChatModelPicker } from "./ChatModelPicker";
 import { FontChipStrip } from "./FontPicker";
 import { MediaCardDeckPanel } from "./MediaCardDeckPanel";
+import { SipTooltip } from "./SipTooltip";
 import { MediaTranscriptBody } from "./MediaTranscriptBody";
 import { SipAiCraftStage } from "./SipAiCraftStage";
 import { SipPixelFriend } from "./SipPixelFriend";
@@ -103,9 +108,30 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   const aaOpenAnchor = popupAnchor();
   const aaOpen = signal(false);
   const questionInput = signal("");
-  const elapsedSec = signal(0);
+  const resetNextChat = signal(false);
   const copiedDeep = signal(false);
+  const exportingPdf = signal<"deep" | "guide" | "chat" | null>(null);
+  const exportedPdf = signal<"deep" | "guide" | "chat" | null>(null);
+  const deepProgress = signal(0);
+  const guideProgress = signal(0);
   const reading=signal<{id:string;lines:string[]}|null>(null);
+
+  async function runExportPdf(kind: "deep" | "guide" | "chat", title: string, html: string) {
+    if (exportingPdf()) return;
+    exportingPdf.set(kind);
+    try {
+      const res = await sipApi.exportPdf(title, html);
+      exportedPdf.set(kind);
+      notify(`已导出 PDF：${res.path}`);
+      setTimeout(() => {
+        if (exportedPdf() === kind) exportedPdf.set(null);
+      }, 2200);
+    } catch (e) {
+      notify(`导出 PDF 失败：${String(e)}`, "error");
+    } finally {
+      exportingPdf.set(null);
+    }
+  }
   let soundTick=props.stopReading();
   let lastEscTick = escapeDismissTick();
 
@@ -140,25 +166,9 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     return s && s.episodeId === props.detail().episode.id ? s : null;
   });
 
-  // Live 1-second timer while an AI Deep Read or Guide job is running for this episode
-  let tickTimer: ReturnType<typeof setInterval> | null = null;
   effect(() => {
-    const job = activeDeepJob() || activeGuideJob();
-    if (tickTimer) {
-      clearInterval(tickTimer);
-      tickTimer = null;
-    }
-    if (job) {
-      elapsedSec.set(Math.max(0, Math.floor((Date.now() - job.startedAt) / 1000)));
-      tickTimer = setInterval(() => {
-        elapsedSec.set(Math.max(0, Math.floor((Date.now() - job.startedAt) / 1000)));
-      }, 1000);
-    } else {
-      elapsedSec.set(0);
-    }
-  });
-  cleanup(() => {
-    if (tickTimer) clearInterval(tickTimer);
+    void props.detail().episode.id;
+    resetNextChat.set(false);
   });
 
   function AiStageProgressCard(pProps: {
@@ -180,11 +190,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   }
 
   /** Publication-grade Chinese editorial styles for Deep Read & AI Guide (SubCast ReadPrefs independent settings). */
-  const editorialMarkdownStyles = () => {
+  const editorialMarkdownStyles = computed(() => {
     const prefs = companionPrefs();
     const fs = prefs.readFontSize;
     const lh = Math.round(fs * prefs.readLineHeight);
     const ff = readFontFamily();
+    const pal = activeThemePalette(colorScheme());
     return {
       root: {
         fontSize: fs,
@@ -197,7 +208,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       },
       heading: {
         fontFamily: ff,
-        color: activeThemePalette(colorScheme()).ink,
+        color: pal.ink,
         fontWeight: "600" as const,
         marginTop: Math.round(fs * 1.7),
         marginBottom: Math.round(fs * 0.65),
@@ -215,10 +226,9 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
         lineHeight: Math.round(fs * 1.52),
       },
       blockquote: {
-        borderLeftWidth: 0,
-        backgroundColor: activeThemePalette(colorScheme()).list,
-        borderWidth: 1,
-        borderColor: activeThemePalette(colorScheme()).border,
+        borderWidth: 0,
+        backgroundColor: pal.list,
+        color: pal.muted,
         borderRadius: 12,
         paddingLeft: 16,
         paddingRight: 16,
@@ -254,8 +264,61 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
         padding: 14,
         marginBottom: 16,
       },
+      image: {
+        borderRadius: 10,
+        marginTop: 12,
+        marginBottom: 12,
+        cursor: "zoom-in" as const,
+      },
     };
-  };
+  });
+
+  const chatMarkdownStyles = computed(() => {
+    const prefs = companionPrefs();
+    const fs = prefs.chatFontSize;
+    const pal = activeThemePalette(colorScheme());
+    return {
+      root: {
+        fontSize: fs,
+        lineHeight: Math.round(fs * prefs.chatLineHeight),
+        fontFamily: chatFontFamily(),
+        letterSpacing: prefs.chatLetterSpacing,
+      },
+      paragraph: {
+        marginBottom: Math.round(fs * prefs.chatParaSpacing),
+      },
+      blockquote: {
+        borderWidth: 0,
+        backgroundColor: pal.list,
+        color: pal.muted,
+        borderRadius: 10,
+        paddingLeft: 13,
+        paddingRight: 13,
+        paddingTop: 9,
+        paddingBottom: 9,
+        marginTop: 6,
+        marginBottom: 12,
+      },
+      link: {
+        color: SIP_ACCENT.link(colorScheme()),
+      },
+      code: {
+        backgroundColor: pal.card,
+        paddingHorizontal: 4,
+        paddingVertical: 1,
+        borderRadius: 4,
+      },
+      codeBlock: {
+        backgroundColor: pal.list,
+        borderWidth: 1,
+        borderColor: pal.border,
+        borderRadius: 8,
+        padding: 10,
+        marginTop: 6,
+        marginBottom: 10,
+      },
+    };
+  });
 
   function estimateReadMeta(md: string, streaming = false): string {
     const clean = md.replace(/[#*_`>\-\s]/g, "");
@@ -356,7 +419,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
 
   return (
     <View
-      class="bg-white dark:bg-[#141413] flex-col overflow-hidden relative"
+      class="bg-background flex-col overflow-hidden relative"
       style={{ width: panelW(), flexShrink: 0 }}
     >
       <If when={selected()}>{sel=>
@@ -382,21 +445,30 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
         </View>
 
         <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
-          <View ref={aaOpenAnchor.ref}
-            onPress={() => aaOpen.update((v) => !v)}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class={
-              aaOpen()
-                ? "rounded-md bg-muted px-2 py-1"
-                : "rounded-md px-2 py-1 hover:bg-muted active:opacity-75"
-            }
-          >
-            <Text class="text-[12px] font-semibold text-muted-foreground">Aa</Text>
-          </View>
+          <If when={shownTab() !== "cards"}>
+            <View ref={aaOpenAnchor.ref}
+              onPress={() => aaOpen.update((v) => !v)}
+              role="button"
+              accessibilityLabel="伴读排版设置"
+              tooltip={<SipTooltip label="排版设置" disabled={aaOpen} />}
+              style={{ cursor: "pointer" }}
+              class={
+                aaOpen()
+                  ? "rounded-md bg-muted px-2 py-1"
+                  : "rounded-md px-2 py-1 hover:bg-muted active:opacity-75"
+              }
+            >
+              <Text class="text-[12px] font-semibold text-muted-foreground">Aa</Text>
+            </View>
+          </If>
           <View
-            onPress={props.onCollapse}
+            onPress={() => {
+              aaOpen.set(false);
+              props.onCollapse();
+            }}
             role="button"
+            accessibilityLabel="收起伴读栏"
+            tooltip={<SipTooltip label="收起伴读栏" />}
             style={{ cursor: "pointer" }}
             class="p-1.5 rounded-md hover:bg-muted active:opacity-75"
           >
@@ -406,7 +478,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       </View>
 
       {/* SubCast Context-Aware Aa Customization Popover (adapts per active tab: 字幕 / 精读·导读 / 问答) */}
-      <If when={aaOpen()}>
+      <If when={aaOpen() && shownTab() !== "cards"}>
         <Popup anchor={aaOpenAnchor} close={()=>aaOpen.set(false)}>
           <View
             class="rounded-xl border border-border bg-card p-3.5 gap-3 shadow-lg"
@@ -1007,6 +1079,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       <If when={shownTab() === "deep"}>
         <If when={reading()}>{session=><DeepReader id={session().id} lines={session().lines} close={()=>reading.set(null)}/>}</If>
         <If when={!reading()}>
+        <View class="flex-1 flex-col overflow-hidden">
+          <If when={Boolean(liveDeepStreamText() || props.detail().deepArticle)}>
+            <View class="h-[2px] w-full bg-border/50">
+              <View class="h-full bg-sip-dot" style={{ width: `${Math.round(deepProgress() * 100)}%` }} />
+            </View>
+          </If>
         <Scroll
           class={
             companionPrefs().readPaper === "paper"
@@ -1014,6 +1092,10 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
               : "flex-1"
           }
           contentClass="px-7 py-6 pb-16 items-center"
+          onScroll={(e) => {
+            const maxY = Math.max(1, e.contentSize.height - e.size.height);
+            deepProgress.set(Math.min(1, Math.max(0, e.offset.y / maxY)));
+          }}
         >
           <If
             when={liveDeepStreamText() || props.detail().deepArticle}
@@ -1116,6 +1198,20 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           }}
                         />
                         <SipButton
+                          label="导出 PDF"
+                          loadingLabel="导出中…"
+                          doneLabel="已导出"
+                          icon={Download}
+                          size="xs"
+                          variant="secondary"
+                          loading={() => exportingPdf() === "deep"}
+                          done={() => exportedPdf() === "deep"}
+                          onPress={() => {
+                            const html = buildEpisodePdfHtml(props.detail(), "deep", article());
+                            void runExportPdf("deep", `${ep().title} - 精读`, html);
+                          }}
+                        />
+                        <SipButton
                           label="重新生成"
                           loadingLabel="生成中…"
                           icon={RefreshCw}
@@ -1168,7 +1264,13 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
 
                   <TextView
                     onSelectionChange={e=>selectText("AI 精读",article(),e)}
-                    markdown={citeTimes(cleanLeadingTitle(article()),props.detail())} onLinkPress={jumpToCue}
+                    markdown={citeTimes(cleanLeadingTitle(article()),props.detail(),showCiteStamps())} onLinkPress={jumpToCue}
+                    onImagePress={({ image }) =>
+                      openMarkdownImageLightbox(
+                        cleanLeadingTitle(article()),
+                        image.src
+                      )
+                    }
                     streamingCaret={isStreamingNow() ? <AiStreamCaret /> : undefined}
                     selectable
                     links="open"
@@ -1180,6 +1282,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             }}
           </If>
         </Scroll>
+        </View>
         </If>
       </If>
 
@@ -1190,6 +1293,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
 
       {/* Tab 3: AI Guide */}
       <If when={shownTab() === "guide"}>
+        <View class="flex-1 flex-col overflow-hidden">
+          <If when={Boolean(liveGuideStreamText() || props.detail().guide)}>
+            <View class="h-[2px] w-full bg-border/50">
+              <View class="h-full bg-sip-dot" style={{ width: `${Math.round(guideProgress() * 100)}%` }} />
+            </View>
+          </If>
         <Scroll
           class={
             companionPrefs().readPaper === "paper"
@@ -1197,6 +1306,10 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
               : "flex-1"
           }
           contentClass="px-7 py-6 pb-16 items-center"
+          onScroll={(e) => {
+            const maxY = Math.max(1, e.contentSize.height - e.size.height);
+            guideProgress.set(Math.min(1, Math.max(0, e.offset.y / maxY)));
+          }}
         >
           <If
             when={liveGuideStreamText() || props.detail().guide}
@@ -1277,6 +1390,20 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                         />
                       </If>
                       <SipButton
+                        label="导出 PDF"
+                        loadingLabel="导出中…"
+                        doneLabel="已导出"
+                        icon={Download}
+                        size="xs"
+                        variant="secondary"
+                        loading={() => exportingPdf() === "guide"}
+                        done={() => exportedPdf() === "guide"}
+                        onPress={() => {
+                          const html = buildEpisodePdfHtml(props.detail(), "guide", guide());
+                          void runExportPdf("guide", `${props.detail().episode.title} - 导读`, html);
+                        }}
+                      />
+                      <SipButton
                         label="重新生成"
                         loadingLabel="提炼中…"
                         icon={RefreshCw}
@@ -1301,7 +1428,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
 
                   <TextView
                     onSelectionChange={e=>selectText("AI 导读",guide(),e)}
-                    markdown={citeTimes(guide(),props.detail())} onLinkPress={jumpToCue}
+                    markdown={citeTimes(guide(),props.detail(),showCiteStamps())} onLinkPress={jumpToCue}
+                    onImagePress={({ image }) => openMarkdownImageLightbox(guide(), image.src)}
                     streamingCaret={isStreamingGuide() ? <AiStreamCaret /> : undefined}
                     selectable
                     links="open"
@@ -1313,6 +1441,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             }}
           </If>
         </Scroll>
+        </View>
       </If>
 
       {/* Tab 4: AI Q&A (SubCast-style clean intro + real-time streaming answers) */}
@@ -1320,7 +1449,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
         <View class="flex-1 flex-col overflow-hidden">
           <Scroll class="flex-1" contentClass="px-4 py-4 gap-3">
             <If
-              when={props.detail().chat.length > 0 || Boolean(liveChatStream())}
+              when={(!resetNextChat() && props.detail().chat.length > 0) || Boolean(liveChatStream())}
               else={
                 <If
                   when={hasAiReady()}
@@ -1346,7 +1475,11 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   <AiChatEmptyIntro
                     kind="media"
                     disabled={() => Boolean(liveChatStream())}
-                    onSelect={(prompt) => void askActiveEpisode(props.detail().episode.id, prompt)}
+                    onSelect={(prompt) => {
+                      const shouldReset = resetNextChat();
+                      resetNextChat.set(false);
+                      void askActiveEpisode(props.detail().episode.id, prompt, shouldReset);
+                    }}
                   />
                 </If>
               }
@@ -1357,36 +1490,26 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                     class={
                       turn().role === "user"
                         ? "self-end rounded-2xl bg-primary px-3.5 py-2.5 max-w-[88%]"
-                        : "self-start rounded-2xl bg-white dark:bg-[#1E1D1A] border border-border px-3.5 py-3 max-w-[96%] gap-1.5"
+                        : "self-start rounded-2xl bg-card border border-border px-3.5 py-3 max-w-[96%] gap-1.5"
                     }
                   >
                     <TextView
                       onSelectionChange={e=>selectText(turn().role==="user"?"我的提问":"AI 回答",turn().content,e)}
-                      markdown={turn().role==="user"?turn().content:citeTimes(turn().content,props.detail())} onLinkPress={jumpToCue}
+                      markdown={turn().role==="user"?turn().content:citeTimes(turn().content,props.detail(),showCiteStamps())} onLinkPress={jumpToCue}
+                      onImagePress={({ image }) =>
+                        openMarkdownImageLightbox(turn().content, image.src)
+                      }
                       selectable
-                      styles={{
-                        root: {
-                          fontSize: companionPrefs().chatFontSize,
-                          lineHeight: Math.round(
-                            companionPrefs().chatFontSize * companionPrefs().chatLineHeight
-                          ),
-                          fontFamily: chatFontFamily(),
-                          letterSpacing: companionPrefs().chatLetterSpacing,
-                        },
-                        paragraph: {
-                          marginBottom: Math.round(
-                            companionPrefs().chatFontSize * companionPrefs().chatParaSpacing
-                          ),
-                        },
-                      }}
+                      links="open"
+                      styles={chatMarkdownStyles()}
                       class={
                         turn().role === "user"
                           ? "text-primary-foreground"
-                          : "text-[#23211E] dark:text-[#EAE6DD]"
+                          : "text-foreground"
                       }
                     />
                     <If when={turn().role === "assistant"}>
-                      <View class="flex-row items-center justify-between pt-1.5 border-t border-[#F0EEEA] dark:border-[#2A2825]">
+                      <View class="flex-row items-center justify-between pt-1.5 border-t border-border">
                         <Text class="text-[10px] font-mono text-muted-foreground">
                           {turn().model || "AI"}
                         </Text>
@@ -1415,36 +1538,26 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                 <If
                   when={stream().text.length > 0}
                   else={
-                    <View class="flex-row items-center gap-2 rounded-2xl border border-border bg-white dark:bg-[#1E1D1A] px-3.5 py-3">
-                      <SipSpinner size={14} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
+                    <View class="flex-row items-center gap-2 rounded-2xl border border-border bg-card px-3.5 py-3">
+                      <SipSpinner size={14} color={SIP_ACCENT.mark} />
                       <Text class="text-[12px] text-muted-foreground">
                         AI 正在结合逐字稿思考…
                       </Text>
                     </View>
                   }
                 >
-                  <View class="self-start rounded-2xl bg-white dark:bg-[#1E1D1A] border border-border px-3.5 py-3 max-w-[96%]">
+                  <View class="self-start rounded-2xl bg-card border border-border px-3.5 py-3 max-w-[96%]">
                     <TextView
                       onSelectionChange={e=>selectText("AI 回答",stream().text,e)}
-                      markdown={citeTimes(stream().text,props.detail())} onLinkPress={jumpToCue}
+                      markdown={citeTimes(stream().text,props.detail(),showCiteStamps())} onLinkPress={jumpToCue}
+                      onImagePress={({ image }) =>
+                        openMarkdownImageLightbox(stream().text, image.src)
+                      }
                       streamingCaret={<AiStreamCaret />}
                       selectable
-                      styles={{
-                        root: {
-                          fontSize: companionPrefs().chatFontSize,
-                          lineHeight: Math.round(
-                            companionPrefs().chatFontSize * companionPrefs().chatLineHeight
-                          ),
-                          fontFamily: chatFontFamily(),
-                          letterSpacing: companionPrefs().chatLetterSpacing,
-                        },
-                        paragraph: {
-                          marginBottom: Math.round(
-                            companionPrefs().chatFontSize * companionPrefs().chatParaSpacing
-                          ),
-                        },
-                      }}
-                      class="text-[#23211E] dark:text-[#EAE6DD]"
+                      links="open"
+                      styles={chatMarkdownStyles()}
+                      class="text-foreground"
                     />
                   </View>
                 </If>
@@ -1462,8 +1575,10 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                 onSubmit={() => {
                   const q = questionInput().trim();
                   if (!q || liveChatStream()) return;
+                  const shouldReset = resetNextChat();
+                  resetNextChat.set(false);
                   questionInput.set("");
-                  void askActiveEpisode(props.detail().episode.id, q);
+                  void askActiveEpisode(props.detail().episode.id, q, shouldReset);
                 }}
                 class="text-[13px] text-foreground"
               />
@@ -1481,36 +1596,70 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
               </View>
               <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
                 <If when={props.detail().chat.length > 0}>
+                  <SipButton
+                    size="xs"
+                    variant="ghost"
+                    icon={Download}
+                    label="PDF"
+                    loadingLabel="导出中"
+                    doneLabel="已导出"
+                    loading={() => exportingPdf() === "chat"}
+                    done={() => exportedPdf() === "chat"}
+                    onPress={() => {
+                      const d = props.detail();
+                      const html = buildChatPdfHtml(
+                        d.episode.title,
+                        d.show?.title || d.episode.showTitle || "",
+                        d.chat,
+                        d.episode.link
+                      );
+                      void runExportPdf("chat", `${d.episode.title} - 问答`, html);
+                    }}
+                  />
                   <View
                     onPress={() => {
+                      if (liveChatStream()) return;
                       const q = questionInput().trim();
-                      if (q && !liveChatStream()) {
+                      if (q) {
+                        resetNextChat.set(false);
                         questionInput.set("");
                         void askActiveEpisode(props.detail().episode.id, q, true);
                       } else {
-                        notify("输入新问题并点「新对话」可重置上下文");
+                        resetNextChat.update((v) => !v);
                       }
                     }}
                     role="button"
-                    style={{ cursor: "pointer" }}
-                    class="rounded-lg border border-border bg-card px-2 py-1 active:opacity-75"
+                    style={{ cursor: liveChatStream() ? "not-allowed" : "pointer" }}
+                    class={`rounded-lg border border-border px-2 py-1 ${
+                      liveChatStream()
+                        ? "bg-card opacity-50"
+                        : resetNextChat()
+                          ? "bg-accent"
+                          : "bg-card hover:bg-accent active:opacity-75"
+                    }`}
                   >
-                    <Text class="text-[11px] text-muted-foreground">新对话</Text>
+                    <Text class="text-[11px] text-muted-foreground">
+                      {resetNextChat() ? "返回历史" : "新对话"}
+                    </Text>
                   </View>
                 </If>
                 <View
                   onPress={() => {
                     const q = questionInput().trim();
                     if (!q || liveChatStream()) return;
+                    const shouldReset = resetNextChat();
+                    resetNextChat.set(false);
                     questionInput.set("");
-                    void askActiveEpisode(props.detail().episode.id, q);
+                    void askActiveEpisode(props.detail().episode.id, q, shouldReset);
                   }}
                   role="button"
-                  style={{ cursor: liveChatStream() ? "default" : "pointer" }}
+                  style={{
+                    cursor: liveChatStream() || !questionInput().trim() ? "not-allowed" : "pointer",
+                  }}
                   class={
-                    liveChatStream()
-                      ? "rounded-lg bg-primary/60 px-3 py-1.5 flex-row items-center gap-1"
-                      : "rounded-lg bg-primary px-3 py-1.5 flex-row items-center gap-1 active:opacity-75"
+                    liveChatStream() || !questionInput().trim()
+                      ? "rounded-lg bg-primary/45 px-3 py-1.5 flex-row items-center gap-1"
+                      : "rounded-lg bg-primary px-3 py-1.5 flex-row items-center gap-1 hover:opacity-90 active:opacity-75"
                   }
                 >
                   <If

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: system_fonts 扫描并缓存本机已安装字体供原生界面与电子书安全加载。study 接入精听。transcript_history 保存上一版。cohere_worker 读取暂停标记。SubCast worker_main 解码音频并执行 Whisper。social_filter 提供非 AI NSFW 与垃圾小号过滤。weibo 提供微博登录校验、长文展开、超话、关注导入、搜索与单条剪藏。zhihu 提供知乎登录校验、懒图/外链归一、答主与专栏混排、关注与专栏导入、全站搜索及单篇剪藏。xiaohongshu 提供小红书 WKWebView 串行限流引擎、15 分钟风控熔断、xsec_token 缓存、博主搜索、主页笔记流与单篇按需水合。depends on nsh_core::prelude::*, router::dispatch
+ * [INPUT]: card_ai 提供卡片 AI 提炼与容错解析。system_fonts 扫描并缓存本机已安装字体供原生界面与电子书安全加载。study 接入精听。shadow_rpc 接入跟读打分。pdf_export 提供原生 A4 PDF 导出。http_client 提供动态代理客户端。transcript_history 保存上一版。cohere_worker 读取暂停标记。SubCast worker_main 解码音频并执行 Whisper。social_filter 提供非 AI NSFW 与垃圾小号过滤。weibo 提供微博登录校验、长文展开、超话、关注导入、搜索与单条剪藏。zhihu 提供知乎登录校验、懒图/外链归一、答主与专栏混排、关注与专栏导入、全站搜索及单篇剪藏。xiaohongshu 提供小红书 WKWebView 串行限流引擎、15 分钟风控熔断、xsec_token 缓存、博主搜索、主页笔记流与单篇按需水合。depends on nsh_core::prelude::*, router::dispatch
  * [OUTPUT]: 转写子进程在窗口创建前退出。exports SipEngine NSH native module (`request(route, body)`) to TSX
  * [POS]: Crate root of ext/sip-native registered via #[native_module("sip-native")]
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -16,10 +16,14 @@ mod book_webdav;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod cohere_worker;
 mod cohere;
+mod http_client;
+mod pdf_export;
+mod shadow_rpc;
 mod transcript_history;
 mod study;
 mod transcription;
 mod reading_cache;
+mod card_ai;
 mod card_art;
 mod cards;
 mod quote_poster;

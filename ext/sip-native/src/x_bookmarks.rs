@@ -743,6 +743,7 @@ fn build_social_meta_from_parts(
             url: if q.url.trim().is_empty() { None } else { Some(q.url.clone()) },
             images: q_imgs,
             video: q_video,
+            ..Default::default()
         })
     });
 
@@ -821,6 +822,7 @@ fn build_social_meta_from_parts(
         replies: metrics.map(|m| m.replies).unwrap_or(0),
         is_repost: false,
         hn: None,
+        ..Default::default()
     };
     serde_json::to_string(&meta).ok()
 }

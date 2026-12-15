@@ -1,6 +1,6 @@
 /**
  * [INPUT]: posterDraft、Sip 海报偏好、JokaCanvas、JokaThemes、ArtControls、SipDialog、内存 PNG 与 NSH 图片剪贴板。
- * [OUTPUT]: PosterModal 展示 48 个模板、复制图片和保存 PNG。无浏览器宿主用 PosterOptions 注入渲染器。
+ * [OUTPUT]: PosterModal 展示 48 个模板、离线回退霞鹜文楷出图提示、复制图片和保存 PNG。无浏览器宿主用 PosterOptions 注入渲染器。
  * [POS]: 各金句入口共用。仅手动保存或开启自动保存后关闭时写入最后一张。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -111,7 +111,17 @@ export function PosterModal(props: PosterOptions) {
       footerLeft={
         <View class="gap-0.5">
           <Text class={caption}>{result()?"PNG  ·  1080 × "+result()!.height:""}</Text>
-          <Text class="text-[11px] text-[#807A72]">{path()?"已保存":sipSettings().posterAutoSave?"关闭时保存最后一张":"仅预览，未自动保存"}</Text>
+          <Text class="text-[11px] text-[#807A72]">
+            {path()
+              ? result()?.fallbackFont
+                ? "已保存 · 当前离线已暂用霞鹜文楷出图"
+                : "已保存"
+              : result()?.fallbackFont
+                ? "当前离线或字体未缓存，已暂用霞鹜文楷出图"
+                : sipSettings().posterAutoSave
+                  ? "关闭时保存最后一张"
+                  : "仅预览，未自动保存"}
+          </Text>
         </View>
       }
       footerRight={

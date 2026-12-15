@@ -4,7 +4,7 @@
  * [POS]: Mounted as Settings › 阅读、双语与输出 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -32,6 +32,7 @@ import {
 } from "./Icons";
 import { SelectionSettings } from "./SelectionTools";
 import { SipButton } from "./SipButton";
+import { SubtitleStyleEditor } from "./SubtitleStyleEditor";
 
 export function SettingsReadingSection() {
   const s = sipSettings;
@@ -47,6 +48,20 @@ export function SettingsReadingSection() {
   );
   const savingExport = signal(false);
   const savedExport = signal(false);
+  let hydratedReading = Boolean(unifiedSettings());
+
+  effect(() => {
+    const u = unifiedSettings();
+    if (!u || hydratedReading) return;
+    hydratedReading = true;
+    logo.set(u.sip.posterShowLogo !== false);
+    auto.set(u.sip.posterAutoSave === true);
+    ratio.set(u.sip.posterRatio || "3:4");
+    if (!folder()) folder.set(u.sip.posterDirectory || "");
+    if (!cardDirInput() && typeof u.subcast?.sipCardExportDir === "string") {
+      cardDirInput.set(String(u.subcast.sipCardExportDir));
+    }
+  });
 
   async function savePosterPatch(patch: {
     posterRatio?: string;
@@ -345,42 +360,9 @@ export function SettingsReadingSection() {
           </View>
         </View>
 
-        <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
-          <Text class="text-[12.5px] text-muted-foreground">字幕双语顺序</Text>
-          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
-            <Each
-              of={[
-                { id: "zh-first" as const, label: "中文在上" },
-                { id: "orig-first" as const, label: "原文在上" },
-              ]}
-            >
-              {(opt) => {
-                const active = () => (s().subtitleOrder ?? "zh-first") === opt().id;
-                return (
-                  <View
-                    onPress={() => void updateSipTypography({ subtitleOrder: opt().id })}
-                    role="button"
-                    style={{ cursor: "pointer" }}
-                    class={
-                      active()
-                        ? "rounded-md bg-card border border-border px-2.5 py-1"
-                        : "rounded-md border border-transparent px-2.5 py-1 hover:opacity-85 active:opacity-75"
-                    }
-                  >
-                    <Text
-                      class={
-                        active()
-                          ? "text-[11.5px] font-medium text-foreground"
-                          : "text-[11.5px] text-muted-foreground"
-                      }
-                    >
-                      {opt().label}
-                    </Text>
-                  </View>
-                );
-              }}
-            </Each>
-          </View>
+        <View class="pt-3 border-t border-border gap-2">
+          <Text class="text-[13px] font-semibold text-foreground">视频字幕颜色与样式</Text>
+          <SubtitleStyleEditor />
         </View>
 
         <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">

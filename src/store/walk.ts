@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 热门划线复用原生缓存。sipApi 提供推荐、单集、生词、热门榜。appStore 与 bookStore 提供订阅、书摘和书目。
- * [OUTPUT]: 漫步生词与查词卡共用收藏状态。walk 保留原题与译题。书摘先抽书再抽句，回避最近的书。旧响应不覆盖新筛选。
+ * [OUTPUT]: 漫步生词与查词卡共用收藏状态。walk 保留原题与译题，提供 cursor 游标与 canPrevious/canForward 双向历史漫游。书摘先抽书再抽句，回避最近的书。旧响应不覆盖新筛选。
  * [POS]: 只保存当前会话的浏览记录。选择内容不触发播放、已读或复习评分。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -36,17 +36,19 @@ function bookKey(book: Quote["book"]) {
 
 let revision=0;
 const popular = new Map<string, {items:WeReadPopularItem[]; until:number}>();
-export function clearWalkPopular(){ revision++; popular.clear(); }
-let fetching: { key: string; done: Promise<void> } | undefined;
+const fetching = new Map<string, Promise<void>>();
+export function clearWalkPopular(){ revision++; popular.clear(); fetching.clear(); }
 function loadPopular(key: string, book: WeReadBook) {
-  if (fetching) return fetching;
+  const active = fetching.get(key);
+  if (active) return active;
   const generation=revision;
   const done = sipApi.fetchWeReadPopular(book.bookId).then(({ items }) => {
     if(generation!==revision)return;
     popular.set(key,{items:items.filter(q => q.markText?.trim()),until:Date.now()+60000});
     if (popular.size > 32) popular.delete([...popular.keys()][0]);
-  }).finally(() => { fetching = undefined; });
-  return fetching = { key, done };
+  }).finally(() => { if (fetching.get(key) === done) fetching.delete(key); });
+  fetching.set(key, done);
+  return done;
 }
 
 async function quotes(previous?: string): Promise<Encounter[]> {
@@ -76,8 +78,8 @@ async function quotes(previous?: string): Promise<Encounter[]> {
       attempts++;
       const job = loadPopular(key, book);
       try {
-        await Promise.race([job.done, new Promise<void>(resolve => setTimeout(resolve, 2600))]);
-        if (fetching === job) failed = true;
+        await Promise.race([job, new Promise<void>(resolve => setTimeout(resolve, 2600))]);
+        if (fetching.get(key) === job) failed = true;
       } catch { failed = true; }
     }
     const group = personal.get(key) ?? new Map<string, Quote>();
@@ -136,24 +138,39 @@ async function candidates(kind: Kind, previousBook?: string): Promise<Encounter[
 export function createWalk(load = candidates) {
   const filter = signal<Filter>("all");
   const trail = signal<Encounter[]>([]);
+  const cursor = signal(-1);
   const busy = signal(false);
   const error = signal("");
   const only = signal(false);
-  const current = () => trail()[trail().length - 1];
+  const current = () => (cursor() >= 0 ? trail()[cursor()] : undefined);
+  const canPrevious = () => (error() ? cursor() >= 0 : cursor() > 0);
+  const canForward = () =>
+    !error() &&
+    cursor() >= 0 &&
+    cursor() < trail().length - 1 &&
+    (filter() === "all" || trail()[cursor() + 1]?.kind === filter());
   let ticket = 0;
 
   async function next(mode = filter()) {
-    if (busy() && mode === filter()) return;
-    const request = ++ticket;
     const changed = mode !== filter();
+    if (!changed && canForward()) {
+      ++ticket;
+      busy.set(false);
+      only.set(false);
+      cursor.set(cursor() + 1);
+      return;
+    }
+    if (busy() && !changed) return;
+    const request = ++ticket;
     only.set(false);
     filter.set(mode);
     busy.set(true);
     error.set("");
+    const past = cursor() >= 0 ? trail().slice(0, cursor() + 1) : [];
     const recent = new Set(trail().map((it) => it.id));
     // 最近两类靠后，其他类型随机抽取。没有内容的类型自动跳过。
     const last = new Map<Kind, number>();
-    trail()
+    past
       .slice(-2)
       .forEach((item, index) => last.set(item.kind, index));
     const order =
@@ -163,7 +180,7 @@ export function createWalk(load = candidates) {
     let match: Encounter | undefined;
     for (const kind of order) {
       try {
-        const prior = [...trail()].reverse().find(it => it.kind === "quote");
+        const prior = [...past].reverse().find(it => it.kind === "quote");
         const pool = shuffled(await load(kind, prior?.kind === "quote" ? bookKey(prior.book) : undefined));
         if (request !== ticket) return;
         match = pool.find((x) => !recent.has(x.id));
@@ -187,22 +204,29 @@ export function createWalk(load = candidates) {
       if (chosen.id === current()?.id) {
         only.set(!changed);
       } else {
-        trail.set([...trail().slice(-39), chosen]);
+        const history = cursor() >= 0 ? trail().slice(0, cursor() + 1) : [];
+        const updated = [...history.slice(-39), chosen];
+        trail.set(updated);
+        cursor.set(updated.length - 1);
       }
     }
     busy.set(false);
   }
 
   function previous() {
+    if (!canPrevious()) return;
     ++ticket;
     busy.set(false);
     only.set(false);
-    if (!error() && trail().length > 1) trail.set(trail().slice(0, -1));
-    error.set("");
+    if (error()) {
+      error.set("");
+    } else {
+      cursor.set(cursor() - 1);
+    }
     if (filter() !== "all" && current()?.kind !== filter()) filter.set("all");
   }
 
-  return { filter, current, trail, busy, error, only, next, previous };
+  return { filter, current, trail, cursor, canPrevious, canForward, busy, error, only, next, previous };
 }
 
 export const walk = createWalk();

@@ -9,16 +9,19 @@ import { recognition } from "../store/transcription";
 import { SelectionBar } from "./SelectionTools";
 import { mediaPassage,translateTool } from "../store/selection";
 import { parseHighlightColor } from "../utils/textHighlights";
+import { isUpcomingOrLiveError } from "../utils/subtitlePieces";
+import { ShadowingBar } from "./ShadowingBar";
 import { LookupSentence, wordCardsEnabled } from "./WordCard";
 import { SIP_ACCENT } from "../utils/tokens";
-import { Overlay,type Bounds, computed, List, signal, Text, View,effect,untracked,type ListRef } from "nsh";
+import { Clipboard, Overlay,type Bounds, computed, List, signal, Text, View,effect,untracked,type ListRef } from "nsh";
 import {Input} from "nsh/base";
 import {finding,findTick,playbackTime,loopLine,shadowMode,matches,pane,editLine,missing} from "../store/study";
 import {Search,ChevronUp,ChevronDown,X} from "./Icons";
 import {
   activeTasks,
   cancelTranslateEpisode,
-  mediaAiJob,
+  fetchOfficialTranscript,
+  getMediaAiJob,
   restoreTranscript,
   companionPrefs,
   notify,
@@ -27,6 +30,7 @@ import {
   retranslateEpisodeLine,
   sipSettings,
   startEpisodeTranscribe,
+  transcriptFetchErrors,
   translateActiveEpisode,
   unifiedSettings,
 } from "../store/appStore";
@@ -81,8 +85,17 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   const retranslatingIdx = signal<number | null>(null);
   const startingTranscribe = signal(false);
   const restoring = signal(false);
-  const changing = () => Boolean(translateTask() || retranslatingIdx() !== null ||
-    mediaAiJob()?.episodeId === props.detail().episode.id || startingTranscribe() || restoring());
+  const changing = () => {
+    const epId = props.detail().episode.id;
+    return Boolean(
+      translateTask() ||
+      retranslatingIdx() !== null ||
+      getMediaAiJob("deep", epId) ||
+      getMediaAiJob("guide", epId) ||
+      startingTranscribe() ||
+      restoring()
+    );
+  };
 
   async function restore() {
     const {episode, previousTranscript} = props.detail();
@@ -122,6 +135,16 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
     return activeTasks().find((t) => t.id === `transcribe:${id}` && !t.done) ?? null;
   });
 
+  const upcomingLiveMsg = computed(() => {
+    const id = props.detail().episode.id;
+    const failedTaskErr = activeTasks().find((t) => t.id === `transcribe:${id}` && t.done && t.error)?.error;
+    const fetchErr = transcriptFetchErrors()[id];
+    const msg = failedTaskErr || fetchErr || "";
+    return isUpcomingOrLiveError(msg) ? msg : null;
+  });
+  const recheckingUpcoming = signal(false);
+  const copiedAll = signal(false);
+
   const hasZhTranslation = computed(() => {
     const zh = props.detail().zh;
     return Boolean(zh && zh.some((line) => Boolean(line && line.trim())));
@@ -154,7 +177,11 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   let lastFollowedKey = "";
   const query=signal(""),hit=signal(0),follow=signal(true);
   const results=computed(()=>matches(props.detail().transcript?.segments??[],props.detail().zh,query()));
-  const lacks=computed(()=>hasZhTranslation()?missing(props.detail()).length:0);
+  const lacks=computed(()=>
+    translateTask() || transcribeTask() || !hasZhTranslation()
+      ? 0
+      : missing(props.detail()).length
+  );
   const timeAt=(v:number)=>playbackTime(v,props.detail().study);
   const target=()=>finding()&&query().trim()?results()[hit()]:-1;
   function focusLine(i:number, animated = false){
@@ -171,9 +198,13 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
     if(!finding()){query.set("");hit.set(0);}
   });
   effect(()=>{
-    const i=props.activeSegmentIndex(),j=target();
+    const j=target();
     if(j!==undefined&&j>=0){lastFollowedKey="";untracked(()=>focusLine(j, false));}
-    else if(!finding() && follow() && i>=0)untracked(()=>{
+  });
+  effect(()=>{
+    if(finding() || !follow()) return;
+    const i=props.activeSegmentIndex();
+    if(i>=0)untracked(()=>{
       const epId = props.detail().episode.id;
       const fk = epId + ":" + i;
       if (fk !== lastFollowedKey) {
@@ -272,7 +303,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
 
                     <If when={subMode() !== "zh" || !zhLine()}>
                       <If when={wordCardsEnabled() && /[A-Za-z]/.test(seg().text)}
-                        else={<View selectable onPress={()=>selectedLineIdx.set(idx())} onSelectionChange={e=>{
+                        else={<View selectable onPress={()=>{follow.set(false);selectedLineIdx.set(idx());}} onSelectionChange={e=>{
                         if(e.dragging){follow.set(false);return;}
                         const text=e.text.trim();
                         if(text)select(text,e.pageBounds);
@@ -377,32 +408,74 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
         else={
           <View class={props.embedded ? "items-center justify-center py-10 px-6 gap-3.5" : "flex-1 items-center justify-center px-6 gap-4"}>
             <If when={!transcribeTask()}>
-            <SipPixelFriend kind="transcript" compact />
-            <Text class="text-[14px] font-medium text-[#1F1B17] dark:text-[#F5F2EB]">
-              {props.autoFetchingSub() ? "正在自动查找官方与共享字幕…" : "这期节目还没有字幕"}
-            </Text>
-            <Text class="text-[12px] text-muted-foreground text-center max-w-[300px]">
-              {current().engine==="local"&&!current().installed?"下载本机模型，或配置云端识别服务":current().unavailable?"云端未配置，使用"+current().label:"优先使用共享字幕，找不到时使用"+current().label}
-            </Text>
-            <SipButton
-              testID="start-transcription"
-              label={current().engine==="local"&&!current().installed?"选择识别模型":"开始识别字幕"}
-              loadingLabel="正在识别字幕…"
-              icon={Cpu}
-              size="md"
-              variant="primary"
-              loading={() => startingTranscribe() || Boolean(transcribeTask())}
-              onPress={()=>start(false)}
-            />
-            <View
-              onPress={() => props.setEnginePickerOpen(!props.enginePickerOpen())}
-              role="button"
-              class="px-2 py-1"
-            >
-              <Text class="text-[12px] text-sip-accent">
-                切换识别引擎
-              </Text>
-            </View>
+              <If
+                when={upcomingLiveMsg()}
+                else={
+                  <>
+                    <SipPixelFriend kind="transcript" compact />
+                    <Text class="text-[14px] font-medium text-[#1F1B17] dark:text-[#F5F2EB]">
+                      {props.autoFetchingSub() ? "正在自动查找官方与共享字幕…" : "这期节目还没有字幕"}
+                    </Text>
+                    <Text class="text-[12px] text-muted-foreground text-center max-w-[300px]">
+                      {current().engine==="local"&&!current().installed?"下载本机模型，或配置云端识别服务":current().unavailable?"云端未配置，使用"+current().label:"优先使用共享字幕，找不到时使用"+current().label}
+                    </Text>
+                    <SipButton
+                      testID="start-transcription"
+                      label={current().engine==="local"&&!current().installed?"选择识别模型":"开始识别字幕"}
+                      loadingLabel="正在识别字幕…"
+                      icon={Cpu}
+                      size="md"
+                      variant="primary"
+                      loading={() => startingTranscribe() || Boolean(transcribeTask())}
+                      onPress={()=>start(false)}
+                    />
+                    <View
+                      onPress={() => props.setEnginePickerOpen(!props.enginePickerOpen())}
+                      role="button"
+                      class="px-2 py-1"
+                    >
+                      <Text class="text-[12px] text-sip-accent">
+                        切换识别引擎
+                      </Text>
+                    </View>
+                  </>
+                }
+              >
+                {(msg) => {
+                  const notStarted = msg().includes("尚未开始") || /live event will begin|premieres in/i.test(msg());
+                  return (
+                    <View testID="upcoming-live-card" class="items-center gap-3 max-w-[340px]">
+                      <SipPixelFriend kind="transcript" compact />
+                      <Text class="text-[14px] font-semibold text-[#1F1B17] dark:text-[#F5F2EB]">
+                        {notStarted ? "直播或首映尚未开始" : "直播或首映尚未结束"}
+                      </Text>
+                      <Text class="text-[12px] text-muted-foreground text-center leading-relaxed">
+                        目前还没有可转写的音视频内容，等播完后再点「重新检查」即可获取字幕或生成转写。
+                      </Text>
+                      <View class="rounded-lg border border-border bg-muted/60 px-3 py-1.5">
+                        <Text class="text-[11px] text-muted-foreground text-center">{msg()}</Text>
+                      </View>
+                      <SipButton
+                        testID="upcoming-recheck-btn"
+                        size="md"
+                        variant="primary"
+                        icon={RefreshCw}
+                        label="重新检查"
+                        loading={() => recheckingUpcoming()}
+                        loadingLabel="检查中…"
+                        onPress={async () => {
+                          recheckingUpcoming.set(true);
+                          try {
+                            await fetchOfficialTranscript(props.detail().episode.id);
+                          } finally {
+                            recheckingUpcoming.set(false);
+                          }
+                        }}
+                      />
+                    </View>
+                  );
+                }}
+              </If>
             </If>
             <If when={transcribeTask()}>{task=><View class="w-full" style={{maxWidth:460}}><TranscriptionProgress task={task}/></View>}</If>
           </View>
@@ -414,6 +487,31 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
             <View class="flex-row flex-wrap items-center justify-between px-2 py-1">
               <Text class="text-[11.5px] text-[#77716B] dark:text-[#ABA69F]">字幕 · {props.detail().transcript?.segments.length} 句</Text>
               <View class="flex-row items-center gap-1">
+                <SipButton
+                  testID="sub-copy-all"
+                  size="xs"
+                  icon={Copy}
+                  variant="ghost"
+                  label="复制"
+                  done={() => copiedAll()}
+                  doneLabel="已复制"
+                  onPress={async () => {
+                    const segs = props.detail().transcript?.segments ?? [];
+                    const zh = props.detail().zh;
+                    const text = segs
+                      .map((s, i) => {
+                        const tStr = formatClock(timeAt(s.start));
+                        const lineZh = zh?.[i]?.trim();
+                        return lineZh ? `[${tStr}] ${s.text}\n${lineZh}` : `[${tStr}] ${s.text}`;
+                      })
+                      .join("\n\n");
+                    if (!text) return;
+                    await Clipboard.write({ text });
+                    copiedAll.set(true);
+                    notify("已复制全部字幕");
+                    setTimeout(() => copiedAll.set(false), 1800);
+                  }}
+                />
                 <If when={props.detail().previousTranscript}>
                   <SipButton testID="asr-restore" size="xs" variant="ghost" label="恢复上一版"
                     disabled={changing} loading={restoring} onPress={restore}/>
@@ -560,6 +658,29 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
               <If when={loopLine()!==null}><SipButton size="xs" label="结束循环" onPress={()=>loopLine.set(null)}/></If>
             </View>
           </If>
+          <ShadowingBar
+            activeIndex={() => Math.max(0, props.activeSegmentIndex())}
+            activeText={() => {
+              const i = Math.max(0, props.activeSegmentIndex());
+              return props.detail().transcript?.segments[i]?.text ?? "";
+            }}
+            activeDuration={() => {
+              const i = Math.max(0, props.activeSegmentIndex());
+              const s = props.detail().transcript?.segments[i];
+              return s ? Math.max(1, s.end - s.start) : 3;
+            }}
+            onReplaySentence={() => {
+              const i = Math.max(0, props.activeSegmentIndex());
+              const s = props.detail().transcript?.segments[i];
+              if (s) props.onSeek(timeAt(s.start));
+            }}
+            onNextSentence={() => {
+              const segs = props.detail().transcript?.segments ?? [];
+              const next = Math.min(segs.length - 1, Math.max(0, props.activeSegmentIndex()) + 1);
+              const s = segs[next];
+              if (s) props.onSeek(timeAt(s.start));
+            }}
+          />
           {renderSegments()}
         </View>
       </If>

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (computed, effect, keymap, Scroll, signal, Text, View), Dialog/Input from "nsh/base", sipApi, appStore, bookStore, hackerBooks, discoverSearch, commandCatalog, CommandSearchCanvas, PreviewDrawer, SipArt (SipSpinner), Icons, format utilities, tokens
- * [OUTPUT]: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（空输入/> 为紧凑命令面板；输入关键词平滑展开为 920×680 书店式全站+全网发现搜索画布，回车原地搜索不跳转，点击预览在浮层内切入 PreviewDrawer 并可返回搜索结果，订阅原地生效不关窗）。exports CommandModal
+ * [OUTPUT]: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（空输入/> 为紧凑命令面板；输入关键词平滑展开为 920×680 书店式全站+全网发现搜索画布，支持 ↑/↓/回车 全键盘选择并打开或预览结果，点击金句直达目标金句定位，点击预览在浮层内切入 PreviewDrawer 并可按 Esc 分层返回搜索结果，订阅原地生效不关窗）。exports CommandModal, dismissCommandStep
  * [POS]: In-place wide search studio and command launcher mounted inside SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,6 +15,7 @@ import {
   openDiscoverBookFromCommand,
   openDiscoverPage,
   openEpisodeFromCommand,
+  openHighlightFromCommand,
   openSingleUrlInReader,
   personalFeeds,
   qiaomuSources,
@@ -36,17 +37,28 @@ import type {
 } from "../types";
 import { buildLinkDirectSpec, type CommandSearchScope, normDiscoverUrl } from "../utils/discoverSearch";
 import { looksLikeLink } from "../utils/format";
-import { SIP_BACKDROP } from "../utils/tokens";
+import { SIP_ACCENT, SIP_BACKDROP } from "../utils/tokens";
 import { buildCommandCatalog, type CommandAction } from "./commandCatalog";
-import { CommandSearchCanvas } from "./CommandSearchCanvas";
+import { type CommandNavItem, CommandSearchCanvas } from "./CommandSearchCanvas";
 import { loadCatalog, type Catalog } from "./hackerBooks";
 import { CommandIcon, Ico, Link2, Search, X } from "./Icons";
 import { PreviewDrawer } from "./PreviewDrawer";
 import { SipSpinner } from "./SipArt";
 
+let activeCommandStepDismisser: (() => boolean) | null = null;
+
+export function dismissCommandStep(): boolean {
+  if (!commandOpen()) return false;
+  if (activeCommandStepDismisser) return activeCommandStepDismisser();
+  commandOpen.set(false);
+  return true;
+}
+
 export function CommandModal() {
   const query = signal("");
+  const localCatalogQuery = signal("");
   const previewTarget = signal<DiscoverPreviewTarget | null>(null);
+  const linkSubscribing = signal(false);
   const knowledgeHits = signal<BrainSearchHit[]>([]);
   const knowledgeTotal = signal(0);
   const liveMediaResults = signal<MediaSearchResult[]>([]);
@@ -64,6 +76,8 @@ export function CommandModal() {
   const subscribingKey = signal<string | null>(null);
   const selectedCmdIdx = signal(0);
   const cmdNavigated = signal(false);
+  const wideNavItems = signal<CommandNavItem[]>([]);
+  const wideNavIdx = signal(-1);
 
   const mediaResults = computed<MediaSearchResult[]>(() => {
     const base = liveMediaResults();
@@ -79,11 +93,16 @@ export function CommandModal() {
 
   let searchSeq = 0;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let localQueryTimer: ReturnType<typeof setTimeout> | null = null;
 
   function clearTimer() {
     if (searchTimer) {
       clearTimeout(searchTimer);
       searchTimer = null;
+    }
+    if (localQueryTimer) {
+      clearTimeout(localQueryTimer);
+      localQueryTimer = null;
     }
   }
 
@@ -110,18 +129,36 @@ export function CommandModal() {
     previewTarget.set(null);
     commandOpen.set(false);
     query.set("");
+    localCatalogQuery.set("");
+    linkSubscribing.set(false);
     selectedCmdIdx.set(0);
     cmdNavigated.set(false);
+    wideNavItems.set([]);
+    wideNavIdx.set(-1);
   }
+
+  activeCommandStepDismisser = () => {
+    if (previewTarget()) {
+      previewTarget.set(null);
+      return true;
+    }
+    if (linkSubscribing()) return true;
+    closeModal();
+    return true;
+  };
 
   effect(() => {
     if (!commandOpen()) {
       clearSearchResults();
       previewTarget.set(null);
       query.set("");
+      localCatalogQuery.set("");
+      linkSubscribing.set(false);
       subscribingKey.set(null);
       selectedCmdIdx.set(0);
       cmdNavigated.set(false);
+      wideNavItems.set([]);
+      wideNavIdx.set(-1);
       return;
     }
     if (!hbCatalog()) {
@@ -159,7 +196,7 @@ export function CommandModal() {
   });
 
   const qiaomuMatches = computed<QiaomuSource[]>(() => {
-    const q = query().trim().toLowerCase();
+    const q = localCatalogQuery().trim().toLowerCase();
     if (!q || isCommandOnlyMode() || isLinkMode()) return [];
     return qiaomuSources()
       .filter((s) => `${s.name} ${s.originalName ?? ""} ${s.divider} ${s.category}`.toLowerCase().includes(q))
@@ -167,7 +204,7 @@ export function CommandModal() {
   });
 
   const bookMatches = computed<HackerBookEntry[]>(() => {
-    const q = query().trim().toLowerCase();
+    const q = localCatalogQuery().trim().toLowerCase();
     if (!q || isCommandOnlyMode() || isLinkMode()) return [];
     const entries = hbCatalog()?.entries ?? [];
     return entries
@@ -326,12 +363,18 @@ export function CommandModal() {
     const rawQ = query().trim();
     selectedCmdIdx.set(0);
     cmdNavigated.set(false);
+    wideNavIdx.set(-1);
     clearTimer();
     if (!rawQ || rawQ.startsWith(">") || looksLikeLink(rawQ)) {
+      localCatalogQuery.set("");
       clearSearchResults();
       return;
     }
+    localQueryTimer = setTimeout(() => {
+      localCatalogQuery.set(rawQ);
+    }, 80);
     searchTimer = setTimeout(() => {
+      localCatalogQuery.set(rawQ);
       void runUnifiedSearch(rawQ);
     }, 220);
   });
@@ -352,16 +395,28 @@ export function CommandModal() {
   });
 
   effect(() => {
-    if (!commandOpen() || isWideSearchMode()) return;
+    if (!commandOpen() || previewTarget()) return;
     return keymap.bind(
       {
         down: () => {
+          if (isWideSearchMode()) {
+            const len = wideNavItems().length;
+            if (len === 0) return;
+            wideNavIdx.update((i) => (i < 0 ? 0 : (i + 1) % len));
+            return;
+          }
           const len = visibleCommands().length;
           if (len === 0) return;
           cmdNavigated.set(true);
           selectedCmdIdx.update((i) => (i + 1) % len);
         },
         up: () => {
+          if (isWideSearchMode()) {
+            const len = wideNavItems().length;
+            if (len === 0) return;
+            wideNavIdx.update((i) => (i <= 0 ? len - 1 : i - 1));
+            return;
+          }
           const len = visibleCommands().length;
           if (len === 0) return;
           cmdNavigated.set(true);
@@ -385,6 +440,12 @@ export function CommandModal() {
       return;
     }
     if (isLinkMode()) {
+      const idx = wideNavIdx();
+      const navList = wideNavItems();
+      if (idx >= 0 && navList[idx]) {
+        navList[idx]!.run();
+        return;
+      }
       const raw = query().trim();
       const spec = buildLinkDirectSpec(raw, sipSettings().showSocial !== false);
       if (spec.isSinglePost) {
@@ -395,15 +456,23 @@ export function CommandModal() {
       }
       return;
     }
+    const navList = wideNavItems();
+    const idx = wideNavIdx();
+    if (idx >= 0 && navList[idx]) {
+      navList[idx]!.run();
+      return;
+    }
+    localCatalogQuery.set(query().trim());
     void runUnifiedSearch(query());
   }
 
   function handleOpenLocalHit(h: BrainSearchHit) {
+    const qSnap = query().trim();
     closeModal();
     if (h.kind === "book") {
       void openBookReader(h.id);
     } else if (h.kind === "highlight") {
-      void selectChannel({ mode: "highlights", label: "金句与海报" });
+      void openHighlightFromCommand(h.id, qSnap);
     } else if (h.kind === "episode") {
       void openEpisodeFromCommand(h.id);
     } else {
@@ -481,6 +550,8 @@ export function CommandModal() {
     kind: "media" | "rss" | "social",
     retried = false
   ) {
+    if (linkSubscribing() && !retried) return;
+    linkSubscribing.set(true);
     try {
       await subscribeSmart(normalizedUrl, kind, undefined, true);
       closeModal();
@@ -496,6 +567,8 @@ export function CommandModal() {
         return;
       }
       notify(`订阅失败：${String(e)}`, "error");
+    } finally {
+      linkSubscribing.set(false);
     }
   }
 
@@ -503,11 +576,12 @@ export function CommandModal() {
     <Dialog
       open={commandOpen()}
       closeOnBackdropPress={false}
+      closeOnEscape={false}
       onOpenChange={(e) => {
         if (!e.open) closeModal();
       }}
       animation="fade"
-      backdropStyle={{ backgroundColor: "rgba(24, 19, 15, 0.42)" }}
+      backdropStyle={{ backgroundColor: "rgba(20, 19, 17, 0.36)" }}
       class="flex-1 items-center pt-12 px-4 relative"
     >
       <View
@@ -535,7 +609,7 @@ export function CommandModal() {
                 <Ico
                   icon={isLinkMode() ? Link2 : Search}
                   size={16}
-                  class={isLinkMode() ? "text-[#E96F1A]" : "text-muted-foreground"}
+                  class={isLinkMode() ? SIP_ACCENT.icon : "text-muted-foreground"}
                 />
                 <Input
                   testID="command-input"
@@ -547,12 +621,16 @@ export function CommandModal() {
                   class="flex-1 text-[14px] text-foreground"
                 />
                 <If when={searchingLocal() || searchingDiscover()}>
-                  <SipSpinner size={13} color="#E96F1A" />
+                  <SipSpinner size={13} color={SIP_ACCENT.mark} />
                 </If>
                 <If when={isWideSearchMode() && !isLinkMode()}>
                   <View
                     testID="command-submit-btn"
-                    onPress={() => void runUnifiedSearch(query())}
+                    accessibilityLabel="执行搜索"
+                    onPress={() => {
+                      localCatalogQuery.set(query().trim());
+                      void runUnifiedSearch(query());
+                    }}
                     role="button"
                     style={{ cursor: "pointer" }}
                     class="rounded-lg bg-primary px-3 py-1 hover:opacity-90 active:opacity-80"
@@ -562,6 +640,7 @@ export function CommandModal() {
                 </If>
                 <View
                   testID="command-clear-btn"
+                  accessibilityLabel={query().trim() !== "" ? "清空搜索词" : "关闭命令面板"}
                   onPress={() => {
                     if (query().trim() !== "") {
                       query.set("");
@@ -620,7 +699,7 @@ export function CommandModal() {
                               <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
                                 <Text class="text-[11px] text-muted-foreground">{cmd().group}</Text>
                                 <If when={Boolean(cmd().shortcut)}>
-                                  <View class="rounded border border-[#DFDDD6] dark:border-[#33312C] bg-[#F5F3EE] dark:bg-[#24231F] px-1.5 py-0.5">
+                                  <View class="rounded border border-border bg-secondary px-1.5 py-0.5">
                                     <Text class="text-[10px] font-mono text-muted-foreground">
                                       {cmd().shortcut}
                                     </Text>
@@ -654,6 +733,25 @@ export function CommandModal() {
                   qiaomuMatches={() => qiaomuMatches()}
                   bookMatches={() => bookMatches()}
                   subscribingKey={() => subscribingKey()}
+                  linkSubscribing={() => linkSubscribing()}
+                  selectedKey={() => {
+                    const idx = wideNavIdx();
+                    return idx >= 0 ? (wideNavItems()[idx]?.key ?? null) : null;
+                  }}
+                  onNavItemsChange={(items) => {
+                    const prevIdx = wideNavIdx();
+                    const prevKey = prevIdx >= 0 ? wideNavItems()[prevIdx]?.key : null;
+                    wideNavItems.set(items);
+                    if (prevIdx < 0) return;
+                    if (prevKey) {
+                      const kept = items.findIndex((it) => it.key === prevKey);
+                      if (kept >= 0) {
+                        if (kept !== prevIdx) wideNavIdx.set(kept);
+                        return;
+                      }
+                    }
+                    wideNavIdx.set(items.length > 0 ? 0 : -1);
+                  }}
                   onOpenLocalHit={handleOpenLocalHit}
                   onPreviewTarget={(target) => previewTarget.set(target)}
                   onSubscribeSource={(opts) => void handleSubscribeSource(opts)}
@@ -681,7 +779,7 @@ export function CommandModal() {
                   <Ico icon={CommandIcon} size={11} class="text-muted-foreground" />
                   <Text class="text-[11px] text-muted-foreground">
                     {isWideSearchMode()
-                      ? "↵ 立即搜索 · 点卡片预览/原地订阅 · > 切换命令面板"
+                      ? "↑↓ 选择结果 · ↵ 打开/预览 · 点订阅原地生效 · > 切换命令面板"
                       : "↑↓ 选择命令 · ↵ 执行 · 直接输入关键词搜索全站与全网"}
                   </Text>
                 </View>

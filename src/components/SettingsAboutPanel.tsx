@@ -5,7 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
-import { Image, openUrl, signal, Text, View } from "nsh";
+import { effect, Image, openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import {
   checkForPackage,
@@ -39,6 +39,7 @@ import {
 } from "./Icons";
 import { SipBrewLogo } from "./SipArt";
 import { SipButton } from "./SipButton";
+import { isLabEnabled, LAB_ITEMS, labsUnlocked, setLabEnabled, unlockLabs } from "../utils/labs";
 
 const SHORTCUTS = [
   ["⌘,", "打开设置"],
@@ -46,7 +47,7 @@ const SHORTCUTS = [
   ["⌘V", "剪贴板链接直读或预览"],
   ["⌘F", "字幕内搜索"],
   ["T", "切换双语 / 中文 / 原文"],
-  ["j / k", "下一篇 / 上一篇"],
+  ["j / k", "下一篇 / 上一篇（含漫步）"],
   ["e", "归档并切下一篇"],
   ["s / m", "收藏 / 已读"],
   ["F / Esc", "视频全屏 / 退出全屏"],
@@ -56,11 +57,21 @@ const SHORTCUTS = [
   ["r / o", "朗读 / 打开原文"],
   ["1 / 2 / 3", "改写 / 翻译 / 原文"],
   ["[ / ]", "切换侧栏 / AI 助手"],
-  ["← / →", "卡片翻页"],
-  ["Space / Esc", "播放暂停 / 关闭弹层"],
+  ["← / →", "图片灯箱 / 卡片翻页 / 漫步上下条"],
+  ["= / - / 0", "灯箱缩放 / 还原大小"],
+  ["Space / Esc", "播放暂停 / 漫步换条 / 关闭弹层"],
 ] as const;
 
 const CHANGELOG_ITEMS = [
+  {
+    ver: "v0.3.2",
+    date: "2026-12",
+    notes: [
+      "全新「知识本」统一工作台：金句与海报、生词与闪卡、跨模态学习统计与 24 小时生物钟整合于一处。",
+      "全应用 5 套主题色系深度校准、零悬停/选中抖动体验优化与 Cmd+K 跨模态即时搜索升级。",
+      "支持 X / 微博 / 即刻 / 知乎原生登录与关注批量导入、Hacker News 双轨加速与 iCloud / 坚果云 / WebDAV 书库双向云同步。",
+    ],
+  },
   {
     ver: "v0.2.0",
     date: "2026-12",
@@ -101,10 +112,10 @@ function ReadingCache(){
     const bytes=()=>sizes()?.[kind]??0;
     return <View class="flex-row items-center gap-3">
       <View class="flex-1 min-w-0 gap-1">
-        <Text class="text-[13px] font-medium text-[#24211E] dark:text-white">{title}</Text>
+        <Text class="text-[13px] font-medium text-foreground">{title}</Text>
         <Text class="text-[11.5px] text-muted-foreground">{detail}</Text>
       </View>
-      <Text class="text-[12px] text-muted-foreground">{!sizes()?"—":bytes()>=1048576?(bytes()/1048576).toFixed(1)+" MB":Math.ceil(bytes()/1024)+" KB"}</Text>
+      <Text class="text-[12px] tabular-nums text-muted-foreground">{!sizes()?"—":bytes()>=1048576?(bytes()/1048576).toFixed(1)+" MB":Math.ceil(bytes()/1024)+" KB"}</Text>
       <SipButton size="xs" testID={"clear-"+kind} label="清理" loading={()=>busy()===kind} loadingLabel="清理中"
         disabled={()=>!!busy()||!bytes()} onPress={()=>refresh(kind)}/>
     </View>
@@ -131,6 +142,19 @@ export function SettingsGeneralSection() {
   const savedDone = signal(false);
   const checkingNet = signal(false);
   const netResults = signal<NetworkCheckItem[]>([]);
+  let hydratedGeneral = Boolean(unifiedSettings());
+
+  effect(() => {
+    const u = unifiedSettings();
+    if (!u || hydratedGeneral) return;
+    hydratedGeneral = true;
+    if (!proxyInput()) {
+      proxyInput.set(typeof u.subcast?.proxy === "string" ? String(u.subcast.proxy) : "");
+    }
+    if (rssOriginInput() === "https://rss.qiaomu.ai" && u.sip.rssOrigin) {
+      rssOriginInput.set(u.sip.rssOrigin);
+    }
+  });
 
   async function saveGeneral() {
     const u = unifiedSettings();
@@ -461,12 +485,38 @@ export function SettingsAboutSection() {
     { label: "GitHub", url: "https://github.com/joeseesun" },
   ] as const;
 
+  let tapCount = 0;
+  let tapResetAt = 0;
+  function handleLogoTap() {
+    const now = Date.now();
+    if (now > tapResetAt) tapCount = 0;
+    tapResetAt = now + 3000;
+    tapCount += 1;
+    if (tapCount >= 5) {
+      tapCount = 0;
+      if (!labsUnlocked()) {
+        unlockLabs();
+        notify("已开启实验功能（Labs）");
+      } else {
+        notify("实验功能已处于开启状态");
+      }
+    }
+  }
+
   return (
     <View class="gap-5">
       {/* Brand + Incremental Auto-Updater Hero Card */}
       <View class="rounded-2xl border border-border bg-card p-6 gap-4">
         <View class="flex-row items-center gap-4">
-          <SipBrewLogo size={54} />
+          <View
+            testID="about-logo-tap"
+            role="button"
+            style={{ cursor: "pointer" }}
+            onPress={handleLogoTap}
+            class="active:opacity-80"
+          >
+            <SipBrewLogo size={54} />
+          </View>
           <View class="flex-1 gap-1">
             <View class="flex-row items-center gap-2">
               <Text class="text-[20px] font-semibold text-foreground">
@@ -545,15 +595,14 @@ export function SettingsAboutSection() {
                     : (updateState() as { notes?: string | null }).notes || "点击右侧按钮快速升级"}
               </Text>
             </View>
-            <View
+            <SipButton
+              size="sm"
+              variant="primary"
+              loading={() => Boolean((updateState() as { downloading?: boolean }).downloading)}
+              loadingLabel="下载更新中…"
+              label={() => ((updateState() as { ready?: boolean }).ready ? "立即重启生效" : "下载并更新")}
               onPress={() => void applyUpdate()}
-              role="button"
-              class="rounded-lg bg-[#B74C09] px-3.5 py-1.5"
-            >
-              <Text class="text-[12px] font-medium text-white">
-                {(updateState() as { ready?: boolean }).ready ? "立即重启生效" : "下载并更新"}
-              </Text>
-            </View>
+            />
           </View>
         </If>
 
@@ -585,6 +634,41 @@ export function SettingsAboutSection() {
           </View>
         </If>
       </View>
+
+      {/* Experimental Labs Card (unlocked by tapping the logo 5 times) */}
+      <If when={labsUnlocked()}>
+        <View testID="about-labs-card" class="rounded-2xl border border-border bg-card p-5 gap-3">
+          <View class="flex-row items-center justify-between">
+            <Text class="text-[14px] font-semibold text-foreground">实验功能（Labs）</Text>
+            <View class="rounded-full bg-sip-dot/10 px-2.5 py-0.5">
+              <Text class="text-[11px] font-medium text-sip-accent">已解锁</Text>
+            </View>
+          </View>
+          <View class="gap-2.5">
+            {LAB_ITEMS.map((item) => {
+              const on = () => isLabEnabled(item.id);
+              return (
+                <View class="flex-row items-center justify-between gap-3 pt-2 border-t border-border/70">
+                  <View class="flex-1 gap-0.5">
+                    <Text class="text-[13px] font-medium text-foreground">{item.title}</Text>
+                    <Text class="text-[11.5px] text-muted-foreground">{item.desc}</Text>
+                  </View>
+                  <SipButton
+                    size="xs"
+                    variant={() => (on() ? "primary" : "secondary")}
+                    label={() => (on() ? "已开启" : "已关闭")}
+                    onPress={() => {
+                      const next = !on();
+                      setLabEnabled(item.id, next);
+                      notify(`${item.title}已${next ? "开启" : "关闭"}`);
+                    }}
+                  />
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      </If>
 
       {/* SubCast-Style Dual QR Cards: WeChat Official Account + Buy Me a Coffee Reward */}
       <View class="flex-row gap-4">
@@ -628,7 +712,12 @@ export function SettingsAboutSection() {
         <View class="flex-row flex-wrap items-center gap-4">
           <Each of={[...AUTHOR_LINKS]}>
             {(lnk) => (
-              <View onPress={() => void openUrl(lnk().url)} role="button">
+              <View
+                onPress={() => void openUrl(lnk().url)}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="active:opacity-75"
+              >
                 <Text class="text-[12px] text-muted-foreground hover:text-sip-accent">
                   {lnk().label}
                 </Text>

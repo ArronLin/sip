@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 提供时间轴与章节。transcript_history 提供上一版标识。transcription 控制转写。cohere 提供独立模型。depends on subcast_core::{ai, asr, db, llm, model, ops, settings}, state::{SipState, TaskSink}
- * [OUTPUT]: 按发布时间分页列出订阅和独立单集，并在单集迁移后自动跟随解析规范 ID。校验 SubCast 本机模型 ID。云端服务独立读取模型。规范化 Gemini 模型 ID 并支持本地 Agent 模型拉取、并发池状态查询/重置与任务取消；`resolve_video_stream` 支持按流模式（`native-hls`/`proxy-hls`/`mp4`）分步容灾解析。exports SubCast media subscription, multi-engine transcription, translation, AI Guide, AI Q&A, Article AI Q&A, and settings handlers
+ * [OUTPUT]: 按发布时间分页列出订阅和独立单集，并在单集迁移后自动跟随解析规范 ID。校验 SubCast 本机模型 ID。云端服务独立读取模型。规范化 Gemini 模型 ID 并支持本地 Agent 模型拉取、真实对话级连通性测试（`test_llm_provider`）、`resolve_scenario_provider` 未就绪服务商自动降级默认引擎、并发池状态查询/重置与任务取消；`resolve_video_stream` 支持按流模式（`native-hls`/`proxy-hls`/`mp4`）分步容灾解析。exports SubCast media subscription, multi-engine transcription, translation, AI Guide, AI Q&A, Article AI Q&A, and settings handlers
  * [POS]: Native Rust bridge unifying SubCast's video/podcast/ASR/LLM engine into Sip
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1091,12 +1091,72 @@ pub async fn test_llm_connection(
         let kind = agents::Kind::parse(kind_name).ok_or_else(|| anyhow!("未知的本地 Agent：{provider_id}"))?;
         let path = agents::path_of(kind).ok_or_else(|| anyhow!("未找到 {} 可执行文件", agents::display(kind)))?;
         let status = agents::probe(kind, &path).await?;
-        return Ok(json!({
-            "ok": status != "needsLogin",
-            "reply": if status == "needsLogin" { "需先在终端完成登录授权" } else { "本地 Agent 已就绪" },
-            "ms": start.elapsed().as_millis() as u64,
-            "model": agents::display(kind),
-        }));
+        if status == "needsLogin" {
+            return Ok(json!({
+                "ok": false,
+                "reply": "需先在终端完成登录授权",
+                "ms": start.elapsed().as_millis() as u64,
+                "model": agents::display(kind),
+            }));
+        }
+        let resolved = settings::resolve_default_provider(
+            &state.subcast,
+            Some(provider_id),
+            model.filter(|s| !s.is_empty()),
+        )?;
+        let model_label = if !resolved.provider.model.trim().is_empty() && resolved.provider.model.trim() != "default" {
+            format!("{} · {}", agents::display(kind), resolved.provider.model.trim())
+        } else {
+            agents::display(kind).to_string()
+        };
+        let sink = NoopSink;
+        let req_id = format!("ping-cli:{}", chrono::Utc::now().timestamp_millis());
+        let msgs = vec![llm::Message {
+            role: "user".into(),
+            content: "Reply with OK only.".into(),
+        }];
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(45),
+            ops::llm_chat(
+                &state.subcast,
+                &req_id,
+                &resolved.provider,
+                "Reply with one short word.",
+                &msgs,
+                Some(32),
+                None,
+                Some(true),
+                &sink,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(reply)) => {
+                return Ok(json!({
+                    "ok": true,
+                    "reply": reply.trim().chars().take(40).collect::<String>(),
+                    "ms": start.elapsed().as_millis() as u64,
+                    "model": model_label,
+                }));
+            }
+            Ok(Err(e)) => {
+                return Ok(json!({
+                    "ok": false,
+                    "reply": e.to_string().chars().take(160).collect::<String>(),
+                    "ms": start.elapsed().as_millis() as u64,
+                    "model": model_label,
+                }));
+            }
+            Err(_) => {
+                state.subcast.cancel(&req_id);
+                return Ok(json!({
+                    "ok": false,
+                    "reply": "连接响应超过 45 秒，请检查网络代理或终端登录态",
+                    "ms": start.elapsed().as_millis() as u64,
+                    "model": model_label,
+                }));
+            }
+        }
     }
     let resolved = settings::resolve_chat_provider(
         &state.subcast,
@@ -1211,9 +1271,10 @@ pub async fn tts_preview(state: &SipState, payload: &Value) -> Result<Value> {
 }
 
 pub async fn run_network_check(state: &SipState) -> Result<Value> {
+    crate::http_client::invalidate();
     let origin = state.rss_db.lock().get_sip_settings().rss_origin;
     let rss_url = format!("{}/api/sources", origin.trim_end_matches('/'));
-    let http = state.http.clone();
+    let http = state.http();
     let rss_check = async move {
         let start = std::time::Instant::now();
         match http.get(&rss_url).send().await {
@@ -1427,6 +1488,8 @@ fn normalize_gemini_settings(subcast: &mut Value) {
         ("chatProvider", "chatModel"),
         ("articleProvider", "articleModel"),
         ("guideProvider", "guideModel"),
+        ("cardsProvider", "cardsModel"),
+        ("bilingualProvider", "bilingualModel"),
         ("chaptersProvider", "chaptersModel"),
         ("translateProvider", "translateModel"),
     ] {
@@ -1445,6 +1508,44 @@ fn normalize_gemini_settings(subcast: &mut Value) {
             }
         }
     }
+}
+
+/// Resolves an arbitrary Sip AI scenario `(p_key, m_key)` stored in `subcast` settings JSON,
+/// cascading cleanly through: explicit call override -> scenario provider/model -> global defaultProvider/defaultModel.
+pub fn resolve_scenario_provider(
+    ctx: &subcast_core::ctx::CoreCtx,
+    p_key: &str,
+    m_key: &str,
+    id_override: Option<&str>,
+    model_override: Option<&str>,
+) -> Result<settings::ResolvedProvider> {
+    let clean_id_ov = id_override.map(str::trim).filter(|s| !s.is_empty());
+    let clean_m_ov = model_override.map(str::trim).filter(|s| !s.is_empty());
+    if clean_id_ov.is_some() {
+        return settings::resolve_default_provider(ctx, clean_id_ov, clean_m_ov);
+    }
+    let s = settings::load_effective(ctx)?;
+    let task_p = if p_key.is_empty() {
+        None
+    } else {
+        s[p_key].as_str().map(str::trim).filter(|x| !x.is_empty())
+    };
+    let task_m = clean_m_ov.or_else(|| {
+        if m_key.is_empty() {
+            None
+        } else {
+            s[m_key].as_str().map(str::trim).filter(|x| !x.is_empty())
+        }
+    });
+    let primary = settings::resolve_default_provider(ctx, task_p, task_m)?;
+    if task_p.is_some() && !settings::provider_ready(&primary) {
+        if let Ok(def_res) = settings::resolve_default_provider(ctx, None, None) {
+            if settings::provider_ready(&def_res) {
+                return Ok(def_res);
+            }
+        }
+    }
+    Ok(primary)
 }
 
 pub fn get_unified_settings(state: &SipState) -> Result<Value> {
@@ -1552,6 +1653,7 @@ pub fn save_unified_settings(state: &SipState, payload: &Value) -> Result<Value>
             agents::set_max_parallel(n as usize);
         }
         ops::set_settings(&state.subcast, &normalized)?;
+        crate::http_client::invalidate();
     }
     if let Some(enabled) = payload.get("useCohere").and_then(Value::as_bool) {
         state.rss_db.lock().set_kv("use_cohere", if enabled {"1"}else{"0"})?;

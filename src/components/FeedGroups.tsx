@@ -152,27 +152,30 @@ export function SubscriptionActionDialog() {
   return (
     <If when={subscriptionActionState()}>
       {(state) => {
-        const key = `${state().mode}:${state().target.kind}:${state().target.id}`;
+        const cur = state();
+        if (!cur) return <View />;
+        const key = `${cur.mode}:${cur.target.kind}:${cur.target.id}`;
         if (activeKey() !== key) {
           activeKey.set(key);
-          inputVal.set(state().mode === "rename" ? state().target.title : "");
+          inputVal.set(cur.mode === "rename" ? cur.target.title : "");
         }
         const canResetOriginal =
-          state().mode === "rename" &&
-          state().target.kind === "qiaomu" &&
-          Boolean((state().target as Extract<SubscriptionActionTarget, { kind: "qiaomu" }>).originalName) &&
-          (state().target as Extract<SubscriptionActionTarget, { kind: "qiaomu" }>).originalName !==
-            state().target.title;
+          cur.mode === "rename" &&
+          cur.target.kind === "qiaomu" &&
+          Boolean((cur.target as Extract<SubscriptionActionTarget, { kind: "qiaomu" }>).originalName) &&
+          (cur.target as Extract<SubscriptionActionTarget, { kind: "qiaomu" }>).originalName !==
+            cur.target.title;
         return (
           <SipDialog
             size="sm"
             testID="subscription-action-dialog"
-            title={state().mode === "rename" ? "重命名订阅" : "新建分组并移入"}
-            subtitle={
-              state().mode === "rename"
+            title={() => (state()?.mode === "rename" ? "重命名订阅" : "新建分组并移入")}
+            subtitle={() =>
+              state()?.mode === "rename"
                 ? "仅保存在本地，远端同步不会覆盖"
-                : `为「${state().target.title}」创建并归入新分组`
+                : `为「${state()?.target.title ?? ""}」创建并归入新分组`
             }
+            closeDisabled={busy}
             onClose={close}
             footerLeft={
               canResetOriginal ? (
@@ -222,8 +225,8 @@ export function SubscriptionActionDialog() {
   );
 }
 
-export const groupTitle="text-[14px] font-semibold text-[#211F1C] dark:text-[#F6F5F0]";
-export const groupHint="text-[12px] text-[#77716B] dark:text-[#ABA69F]";
+export const groupTitle="text-[14px] font-semibold text-foreground";
+export const groupHint="text-[12px] text-muted-foreground";
 export const inputClass="flex-1 min-w-0 border border-border rounded-lg px-3 py-2 text-[13px] bg-secondary text-foreground";
 
 export function FeedGroups() {
@@ -270,7 +273,7 @@ export function FeedGroups() {
           onChange={e=>{value.set(e.value);error.set("");}} onSubmit={submit}/>
         <If when={!!editing()}><SipButton label="取消" variant="ghost" size="sm" onPress={()=>reset()}/></If>
         <SipButton testID="group-submit" label={()=>editing()?"保存":"新建分组"} size="sm" variant="primary"
-          disabled={()=>busy()||!value().trim()} onPress={submit}/>
+          loading={busy} disabled={()=>!value().trim()} onPress={submit}/>
       </View>
     }>
       <View class="gap-2">
@@ -301,17 +304,17 @@ export function FeedGroups() {
             (members()?.shows.length || 0) +
             (members()?.obsidian.length || 0);
           return <View class="flex-row items-center gap-2 border-b border-border" style={{height:41}}>
-            <Ico icon={Folder} size={14} class="text-[#8B857B]"/>
-            <Text class="flex-1 min-w-0 line-clamp-1 text-[13px] font-medium text-[#272520] dark:text-white">{name()}</Text>
-            <Text class={groupHint}>{count()} 项</Text>
+            <Ico icon={Folder} size={14} class="text-muted-foreground"/>
+            <Text class="flex-1 min-w-0 line-clamp-1 text-[13px] font-medium text-foreground">{name()}</Text>
+            <Text class={groupHint+" tabular-nums"}>{count()} 项</Text>
             <Each of={["up","down"]}>{dir=>{
               const up=()=>dir()==="up";
               const off=()=>busy()||(up()?index()===0:index()===feedFolders().length-1);
               return <View testID={`group-${dir()}-${index()}`} role="button" accessibilityLabel={up()?"上移":"下移"}
                 style={{width:24,height:26,opacity:off()?0.25:1,cursor:off()?"default":"pointer"}}
-                class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.07]"
+                class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
                 onPress={()=>{if(!off())void move(name(),up());}}>
-                <Ico icon={up()?ChevronUp:ChevronDown} size={14} class="text-[#635F58] dark:text-[#BEBAB0]"/>
+                <Ico icon={up()?ChevronUp:ChevronDown} size={14} class="text-muted-foreground"/>
               </View>;
             }}</Each>
             <SipButton testID={"group-edit-"+index()} label="改名" size="xs" variant="ghost" disabled={busy} onPress={()=>reset(name())}/>

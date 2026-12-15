@@ -1,6 +1,6 @@
 /**
- * [INPUT]: SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供根层下拉菜单。normalizeModelId 归一化模型 ID。depends on nsh primitives, appStore (unifiedSettings, localAgents, activeChatProviderId, activeChatModel, notify), sipApi.saveSettings, Icons
- * [OUTPUT]: exports SettingsAiScenarios per-scenario Provider & Model routing card (Global Default, Chat Q&A, Deep Read, AI Guide, Subtitle Translation)
+ * [INPUT]: SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供根层下拉菜单。normalizeModelId 归一化模型 ID。depends on nsh primitives, appStore (unifiedSettings, localAgents, activeChatProviderId, activeChatModel, isProviderReadyInSettings, notify), sipApi.saveSettings, Icons
+ * [OUTPUT]: exports SettingsAiScenarios per-scenario Provider & Model routing card (Global Default, Chat & Companion Q&A, Deep Read, AI Guide & HN Summary, Knowledge Cards, Bilingual & Selection Translation, Subtitle Translation, Smart Chapters)
  * [POS]: Mounted inside SettingsAiPanel enabling multi-model & multi-tier assignment across Sip AI workflows
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,6 +12,7 @@ import {
   activeChatModel,
   activeChatProviderId,
   escapeDismissTick,
+  isProviderReadyInSettings,
   localAgents,
   notify,
   unifiedSettings,
@@ -154,7 +155,7 @@ function ScenarioPicker(props: {
                         style={{ cursor: "pointer" }}
                         class={
                           selected()
-                            ? "flex-row items-center justify-between gap-2 rounded-lg bg-[#FAF5F0] dark:bg-[#2A221A] px-2.5 py-1.5"
+                            ? "flex-row items-center justify-between gap-2 rounded-lg bg-sip-dot/10 px-2.5 py-1.5"
                             : "flex-row items-center justify-between gap-2 rounded-lg hover:bg-accent px-2.5 py-1.5 active:opacity-75"
                         }
                       >
@@ -198,11 +199,20 @@ function ScenarioPicker(props: {
 }
 
 interface ScenarioRowDef {
-  id: "default" | "chat" | "article" | "guide" | "translate";
+  id:
+    | "default"
+    | "chat"
+    | "article"
+    | "guide"
+    | "cards"
+    | "bilingual"
+    | "translate"
+    | "chapters";
   title: string;
   desc: string;
   pKey: string;
   mKey: string;
+  googleModeKey?: "translateMode" | "bilingualTranslateMode";
 }
 
 const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
@@ -215,31 +225,54 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
   },
   {
     id: "chat",
-    title: "AI 问答",
-    desc: "文章与单集对话（也可在问答框内随时切换）",
+    title: "AI 问答与伴读",
+    desc: "文章、电子书、音视频伴读对话与知识库提问（也可在问答框随时切换）",
     pKey: "chatProvider",
     mKey: "chatModel",
   },
   {
     id: "article",
     title: "深度精读",
-    desc: "整期深度精读长文，建议使用中高档推理模型",
+    desc: "音视频整期深度精读长文生成，建议使用中高档推理模型",
     pKey: "articleProvider",
     mKey: "articleModel",
   },
   {
     id: "guide",
-    title: "AI 导读",
-    desc: "快速提炼核心观点与时间线",
+    title: "AI 导读与速读",
+    desc: "音视频核心观点导读、Hacker News 社区讨论速读与跨模态学习画像",
     pKey: "guideProvider",
     mKey: "guideModel",
   },
   {
+    id: "cards",
+    title: "知识卡片生成",
+    desc: "文章、音视频与电子书的小红书多页知识卡片提炼与排版",
+    pKey: "cardsProvider",
+    mKey: "cardsModel",
+  },
+  {
+    id: "bilingual",
+    title: "双语对照与划词翻译",
+    desc: "外文文章/动态逐段双语对照、HN 评论双语翻译、漫步摘要与划词 AI 翻译",
+    pKey: "bilingualProvider",
+    mKey: "bilingualModel",
+    googleModeKey: "bilingualTranslateMode",
+  },
+  {
     id: "translate",
-    title: "字幕翻译",
-    desc: "推荐轻量快速模型（如 Gemini 4 Hydrogen / Low）或免费谷歌翻译",
+    title: "音视频字幕翻译",
+    desc: "播客与视频逐句双语字幕批量翻译（推荐轻量快速模型或免费谷歌翻译）",
     pKey: "translateProvider",
     mKey: "translateModel",
+    googleModeKey: "translateMode",
+  },
+  {
+    id: "chapters",
+    title: "智能章节切分",
+    desc: "长播客与视频按话题自动提炼时间戳章节目录",
+    pKey: "chaptersProvider",
+    mKey: "chaptersModel",
   },
 ];
 
@@ -342,16 +375,18 @@ export function SettingsAiScenarios() {
       unifiedSettings.set(saved);
 
       const savedSub = (saved.subcast ?? {}) as Record<string, unknown>;
-      const effChatP =
-        (typeof savedSub.chatProvider === "string" && savedSub.chatProvider) ||
-        (typeof savedSub.defaultProvider === "string" && savedSub.defaultProvider) ||
-        "deepseek";
-      const effChatM =
-        (typeof savedSub.chatModel === "string" && savedSub.chatModel) ||
-        (!savedSub.chatProvider && typeof savedSub.defaultModel === "string"
-          ? savedSub.defaultModel
-          : "") ||
-        "";
+      const rawChatP = typeof savedSub.chatProvider === "string" ? savedSub.chatProvider.trim() : "";
+      const rawDefP =
+        typeof savedSub.defaultProvider === "string" && savedSub.defaultProvider.trim()
+          ? savedSub.defaultProvider.trim()
+          : "deepseek";
+      const useChatP =
+        Boolean(rawChatP) &&
+        (isProviderReadyInSettings(saved, rawChatP) || !isProviderReadyInSettings(saved, rawDefP));
+      const effChatP = useChatP ? rawChatP : rawDefP;
+      const effChatM = useChatP
+        ? (typeof savedSub.chatModel === "string" ? savedSub.chatModel : "")
+        : (typeof savedSub.defaultModel === "string" ? savedSub.defaultModel : "");
       activeChatProviderId.set(effChatP);
       activeChatModel.set(normalizeModelId(effChatP, effChatM));
 
@@ -372,7 +407,7 @@ export function SettingsAiScenarios() {
             按场景分配模型
           </Text>
           <Text class="text-[12px] text-muted-foreground">
-            · 为问答、精读、导读与翻译分别指定服务商和模型档位
+            · 为问答、精读、导读、卡片、双语对照、字幕与章节分别指定服务商和模型档位
           </Text>
         </View>
       </View>
@@ -381,9 +416,20 @@ export function SettingsAiScenarios() {
         <Each of={[...SCENARIO_ROWS]}>
           {(row, idx) => {
             const isDefaultRow = () => row().id === "default";
-            const isTranslateRow = () => row().id === "translate";
-            const isGoogleTranslate = () =>
-              isTranslateRow() && sub().translateMode === "google";
+            const googleKey = () => row().googleModeKey;
+            const supportsGoogle = () => Boolean(googleKey());
+            const isGoogleTranslate = () => {
+              const gk = googleKey();
+              if (!gk) return false;
+              const explicit = sub()[gk];
+              if (explicit === "google") return true;
+              if (gk === "bilingualTranslateMode" && explicit === undefined) {
+                const bp = sub().bilingualProvider;
+                const hasBp = typeof bp === "string" && bp.trim().length > 0;
+                return !hasBp && sub().translateMode === "google";
+              }
+              return false;
+            };
 
             const rawProvVal = (): string => {
               const v = sub()[row().pKey];
@@ -416,7 +462,7 @@ export function SettingsAiScenarios() {
                   label: `跟随全局默认（${providerLabel(defaultProviderId())}）`,
                 });
               }
-              if (isTranslateRow()) {
+              if (supportsGoogle()) {
                 opts.push({
                   value: "__google__",
                   label: "谷歌翻译（免费）",
@@ -504,9 +550,10 @@ export function SettingsAiScenarios() {
                     options={() => providerOptions()}
                     width={168}
                     onSelect={(val) => {
-                      if (val === "__google__") {
+                      const gk = googleKey();
+                      if (val === "__google__" && gk) {
                         void updateScenario(
-                          { translateMode: "google", translateProvider: "", translateModel: "" },
+                          { [gk]: "google", [row().pKey]: "", [row().mKey]: "" },
                           row().title
                         );
                         return;
@@ -516,8 +563,8 @@ export function SettingsAiScenarios() {
                         [row().pKey]: nextP,
                         [row().mKey]: "",
                       };
-                      if (isTranslateRow()) {
-                        patch.translateMode = "auto";
+                      if (gk) {
+                        patch[gk] = "auto";
                       }
                       void updateScenario(patch, row().title);
                     }}
@@ -532,11 +579,12 @@ export function SettingsAiScenarios() {
                     disabled={isGoogleTranslate}
                     width={198}
                     onSelect={(val) => {
+                      const gk = googleKey();
                       const patch: Record<string, unknown> = {
                         [row().mKey]: val,
                       };
-                      if (isTranslateRow() && isGoogleTranslate()) {
-                        patch.translateMode = "auto";
+                      if (gk && isGoogleTranslate()) {
+                        patch[gk] = "auto";
                       }
                       void updateScenario(patch, row().title);
                     }}

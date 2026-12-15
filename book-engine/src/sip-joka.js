@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Joka 的原版 Canvas 渲染器、主题目录、灵感画廊、组合生成器及 Sip 本机字体。
- * [OUTPUT]: 生成原尺寸 PNG。构建脚本复用同一入口生成模板缩略图。
+ * [OUTPUT]: 生成原尺寸 PNG；可选字体离线或拉取失败时自动清理失败缓存并回退内嵌霞鹜文楷出图。构建脚本复用同一入口生成模板缩略图。
  * [POS]: 只接收宿主发来的金句。无网络字体，不向页面插入用户文本。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -45,11 +45,30 @@ const fontMap={"lxgw-wenkai":"wenkai","zhuque-fangsong":"zhuque","noto-sans-sc":
 const files = {zhuque:"zhuque.woff2",wenkai:"wenkai.ttf",serif:"notoserif.otf",sans:"notosans.otf",smiley:"smiley.ttf"};
 const loads = new Map();
 function loadFont(id) {
-  if (!loads.has(id)) loads.set(id,(async()=>{
-    const face = await new FontFace("Sip"+id,`url("/fonts/${files[id]}")`).load();
-    document.fonts.add(face);
-  })());
+  if (!loads.has(id)) {
+    const job = (async () => {
+      const face = await new FontFace("Sip" + id, `url("/fonts/${files[id]}")`).load();
+      document.fonts.add(face);
+    })().catch((err) => {
+      if (loads.get(id) === job) loads.delete(id);
+      throw err;
+    });
+    loads.set(id, job);
+  }
   return loads.get(id);
+}
+function loadFontWithTimeout(id, ms) {
+  let timer;
+  const job = loadFont(id);
+  return Promise.race([
+    job,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        if (loads.get(id) === job) loads.delete(id);
+        reject(new Error("字体下载超时"));
+      }, ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 const logo = new Image();
 logo.src="/joka/logo.png";
@@ -61,8 +80,16 @@ async function render(p) {
   const recipe=recipes.get(p.theme);
   const theme=POSTER_THEMES.find(t=>t.id===(recipe?.themeId ?? p.theme));
   const ratio=POSTER_RATIOS.find(r=>r.id===p.ratio);
-  const font=files[p.fontId]?p.fontId:(fontMap[recipe?.fontId] ?? (brush.has(theme.id)?"wenkai":graphic.has(theme.id)?"sans":"serif"));
-  await loadFont(font);
+  let font=files[p.fontId]?p.fontId:(fontMap[recipe?.fontId] ?? (brush.has(theme.id)?"wenkai":graphic.has(theme.id)?"sans":"serif"));
+  let fallbackFont=false;
+  try {
+    await (font==="wenkai"?loadFont(font):loadFontWithTimeout(font,8500));
+  } catch (err) {
+    if(font==="wenkai") throw err;
+    font="wenkai";
+    fallbackFont=true;
+    await loadFont("wenkai");
+  }
   if(p.showLogo) await logo.decode();
   const orig=p.quoteOrig.trim(), zh=p.quoteZh.trim();
   const text=[orig,zh!==orig?zh:""].filter(Boolean).join("\n\n");
@@ -91,6 +118,7 @@ async function render(p) {
   }, theme, {family:"Sip"+font,weight:graphic.has(theme.id)?700:400,sans:font==="sans"||font==="smiley"}, ratio, typography,
     {author,avatarImage:p.showLogo?logo:null,qrCode:{...DEFAULT_QR_CODE,enabled:!!url,content:url}});
   if(res.truncated) throw new Error("文字太长，请缩短选段或调整比例");
+  res.canvas.dataset.fallbackFont=fallbackFont?"1":"";
   return res.canvas;
 }
 window.sipJoka = {render,themes:POSTER_THEMES.map(({id,name})=>({id,name})).concat(Array.from(recipes,([id,r])=>({id,name:r.name})))};
@@ -100,7 +128,7 @@ window.addEventListener("message", async e=>{
   if(!job || job.type!=="render")return;
   try {
     const canvas=await render(job.payload);
-    send({type:"png",ticket:job.ticket,width:canvas.width,height:canvas.height,dataUri:canvas.toDataURL("image/png")});
+    send({type:"png",ticket:job.ticket,width:canvas.width,height:canvas.height,dataUri:canvas.toDataURL("image/png"),fallbackFont:canvas.dataset.fallbackFont==="1"});
   } catch(err) {send({type:"failed",ticket:job.ticket,message:String(err.message||err)});}
 });
 send({type:"ready"});

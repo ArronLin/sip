@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (Image, Text, View), appStore (mediaShows, personalFeeds), discoverSearch (isDiscoverSubscribed, normDiscoverUrl, socialTrustTag, LinkDirectSpec), socialMeta (platformBadgeMeta), SipButton, Icons, types
- * [OUTPUT]: exports LinkDirectView, LocalHitsGrid, MediaList, SocialGrid, QiaomuGrid, RssGrid, BooksGrid card renderers for CommandSearchCanvas
+ * [OUTPUT]: exports LinkDirectView, LocalHitsGrid, MediaList, SocialGrid, QiaomuGrid, RssGrid, BooksGrid card renderers (with zero-jitter selectedKey keyboard highlight ring) for CommandSearchCanvas
  * [POS]: Pure presentation card grids extracted from CommandSearchCanvas to keep file sizes modular
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,6 +21,8 @@ import {
   socialTrustTag,
 } from "../utils/discoverSearch";
 import { platformBadgeMeta } from "../utils/socialMeta";
+import { SIP_ACCENT } from "../utils/tokens";
+import { SipSpinner } from "./SipArt";
 import {
   BookOpen,
   Eye,
@@ -104,7 +106,11 @@ export function LinkDirectView(props: {
   onLinkSingleRead: (raw: string) => void;
   onPreviewTarget: (target: DiscoverPreviewTarget) => void;
   onLinkSubscribe: (normalizedUrl: string, kind: "media" | "rss" | "social") => void;
+  subscribing?: () => boolean;
+  selectedKey?: () => string | null;
 }) {
+  const isBusy = () => Boolean(props.subscribing?.());
+  const isSel = (k: string) => props.selectedKey?.() === k;
   return (
     <View class="flex-col gap-3">
       <Text class="text-[12px] font-semibold text-muted-foreground">链接直达</Text>
@@ -114,11 +120,15 @@ export function LinkDirectView(props: {
           onPress={() => props.onLinkSingleRead(props.trimmedQuery())}
           role="button"
           style={{ cursor: "pointer" }}
-          class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
+          class={
+            isSel("link:single")
+              ? "flex-row items-center justify-between gap-3 rounded-xl border border-sip-dot bg-accent px-4 py-3 active:opacity-80"
+              : "flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
+          }
         >
           <View class="flex-row items-center gap-3 flex-1 min-w-0">
-            <View class="w-9 h-9 rounded-lg bg-[#FFF3E6] dark:bg-[#322315] items-center justify-center">
-              <Ico icon={BookOpen} size={16} class="text-[#E96F1A]" />
+            <View class="w-9 h-9 rounded-lg bg-sip-dot/12 items-center justify-center">
+              <Ico icon={BookOpen} size={16} class={SIP_ACCENT.icon} />
             </View>
             <View class="flex-1 min-w-0 flex-col gap-0.5">
               <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
@@ -129,7 +139,7 @@ export function LinkDirectView(props: {
               </Text>
             </View>
           </View>
-          <Text class="text-[11px] font-medium text-[#E96F1A]">精读 →</Text>
+          <Text class={`text-[11px] font-medium ${SIP_ACCENT.text}`}>精读 →</Text>
         </View>
       </If>
 
@@ -138,7 +148,11 @@ export function LinkDirectView(props: {
         onPress={() => props.onPreviewTarget(props.linkSpec().previewTarget)}
         role="button"
         style={{ cursor: "pointer" }}
-        class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
+        class={
+          isSel("link:preview")
+            ? "flex-row items-center justify-between gap-3 rounded-xl border border-sip-dot bg-accent px-4 py-3 active:opacity-80"
+            : "flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
+        }
       >
         <View class="flex-row items-center gap-3 flex-1 min-w-0">
           <View class="w-9 h-9 rounded-lg bg-muted items-center justify-center">
@@ -158,14 +172,26 @@ export function LinkDirectView(props: {
 
       <View
         testID="cmd-link-subscribe"
-        onPress={() => props.onLinkSubscribe(props.linkSpec().normalizedUrl, props.linkSpec().kind)}
+        onPress={() => {
+          if (isBusy()) return;
+          props.onLinkSubscribe(props.linkSpec().normalizedUrl, props.linkSpec().kind);
+        }}
         role="button"
-        style={{ cursor: "pointer" }}
-        class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
+        style={{ cursor: isBusy() ? "not-allowed" : "pointer" }}
+        class={`flex-row items-center justify-between gap-3 rounded-xl border ${
+          isSel("link:subscribe") ? "border-sip-dot bg-accent" : "border-border bg-card"
+        } px-4 py-3 ${
+          isBusy() ? "opacity-75" : "hover:bg-accent active:opacity-80"
+        }`}
       >
         <View class="flex-row items-center gap-3 flex-1 min-w-0">
           <View class="w-9 h-9 rounded-lg bg-muted items-center justify-center">
-            <Ico icon={Plus} size={16} class="text-foreground" />
+            <If
+              when={isBusy()}
+              else={<Ico icon={Plus} size={16} class="text-foreground" />}
+            >
+              <SipSpinner size={15} color={SIP_ACCENT.mark} />
+            </If>
           </View>
           <View class="flex-1 min-w-0 flex-col gap-0.5">
             <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
@@ -176,7 +202,9 @@ export function LinkDirectView(props: {
             </Text>
           </View>
         </View>
-        <Text class="text-[11px] font-medium text-foreground">订阅</Text>
+        <Text class="text-[11px] font-medium text-foreground">
+          {isBusy() ? "订阅中…" : "订阅"}
+        </Text>
       </View>
     </View>
   );
@@ -185,6 +213,7 @@ export function LinkDirectView(props: {
 export function LocalHitsGrid(props: {
   items: () => BrainSearchHit[];
   onOpenLocalHit: (hit: BrainSearchHit) => void;
+  selectedKey?: () => string | null;
 }) {
   return (
     <View class="flex-col gap-2.5">
@@ -194,13 +223,19 @@ export function LocalHitsGrid(props: {
             <Each of={row()}>
               {(h) => {
                 const meta = hitMeta(h());
+                const navKey = () => `local:${h().kind}:${h().id}`;
+                const isSel = () => props.selectedKey?.() === navKey();
                 return (
                   <View
                     testID={`cmd-hit-${h().kind}-${h().id}`}
                     onPress={() => props.onOpenLocalHit(h())}
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="flex-1 min-w-0 flex-row items-start gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent active:opacity-80"
+                    class={
+                      isSel()
+                        ? "flex-1 min-w-0 flex-row items-start gap-2.5 rounded-xl border border-sip-dot bg-accent px-3.5 py-2.5 active:opacity-80"
+                        : "flex-1 min-w-0 flex-row items-start gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent active:opacity-80"
+                    }
                   >
                     <View class="w-7 h-7 rounded-lg bg-muted items-center justify-center mt-0.5" style={{ flexShrink: 0 }}>
                       <Ico icon={meta.icon} size={13} class="text-muted-foreground" />
@@ -247,6 +282,7 @@ export function MediaList(props: {
   onPreviewTarget: (target: DiscoverPreviewTarget) => void;
   onSubscribeSource: (opts: SubscribeSourceArgs) => void;
   onOpenSubscribedChannel: (opts: OpenSubscribedArgs) => void;
+  selectedKey?: () => string | null;
 }) {
   return (
     <View class="flex-col gap-2">
@@ -256,6 +292,7 @@ export function MediaList(props: {
             isDiscoverSubscribed(r().feedUrl, "media", mediaShows(), personalFeeds());
           const uKey = normDiscoverUrl(r().feedUrl);
           const key = `media:${uKey}`;
+          const isSel = () => props.selectedKey?.() === key;
           const previewTarget: DiscoverPreviewTarget = {
             kind: "media",
             input: r().feedUrl,
@@ -267,12 +304,18 @@ export function MediaList(props: {
             hasDeep: r().hasDeep,
           };
           return (
-            <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
+            <View
+              class={
+                isSel()
+                  ? "flex-row items-center justify-between gap-3 rounded-xl border border-sip-dot bg-accent px-3.5 py-2.5"
+                  : "flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent"
+              }
+            >
               <View
                 onPress={() => props.onPreviewTarget(previewTarget)}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="flex-1 min-w-0 flex-row items-center gap-3 overflow-hidden"
+                class="flex-1 min-w-0 flex-row items-center gap-3 overflow-hidden active:opacity-75"
               >
                 <If
                   when={r().cover}
@@ -361,6 +404,7 @@ export function SocialGrid(props: {
   onPreviewTarget: (target: DiscoverPreviewTarget) => void;
   onSubscribeSource: (opts: SubscribeSourceArgs) => void;
   onOpenSubscribedChannel: (opts: OpenSubscribedArgs) => void;
+  selectedKey?: () => string | null;
 }) {
   return (
     <View class="flex-col gap-2.5">
@@ -374,6 +418,7 @@ export function SocialGrid(props: {
                 const badge = platformBadgeMeta(p().platform);
                 const trust = socialTrustTag(p());
                 const key = `soc:${p().platform}:${p().id}`;
+                const isSel = () => props.selectedKey?.() === key;
                 const previewTarget: DiscoverPreviewTarget = {
                   kind: "social",
                   input: p().inputUrl,
@@ -384,12 +429,18 @@ export function SocialGrid(props: {
                   bio: p().bio,
                 };
                 return (
-                  <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
+                  <View
+                    class={
+                      isSel()
+                        ? "flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-sip-dot bg-accent px-3.5 py-2.5"
+                        : "flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent"
+                    }
+                  >
                     <View
                       onPress={() => props.onPreviewTarget(previewTarget)}
                       role="button"
                       style={{ cursor: "pointer" }}
-                      class="flex-1 min-w-0 flex-row items-center gap-2.5 overflow-hidden"
+                      class="flex-1 min-w-0 flex-row items-center gap-2.5 overflow-hidden active:opacity-75"
                     >
                       <If
                         when={p().avatar}
@@ -404,7 +455,7 @@ export function SocialGrid(props: {
                         {(av) => (
                           <Image
                             src={av()}
-                            class="rounded-full bg-[#F5F1EA]"
+                            class="rounded-full bg-muted"
                             style={{ width: 36, height: 36, flexShrink: 0 }}
                           />
                         )}
@@ -510,6 +561,7 @@ export function QiaomuGrid(props: {
   onPreviewTarget: (target: DiscoverPreviewTarget) => void;
   onSubscribeSource: (opts: SubscribeSourceArgs) => void;
   onOpenSubscribedChannel: (opts: OpenSubscribedArgs) => void;
+  selectedKey?: () => string | null;
 }) {
   return (
     <View class="flex-col gap-2.5">
@@ -520,6 +572,7 @@ export function QiaomuGrid(props: {
               {(src) => {
                 const sub = () => src().subscribed !== false;
                 const key = `qm:${src().id}`;
+                const isSel = () => props.selectedKey?.() === key;
                 const previewTarget: DiscoverPreviewTarget = {
                   kind: "qiaomu",
                   sourceId: src().id,
@@ -528,12 +581,18 @@ export function QiaomuGrid(props: {
                   siteUrl: src().siteUrl,
                 };
                 return (
-                  <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
+                  <View
+                    class={
+                      isSel()
+                        ? "flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-sip-dot bg-accent px-3.5 py-2.5"
+                        : "flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent"
+                    }
+                  >
                     <View
                       onPress={() => props.onPreviewTarget(previewTarget)}
                       role="button"
                       style={{ cursor: "pointer" }}
-                      class="flex-1 min-w-0 flex-row items-center gap-2.5 overflow-hidden"
+                      class="flex-1 min-w-0 flex-row items-center gap-2.5 overflow-hidden active:opacity-75"
                     >
                       <View class="w-8 h-8 rounded-lg bg-muted items-center justify-center" style={{ flexShrink: 0 }}>
                         <Ico icon={dividerIcon(src().divider)} size={14} class="text-sip-accent" />
@@ -605,6 +664,7 @@ export function RssGrid(props: {
   onPreviewTarget: (target: DiscoverPreviewTarget) => void;
   onSubscribeSource: (opts: SubscribeSourceArgs) => void;
   onOpenSubscribedChannel: (opts: OpenSubscribedArgs) => void;
+  selectedKey?: () => string | null;
 }) {
   return (
     <View class="flex-col gap-2.5">
@@ -616,6 +676,7 @@ export function RssGrid(props: {
                 const sub = () =>
                   isDiscoverSubscribed(item().url, "rss", mediaShows(), personalFeeds());
                 const key = `rss:${normDiscoverUrl(item().url)}`;
+                const isSel = () => props.selectedKey?.() === key;
                 const previewTarget: DiscoverPreviewTarget = {
                   kind: "rss",
                   url: item().url,
@@ -624,12 +685,18 @@ export function RssGrid(props: {
                   description: item().description,
                 };
                 return (
-                  <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
+                  <View
+                    class={
+                      isSel()
+                        ? "flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-sip-dot bg-accent px-3.5 py-2.5"
+                        : "flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent"
+                    }
+                  >
                     <View
                       onPress={() => props.onPreviewTarget(previewTarget)}
                       role="button"
                       style={{ cursor: "pointer" }}
-                      class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden"
+                      class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden active:opacity-75"
                     >
                       <View class="flex-row items-center gap-1.5">
                         <Ico icon={Rss} size={13} class="text-muted-foreground" />
@@ -695,6 +762,7 @@ export function RssGrid(props: {
 export function BooksGrid(props: {
   items: () => HackerBookEntry[];
   onOpenBookDiscover: (bookQuery: string) => void;
+  selectedKey?: () => string | null;
 }) {
   return (
     <View class="flex-col gap-2.5">
@@ -704,16 +772,24 @@ export function BooksGrid(props: {
             <Each of={row()}>
               {(b) => {
                 const title = b().tz ? `${b().tz} · ${b().t}` : b().t;
+                const navKey = () => `book:${b().id}`;
+                const isSel = () => props.selectedKey?.() === navKey();
                 const meta = [(b().a || []).slice(0, 2).join(", "), b().y ? String(b().y) : ""]
                   .filter(Boolean)
                   .join(" · ");
                 return (
-                  <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
+                  <View
+                    class={
+                      isSel()
+                        ? "flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-sip-dot bg-accent px-3.5 py-2.5"
+                        : "flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent"
+                    }
+                  >
                     <View
                       onPress={() => props.onOpenBookDiscover(b().tz || b().t)}
                       role="button"
                       style={{ cursor: "pointer" }}
-                      class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden"
+                      class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden active:opacity-75"
                     >
                       <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
                         {title}

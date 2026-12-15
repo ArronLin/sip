@@ -47,7 +47,6 @@ pub struct SipState {
     pub local_keys: Mutex<HashMap<String, String>>,
     pub preview_articles: Arc<Mutex<HashMap<String, RssArticle>>>,
     pub preview_order: Arc<Mutex<VecDeque<String>>>,
-    pub http: reqwest::Client,
     pub data_dir: PathBuf,
 }
 
@@ -172,21 +171,9 @@ impl SipState {
                     &data_dir.join("sip-books.db"),
                     &data_dir,
                 )?));
-                let http = reqwest::Client::builder()
-                    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Sip/0.1 Chrome/131.0.0.0 Safari/537.36")
-                    .http1_only()
-                    .connect_timeout(std::time::Duration::from_secs(10))
-                    .read_timeout(std::time::Duration::from_secs(15))
-                    .timeout(std::time::Duration::from_secs(20))
-                    .pool_idle_timeout(std::time::Duration::from_secs(15))
-                    .tcp_keepalive(std::time::Duration::from_secs(30))
-                    .gzip(true)
-                    .no_brotli()
-                    .build()?;
                 let book_server = BookAssetServer::start(
                     &rt,
                     Arc::clone(&book_db),
-                    http.clone(),
                     data_dir.clone(),
                 )?;
                 // Reuse SubCast's default data directory so existing subscriptions,
@@ -213,7 +200,6 @@ impl SipState {
                     local_keys: Mutex::new(local_keys),
                     preview_articles: Arc::new(Mutex::new(HashMap::new())),
                     preview_order: Arc::new(Mutex::new(VecDeque::new())),
-                    http,
                     data_dir,
                 });
                 crate::obsidian_source::start_or_refresh_watcher(Arc::clone(&arc));
@@ -221,6 +207,11 @@ impl SipState {
                 Ok(arc)
             })
             .map(Arc::clone)
+    }
+
+    /// Returns the active proxy-aware HTTP client (refreshes automatically on OS/app proxy changes).
+    pub fn http(&self) -> reqwest::Client {
+        crate::http_client::client()
     }
 
     pub fn rss_read(&self) -> parking_lot::MutexGuard<'_, RssDb> {

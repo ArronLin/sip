@@ -446,7 +446,7 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
                     <View
                       class={
                         isCurrent()
-                          ? "flex-row items-center justify-between gap-2.5 rounded-lg bg-[#FAF5F0] dark:bg-[#241F1B] border border-[#E7D8CC] dark:border-[#3A2E25] px-2.5 py-2"
+                          ? "flex-row items-center justify-between gap-2.5 rounded-lg bg-sip-dot/10 border border-sip-dot/35 px-2.5 py-2"
                           : "flex-row items-center justify-between gap-2.5 rounded-lg border border-transparent hover:bg-accent px-2.5 py-2"
                       }
                     >
@@ -456,7 +456,7 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
                             {item().id}
                           </Text>
                           <If when={ctxText().length > 0}>
-                            <View class="rounded bg-[#F2F0EB] dark:bg-[#2A2824] px-1.5 py-0.5">
+                            <View class="rounded bg-muted px-1.5 py-0.5">
                               <Text class="text-[9.5px] font-mono text-muted-foreground">
                                 {ctxText()}
                               </Text>
@@ -484,7 +484,7 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
                           style={{ cursor: "pointer" }}
                           class={
                             isCurrent()
-                              ? "rounded-md bg-[#E96F1A]/12 border border-[#E96F1A]/35 px-2 py-1"
+                              ? "rounded-md bg-sip-dot/12 border border-sip-dot/35 px-2 py-1"
                               : "rounded-md border border-border bg-card hover:bg-accent px-2 py-1 active:opacity-75"
                           }
                         >

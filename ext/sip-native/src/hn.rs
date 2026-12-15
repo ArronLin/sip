@@ -421,12 +421,15 @@ pub(crate) fn story_to_article(
         story.author.clone()
     };
     let title_zh = (!story.title_zh.trim().is_empty()).then(|| story.title_zh.trim().to_string());
-    let summary = if !story.summary_zh.trim().is_empty() {
-        story.summary_zh.trim().to_string()
+    let clean_summary_zh = story.summary_zh.trim();
+    let has_real_summary_zh = !clean_summary_zh.is_empty()
+        && !clean_summary_zh.contains("中文翻译暂未准备");
+    let summary = if has_real_summary_zh {
+        clean_summary_zh.to_string()
     } else if !story.story_text.trim().is_empty() {
         story.story_text.chars().take(240).collect()
     } else {
-        format!("{points}▲ · {comments} 评论 · {dom}")
+        String::new()
     };
     let card = SocialLinkCard {
         url: ext_url.clone(),
@@ -478,6 +481,7 @@ pub(crate) fn story_to_article(
         replies: comments,
         is_repost: false,
         hn: Some(hn_meta),
+        ..Default::default()
     };
     let content_html = (is_self_post && !story.story_text.trim().is_empty())
         .then(|| plain_social_text_to_html(&story.story_text));
@@ -563,7 +567,7 @@ async fn fetch_cloud_stories(
     let (canonical, label, _) = topic_meta(topic);
     if canonical == "rising" || canonical == "productRadar" {
         let v: Value = state
-            .http
+            .http()
             .get(format!("{origin}/api/insights"))
             .timeout(Duration::from_secs(CLOUD_TIMEOUT_SECS))
             .send()
@@ -606,7 +610,7 @@ async fn fetch_cloud_stories(
 
     let url = format!("{origin}/api/stories?topic={canonical}&pointsSort=desc&limit=30");
     let v: Value = state
-        .http
+        .http()
         .get(&url)
         .timeout(Duration::from_secs(CLOUD_TIMEOUT_SECS))
         .send()
@@ -650,7 +654,7 @@ async fn fetch_cloud_stories(
 
 async fn fetch_algolia_search(state: &SipState, url: &str, topic_id: &str, label: &str) -> Result<Vec<HnStory>> {
     let v: Value = state
-        .http
+        .http()
         .get(url)
         .timeout(Duration::from_secs(LOCAL_TIMEOUT_SECS))
         .send()
@@ -706,7 +710,7 @@ async fn fetch_firebase_stories(state: &SipState, kind: &str, topic_id: &str, la
         _ => "topstories",
     };
     let ids: Vec<u64> = state
-        .http
+        .http()
         .get(format!("https://hacker-news.firebaseio.com/v0/{endpoint}.json"))
         .timeout(Duration::from_secs(LOCAL_TIMEOUT_SECS))
         .send()
@@ -715,7 +719,7 @@ async fn fetch_firebase_stories(state: &SipState, kind: &str, topic_id: &str, la
         .json()
         .await?;
     let limit = if kind == "launches" { 60 } else { 25 };
-    let items = fetch_firebase_items(&state.http, &ids[..ids.len().min(limit)]).await;
+    let items = fetch_firebase_items(&state.http(), &ids[..ids.len().min(limit)]).await;
     Ok(items
         .into_iter()
         .filter_map(|item| {

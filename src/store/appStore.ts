@@ -1,12 +1,12 @@
 /**
  * [INPUT]: depends on signal/computed/colorScheme/Storage from "nsh", sipApi from ../api/client, types from ../types, theme helpers from ../utils/tokens, font helpers from ../utils/fonts
- * [OUTPUT]: 管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [OUTPUT]: 导出 `isProviderReadyInSettings` 并在 `syncChatModelFromSettings` 中自动越过未配置 Key 的旧服务商同步到就绪的默认引擎/本机 Agent；跨全类型频道切换与窗口前后台切换时完整刷盘文章阅读心跳（`flushActiveReadTracker`/`handleAppLifecycleChange`），阅读或切换已读态实时同步个人源/动态源/本地文件夹未读角标（`adjustSourceUnread`），文章与收藏列表支持 `offset` 分页加载与 `J` 键按可见筛选列表导航预取（`loadOlderArticles`/`moreArticles`/`pagingArticles`/`navigateStream`），单源刷新免 `/bootstrap` 直更订阅计数，并提供 `openHighlightFromCommand`/`pendingHighlightFocus` 直达深层金句定位与短摘要单次异步全文补抓。管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、按需水合文章原位回写（`applyHydratedArticle`）、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { colorScheme, computed, signal, Storage } from "nsh";
+import { colorScheme, computed, lifecycle, signal, Storage } from "nsh";
 import { checkForPackage, checkForUpdate } from "nsh/updater";
-import { sipApi } from "../api/client";
+import { bumpSettingsWriteEpoch, getSettingsWriteEpoch, sipApi } from "../api/client";
 import type {
   ChannelSelection,
   ChatTurn,
@@ -128,8 +128,76 @@ export const articleReadAloudTick = signal(0);
 export const mediaFullscreen = signal(false);
 export const cardDeckNavTick = signal<{ dir: -1 | 1; n: number }>({ dir: 1, n: 0 });
 export const lightboxNavTick = signal<{ dir: -1 | 1; n: number }>({ dir: 1, n: 0 });
+export type LightboxActionKind =
+  | "zoomIn"
+  | "zoomOut"
+  | "zoomReset"
+  | "first"
+  | "last"
+  | "openExternal";
+export const lightboxActionTick = signal<{ kind: LightboxActionKind; n: number }>({
+  kind: "zoomReset",
+  n: 0,
+});
 export const escapeDismissTick = signal(0);
 export const lightboxActive = signal(false);
+
+export interface ImageLightboxState {
+  images: string[];
+  captions?: (string | null | undefined)[];
+  index: number;
+  originUrl?: string | null;
+}
+
+export const imageLightbox = signal<ImageLightboxState | null>(null);
+
+export function openImageLightbox(
+  images: string[],
+  index = 0,
+  opts?: { originUrl?: string | null; captions?: (string | null | undefined)[] }
+) {
+  const cleanImages: string[] = [];
+  const cleanCaptions: (string | null | undefined)[] = [];
+  let mappedIndex = -1;
+
+  for (let i = 0; i < (images?.length ?? 0); i++) {
+    const trimmed = (images[i] ?? "").trim();
+    if (!trimmed) continue;
+    if (i === index) {
+      mappedIndex = cleanImages.length;
+    }
+    cleanImages.push(trimmed);
+    cleanCaptions.push(opts?.captions?.[i] ?? null);
+  }
+
+  if (cleanImages.length === 0) return;
+  const clamped = Math.max(
+    0,
+    Math.min(cleanImages.length - 1, mappedIndex >= 0 ? mappedIndex : index)
+  );
+  imageLightbox.set({
+    images: cleanImages,
+    captions: opts?.captions ? cleanCaptions : undefined,
+    index: clamped,
+    originUrl: opts?.originUrl ?? null,
+  });
+  lightboxActive.set(true);
+}
+
+export function setImageLightboxIndex(next: number) {
+  const cur = imageLightbox();
+  if (!cur || cur.images.length === 0) return;
+  const clamped = Math.max(0, Math.min(cur.images.length - 1, next));
+  if (clamped === cur.index) return;
+  imageLightbox.set({ ...cur, index: clamped });
+}
+
+export function closeImageLightbox() {
+  if (imageLightbox() !== null) {
+    imageLightbox.set(null);
+  }
+  lightboxActive.set(false);
+}
 
 export interface PendingSocialLoginRequest {
   platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu";
@@ -245,6 +313,9 @@ export interface CompanionTypographyPrefs {
   chatLetterSpacing: number;
   subtitleFont: string;
   subtitleLineHeight: number;
+  subtitleZhColor: string;
+  subtitleOrigColor: string;
+  subtitleLook: "box" | "outline";
   cardExportDir: string;
 }
 
@@ -275,6 +346,9 @@ export const companionPrefs = computed<CompanionTypographyPrefs>(() => {
         ? sub.sipSubtitleFont
         : fallbackFont,
     subtitleLineHeight: typeof sub.sipSubtitleLineHeight === "number" ? sub.sipSubtitleLineHeight : 1.6,
+    subtitleZhColor: typeof sub.sipSubtitleZhColor === "string" ? sub.sipSubtitleZhColor : "",
+    subtitleOrigColor: typeof sub.sipSubtitleOrigColor === "string" ? sub.sipSubtitleOrigColor : "",
+    subtitleLook: sub.sipSubtitleLook === "outline" ? "outline" : "box",
     cardExportDir: typeof sub.sipCardExportDir === "string" ? sub.sipCardExportDir : "",
   };
 });
@@ -299,14 +373,21 @@ export async function updateCompanionPrefs(patch: Partial<CompanionTypographyPre
   if (patch.chatLetterSpacing !== undefined) nextSub.sipChatTrack = patch.chatLetterSpacing;
   if (patch.subtitleFont !== undefined) nextSub.sipSubtitleFont = patch.subtitleFont;
   if (patch.subtitleLineHeight !== undefined) nextSub.sipSubtitleLineHeight = patch.subtitleLineHeight;
+  if (patch.subtitleZhColor !== undefined) nextSub.sipSubtitleZhColor = patch.subtitleZhColor;
+  if (patch.subtitleOrigColor !== undefined) nextSub.sipSubtitleOrigColor = patch.subtitleOrigColor;
+  if (patch.subtitleLook !== undefined) nextSub.sipSubtitleLook = patch.subtitleLook;
   if (patch.cardExportDir !== undefined) nextSub.sipCardExportDir = patch.cardExportDir;
 
   if (u) {
+    bumpSettingsWriteEpoch();
     unifiedSettings.set({ ...u, subcast: nextSub });
   }
+  const writeEpoch = getSettingsWriteEpoch();
   try {
     const saved = await sipApi.saveSettings({ subcast: nextSub });
-    unifiedSettings.set(saved);
+    if (getSettingsWriteEpoch() <= writeEpoch + 1) {
+      unifiedSettings.set(saved);
+    }
   } catch (e) {
     notify(`保存排版偏好失败：${String(e)}`, "error");
   }
@@ -332,10 +413,14 @@ async function savePinnedSystemFonts(nextList: string[]) {
   if (!u) return;
   const prevSub = (u.subcast ?? {}) as Record<string, unknown>;
   const nextSub: Record<string, unknown> = { ...prevSub, sipPinnedFonts: nextList };
+  bumpSettingsWriteEpoch();
   unifiedSettings.set({ ...u, subcast: nextSub });
+  const writeEpoch = getSettingsWriteEpoch();
   try {
     const saved = await sipApi.saveSettings({ subcast: nextSub });
-    unifiedSettings.set(saved);
+    if (getSettingsWriteEpoch() <= writeEpoch + 1) {
+      unifiedSettings.set(saved);
+    }
   } catch (e) {
     notify(`保存常用字体失败：${String(e)}`, "error");
   }
@@ -396,6 +481,9 @@ export async function resetTypographyScope(scope: "article" | "read" | "chat" | 
     await updateCompanionPrefs({
       subtitleFont: "LXGW WenKai",
       subtitleLineHeight: 1.6,
+      subtitleZhColor: "",
+      subtitleOrigColor: "",
+      subtitleLook: "box",
     });
   }
   notify("已恢复默认排版");
@@ -412,10 +500,112 @@ export const hasAiReady = computed<boolean>(() => {
 
 // ── Stream List State ─────────────────────────────────────────────────────────
 export const articles = signal<RssArticle[]>([]);
+export const moreArticles = signal(false);
+export const pagingArticles = signal(false);
+let articlePageGen = 0;
+
 export const episodes = signal<MediaEpisode[]>([]);
 export const moreEpisodes=signal(false);
 export const pagingEpisodes=signal(false);
 let mediaPage=0;
+
+function buildArticleListParams(
+  ch: ChannelSelection,
+  offset = 0
+): Parameters<typeof sipApi.listArticles>[0] | null {
+  switch (ch.mode) {
+    case "qiaomu":
+      return {
+        origin: "qiaomu",
+        sourceId: ch.sourceId,
+        divider: ch.divider,
+        onlyUnread: streamFilter() === "unread",
+        onlyBookmarked: streamFilter() === "bookmarked",
+        query: searchQuery(),
+        limit: 120,
+        offset,
+      };
+    case "personal":
+      return {
+        origin: ch.groupName ? undefined : "personal",
+        sourceId: ch.feedId,
+        groupName: ch.groupName,
+        onlyUnread: streamFilter() === "unread",
+        onlyBookmarked: streamFilter() === "bookmarked",
+        query: searchQuery(),
+        limit: 120,
+        offset,
+      };
+    case "social":
+      if (ch.platform === "hn" && !ch.feedId) return null;
+      return {
+        origin: "social",
+        sourceId: ch.feedId,
+        onlyUnread: streamFilter() === "unread",
+        onlyBookmarked: streamFilter() === "bookmarked",
+        query: searchQuery(),
+        limit: 120,
+        offset,
+      };
+    case "obsidian":
+      return {
+        origin: "obsidian",
+        sourceId: ch.sourceId,
+        onlyUnread: streamFilter() === "unread",
+        onlyBookmarked: streamFilter() === "bookmarked",
+        query: streamFilter() === "highlighted" ? `has:highlights ${searchQuery()}` : searchQuery(),
+        limit: 120,
+        offset,
+      };
+    case "x_bookmarks": {
+      const folderFilter = ch.folder ? `label:"${ch.folder}"` : "";
+      const combinedQuery = [folderFilter, searchQuery().trim()].filter(Boolean).join(" ");
+      return {
+        origin: "x_bookmark",
+        onlyUnread: streamFilter() === "unread",
+        onlyBookmarked: streamFilter() === "bookmarked",
+        query: combinedQuery,
+        limit: 120,
+        offset,
+      };
+    }
+    case "bookmarks":
+      return {
+        onlyBookmarked: true,
+        query: searchQuery(),
+        limit: 120,
+        offset,
+      };
+    default:
+      return null;
+  }
+}
+
+export async function loadOlderArticles() {
+  const ch = activeChannel();
+  if (previewSession() || !moreArticles() || pagingArticles()) return;
+  const params = buildArticleListParams(ch, articles().length);
+  if (!params) return;
+  const generation = articlePageGen;
+  pagingArticles.set(true);
+  try {
+    const page = await sipApi.listArticles(params);
+    if (generation !== articlePageGen || activeChannel() !== ch) return;
+    const seen = new Set(articles().map((a) => a.id));
+    const fresh = page.articles.filter((a) => !seen.has(a.id));
+    moreArticles.set(Boolean(page.hasMore) && fresh.length > 0);
+    if (fresh.length > 0) {
+      articles.update((prev) => [...prev, ...fresh]);
+      ensureBilingualTitles(
+        fresh.filter((a) => !a.titleZh).map((a) => ({ id: a.id, text: a.title }))
+      );
+    }
+  } catch (e) {
+    notify("加载更多文章失败：" + String(e), "error");
+  } finally {
+    if (generation === articlePageGen) pagingArticles.set(false);
+  }
+}
 
 export async function loadOlderEpisodes(){
   const ch=activeChannel();
@@ -606,10 +796,19 @@ function isMissingAiKeyError(err: unknown): boolean {
 export function startTaskPolling() {
   if (taskPollTimer) return;
   let revTick = 0;
+  let idleTick = 0;
   taskPollTimer = setInterval(async () => {
     try {
+      const appActive = lifecycle() === "active";
+      const hasRunningTasks = activeTasks().some((t) => !t.done);
+      if (!appActive && !hasRunningTasks) {
+        idleTick++;
+        if (idleTick % 8 !== 0) return;
+      } else {
+        idleTick = 0;
+      }
       revTick++;
-      if (revTick % 3 === 0 && obsidianSources().length > 0) {
+      if (appActive && revTick % 3 === 0 && obsidianSources().length > 0) {
         void sipApi
           .getObsidianRevision()
           .then(async ({ revision }) => {
@@ -670,8 +869,10 @@ export function startTaskPolling() {
 }
 
 export async function reloadSettings() {
+  const readEpoch = getSettingsWriteEpoch();
   try {
     const s = await sipApi.getSettings();
+    if (readEpoch !== getSettingsWriteEpoch()) return;
     if (appearanceTouchedByUser) {
       unifiedSettings.set({
         ...s,
@@ -691,17 +892,32 @@ export async function reloadSettings() {
   }
 }
 
+export function isProviderReadyInSettings(s: UnifiedSettings | null, pid: string): boolean {
+  if (!pid) return false;
+  if (pid.startsWith("cli-")) {
+    const agents = localAgents();
+    if (agents.length === 0) return true;
+    return agents.some((a) => a.id === pid && a.login !== "needsLogin");
+  }
+  const p = s?.providers?.find((x) => x.id === pid);
+  return Boolean(p && (p.hasKey || !p.needsKey));
+}
+
 function syncChatModelFromSettings(s: UnifiedSettings) {
   const sub = s.subcast as Record<string, unknown>;
-  const pid =
-    (typeof sub.chatProvider === "string" && sub.chatProvider) ||
-    (typeof sub.defaultProvider === "string" && sub.defaultProvider) ||
-    "deepseek";
-  const mdl =
-    (typeof sub.chatModel === "string" && sub.chatModel) ||
-    (typeof sub.defaultModel === "string" && sub.defaultModel) ||
-    "";
-  if (!activeChatProviderId()) {
+  const rawChatP = typeof sub.chatProvider === "string" ? sub.chatProvider.trim() : "";
+  const rawDefP =
+    typeof sub.defaultProvider === "string" && sub.defaultProvider.trim()
+      ? sub.defaultProvider.trim()
+      : "deepseek";
+  const useChatP =
+    Boolean(rawChatP) && (isProviderReadyInSettings(s, rawChatP) || !isProviderReadyInSettings(s, rawDefP));
+  const pid = useChatP ? rawChatP : rawDefP;
+  const rawChatM = typeof sub.chatModel === "string" ? sub.chatModel.trim() : "";
+  const rawDefM = typeof sub.defaultModel === "string" ? sub.defaultModel.trim() : "";
+  const mdl = useChatP ? rawChatM : rawDefM;
+  const cur = activeChatProviderId();
+  if (!cur || (!isProviderReadyInSettings(s, cur) && isProviderReadyInSettings(s, pid))) {
     activeChatProviderId.set(pid);
     activeChatModel.set(mdl);
   }
@@ -827,6 +1043,7 @@ export const pendingDiscoverReturn = signal<DiscoverReturnState | null>(null);
 export const pendingDiscoverQiaomuDivider = signal<string | null>(null);
 export const pendingDiscoverQuery = signal<string | null>(null);
 export const pendingDiscoverBookQuery = signal<string | null>(null);
+export const pendingHighlightFocus = signal<{ id: string; query: string } | null>(null);
 
 export function openDiscoverPage(tab?: string, qiaomuDivider?: string, initialQuery?: string) {
   previewSession.set(null);
@@ -849,6 +1066,11 @@ export function openDiscoverBookFromCommand(bookQuery: string) {
   previewSession.set(null);
   pendingDiscoverBookQuery.set(bookQuery.trim());
   void selectChannel({ mode: "discover", tab: "books", label: "探索发现" });
+}
+
+export async function openHighlightFromCommand(highlightId: string, rawQuery = "") {
+  pendingHighlightFocus.set({ id: highlightId, query: rawQuery.trim() });
+  await selectChannel({ mode: "highlights", label: "金句与海报" });
 }
 
 export async function openEpisodeFromCommand(episodeId: string) {
@@ -939,6 +1161,8 @@ export async function openPreviewArticle(
   });
   streamError.set(null);
   streamLoading.set(false);
+  moreArticles.set(false);
+  pagingArticles.set(false);
   activeChannel.set({ mode: "personal", label: feedTitle });
   articles.set(list);
   ensureBilingualTitles(
@@ -975,6 +1199,7 @@ export async function bootstrapApp() {
   streamLoading.set(true);
   streamError.set(null);
   startTaskPolling();
+  const bootSettingsEpoch = getSettingsWriteEpoch();
   try {
     const data = await sipApi.bootstrap();
     qiaomuSources.set(data.qiaomuSources);
@@ -996,7 +1221,9 @@ export async function bootstrapApp() {
         void loadCurrentStream(false);
       }
     });
-    unifiedSettings.set(data.settings);
+    if (bootSettingsEpoch === getSettingsWriteEpoch()) {
+      unifiedSettings.set(data.settings);
+    }
     if (!appearanceTouchedByUser) {
       applySipAppearance(data.settings?.sip?.themeId, data.settings?.sip?.colorMode);
       void Storage.setItem(
@@ -1025,11 +1252,11 @@ export async function bootstrapApp() {
       inspectorWidth.set(Math.max(INSPECTOR_MIN_WIDTH, data.settings.sip.inspectorWidth || INSPECTOR_DEFAULT_WIDTH));
     }
 
-    // Wave 0: render primary stream immediately before secondary preloads
+    // Wave 0: render primary stream immediately; run initial remote sync without blocking Wave 1 hydration
     await loadCurrentStream(false);
     const needsInitialSync = articles().length === 0 || data.qiaomuSources.length === 0;
     if (needsInitialSync) {
-      await syncQiaomuCurrent(true);
+      void syncQiaomuCurrent(true);
     }
 
     // Wave 1 (+250ms): active fonts, knowledge counts, and background feed sync
@@ -1066,9 +1293,12 @@ export async function bootstrapApp() {
 export async function openReadingGuide() {
   onboardingOpen.set(true);
   void scanLocalAgents(true);
+  const readEpoch = getSettingsWriteEpoch();
   try {
     const fresh = await sipApi.getSettings();
-    unifiedSettings.set(fresh);
+    if (readEpoch === getSettingsWriteEpoch()) {
+      unifiedSettings.set(fresh);
+    }
   } catch {
     // Keep existing cached settings
   }
@@ -1118,6 +1348,8 @@ export async function openKnowledgeHub(preferred?: "highlights" | "vocab" | "sta
 
 export async function selectChannel(next: ChannelSelection) {
   const current = activeChannel();
+  flushActiveReadTracker();
+  pausedReadTracker = null;
   previewSession.set(null);
   if (next.mode !== "discover" || !pendingDiscoverPreview()) {
     pendingDiscoverReturn.set(null);
@@ -1129,13 +1361,15 @@ export async function selectChannel(next: ChannelSelection) {
     current.mode === "x_bookmarks" ||
     current.mode === "social"
   ) {
-    flushActiveReadTracker();
     selectedArticleId.set(null);
     activeArticle.set(null);
     articleLoading.set(false);
     articles.set([]);
+    moreArticles.set(false);
+    pagingArticles.set(false);
   }
   activeChannel.set(next);
+  titleQueue.clear();
   if (next.mode === "bookmarks" || next.mode === "x_bookmarks") {
     lastSavedTab.set(next.mode);
   } else if (next.mode === "highlights" || next.mode === "vocab" || next.mode === "stats") {
@@ -1234,6 +1468,8 @@ export function ensureBilingualTitles(items: { id: string; text: string }[]) {
   }
 }
 
+let streamReqSeq = 0;
+
 export async function loadCurrentStream(remoteRefresh: boolean) {
   const ch = activeChannel();
   if (ch.mode === "discover" || ch.mode === "walk") {
@@ -1250,6 +1486,8 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
   if (ch.mode === "settings") {
     return;
   }
+  const reqSeq = ++streamReqSeq;
+  const isStale = () => reqSeq !== streamReqSeq || activeChannel() !== ch;
   streamLoading.set(true);
   streamError.set(null);
   try {
@@ -1259,11 +1497,12 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         const s = await sipApi.listShows();
         mediaShows.set(s.shows);
       }
+      if (isStale()) return;
       const generation=++mediaPage;
       moreEpisodes.set(false);
       pagingEpisodes.set(false);
       const res = await sipApi.listEpisodes(ch.showId, 80);
-      if(generation!==mediaPage || activeChannel()!==ch)return;
+      if(generation!==mediaPage || isStale())return;
       moreEpisodes.set(res.hasMore);
       episodes.set(res.episodes);
       ensureBilingualTitles(res.episodes.map((e) => ({ id: e.id, text: e.title })));
@@ -1277,16 +1516,12 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         await syncQiaomuCurrent(true);
         return;
       }
-      const res = await sipApi.listArticles({
-        origin: "qiaomu",
-        sourceId: ch.sourceId,
-        divider: ch.divider,
-        onlyUnread: streamFilter() === "unread",
-        onlyBookmarked: streamFilter() === "bookmarked",
-        query: searchQuery(),
-        limit: 120,
-      });
-      if (activeChannel() !== ch) return;
+      const artGen = ++articlePageGen;
+      moreArticles.set(false);
+      pagingArticles.set(false);
+      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      if (artGen !== articlePageGen || isStale()) return;
+      moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
       ensureBilingualTitles(
         res.articles
@@ -1310,20 +1545,21 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         return;
       }
       if (remoteRefresh) {
-        await sipApi.refreshPersonal(ch.feedId);
-        const boot = await sipApi.bootstrap();
-        personalFeeds.set(boot.personalFeeds);
+        const refRes = await sipApi.refreshPersonal(ch.feedId);
+        if (refRes?.personalFeeds) {
+          personalFeeds.set(refRes.personalFeeds);
+        } else {
+          const boot = await sipApi.bootstrap();
+          personalFeeds.set(boot.personalFeeds);
+        }
       }
-      const res = await sipApi.listArticles({
-        origin: ch.groupName ? undefined : "personal",
-        sourceId: ch.feedId,
-        groupName: ch.groupName,
-        onlyUnread: streamFilter() === "unread",
-        onlyBookmarked: streamFilter() === "bookmarked",
-        query: searchQuery(),
-        limit: 120,
-      });
-      if (activeChannel() !== ch) return;
+      if (isStale()) return;
+      const artGen = ++articlePageGen;
+      moreArticles.set(false);
+      pagingArticles.set(false);
+      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      if (artGen !== articlePageGen || isStale()) return;
+      moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
       ensureBilingualTitles(
         res.articles
@@ -1340,8 +1576,11 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const targetChannelPlatform = ch.platform;
       const targetFeedId = ch.feedId;
       if (targetChannelPlatform === "hn" && !targetFeedId) {
+        articlePageGen++;
+        moreArticles.set(false);
+        pagingArticles.set(false);
         const res = await sipApi.fetchHnStories({ topic: "frontpage" });
-        if (activeChannel() !== ch) return;
+        if (isStale()) return;
         const q = searchQuery().trim().toLowerCase();
         const f = streamFilter();
         const filtered = res.articles.filter((a) => {
@@ -1369,19 +1608,21 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         return;
       }
       if (remoteRefresh) {
-        await sipApi.refreshSocial(targetFeedId);
-        const boot = await sipApi.bootstrap();
-        personalFeeds.set(boot.personalFeeds);
+        const refRes = await sipApi.refreshSocial(targetFeedId);
+        if (refRes?.personalFeeds) {
+          personalFeeds.set(refRes.personalFeeds);
+        } else {
+          const boot = await sipApi.bootstrap();
+          personalFeeds.set(boot.personalFeeds);
+        }
       }
-      const res = await sipApi.listArticles({
-        origin: "social",
-        sourceId: targetFeedId,
-        onlyUnread: streamFilter() === "unread",
-        onlyBookmarked: streamFilter() === "bookmarked",
-        query: searchQuery(),
-        limit: 120,
-      });
-      if (activeChannel() !== ch) return;
+      if (isStale()) return;
+      const artGen = ++articlePageGen;
+      moreArticles.set(false);
+      pagingArticles.set(false);
+      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      if (artGen !== articlePageGen || isStale()) return;
+      moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
       ensureBilingualTitles(
         res.articles
@@ -1406,15 +1647,13 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         const resScan = await sipApi.scanObsidianSource(ch.sourceId);
         obsidianSources.set(resScan.sources);
       }
-      const res = await sipApi.listArticles({
-        origin: "obsidian",
-        sourceId: ch.sourceId,
-        onlyUnread: streamFilter() === "unread",
-        onlyBookmarked: streamFilter() === "bookmarked",
-        query: streamFilter() === "highlighted" ? `has:highlights ${searchQuery()}` : searchQuery(),
-        limit: 200,
-      });
-      if (activeChannel() !== ch) return;
+      if (isStale()) return;
+      const artGen = ++articlePageGen;
+      moreArticles.set(false);
+      pagingArticles.set(false);
+      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      if (artGen !== articlePageGen || isStale()) return;
+      moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
       if (!selectedArticleId() && res.articles.length > 0) {
         void openArticle(res.articles[0].id);
@@ -1435,16 +1674,13 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       } else {
         void refreshXStatus(false);
       }
-      const folderFilter = ch.folder ? `label:"${ch.folder}"` : "";
-      const combinedQuery = [folderFilter, searchQuery().trim()].filter(Boolean).join(" ");
-      const res = await sipApi.listArticles({
-        origin: "x_bookmark",
-        onlyUnread: streamFilter() === "unread",
-        onlyBookmarked: streamFilter() === "bookmarked",
-        query: combinedQuery,
-        limit: 200,
-      });
-      if (activeChannel() !== ch) return;
+      if (isStale()) return;
+      const artGen = ++articlePageGen;
+      moreArticles.set(false);
+      pagingArticles.set(false);
+      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      if (artGen !== articlePageGen || isStale()) return;
+      moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
       ensureBilingualTitles(
         res.articles
@@ -1455,12 +1691,12 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         void openArticle(res.articles[0].id);
       }
     } else if (ch.mode === "bookmarks") {
-      const res = await sipApi.listArticles({
-        onlyBookmarked: true,
-        query: searchQuery(),
-        limit: 200,
-      });
-      if (activeChannel() !== ch) return;
+      const artGen = ++articlePageGen;
+      moreArticles.set(false);
+      pagingArticles.set(false);
+      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      if (artGen !== articlePageGen || isStale()) return;
+      moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
       ensureBilingualTitles(
         res.articles
@@ -1469,11 +1705,13 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       );
     }
   } catch (e) {
-    const msg = String(e);
-    streamError.set(msg);
-    notify(msg, "error");
+    if (!isStale()) {
+      const msg = String(e);
+      streamError.set(msg);
+      notify(msg, "error");
+    }
   } finally {
-    if (activeChannel() === ch) streamLoading.set(false);
+    if (!isStale()) streamLoading.set(false);
   }
 }
 
@@ -1492,16 +1730,12 @@ export async function syncQiaomuCurrent(showFeedback: boolean) {
       qiaomuSources.set(res.sources);
     }
     if (activeChannel() !== ch) return;
-    const list = await sipApi.listArticles({
-      origin: "qiaomu",
-      sourceId: ch.sourceId,
-      divider: ch.divider,
-      onlyUnread: streamFilter() === "unread",
-      onlyBookmarked: streamFilter() === "bookmarked",
-      query: searchQuery(),
-      limit: 120,
-    });
-    if (activeChannel() !== ch) return;
+    const artGen = ++articlePageGen;
+    moreArticles.set(false);
+    pagingArticles.set(false);
+    const list = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+    if (artGen !== articlePageGen || activeChannel() !== ch) return;
+    moreArticles.set(Boolean(list.hasMore));
     articles.set(list.articles);
     ensureBilingualTitles(
       list.articles
@@ -1525,22 +1759,55 @@ export async function syncQiaomuCurrent(showFeedback: boolean) {
 }
 
 // ── Keyboard Navigation (j / k / e / s / l) ───────────────────────────────────
+function getNavigableEpisodes() {
+  const q = searchQuery().trim().toLowerCase();
+  const f = streamFilter();
+  return episodes().filter((ep) => {
+    if (f === "transcribed" && !ep.hasTranscript) return false;
+    if (f === "unread" && ep.watchedOverride === "done") return false;
+    if (q) {
+      const hay = `${ep.title} ${translatedTitles()[ep.id] ?? ""} ${ep.showTitle ?? ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function getNavigableArticles() {
+  const list = articles();
+  const ch = activeChannel();
+  if (ch.mode !== "social") return list;
+  const channelPlat = !ch.feedId ? ch.platform : undefined;
+  const pf = channelPlat || socialPlatformFilter();
+  const originalOnly = Boolean(sipSettings().socialOriginalOnly);
+  if ((!pf || pf === "all") && !originalOnly) return list;
+  return list.filter((a) => {
+    const m = parseSocialMeta(a.socialMetaJson);
+    if (pf && pf !== "all" && m?.platform !== pf) return false;
+    if (originalOnly && m?.isRepost) return false;
+    return true;
+  });
+}
+
 export function navigateStream(delta: 1 | -1) {
   const ch = activeChannel();
   if (ch.mode === "walk" || ("fromWalk" in ch && ch.fromWalk) || ch.mode === "highlights" || ch.mode === "vocab") return;
   if (ch.mode === "media") {
-    const list = episodes();
+    const list = getNavigableEpisodes();
     if (list.length === 0) return;
     const idx = list.findIndex((e) => e.id === selectedEpisodeId());
     const nextIdx =
       idx === -1 ? 0 : Math.max(0, Math.min(list.length - 1, idx + delta));
     void openEpisode(list[nextIdx].id);
   } else {
-    const list = articles();
+    const list = getNavigableArticles();
     if (list.length === 0) return;
     const idx = list.findIndex((a) => a.id === selectedArticleId());
     const nextIdx =
       idx === -1 ? 0 : Math.max(0, Math.min(list.length - 1, idx + delta));
+    if (delta > 0 && nextIdx >= list.length - 3 && moreArticles() && !pagingArticles()) {
+      void loadOlderArticles();
+    }
     void openArticle(list[nextIdx].id);
   }
 }
@@ -1556,18 +1823,41 @@ export async function archiveAndAdvance() {
 }
 
 const articleChatMemory = new Map<string, ChatTurn[]>();
+const MAX_ARTICLE_CHAT_CACHE = 64;
+
+function rememberArticleChat(id: string, turns: ChatTurn[]) {
+  if (articleChatMemory.has(id)) articleChatMemory.delete(id);
+  articleChatMemory.set(id, turns);
+  if (articleChatMemory.size > MAX_ARTICLE_CHAT_CACHE) {
+    const oldest = articleChatMemory.keys().next().value;
+    if (oldest) articleChatMemory.delete(oldest);
+  }
+}
 
 // Track dwell time & quick-skip signals purely locally for "为你推荐" & "学习统计"
-let activeReadTracker: {
+interface ReadTrackerSnapshot {
   itemId: string;
   sourceId: string;
   sourceTitle: string;
   title: string;
   modality: "article" | "social";
   startedAt: number;
-} | null = null;
+}
 
-function flushActiveReadTracker() {
+const ARTICLE_STREAM_MODES = new Set([
+  "qiaomu",
+  "personal",
+  "social",
+  "obsidian",
+  "x_bookmarks",
+  "bookmarks",
+]);
+
+let activeReadTracker: ReadTrackerSnapshot | null = null;
+let pausedReadTracker: Omit<ReadTrackerSnapshot, "startedAt"> | null = null;
+const attemptedFulltextIds = new Set<string>();
+
+export function flushActiveReadTracker() {
   if (!activeReadTracker) return;
   const elapsedSec = Math.round((Date.now() - activeReadTracker.startedAt) / 1000);
   const prev = activeReadTracker;
@@ -1609,13 +1899,60 @@ function flushActiveReadTracker() {
   }
 }
 
+export function handleAppLifecycleChange(state: string) {
+  if (state !== "active") {
+    if (activeReadTracker) {
+      pausedReadTracker = {
+        itemId: activeReadTracker.itemId,
+        sourceId: activeReadTracker.sourceId,
+        sourceTitle: activeReadTracker.sourceTitle,
+        title: activeReadTracker.title,
+        modality: activeReadTracker.modality,
+      };
+      flushActiveReadTracker();
+    }
+    return;
+  }
+  if (
+    !activeReadTracker &&
+    pausedReadTracker &&
+    ARTICLE_STREAM_MODES.has(activeChannel().mode) &&
+    selectedArticleId() === pausedReadTracker.itemId
+  ) {
+    activeReadTracker = {
+      ...pausedReadTracker,
+      startedAt: Date.now(),
+    };
+    pausedReadTracker = null;
+  }
+}
+
 function updateFolderUnread(sourceId: string, change: number | "clear") {
   obsidianSources.update(sources => sources.map(s => s.id !== sourceId ? s : {
     ...s, unreadCount: change === "clear" ? 0 : Math.max(0, s.unreadCount + change),
   }));
 }
 
+function adjustSourceUnread(origin: string, sourceId: string, delta: number) {
+  if (!sourceId || delta === 0) return;
+  if (origin === "obsidian") {
+    updateFolderUnread(sourceId, delta);
+  } else if (origin === "personal" || origin === "social") {
+    personalFeeds.update((feeds) =>
+      feeds.map((f) =>
+        f.id !== sourceId
+          ? f
+          : { ...f, unreadCount: Math.max(0, (f.unreadCount ?? 0) + delta) }
+      )
+    );
+  }
+}
+
+let articleReqSeq = 0;
+
 export async function openArticle(id: string) {
+  const reqSeq = ++articleReqSeq;
+  pausedReadTracker = null;
   if (activeReadTracker && activeReadTracker.itemId !== id) {
     flushActiveReadTracker();
   }
@@ -1640,7 +1977,7 @@ export async function openArticle(id: string) {
       articleLoading.set(true);
       try {
         const res = await sipApi.fetchArticleFulltext(previewHit.link, previewHit.id);
-        if (selectedArticleId() === id && res.contentHtml) {
+        if (reqSeq === articleReqSeq && selectedArticleId() === id && res.contentHtml) {
           const enriched = { ...previewHit, contentHtml: res.contentHtml, isRead: true };
           activeArticle.set(enriched);
           previewSession.update((s) =>
@@ -1653,7 +1990,7 @@ export async function openArticle(id: string) {
       } catch {
         // Keep the RSS excerpt gracefully
       } finally {
-        if (selectedArticleId() === id) articleLoading.set(false);
+        if (reqSeq === articleReqSeq && selectedArticleId() === id) articleLoading.set(false);
       }
     }
     return;
@@ -1661,6 +1998,7 @@ export async function openArticle(id: string) {
 
   // Instant 0ms optimistic masthead switch so the reader never looks stuck on the previous article
   const stub = articles().find((a) => a.id === id);
+  const wasUnread = Boolean(stub && !stub.isRead);
   if (stub) {
     activeReadTracker = {
       itemId: stub.id,
@@ -1685,8 +2023,8 @@ export async function openArticle(id: string) {
   articles.update((list) => list.map((a) => (a.id === id ? { ...a, isRead: true } : a)));
   try {
     const { article, chat } = await sipApi.getArticle(id);
-    if (stub?.origin === "obsidian" && !stub.isRead) updateFolderUnread(stub.sourceId, -1);
-    if (selectedArticleId() !== id) return;
+    if (wasUnread && stub) adjustSourceUnread(stub.origin, stub.sourceId, -1);
+    if (reqSeq !== articleReqSeq || selectedArticleId() !== id) return;
     if (!activeReadTracker || activeReadTracker.itemId !== article.id) {
       activeReadTracker = {
         itemId: article.id,
@@ -1698,25 +2036,25 @@ export async function openArticle(id: string) {
       };
     }
     activeArticle.set(article);
-    // If a personal RSS/WeChat article still only has a tiny excerpt, fetch readable fulltext in background
+    // If a personal RSS/WeChat article still only has a tiny excerpt, fetch readable fulltext once in background without blocking
     if (
       article.origin === "personal" &&
       (article.contentHtml?.length ?? 0) < 260 &&
-      article.link.startsWith("http")
+      article.link.startsWith("http") &&
+      !attemptedFulltextIds.has(article.id)
     ) {
+      attemptedFulltextIds.add(article.id);
       void sipApi
         .fetchArticleFulltext(article.link, article.id)
         .then((res) => {
-          if (selectedArticleId() === article.id && res.contentHtml) {
-            activeArticle.update((cur) =>
-              cur && cur.id === article.id ? { ...cur, contentHtml: res.contentHtml } : cur
-            );
+          if (res.contentHtml) {
+            patchArticleContentHtml(article.id, res.contentHtml);
           }
         })
         .catch(() => {});
     }
     const persistedChat = Array.isArray(chat) ? chat : [];
-    articleChatMemory.set(id, persistedChat);
+    rememberArticleChat(id, persistedChat);
     articleChat.set(persistedChat);
     if (article.rewriteBody) {
       articleVersion.set("rewrite");
@@ -1731,6 +2069,11 @@ export async function openArticle(id: string) {
           ? {
               ...a,
               isRead: true,
+              title: article.title,
+              summary: article.summary,
+              contentHtml: article.contentHtml,
+              readingMinutes: article.readingMinutes,
+              socialMetaJson: article.socialMetaJson,
               hasRewrite: article.hasRewrite,
               hasTranslation: article.hasTranslation,
             }
@@ -1738,10 +2081,28 @@ export async function openArticle(id: string) {
       )
     );
   } catch (e) {
-    notify(`加载正文失败：${String(e)}`, "error");
+    if (wasUnread) {
+      articles.update((list) => list.map((a) => (a.id === id ? { ...a, isRead: false } : a)));
+      if (reqSeq === articleReqSeq && stub) {
+        activeArticle.set({ ...stub, isRead: false });
+      }
+    }
+    if (reqSeq === articleReqSeq) {
+      notify(`加载正文失败：${String(e)}`, "error");
+    }
   } finally {
-    if (selectedArticleId() === id) articleLoading.set(false);
+    if (reqSeq === articleReqSeq && selectedArticleId() === id) articleLoading.set(false);
   }
+}
+
+export function applyHydratedArticle(article: RssArticle) {
+  if (!article?.id) return;
+  articles.update((list) =>
+    list.map((a) => (a.id === article.id ? { ...a, ...article } : a))
+  );
+  activeArticle.update((cur) =>
+    cur && cur.id === article.id ? { ...cur, ...article } : cur
+  );
 }
 
 export function patchArticleContentHtml(id: string, contentHtml: string) {
@@ -1758,7 +2119,7 @@ export async function toggleArticleRead(article: RssArticle) {
   const next = !article.isRead;
   try {
     await sipApi.setArticleRead(article.id, next);
-    if (article.origin === "obsidian") updateFolderUnread(article.sourceId, next ? -1 : 1);
+    adjustSourceUnread(article.origin, article.sourceId, next ? -1 : 1);
     articles.update((list) => list.map((a) => (a.id === article.id ? { ...a, isRead: next } : a)));
     const cur = activeArticle();
     if (cur && cur.id === article.id) {
@@ -2003,7 +2364,10 @@ export function openPosterForQuote(draft: PosterDraft) {
 }
 
 // ── Media / SubCast Actions ───────────────────────────────────────────────────
+let episodeReqSeq = 0;
+
 export async function openEpisode(id: string): Promise<string | null> {
+  const reqSeq = ++episodeReqSeq;
   selectedEpisodeId.set(id);
   episodeLoading.set(true);
   const stub = episodes().find((e) => e.id === id);
@@ -2024,7 +2388,7 @@ export async function openEpisode(id: string): Promise<string | null> {
   let resolvedId = id;
   try {
     const detail = await sipApi.getEpisodeDetail(id);
-    if (selectedEpisodeId() !== id) return null;
+    if (reqSeq !== episodeReqSeq || selectedEpisodeId() !== id) return null;
     resolvedId = detail.episode.id;
     if (resolvedId !== id) {
       selectedEpisodeId.set(resolvedId);
@@ -2040,10 +2404,12 @@ export async function openEpisode(id: string): Promise<string | null> {
     activeEpisodeDetail.set(detail);
     return resolvedId;
   } catch (e) {
-    notify(`加载单集失败：${String(e)}`, "error");
+    if (reqSeq === episodeReqSeq) {
+      notify(`加载单集失败：${String(e)}`, "error");
+    }
     return null;
   } finally {
-    if (selectedEpisodeId() === id || selectedEpisodeId() === resolvedId) {
+    if (reqSeq === episodeReqSeq && (selectedEpisodeId() === id || selectedEpisodeId() === resolvedId)) {
       episodeLoading.set(false);
     }
   }
@@ -2447,14 +2813,22 @@ export async function refreshSingleSource(
       notify(`已刷新「${label}」（${res.sync.count} 篇）`);
     } else if (kind === "rss") {
       const res = await sipApi.refreshPersonal(id);
-      const boot = await sipApi.bootstrap();
-      personalFeeds.set(boot.personalFeeds);
+      if (res?.personalFeeds) {
+        personalFeeds.set(res.personalFeeds);
+      } else {
+        const boot = await sipApi.bootstrap();
+        personalFeeds.set(boot.personalFeeds);
+      }
       if (activeChannel().mode === "personal") void loadCurrentStream(false);
       notify(`已刷新「${label}」（${res.count ?? 0} 篇）`);
     } else if (kind === "social") {
       const res = await sipApi.refreshSocial(id);
-      const boot = await sipApi.bootstrap();
-      personalFeeds.set(boot.personalFeeds);
+      if (res?.personalFeeds) {
+        personalFeeds.set(res.personalFeeds);
+      } else {
+        const boot = await sipApi.bootstrap();
+        personalFeeds.set(boot.personalFeeds);
+      }
       if (activeChannel().mode === "social" || activeChannel().mode === "personal") {
         void loadCurrentStream(false);
       }
@@ -2641,10 +3015,15 @@ export async function deleteMediaShowById(showId: string) {
   }
 }
 
+export const transcriptFetchErrors = signal<Record<string, string>>({});
+
 export async function fetchOfficialTranscript(episodeId: string) {
   mediaBusyLabel.set("正在拉取官方 / 共享字幕…");
   try {
     const res = await sipApi.fetchTranscript(episodeId);
+    const nextErrs = { ...transcriptFetchErrors() };
+    delete nextErrs[episodeId];
+    transcriptFetchErrors.set(nextErrs);
     if (res.transcript) {
       await openEpisode(episodeId);
       notify(res.source === "official" ? "已获取官方字幕" : "已加载社区共享字幕");
@@ -2652,7 +3031,9 @@ export async function fetchOfficialTranscript(episodeId: string) {
       notify("暂无现成字幕，可点击「AI 转写」使用本机或云端引擎识别");
     }
   } catch (e) {
-    notify(`获取字幕失败：${String(e)}`, "error");
+    const msg = String(e).replace(/^Error:\s*/, "");
+    transcriptFetchErrors.set({ ...transcriptFetchErrors(), [episodeId]: msg });
+    notify(`获取字幕失败：${msg}`, "error");
   } finally {
     mediaBusyLabel.set(null);
   }
@@ -2973,11 +3354,15 @@ export async function updateSipTypography(patch: Partial<SipSettings>) {
   const u = unifiedSettings();
   const next = { ...sipSettings(), ...patch };
   if (u) {
+    bumpSettingsWriteEpoch();
     unifiedSettings.set({ ...u, sip: next });
   }
+  const writeEpoch = getSettingsWriteEpoch();
   try {
     const saved = await sipApi.saveSettings({ sip: next });
-    unifiedSettings.set(saved);
+    if (getSettingsWriteEpoch() <= writeEpoch + 1) {
+      unifiedSettings.set(saved);
+    }
   } catch (e) {
     notify(`保存阅读偏好失败：${String(e)}`, "error");
   }

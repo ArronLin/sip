@@ -40,6 +40,7 @@ import { PreviewDrawer } from "./PreviewDrawer";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipEmptyState } from "./SipEmptyState";
+import { SipTooltip } from "./SipTooltip";
 
 type KindFilter = "all" | "article" | "media" | "book";
 
@@ -58,8 +59,11 @@ export function ForYouView() {
     book: new Set(),
   };
 
+  let loadSeq = 0;
+
   async function loadFeed(isNextBatch = false) {
-    if (loading()) return;
+    if (isNextBatch && loading()) return;
+    const seq = ++loadSeq;
     loading.set(true);
     const kf = kindFilter();
     const seen = seenIdsByKind[kf];
@@ -77,6 +81,7 @@ export function ForYouView() {
         excludeIds,
         seed: batchSeed(),
       });
+      if (seq !== loadSeq) return;
       if (res.cycled) {
         seen.clear();
         for (const it of res.items) seen.add(it.id);
@@ -86,9 +91,13 @@ export function ForYouView() {
         notify(res.cycled ? "已看完一轮，为你重新推荐" : "已为你换一批推荐");
       }
     } catch (e) {
-      notify(`加载推荐失败：${String(e)}`, "error");
+      if (seq === loadSeq) {
+        notify(`加载推荐失败：${String(e)}`, "error");
+      }
     } finally {
-      loading.set(false);
+      if (seq === loadSeq) {
+        loading.set(false);
+      }
     }
   }
 
@@ -237,6 +246,8 @@ export function ForYouView() {
           <View
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
+            accessibilityLabel={sidebarVisible() ? "收起边栏" : "展开边栏"}
+            tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起边栏" : "展开边栏")} />}
             style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
             class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
           >
@@ -284,17 +295,18 @@ export function ForYouView() {
               <View
                 onPress={() => kindFilter.set(id)}
                 role="button"
+                accessibilityLabel={label}
                 style={{ cursor: "pointer" }}
                 class={
                   kindFilter() === id
                     ? "rounded-lg bg-primary px-3 py-1.5"
-                    : "rounded-lg bg-[#F5F4F1] dark:bg-[#1B1A18] hover:bg-muted px-3 py-1.5 active:opacity-75"
+                    : "rounded-lg bg-secondary hover:bg-muted px-3 py-1.5 active:opacity-75"
                 }
               >
                 <Text
                   class={
                     kindFilter() === id
-                      ? "text-[12px] font-medium text-[#FAF5EC] dark:text-foreground"
+                      ? "text-[12px] font-medium text-primary-foreground"
                       : "text-[12px] text-muted-foreground"
                   }
                 >
@@ -336,71 +348,75 @@ export function ForYouView() {
               const isLiked = () => Boolean(likedIds()[item().id]);
               return (
                 <View
-                  onPress={() => void openItem(item())}
                   onContextMenu={(e) => openCardContextMenu(item(), e.pagePosition)}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class="rounded-2xl border border-[#ECE9E2] dark:border-[#262421] bg-sidebar hover:border-[#D7D1C6] dark:hover:border-[#3A3732] hover:bg-white dark:hover:bg-[#1B1A18] p-4 flex-row gap-4 items-start"
+                  class="rounded-2xl border border-border bg-card hover:bg-accent/40 p-4 flex-row gap-4 items-start"
                 >
                   <View class="flex-1 min-w-0 gap-2">
-                    {/* Top Meta Line: Kind + Source + Explainable Reason Capsule */}
-                    <View class="flex-row items-center flex-wrap gap-2">
-                      <View class="flex-row items-center gap-1 rounded-md bg-black/[0.045] dark:bg-white/[0.08] px-2 py-0.5">
-                        <Ico icon={badge().icon} size={11} class="text-muted-foreground" />
-                        <Text class="text-[10.5px] font-medium text-muted-foreground">
-                          {badge().label}
-                        </Text>
-                      </View>
+                    <View
+                      onPress={() => void openItem(item())}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="gap-2 active:opacity-75"
+                    >
+                      {/* Top Meta Line: Kind + Source + Explainable Reason Capsule */}
+                      <View class="flex-row items-center flex-wrap gap-2">
+                        <View class="flex-row items-center gap-1 rounded-md bg-muted px-2 py-0.5">
+                          <Ico icon={badge().icon} size={11} class="text-muted-foreground" />
+                          <Text class="text-[10.5px] font-medium text-muted-foreground">
+                            {badge().label}
+                          </Text>
+                        </View>
 
-                      <View
-                        class={
-                          item().serendipity
-                            ? "flex-row items-center gap-1 rounded-md bg-[#EEF4F0] dark:bg-[#1B2A22] px-2 py-0.5"
-                            : "flex-row items-center gap-1 rounded-md bg-sip-dot/10 px-2 py-0.5"
-                        }
-                      >
-                        <If when={item().isExternal}>
-                          <Ico icon={Compass} size={10} class="text-[#3C6E52] dark:text-[#7EC49A]" />
-                        </If>
-                        <If when={!item().isExternal && item().serendipity}>
-                          <Ico icon={Shuffle} size={10} class="text-[#3C6E52] dark:text-[#7EC49A]" />
-                        </If>
-                        <Text
+                        <View
                           class={
                             item().serendipity
-                              ? "text-[10.5px] font-medium text-[#3C6E52] dark:text-[#7EC49A]"
-                              : "text-[10.5px] font-medium text-sip-accent"
+                              ? "flex-row items-center gap-1 rounded-md bg-[#EEF4F0] dark:bg-[#1B2A22] px-2 py-0.5"
+                              : "flex-row items-center gap-1 rounded-md bg-sip-dot/10 px-2 py-0.5"
                           }
                         >
-                          {item().reasonTag}
+                          <If when={item().isExternal}>
+                            <Ico icon={Compass} size={10} class="text-[#3C6E52] dark:text-[#7EC49A]" />
+                          </If>
+                          <If when={!item().isExternal && item().serendipity}>
+                            <Ico icon={Shuffle} size={10} class="text-[#3C6E52] dark:text-[#7EC49A]" />
+                          </If>
+                          <Text
+                            class={
+                              item().serendipity
+                                ? "text-[10.5px] font-medium text-[#3C6E52] dark:text-[#7EC49A]"
+                                : "text-[10.5px] font-medium text-sip-accent"
+                            }
+                          >
+                            {item().reasonTag}
+                          </Text>
+                        </View>
+
+                        <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                          {item().sourceName}
+                          {item().publishedTs > 0 ? ` · ${formatRelativeTime(item().publishedTs)}` : ""}
+                          {item().durationSec ? ` · ${formatDuration(item().durationSec!)}` : ""}
                         </Text>
                       </View>
 
-                      <Text class="text-[11px] text-muted-foreground line-clamp-1">
-                        {item().sourceName}
-                        {item().publishedTs > 0 ? ` · ${formatRelativeTime(item().publishedTs)}` : ""}
-                        {item().durationSec ? ` · ${formatDuration(item().durationSec!)}` : ""}
-                      </Text>
-                    </View>
+                      {/* Title & Optional Chinese Translation */}
+                      <View class="gap-0.5">
+                        <Text class="line-clamp-2 text-[15px] font-semibold leading-[22px] text-foreground">
+                          {item().titleZh || item().title}
+                        </Text>
+                        <If when={Boolean(item().titleZh && item().titleZh !== item().title)}>
+                          <Text class="line-clamp-1 text-[12px] text-muted-foreground">
+                            {item().title}
+                          </Text>
+                        </If>
+                      </View>
 
-                    {/* Title & Optional Chinese Translation */}
-                    <View class="gap-0.5">
-                      <Text class="line-clamp-2 text-[15px] font-semibold leading-[22px] text-foreground">
-                        {item().titleZh || item().title}
-                      </Text>
-                      <If when={Boolean(item().titleZh && item().titleZh !== item().title)}>
-                        <Text class="line-clamp-1 text-[12px] text-muted-foreground">
-                          {item().title}
+                      {/* Summary */}
+                      <If when={Boolean(item().summary)}>
+                        <Text class="line-clamp-2 text-[12.5px] leading-[19px] text-muted-foreground">
+                          {item().summary}
                         </Text>
                       </If>
                     </View>
-
-                    {/* Summary */}
-                    <If when={Boolean(item().summary)}>
-                      <Text class="line-clamp-2 text-[12.5px] leading-[19px] text-muted-foreground">
-                        {item().summary}
-                      </Text>
-                    </If>
 
                     {/* Bottom Reason Detail + Quick Local Feedback Controls (Zero Hover Jitter) */}
                     <View class="flex-row items-center justify-between pt-1">
@@ -414,11 +430,12 @@ export function ForYouView() {
                         <View
                           onPress={() => void markMoreLike(item())}
                           role="button"
+                          accessibilityLabel={isLiked() ? "已偏好此类内容" : "显示更多类似内容"}
                           style={{ cursor: "pointer" }}
                           class={
                             isLiked()
                               ? "flex-row items-center gap-1 rounded-md bg-sip-dot/10 px-2 py-1"
-                              : "flex-row items-center gap-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] px-2 py-1 active:opacity-75"
+                              : "flex-row items-center gap-1 rounded-md hover:bg-accent px-2 py-1 active:opacity-75"
                           }
                         >
                           <Ico
@@ -439,8 +456,9 @@ export function ForYouView() {
                         <View
                           onPress={() => void markNotInterested(item())}
                           role="button"
+                          accessibilityLabel="不感兴趣"
                           style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] px-2 py-1 active:opacity-75"
+                          class="flex-row items-center gap-1 rounded-md hover:bg-accent px-2 py-1 active:opacity-75"
                         >
                           <Ico icon={EyeOff} size={11} class="text-muted-foreground" />
                           <Text class="text-[11px] text-muted-foreground">不感兴趣</Text>
@@ -452,8 +470,10 @@ export function ForYouView() {
                   {/* Optional Right Thumbnail (only for HTTP/HTTPS cover URLs) */}
                   <If when={Boolean(item().cover && item().cover!.startsWith("http"))}>
                     <View
-                      class="rounded-xl overflow-hidden border border-border bg-muted"
-                      style={{ width: 96, height: 72, flexShrink: 0 }}
+                      onPress={() => void openItem(item())}
+                      role="button"
+                      style={{ width: 96, height: 72, flexShrink: 0, cursor: "pointer" }}
+                      class="rounded-xl overflow-hidden border border-border bg-muted active:opacity-75"
                     >
                       <Image
                         src={item().cover!}

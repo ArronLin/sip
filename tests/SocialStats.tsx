@@ -130,7 +130,7 @@ const englishSocialPost: RssArticle = {
       handle: "@sama",
       text: "Shipping local-first bilingual readers makes technical threads far easier to digest.",
       url: "https://x.com/sama/status/888",
-      images: [],
+      images: ["https://pbs.twimg.com/media/quoted-demo.jpg"],
     },
     linkCard: {
       url: "https://openai.com/blog/demo",
@@ -166,7 +166,8 @@ const previewArticles: RssArticle[] = [
     summary: "把公众号、小宇宙播客与 X 动态统一收进本地知识库。",
     link: "https://mp.weixin.qq.com/s/demo-preview-1",
     publishedTs: Date.now() - 7200_000,
-    contentHtml: "<p>这是单篇预览正文内容，无需先订阅也能在 Sip 中直接沉浸阅读、划线和收藏金句。</p>",
+    contentHtml:
+      '<p>这是单篇预览正文内容，无需先订阅也能在 Sip 中直接沉浸阅读、划线和收藏金句。</p><p><a href="https://example.com/full.png"><img src="https://example.com/a.png" alt="正文架构图" width="240" height="140" /></a></p><p><img src="https://example.com/b.png" alt="数据对比图" width="240" height="140" /></p>',
     isRead: false,
     isBookmarked: false,
     hasRewrite: false,
@@ -314,8 +315,10 @@ sipApi.translateBilingualParagraphs = async (paragraphs) => ({
             : `译：${p}`
   ),
 });
-sipApi.fetchArticleFulltext = async () => ({
-  contentHtml: "<p>这是在线抓取的外链正文全文字段。</p>",
+sipApi.fetchArticleFulltext = async (url) => ({
+  contentHtml: url?.includes("demo-preview-1")
+    ? previewArticles[0].contentHtml!
+    : "<p>这是在线抓取的外链正文全文字段。</p>",
 });
 sipApi.previewRss = async (url, title) => ({
   feedUrl: url,

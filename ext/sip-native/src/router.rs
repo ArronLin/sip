@@ -1,6 +1,6 @@
 /**
  * [INPUT]: system_fonts 提供本机字体列表查询。study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, hn, hn_discussion, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
- * [OUTPUT]: 提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）、分组拖拽排序（`/rss/folders/reorder`）与订阅桶手动排序（`/rss/subscriptions/order`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
+ * [OUTPUT]: `/rss/article` 移除短摘要个人 RSS 的同步整源重拉阻塞以实现本地亚毫秒直出；`/rss/articles` 与节目列表均支持 `offset`+`hasMore` 分页；`/rss/personal/refresh` 与 `/social/refresh` 直接返回最新 `personalFeeds` 省去前端全量 `/bootstrap`。提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）、分组拖拽排序（`/rss/folders/reorder`）与订阅桶手动排序（`/rss/subscriptions/order`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
  * [POS]: Single unified IPC router bridging TSX UI requests to Rust RSS/SubCast/AI modules
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -83,6 +83,14 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             })
         }
         "/media/study" => state.rt.block_on(crate::study::action(&state,&payload))?,
+        "/media/shadow/status" => crate::shadow_rpc::status(&state, &payload),
+        "/media/shadow/start" => crate::shadow_rpc::start()?,
+        "/media/shadow/level" => crate::shadow_rpc::level(),
+        "/media/shadow/clear" => crate::shadow_rpc::clear(),
+        "/media/shadow/hear" => state.rt.block_on(crate::shadow_rpc::hear(&state, &payload))?,
+        "/media/shadow/stop" => crate::shadow_rpc::stop(),
+        "/media/shadow/open-mic-settings" => crate::shadow_rpc::open_mic_settings(),
+        "/export/pdf" => state.rt.block_on(crate::pdf_export::export_pdf_to_downloads(&payload))?,
         "/tasks" => json!({ "tasks": crate::transcription::tasks(&state) }),
         "/media/transcription/restore" => {
             let raw_id = payload["id"].as_str().ok_or_else(|| anyhow!("请先打开节目"))?;
@@ -166,8 +174,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let query = payload.get("query").and_then(Value::as_str);
-            let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(120);
-            let articles = state.rss_read().list_articles(
+            let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(120).clamp(1, 500);
+            let offset = payload.get("offset").and_then(Value::as_i64).unwrap_or(0).max(0);
+            let mut articles = state.rss_read().list_articles_paged(
                 origin,
                 source_id,
                 divider,
@@ -175,9 +184,14 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 only_bookmarked,
                 only_unread,
                 query,
-                limit,
+                limit + 1,
+                offset,
             )?;
-            json!({ "articles": articles })
+            let has_more = articles.len() > limit as usize;
+            if has_more {
+                articles.truncate(limit as usize);
+            }
+            json!({ "articles": articles, "hasMore": has_more })
         }
         "/rss/article" => {
             let id = payload
@@ -207,12 +221,6 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 }
                 _ => false,
             };
-            let needs_personal_full_refresh = match &cached {
-                Some(a) if a.origin == "personal" => {
-                    a.content_html.as_deref().map(str::len).unwrap_or(0) < 260
-                }
-                _ => false,
-            };
             let needs_xhs_hydration = match &cached {
                 Some(a) => {
                     a.origin == "social"
@@ -222,6 +230,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 }
                 None => false,
             };
+            let needs_weibo_hydration = cached
+                .as_ref()
+                .is_some_and(crate::weibo::needs_weibo_longtext_hydration);
             let article = if needs_remote {
                 match state
                     .rt
@@ -237,17 +248,6 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                         }
                     }
                 }
-            } else if needs_personal_full_refresh {
-                // Auto-upgrade legacy short-summary personal RSS/Atom entries (e.g. Ruan Yifeng Atom <content>) on open
-                if let Some(ref c) = cached {
-                    let _ = state
-                        .rt
-                        .block_on(rss_api::refresh_personal_feed(&state, &c.source_id));
-                }
-                let db = state.rss_db.lock();
-                db.set_read(id, true)?;
-                db.get_article(id)?
-                    .ok_or_else(|| anyhow!("文章不存在：{id}"))?
             } else if needs_xhs_hydration {
                 let existing = cached.unwrap();
                 let hydrated = match state
@@ -255,6 +255,17 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                     .block_on(crate::xiaohongshu::hydrate_xiaohongshu_article(&state, &existing))
                 {
                     Ok(h) => h,
+                    Err(_) => existing,
+                };
+                let _ = state.rss_db.lock().set_read(id, true);
+                hydrated
+            } else if needs_weibo_hydration {
+                let existing = cached.unwrap();
+                let hydrated = match state
+                    .rt
+                    .block_on(crate::weibo::hydrate_weibo_article(&state, &existing, false))
+                {
+                    Ok((h, _)) => h,
                     Err(_) => existing,
                 };
                 let _ = state.rss_db.lock().set_read(id, true);
@@ -635,10 +646,12 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                     } else {
                         rss_api::refresh_personal_feed(&state, fid).await?
                     };
-                    Ok::<Value, anyhow::Error>(json!({ "count": count }))
+                    let feeds = state.rss_read().list_personal_feeds()?;
+                    Ok::<Value, anyhow::Error>(json!({ "count": count, "personalFeeds": feeds }))
                 } else {
                     let (ok, items) = rss_api::refresh_all_personal_feeds(&state).await?;
-                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items }))
+                    let feeds = state.rss_read().list_personal_feeds()?;
+                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items, "personalFeeds": feeds }))
                 }
             })?
         }
@@ -1189,6 +1202,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .unwrap_or(false);
             let provider_id = payload.get("providerId").and_then(Value::as_str);
             let model = payload.get("model").and_then(Value::as_str);
+            let stream_key = payload.get("streamKey").and_then(Value::as_str);
             state.rt.block_on(cards::generate_xhs_slides(
                 &state,
                 id,
@@ -1197,6 +1211,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 cache_only,
                 provider_id,
                 model,
+                stream_key,
             ))?
         }
         "/rss/xhs-generate" => {
@@ -1218,6 +1233,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .unwrap_or(false);
             let provider_id = payload.get("providerId").and_then(Value::as_str);
             let model = payload.get("model").and_then(Value::as_str);
+            let stream_key = payload.get("streamKey").and_then(Value::as_str);
             let article_fallback: Option<crate::rss_db::RssArticle> = payload
                 .get("article")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -1230,6 +1246,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 provider_id,
                 model,
                 article_fallback,
+                stream_key,
             ))?
         }
         "/media/xhs-render" => state.rt.block_on(cards::render_xhs_slides(&payload))?,
@@ -1682,7 +1699,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .ok_or_else(|| anyhow!("缺少字体标识"))?;
             let (path, spec) = state.rt.block_on(crate::font_assets::ensure_font(
                 &state.data_dir,
-                &state.http,
+                &state.http(),
                 id,
             ))?;
             if spec.is_sfnt {
@@ -2122,6 +2139,27 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .block_on(crate::xiaohongshu::hydrate_xiaohongshu_article(&state, &existing))?;
             json!({ "article": hydrated })
         }
+        "/social/weibo-hydrate" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 id"))?;
+            let db_existing = state.rss_read().get_article(id)?;
+            let (existing, is_preview) = match db_existing {
+                Some(a) => (a, false),
+                None => match state.get_preview_article(id) {
+                    Some(a) => (a, true),
+                    None => return Err(anyhow!("文章不存在：{id}")),
+                },
+            };
+            let (hydrated, expanded) = state
+                .rt
+                .block_on(crate::weibo::hydrate_weibo_article(&state, &existing, true))?;
+            if is_preview {
+                state.cache_preview_article(hydrated.clone());
+            }
+            json!({ "article": hydrated, "expanded": expanded })
+        }
         "/social/subscribe" => {
             let input = payload
                 .get("input")
@@ -2145,10 +2183,12 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                         .get_personal_feed(fid)?
                         .ok_or_else(|| anyhow!("动态订阅源不存在：{fid}"))?;
                     let count = social::refresh_social_feed(&state, &feed).await?;
-                    Ok::<Value, anyhow::Error>(json!({ "count": count }))
+                    let feeds = state.rss_read().list_personal_feeds()?;
+                    Ok::<Value, anyhow::Error>(json!({ "count": count, "personalFeeds": feeds }))
                 } else {
                     let (ok, items) = social::refresh_all_social_feeds(&state).await?;
-                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items }))
+                    let feeds = state.rss_read().list_personal_feeds()?;
+                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items, "personalFeeds": feeds }))
                 }
             })?
         }
@@ -2250,4 +2290,49 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
     };
 
     Ok(serde_json::to_string(&result)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rss_db::{PersonalFeed, RssArticle};
+
+    #[test]
+    fn opening_short_personal_article_never_blocks_on_remote_feed_refresh() -> Result<()> {
+        let state = SipState::global()?;
+        {
+            let mut db = state.rss_db.lock();
+            db.upsert_personal_feed(&PersonalFeed {
+                id: "pf-short-nonblock".into(),
+                title: "Short Linkblog".into(),
+                url: "http://127.0.0.1:9/unreachable-feed.xml".into(),
+                ..Default::default()
+            })?;
+            db.upsert_articles(&[RssArticle {
+                id: "art-short-nonblock-1".into(),
+                source_id: "pf-short-nonblock".into(),
+                source_name: "Short Linkblog".into(),
+                origin: "personal".into(),
+                title: "Quick status post".into(),
+                summary: "A concise 40-char microblog post.".into(),
+                link: "http://127.0.0.1:9/post-1".into(),
+                published_ts: 1_700_000_100_000,
+                content_html: Some("<p>A concise 40-char microblog post.</p>".into()),
+                ..Default::default()
+            }])?;
+        }
+
+        let started = std::time::Instant::now();
+        let raw = dispatch("/rss/article", r#"{"id":"art-short-nonblock-1"}"#)?;
+        let elapsed = started.elapsed();
+        let parsed: Value = serde_json::from_str(&raw)?;
+
+        assert_eq!(parsed["article"]["id"].as_str(), Some("art-short-nonblock-1"));
+        assert_eq!(parsed["article"]["isRead"].as_bool(), Some(true));
+        assert!(
+            elapsed < std::time::Duration::from_millis(120),
+            "expected instant local open (<120ms), took {elapsed:?}"
+        );
+        Ok(())
+    }
 }

@@ -254,12 +254,24 @@ export function SocialXTab(props: {
     }
   }
 
+  const disconnectingApi = signal(false);
+
   async function disconnectApi() {
-    await sipApi.disconnectXOauth();
-    await refreshXStatus(false);
-    props.onReloadConfig();
-    apiFeedback.set("已断开官方 X API 授权");
-    notify("已断开官方 X API 授权");
+    if (disconnectingApi()) return;
+    disconnectingApi.set(true);
+    try {
+      await sipApi.disconnectXOauth();
+      await refreshXStatus(false);
+      props.onReloadConfig();
+      apiFeedback.set("已断开官方 X API 授权");
+      notify("已断开官方 X API 授权");
+    } catch (e) {
+      const err = `断开授权失败：${String(e)}`;
+      apiFeedback.set(err);
+      notify(err, "error");
+    } finally {
+      disconnectingApi.set(false);
+    }
   }
 
   function buildXCookiePayload(): string {
@@ -748,6 +760,8 @@ export function SocialXTab(props: {
                     />
                     <SipButton
                       label="断开授权"
+                      loadingLabel="断开中…"
+                      loading={disconnectingApi}
                       icon={Trash2}
                       variant="ghost"
                       size="xs"

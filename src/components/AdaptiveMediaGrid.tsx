@@ -8,6 +8,7 @@ import { Image, signal, Text, View } from "nsh";
 import { resolveSocialMediaUrl } from "../utils/socialMeta";
 
 const imageRatioCache = new Map<string, number>();
+const MAX_IMAGE_RATIO_CACHE = 2000;
 
 export interface AdaptiveMediaGridProps {
   images: string[];
@@ -43,6 +44,10 @@ export function AdaptiveMediaGrid(props: AdaptiveMediaGridProps) {
       const r = w / h;
       const prev = imageRatioCache.get(url);
       if (prev === undefined || Math.abs(prev - r) > 0.01) {
+        if (imageRatioCache.size >= MAX_IMAGE_RATIO_CACHE && !imageRatioCache.has(url)) {
+          const oldest = imageRatioCache.keys().next().value;
+          if (oldest !== undefined) imageRatioCache.delete(oldest);
+        }
         imageRatioCache.set(url, r);
         tick.update((n) => n + 1);
       }
@@ -56,10 +61,11 @@ export function AdaptiveMediaGrid(props: AdaptiveMediaGridProps) {
     return (
       <View
         testID={props.testID}
+        accessibilityLabel={`查看图片 ${p.idx + 1}`}
         onPress={() => props.onOpen(p.idx)}
         role="button"
-        style={{ cursor: "pointer", height: p.height }}
-        class={`flex-1 min-w-0 ${p.rounded ?? (props.compact ? "rounded-xl" : "rounded-2xl")} overflow-hidden border border-border bg-muted/50`}
+        style={{ cursor: "zoom-in", height: p.height }}
+        class={`flex-1 min-w-0 ${p.rounded ?? (props.compact ? "rounded-xl" : "rounded-2xl")} overflow-hidden border border-border bg-muted/50 active:opacity-85`}
       >
         <Image
           src={resolvedSrc()}
@@ -114,7 +120,7 @@ export function AdaptiveMediaGrid(props: AdaptiveMediaGridProps) {
                     onPress={() => props.onOpen(0)}
                     role="button"
                     style={{
-                      cursor: "pointer",
+                      cursor: "zoom-in",
                       width: isPortrait() ? boxW() : "100%",
                       height: boxH(),
                     }}
@@ -133,7 +139,7 @@ export function AdaptiveMediaGrid(props: AdaptiveMediaGridProps) {
                   onPress={() => props.onOpen(0)}
                   role="button"
                   style={{
-                    cursor: "pointer",
+                    cursor: "zoom-in",
                     width: "100%",
                     maxWidth: props.compact ? 280 : 440,
                     height: maxSingleH,

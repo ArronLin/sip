@@ -13,7 +13,7 @@ import {
 } from "../store/appStore";
 import type { SettingsPrimarySectionId } from "../types";
 import { SHOW_XHS_UI_ENTRY } from "../utils/socialMeta";
-import { SIP_ACCENT } from "../utils/tokens";
+import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
   BookOpen,
   Cpu,
@@ -191,8 +191,8 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     section: "ai",
     subTab: "scenarios",
     title: "按场景分配模型",
-    desc: "全局默认、AI 问答、深度精读、AI 导读与字幕翻译路由",
-    keywords: "scenario routing chat deep guide translate 场景 路由 问答 精读 导读",
+    desc: "全局默认、AI 问答、深度精读、AI 导读与速读、知识卡片生成、双语对照翻译、字幕翻译与章节切分路由",
+    keywords: "scenario routing chat deep guide translate cards bilingual chapters 场景 路由 问答 精读 导读 卡片生成 双语对照翻译 字幕翻译 章节切分 讨论速读",
   },
   {
     section: "ai",
@@ -272,12 +272,16 @@ export function SettingsView() {
       <View
         desktop={{ windowDrag: true }}
         class="flex-row items-center justify-between px-6 border-b border-border bg-background"
-        style={{ height: 48, paddingLeft: sidebarVisible() ? 24 : 84 }}
+        style={{
+          height: SIP_LAYOUT.TOP_BAR_H,
+          paddingLeft: sidebarVisible() ? 24 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+        }}
       >
         <View class="flex-row items-center gap-2.5">
           <View
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
+            accessibilityLabel={sidebarVisible() ? "收起侧栏" : "展开侧栏"}
             tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起侧栏" : "展开侧栏")} />}
             style={{ cursor: "pointer" }}
             class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
@@ -317,6 +321,7 @@ export function SettingsView() {
                 <View
                   onPress={() => searchQuery.set("")}
                   role="button"
+                  accessibilityLabel="清空搜索"
                   style={{ cursor: "pointer" }}
                   class="rounded p-0.5 hover:bg-accent active:opacity-75"
                 >

@@ -266,7 +266,7 @@ async fn ensure_ct0(state: &SipState, parsed: &ParsedXCookie) -> Result<(String,
     }
     // Bootstrap ct0 automatically from a single lightweight request with auth_token
     let resp = state
-        .http
+        .http()
         .get("https://x.com/i/api/1.1/account/settings.json")
         .header("Authorization", format!("Bearer {X_WEB_BEARER}"))
         .header("Cookie", &parsed.raw_cookie)
@@ -312,7 +312,7 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
 
     // Stage 1: Community-maintained twitter-openapi placeholder.json (complete queryId + exact feature flags)
     if let Ok(resp) = state
-        .http
+        .http()
         .get(TWITTER_OPENAPI_PLACEHOLDER_URL)
         .timeout(Duration::from_secs(8))
         .send()
@@ -355,7 +355,7 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
             Regex::new(r#"queryId:\s*"([A-Za-z0-9_-]+)"[^}]{0,200}operationName:\s*"(UserByScreenName|UserTweets|Bookmarks|DeleteBookmark)""#).unwrap()
         });
         for page_url in ["https://x.com/i/jf/", "https://x.com/"] {
-            let Ok(resp) = state.http.get(page_url).timeout(Duration::from_secs(8)).send().await else {
+            let Ok(resp) = state.http().get(page_url).timeout(Duration::from_secs(8)).send().await else {
                 continue;
             };
             let Ok(html) = resp.text().await else {
@@ -367,7 +367,7 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
                 .take(4)
                 .collect();
             for s_url in scripts {
-                if let Ok(js_resp) = state.http.get(&s_url).timeout(Duration::from_secs(10)).send().await {
+                if let Ok(js_resp) = state.http().get(&s_url).timeout(Duration::from_secs(10)).send().await {
                     if let Ok(js) = js_resp.text().await {
                         for cap in QID_RE.captures_iter(&js) {
                             let qid = cap.get(1).map(|c| c.as_str().to_string()).unwrap_or_default();
@@ -451,7 +451,7 @@ async fn x_gql_get(
 ) -> Result<(u16, Value)> {
     wait_serial_pace().await;
     let resp = state
-        .http
+        .http()
         .get(url)
         .header("Authorization", format!("Bearer {X_WEB_BEARER}"))
         .header("Cookie", cookie_hdr)
@@ -492,7 +492,7 @@ async fn x_gql_post(
 ) -> Result<(u16, Value)> {
     wait_serial_pace().await;
     let resp = state
-        .http
+        .http()
         .post(url)
         .header("Authorization", format!("Bearer {X_WEB_BEARER}"))
         .header("Cookie", cookie_hdr)
@@ -993,6 +993,7 @@ pub fn parse_graphql_user_tweets(
                     },
                     images: qt_imgs,
                     video: qt_video,
+                    ..Default::default()
                 })
             });
 
@@ -1030,6 +1031,7 @@ pub fn parse_graphql_user_tweets(
             replies: legacy.get("reply_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost,
             hn: None,
+            ..Default::default()
         };
 
         let summary_text = if !clean_text.is_empty() {

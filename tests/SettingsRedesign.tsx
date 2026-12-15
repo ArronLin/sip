@@ -51,9 +51,9 @@ const MOCK_AGENTS: LocalAgentInfo[] = [
 ];
 
 let memSettings: UnifiedSettings | null = null;
+let memInitPromise: Promise<UnifiedSettings> | null = null;
 const origBootstrap = sipApi.bootstrap;
 const origGetSettings = sipApi.getSettings;
-const origSaveSettings = sipApi.saveSettings;
 
 function patchSettings(u: UnifiedSettings): UnifiedSettings {
   const prevSub = (u.subcast ?? {}) as Record<string, unknown>;
@@ -65,35 +65,46 @@ function patchSettings(u: UnifiedSettings): UnifiedSettings {
       defaultProvider: (typeof prevSub.defaultProvider === "string" && prevSub.defaultProvider) || "cli-opencode",
       providers: {
         ...prevProvs,
-        "cli-claude": { ...(prevProvs["cli-claude"] ?? {}), id: "cli-claude", protocol: "cli", models: CLAUDE_MODELS },
-        "cli-opencode": { ...(prevProvs["cli-opencode"] ?? {}), id: "cli-opencode", protocol: "cli", models: OPENCODE_MODELS },
+        "cli-claude": { ...(prevProvs["cli-claude"] ?? {}), id: "cli-claude", protocol: "cli", model: "", models: CLAUDE_MODELS },
+        "cli-opencode": { ...(prevProvs["cli-opencode"] ?? {}), id: "cli-opencode", protocol: "cli", model: "", models: OPENCODE_MODELS },
       },
     },
   };
 }
 
+function ensureMemSettings(seed?: UnifiedSettings): Promise<UnifiedSettings> {
+  if (memSettings) return Promise.resolve(memSettings);
+  if (seed) {
+    memSettings = patchSettings(seed);
+    return Promise.resolve(memSettings);
+  }
+  if (!memInitPromise) {
+    memInitPromise = origGetSettings().then((raw) => {
+      if (!memSettings) memSettings = patchSettings(raw);
+      return memSettings;
+    });
+  }
+  return memInitPromise;
+}
+
 sipApi.bootstrap = async () => {
   const res = await origBootstrap();
-  if (!memSettings) memSettings = patchSettings(res.settings);
-  return { ...res, settings: memSettings };
+  const s = await ensureMemSettings(res.settings);
+  return { ...res, settings: s };
 };
-sipApi.getSettings = async () => {
-  if (!memSettings) memSettings = patchSettings(await origGetSettings());
-  return memSettings;
-};
+sipApi.getSettings = async () => ensureMemSettings();
 sipApi.saveSettings = async (payload) => {
-  if (!memSettings) memSettings = patchSettings(await origGetSettings());
+  const cur = await ensureMemSettings();
   memSettings = {
-    ...memSettings,
-    sip: payload.sip ? { ...memSettings.sip, ...payload.sip } : memSettings.sip,
-    subcast: payload.subcast ? { ...memSettings.subcast, ...payload.subcast } : memSettings.subcast,
-    useCohere: payload.useCohere ?? memSettings.useCohere,
+    ...cur,
+    sip: payload.sip ? { ...cur.sip, ...payload.sip } : cur.sip,
+    subcast: payload.subcast ? { ...cur.subcast, ...payload.subcast } : cur.subcast,
+    useCohere: payload.useCohere ?? cur.useCohere,
   };
   return memSettings;
 };
 sipApi.detectAgents = async () => ({ agents: MOCK_AGENTS });
 sipApi.getAgentPoolStatus = async () => ({ pools: [], maxConcurrency: 3 });
-void origSaveSettings;
 
 mount(() => (
   <Window id="main" title="Sip" defaultSize={{ width: 1380, height: 860 }} titleBar={{ style: "hidden", height: 36 }}>

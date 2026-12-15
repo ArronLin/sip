@@ -16,7 +16,7 @@ import {
 import { refreshXStatus, xDeleteDialogTarget } from "../store/xBookmarks";
 import { Bookmark, ExternalLink, Ico, Trash2 } from "./Icons";
 import { SipButton } from "./SipButton";
-import { SipDialog, SipDialogFooter } from "./SipDialog";
+import { SipDialog } from "./SipDialog";
 
 export function XBookmarkDeleteDialog() {
   const deletingMode = signal<"local" | "remote" | null>(null);
@@ -55,15 +55,48 @@ export function XBookmarkDeleteDialog() {
   return (
     <If when={Boolean(xDeleteDialogTarget())}>
       <SipDialog
-        open={Boolean(xDeleteDialogTarget())}
+        open={() => Boolean(xDeleteDialogTarget())}
+        closeDisabled={() => deletingMode() !== null}
         onClose={() => {
           if (!deletingMode()) xDeleteDialogTarget.set(null);
         }}
         title="移除这条 X 书签"
         subtitle="可选择仅从 Sip 移除（不再重复导入），或同步取消 X 端书签"
         size="sm"
+        bodyClass="px-5 py-4 gap-3"
+        footerLeft={
+          <SipButton
+            label="取消"
+            variant="ghost"
+            disabled={() => deletingMode() !== null}
+            onPress={() => xDeleteDialogTarget.set(null)}
+          />
+        }
+        footerRight={
+          <>
+            <SipButton
+              testID="x-delete-local-btn"
+              label="仅从 Sip 移除"
+              icon={Trash2}
+              variant="secondary"
+              loading={() => deletingMode() === "local"}
+              loadingLabel="移除中…"
+              disabled={() => deletingMode() !== null}
+              onPress={() => void runDelete(false)}
+            />
+            <SipButton
+              testID="x-delete-remote-btn"
+              label="同时取消 X 书签"
+              icon={ExternalLink}
+              variant="primary"
+              loading={() => deletingMode() === "remote"}
+              loadingLabel="同步取消中…"
+              disabled={() => deletingMode() !== null}
+              onPress={() => void runDelete(true)}
+            />
+          </>
+        }
       >
-        <View class="px-5 py-4 gap-3">
           <View class="rounded-xl border border-border bg-card p-3.5 gap-1">
             <View class="flex-row items-center gap-1.5">
               <Ico icon={Bookmark} size={12} class="text-muted-foreground" />
@@ -84,41 +117,6 @@ export function XBookmarkDeleteDialog() {
               • 同时取消 X 书签：若已登录 X 账号或配置 X API v2 将立即同步取消；否则自动入队，下次在 Chrome 打开 X 时由乔木剪藏代为取消。
             </Text>
           </View>
-        </View>
-        <SipDialogFooter
-          left={
-            <SipButton
-              label="取消"
-              variant="ghost"
-              disabled={() => deletingMode() !== null}
-              onPress={() => xDeleteDialogTarget.set(null)}
-            />
-          }
-          right={
-            <>
-              <SipButton
-                testID="x-delete-local-btn"
-                label="仅从 Sip 移除"
-                icon={Trash2}
-                variant="secondary"
-                loading={() => deletingMode() === "local"}
-                loadingLabel="移除中…"
-                disabled={() => deletingMode() !== null}
-                onPress={() => void runDelete(false)}
-              />
-              <SipButton
-                testID="x-delete-remote-btn"
-                label="同时取消 X 书签"
-                icon={ExternalLink}
-                variant="primary"
-                loading={() => deletingMode() === "remote"}
-                loadingLabel="同步取消中…"
-                disabled={() => deletingMode() !== null}
-                onPress={() => void runDelete(true)}
-              />
-            </>
-          }
-        />
       </SipDialog>
     </If>
   );

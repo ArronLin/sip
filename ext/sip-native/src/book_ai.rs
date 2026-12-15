@@ -286,13 +286,22 @@ fn fallback_target(target: &str) -> &'static str {
     }
 }
 
-async fn google_translate_raw(state: &SipState, text: &str, target: &str) -> Result<(String, String, Vec<Value>, String)> {
+async fn google_translate_direct_once(
+    state: &SipState,
+    text: &str,
+    target: &str,
+) -> Result<(String, String, Vec<Value>, String)> {
     let url = format!(
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={}&dt=t&dt=bd&dt=rm&q={}",
         urlencoding::encode(target),
         urlencoding::encode(text)
     );
-    let resp = state.http.get(&url).send().await?;
+    let resp = state
+        .http()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await?;
     if !resp.status().is_success() {
         return Err(anyhow!("Google Translate HTTP {}", resp.status()));
     }
@@ -339,7 +348,54 @@ async fn google_translate_raw(state: &SipState, text: &str, target: &str) -> Res
         }
     }
 
-    Ok((translated.trim().to_string(), detected, senses, phonetic))
+    let clean = translated.trim().to_string();
+    if clean.is_empty() {
+        return Err(anyhow!("Google Translate empty response"));
+    }
+    Ok((clean, detected, senses, phonetic))
+}
+
+async fn google_translate_raw(
+    state: &SipState,
+    text: &str,
+    target: &str,
+) -> Result<(String, String, Vec<Value>, String)> {
+    // Tier 1: Direct rich dictionary query via dynamic proxy-aware client (with 1 stale-socket refresh retry)
+    match google_translate_direct_once(state, text, target).await {
+        Ok(ok) => return Ok(ok),
+        Err(_) => {
+            crate::http_client::invalidate();
+            if let Ok(ok) = google_translate_direct_once(state, text, target).await {
+                return Ok(ok);
+            }
+        }
+    }
+
+    // Tier 2: SubCast dual-track translator (POST direct + https://elon.qiaomu.ai/api/tr relay + broken-proxy bypass)
+    let lines = vec![text.to_string()];
+    if let Ok(list) = subcast_core::translate::translate_lines(&lines, target).await {
+        if let Some(first) = list.into_iter().next() {
+            let clean = first.trim().to_string();
+            if !clean.is_empty() {
+                return Ok((clean, String::new(), Vec::new(), String::new()));
+            }
+        }
+    }
+
+    // Tier 3: 100% offline bundled SQLite dictionary fallback for single English words -> Chinese
+    if target.to_ascii_lowercase().starts_with("zh")
+        && !text.contains(' ')
+        && text.chars().all(|c| c.is_ascii_alphabetic() || c == '-' || c == '\'')
+    {
+        if let Some(entry) = crate::knowledge::lookup_local_dict(state, text) {
+            let meaning = entry.meaning.trim();
+            if !meaning.is_empty() {
+                return Ok((meaning.to_string(), "en".to_string(), Vec::new(), entry.ipa));
+            }
+        }
+    }
+
+    Err(anyhow!("Google 翻译暂不可达，请检查网络或代理设置"))
 }
 
 pub async fn lookup_or_translate(state: &SipState, payload: &Value) -> Result<Value> {
@@ -368,10 +424,23 @@ pub async fn lookup_or_translate(state: &SipState, payload: &Value) -> Result<Va
         actual_target = "en".to_string();
     }
 
-    // Try AI engine when explicitly requested and ready
+    // Try AI engine when explicitly requested and ready (honors bilingualProvider / bilingualModel scenario!)
     if engine == "ai" {
-        if let Ok(resolved) = settings::resolve_chat_provider(&state.subcast, None, None) {
-            if settings::provider_ready(&resolved) {
+        let resolved_opt = crate::media::resolve_scenario_provider(
+            &state.subcast,
+            "bilingualProvider",
+            "bilingualModel",
+            None,
+            None,
+        )
+        .ok()
+        .filter(settings::provider_ready)
+        .or_else(|| {
+            settings::resolve_chat_provider(&state.subcast, None, None)
+                .ok()
+                .filter(settings::provider_ready)
+        });
+        if let Some(resolved) = resolved_opt {
                 let prompt = if is_term {
                     format!(
                         "你是一本面向深度阅读者的词典。请用 {actual_target} 解释以下词条，先给本句语境义，再给常见义项。仅输出合法 JSON，不要代码块：\n{{\"lemma\":\"原形\",\"phonetic\":\"音标\",\"meaning\":\"本句语境释义\",\"senses\":[{{\"pos\":\"词性\",\"def\":\"释义\"}}],\"note\":\"用法提示\",\"example\":\"例句\",\"exampleTranslation\":\"例句译文\"}}\n书名：《{book_title}》\n原句：{sentence}\n查询：{text}"
@@ -393,7 +462,7 @@ pub async fn lookup_or_translate(state: &SipState, payload: &Value) -> Result<Va
                         content: prompt,
                     }],
                     Some(1024),
-                    None,
+                    Some(is_term && (resolved.provider.protocol == "openai" || resolved.provider.protocol == "cli")),
                     None,
                     &noop,
                 )
@@ -431,7 +500,6 @@ pub async fn lookup_or_translate(state: &SipState, payload: &Value) -> Result<Va
                         }));
                     }
                 }
-            }
         }
     }
 
@@ -567,7 +635,7 @@ fn strip_color_prefix(note: &str) -> String {
 // ── AnkiConnect (127.0.0.1:8765) Real-Time Sync ──────────────────────────────
 async fn anki_invoke(state: &SipState, url: &str, action: &str, params: Value) -> Result<Value> {
     let resp = state
-        .http
+        .http()
         .post(url)
         .json(&json!({ "action": action, "version": 6, "params": params }))
         .send()

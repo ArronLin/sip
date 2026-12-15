@@ -1,6 +1,6 @@
 /**
  * [INPUT]: listeningSession 控制精听与队列。StudyDialog 操作字幕和时间轴。subtitleAt 定位当前句。Popup 在根层显示菜单。SipTooltip 提供播放器与顶栏按钮自定义悬停提示。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。youtubePlayer 提供 YouTube 内嵌桥接与原生流容灾。depends on nsh primitives (AudioPlayer, Video, WebView, Clipboard, openUrl), mediaSurface 与 PlaybackControls, appStore, bookStore (bookServer), Splitter, MediaCompanionPanel, MediaTranscriptBody, Icons, SipPixelFriend
- * [OUTPUT]: exports MediaWorkspace 视频点按、全屏、节目倍速与逐句跳转 with official YouTube embed-first playback (6s prewarm, 20s start/buffer watchdogs, chrome-free shield), 3-tier native stream failover with mid-play stall watchdog & pre-expiry renewal, in-video bilingual subtitle overlay, zero-reload native fullscreen, draggable split ratio, and collapsible companion panel
+ * [OUTPUT]: 在暂停、切集与卸载时强制落盘未满 45 秒的收听/观看心跳，杜绝短时段精听漏记。exports MediaWorkspace 视频点按、全屏、节目倍速与逐句跳转 with official YouTube embed-first playback (6s prewarm, 20s start/buffer watchdogs, chrome-free shield), 3-tier native stream failover with mid-play stall watchdog & pre-expiry renewal, in-video bilingual subtitle overlay, zero-reload native fullscreen, draggable split ratio, and collapsible companion panel
  * [POS]: Right main pane of SipShell when browsing Video & Podcast (SubCast) channels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -48,6 +48,8 @@ import { MEDIA_RATES, RateMenu, SeekBar, VolumeMenu } from "./PlaybackControls";
 import { sipApi } from "../api/client";
 import {
   activeEpisodeDetail,
+  activeTasks,
+  cardDeckNavTick,
   companionPrefs,
   episodeLoading,
   mediaBusyLabel,
@@ -60,6 +62,7 @@ import {
   returnFromPreview,
   sidebarVisible,
   sipSettings,
+  transcriptFetchErrors,
   translateActiveEpisode,
   translatedTitles,
   updateSipTypography,
@@ -71,6 +74,10 @@ import {
   resolveFontFamily,
 } from "../utils/fonts";
 import { formatClock, formatDuration, formatRelativeTime } from "../utils/format";
+import { normalizeSubColor } from "../utils/subtitleColors";
+import { isLiveGap, pieceAt, segmentProgress, wrapCjkLines } from "../utils/subtitlePieces";
+import { isCjk } from "../utils/subtitleText";
+import { SubtitleStyleEditor } from "./SubtitleStyleEditor";
 import {
   Bookmark,
   ChevronDown,
@@ -85,6 +92,7 @@ import {
   Languages,
   Maximize2,
   Minimize2,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
@@ -143,6 +151,8 @@ export function MediaWorkspace() {
 
   const moreMenuOpenAnchor = popupAnchor();
   const moreMenuOpen = signal(false);
+  const styleMenuAnchor = popupAnchor();
+  const styleMenuOpen = signal(false);
   const notesOpen = signal(false);
   const enginePickerOpen = signal(false);
   const autoFetchingSub = signal(false);
@@ -189,8 +199,18 @@ export function MediaWorkspace() {
   const level=()=>muted()?0:volume();
   const dragTime=signal<number|null>(null);
   const readingStop=signal(0);
+  const favSaving = signal(false);
   const rateKey=()=>activeEpisodeDetail()?.episode.showId || "single";
-  const timed=computed(()=>timedLines(activeEpisodeDetail()));
+  const timingSource = computed(() => {
+    const det = activeEpisodeDetail();
+    if (!det) return null;
+    return { transcript: det.transcript, study: det.study };
+  });
+  const timed = computed(() => {
+    const src = timingSource();
+    if (!src) return [];
+    return timedLines({ transcript: src.transcript, study: src.study } as Parameters<typeof timedLines>[0]);
+  });
   const listening=listeningSession({lines:timed,paused,toggle:togglePlay,seek:seekTo,card:wordCardVisible,native:()=>videoMode()!=="embed" || embedReady(),stopReading:()=>readingStop.update(n=>n+1)});
   const surface=mediaSurface(action=>{
     if(action==="find"){
@@ -199,6 +219,10 @@ export function MediaWorkspace() {
       finding.set(true);findTick.update(n=>n+1);return;
     }
     if(pane())return;
+    if ((action === "back" || action === "forward") && panelOpen() && !mediaFullscreen() && activeTab() === "cards") {
+      cardDeckNavTick.update((s) => ({ dir: action === "back" ? -1 : 1, n: s.n + 1 }));
+      return;
+    }
     const video=!!activeEpisodeDetail()?.episode.videoId;
     if(video && videoMode()==="embed" && !embedReady())return;
     switch(action){
@@ -354,37 +378,85 @@ export function MediaWorkspace() {
   /** True ONLY once audio/video has genuinely started advancing (Pause icon & live EQ). */
   const isActuallyPlaying = computed(() => !paused() && !isPlaybackLoading());
 
-  // Record genuine playback duration every 15s (seeks do not count; syncs to both Sip stats & SubCast listens)
+  // Record genuine playback duration every 15s AND flush trailing 2-45s on pause, episode switch, or unmount
   let lastHeartbeatAt = 0;
-  const heartbeatTimer = setInterval(() => {
-    if (!isActuallyPlaying()) {
-      lastHeartbeatAt = 0;
-      return;
-    }
-    const now = Date.now();
-    if (lastHeartbeatAt === 0) {
-      lastHeartbeatAt = now;
-      return;
-    }
-    const deltaSec = (now - lastHeartbeatAt) / 1000;
-    lastHeartbeatAt = now;
+  let lastHeartbeatDetail: {
+    episodeId: string;
+    showId: string;
+    sourceTitle: string;
+    itemTitle: string;
+    translated: boolean;
+  } | null = null;
+
+  function captureHeartbeatDetail() {
     const det = activeEpisodeDetail();
-    if (!det || deltaSec < 2 || deltaSec > 45) return;
+    if (!det) return null;
     const mode = sipSettings().subtitleMode || "bilingual";
     const translated = mode !== "en" && Boolean(det.zh && det.zh.some(Boolean));
-    void sipApi
-      .recordLearningHeartbeat({
-        modality: "media",
-        itemId: det.episode.id,
-        sourceId: det.episode.showId || "single",
-        sourceTitle: det.show?.title || det.episode.showTitle || "单集",
-        itemTitle: det.episode.title,
-        seconds: deltaSec,
-        translated,
-      })
-      .catch(() => {});
+    return {
+      episodeId: det.episode.id,
+      showId: det.episode.showId || "single",
+      sourceTitle: det.show?.title || det.episode.showTitle || "单集",
+      itemTitle: det.episode.title,
+      translated,
+    };
+  }
+
+  function flushMediaHeartbeat(keepRunning: boolean) {
+    const now = Date.now();
+    if (lastHeartbeatAt > 0 && lastHeartbeatDetail) {
+      const deltaSec = (now - lastHeartbeatAt) / 1000;
+      const snap = lastHeartbeatDetail;
+      if (deltaSec >= 2 && deltaSec <= 45) {
+        void sipApi
+          .recordLearningHeartbeat({
+            modality: "media",
+            itemId: snap.episodeId,
+            sourceId: snap.showId,
+            sourceTitle: snap.sourceTitle,
+            itemTitle: snap.itemTitle,
+            seconds: deltaSec,
+            translated: snap.translated,
+          })
+          .catch(() => {});
+      }
+    }
+    if (keepRunning) {
+      lastHeartbeatAt = now;
+      lastHeartbeatDetail = captureHeartbeatDetail();
+    } else {
+      lastHeartbeatAt = 0;
+      lastHeartbeatDetail = null;
+    }
+  }
+
+  effect(() => {
+    if (isActuallyPlaying()) {
+      if (lastHeartbeatAt === 0) {
+        lastHeartbeatAt = Date.now();
+        lastHeartbeatDetail = captureHeartbeatDetail();
+      }
+    } else if (lastHeartbeatAt > 0) {
+      untracked(() => flushMediaHeartbeat(false));
+    }
+  });
+
+  const heartbeatTimer = setInterval(() => {
+    if (!isActuallyPlaying()) {
+      if (lastHeartbeatAt > 0) flushMediaHeartbeat(false);
+      return;
+    }
+    if (lastHeartbeatAt === 0) {
+      lastHeartbeatAt = Date.now();
+      lastHeartbeatDetail = captureHeartbeatDetail();
+      return;
+    }
+    flushMediaHeartbeat(true);
   }, 15_000);
-  cleanup(() => clearInterval(heartbeatTimer));
+  cleanup(() => {
+    clearInterval(heartbeatTimer);
+    flushMediaHeartbeat(false);
+  });
 
   const episodeTitleZh = computed(() => {
     const ep = activeEpisodeDetail()?.episode;
@@ -430,7 +502,10 @@ export function MediaWorkspace() {
     const det = activeEpisodeDetail();
     const id = det?.episode.id ?? null;
     if (id !== lastLoadedId) {
-      untracked(()=>persistPosition(true));
+      untracked(() => {
+        flushMediaHeartbeat(false);
+        persistPosition(true);
+      });
       if (lastLoadedVideoId && untracked(() => resolvingStream())) {
         void sipApi.cancelAiJob({ requestId: `yt-stream:${lastLoadedVideoId}` }).catch(() => {});
       }
@@ -469,6 +544,7 @@ export function MediaWorkspace() {
       notesOpen.set(false);
       enginePickerOpen.set(false);
       moreMenuOpen.set(false);
+      styleMenuOpen.set(false);
     }
 
     if (
@@ -485,6 +561,10 @@ export function MediaWorkspace() {
         .fetchTranscript(targetId)
         .then((res) => {
           const nextId = res.episodeId || targetId;
+          const nextErrs = { ...transcriptFetchErrors() };
+          delete nextErrs[targetId];
+          delete nextErrs[nextId];
+          transcriptFetchErrors.set(nextErrs);
           const curId = activeEpisodeDetail()?.episode.id;
           if (
             (res.transcript || res.hasSharedGuide || res.hasSharedArticle) &&
@@ -493,8 +573,9 @@ export function MediaWorkspace() {
             void openEpisode(nextId);
           }
         })
-        .catch(() => {
-          // Quiet fallback; user sees single "开始识别字幕" CTA
+        .catch((e) => {
+          const msg = String(e).replace(/^Error:\s*/, "");
+          transcriptFetchErrors.set({ ...transcriptFetchErrors(), [targetId]: msg });
         })
         .finally(() => {
           autoFetchingSub.set(false);
@@ -538,19 +619,37 @@ export function MediaWorkspace() {
   const liveSubtitle = computed(() => {
     const det = activeEpisodeDetail();
     const segs = det?.transcript?.segments;
-    if (!det || !segs || segs.length === 0) return null;
+    const isTranscribing = Boolean(
+      det && activeTasks().some((t) => t.id === `transcribe:${det.episode.id}` && !t.done)
+    );
+    const t = currentTime();
+    if (!det || !segs || segs.length === 0) {
+      return isTranscribing ? { isLive: false, inGap: true, orig: "", zh: null, zhLines: [] as string[], zhCompact: false } : null;
+    }
     const idx = activeSegmentIndex();
-    if(idx<0 && currentTime()>0)return null;
+    if (idx < 0 && t > 0) {
+      const heard = segs.reduce((m, s) => Math.max(m, s.end), 0);
+      if (isTranscribing && isLiveGap(segs, heard, t)) {
+        return { isLive: false, inGap: true, orig: "", zh: null, zhLines: [] as string[], zhCompact: false };
+      }
+      return null;
+    }
     const showIdx = idx >= 0 ? idx : 0;
     const seg = segs[showIdx];
     if (!seg) return null;
-    const nextSeg = segs[showIdx + 1];
+    const timedSeg = timed()[showIdx] ?? seg;
+    const prog = segmentProgress({ start: timedSeg.start, end: timedSeg.end, words: seg.words }, t);
+    const origPiece = pieceAt(seg.text, isCjk(seg.text), prog);
+    const rawZh = det.zh?.[showIdx] ?? null;
+    const zhPiece = rawZh ? pieceAt(rawZh, true, prog) : null;
+    const wrapped = zhPiece ? wrapCjkLines(zhPiece, mediaFullscreen() ? 22 : 16) : { lines: [], compact: false };
     return {
       isLive: idx >= 0,
-      orig: seg.text,
-      zh: det.zh?.[showIdx] ?? null,
-      nextOrig: nextSeg?.text ?? null,
-      nextZh: nextSeg ? det.zh?.[showIdx + 1] ?? null : null,
+      inGap: false,
+      orig: origPiece,
+      zh: zhPiece,
+      zhLines: wrapped.lines,
+      zhCompact: wrapped.compact,
     };
   });
 
@@ -808,6 +907,8 @@ export function MediaWorkspace() {
           videoBuffering.set(false);
           paused.set(true);
           videoMode.set("native");
+        } else {
+          switchToEmbedMode();
         }
         return;
       }
@@ -939,14 +1040,21 @@ export function MediaWorkspace() {
 
   async function toggleFavorite() {
     const det = activeEpisodeDetail();
-    if (!det) return;
+    if (!det || favSaving()) return;
+    const targetId = det.episode.id;
     const next = !det.isFavorite;
+    favSaving.set(true);
     try {
-      await sipApi.setEpisodeFavorite(det.episode.id, next);
-      activeEpisodeDetail.set({ ...det, isFavorite: next });
+      await sipApi.setEpisodeFavorite(targetId, next);
+      const cur = activeEpisodeDetail();
+      if (cur && cur.episode.id === targetId) {
+        activeEpisodeDetail.set({ ...cur, isFavorite: next });
+      }
       notify(next ? "已收藏该单集" : "已取消单集收藏");
     } catch (e) {
       notify(`操作失败：${String(e)}`, "error");
+    } finally {
+      favSaving.set(false);
     }
   }
 
@@ -1108,6 +1216,43 @@ export function MediaWorkspace() {
 
   /** Renders live bilingual subtitle overlay directly over the bottom of the video frame */
   function InVideoSubtitleOverlay() {
+    const subLook = () => companionPrefs().subtitleLook ?? "box";
+    const zhHex = () => normalizeSubColor(companionPrefs().subtitleZhColor) ?? "#ffffff";
+    const origHex = () =>
+      normalizeSubColor(companionPrefs().subtitleOrigColor) ??
+      (zhFirst() && Boolean(liveSubtitle()?.zh) ? "rgba(255, 255, 255, 0.82)" : "#ffffff");
+    const outlineShadow = () =>
+      subLook() === "outline" ? "0 1px 4px rgba(0,0,0,0.92), 0 0 8px rgba(0,0,0,0.75)" : undefined;
+
+    const renderZhBlock = () => {
+      const sub = liveSubtitle();
+      if (!sub || !sub.zhLines.length) return null;
+      const baseSz = zhFirst()
+        ? (mediaFullscreen() ? subFontSize() + 6 : subFontSize())
+        : (mediaFullscreen() ? subFontSize() + 4 : Math.max(12, subFontSize() - 1));
+      const sz = sub.zhCompact ? Math.max(11, baseSz - 2) : baseSz;
+      return (
+        <View class="items-center">
+          <Each of={sub.zhLines}>
+            {(line) => (
+              <Text
+                class="font-medium text-center"
+                style={{
+                  color: zhHex(),
+                  fontSize: sz,
+                  lineHeight: Math.round(sz * 1.42),
+                  fontFamily: activeFontFamily(),
+                  textShadow: outlineShadow(),
+                }}
+              >
+                {line()}
+              </Text>
+            )}
+          </Each>
+        </View>
+      );
+    };
+
     return (
       <If when={videoOverlayOn() && Boolean(liveSubtitle())}>
         <View
@@ -1121,75 +1266,68 @@ export function MediaWorkspace() {
             zIndex: 12,
           }}
         >
-          <View
-            class="rounded-xl px-4 py-2 items-center gap-0.5"
-            style={{
-              backgroundColor: "rgba(12, 11, 10, 0.78)",
-              maxWidth: mediaFullscreen() ? 860 : 620,
-            }}
-          >
-            <If when={zhFirst() && subMode() !== "en" && Boolean(liveSubtitle()?.zh)}>
-              <Text
-                class="text-white font-medium text-center"
+          <If
+            when={liveSubtitle()?.inGap}
+            else={
+              <View
+                class={subLook() === "box" ? "rounded-xl px-4 py-2 items-center gap-0.5" : "px-3 py-1 items-center gap-0.5"}
                 style={{
-                  fontSize: mediaFullscreen() ? subFontSize() + 6 : subFontSize(),
-                  lineHeight: Math.round(
-                    (mediaFullscreen() ? subFontSize() + 6 : subFontSize()) * 1.45
-                  ),
-                  fontFamily: activeFontFamily(),
+                  backgroundColor: subLook() === "box" ? "rgba(12, 11, 10, 0.78)" : "transparent",
+                  maxWidth: mediaFullscreen() ? 860 : 620,
                 }}
               >
-                {liveSubtitle()!.zh}
-              </Text>
-            </If>
-            <If when={subMode() !== "zh" || !liveSubtitle()?.zh}>
-              {(() => {
-                const origTxt = liveSubtitle()!.orig;
-                const isEn = isNonChineseText(origTxt);
-                const baseOrigSize =
-                  zhFirst() && Boolean(liveSubtitle()?.zh)
-                    ? mediaFullscreen()
-                      ? subFontSize() + 2
-                      : Math.max(12, subFontSize() - 2)
-                    : mediaFullscreen()
-                      ? subFontSize() + 5
-                      : subFontSize();
-                const finalOrigSize = isEn
-                  ? resolveEnglishFontSize(baseOrigSize, sipSettings().englishFontSizeOffset, 11, 32)
-                  : baseOrigSize;
-                return (
-                  <Text
-                    class={
+                <If when={zhFirst() && subMode() !== "en" && Boolean(liveSubtitle()?.zh)}>
+                  {renderZhBlock()}
+                </If>
+                <If when={(subMode() !== "zh" || !liveSubtitle()?.zh) && Boolean(liveSubtitle()?.orig)}>
+                  {(() => {
+                    const origTxt = liveSubtitle()!.orig;
+                    const isEn = isNonChineseText(origTxt);
+                    const baseOrigSize =
                       zhFirst() && Boolean(liveSubtitle()?.zh)
-                        ? "text-white/80 text-center"
-                        : "text-white font-medium text-center"
-                    }
-                    style={{
-                      fontFamily: isEn ? activeEnglishFontFamily() : activeFontFamily(),
-                      fontSize: finalOrigSize,
-                      lineHeight: Math.round(finalOrigSize * 1.4),
-                    }}
-                  >
-                    {origTxt}
-                  </Text>
-                );
-              })()}
-            </If>
-            <If when={!zhFirst() && subMode() !== "en" && Boolean(liveSubtitle()?.zh)}>
-              <Text
-                class="text-white/85 text-center"
-                style={{
-                  fontSize: mediaFullscreen() ? subFontSize() + 4 : Math.max(12, subFontSize() - 1),
-                  lineHeight: Math.round(
-                    (mediaFullscreen() ? subFontSize() + 4 : subFontSize()) * 1.45
-                  ),
-                  fontFamily: activeFontFamily(),
-                }}
-              >
-                {liveSubtitle()!.zh}
-              </Text>
-            </If>
-          </View>
+                        ? mediaFullscreen()
+                          ? subFontSize() + 2
+                          : Math.max(12, subFontSize() - 2)
+                        : mediaFullscreen()
+                          ? subFontSize() + 5
+                          : subFontSize();
+                    const finalOrigSize = isEn
+                      ? resolveEnglishFontSize(baseOrigSize, sipSettings().englishFontSizeOffset, 11, 32)
+                      : baseOrigSize;
+                    return (
+                      <Text
+                        class={
+                          zhFirst() && Boolean(liveSubtitle()?.zh)
+                            ? "text-center"
+                            : "font-medium text-center"
+                        }
+                        style={{
+                          color: origHex(),
+                          fontFamily: isEn ? activeEnglishFontFamily() : activeFontFamily(),
+                          fontSize: finalOrigSize,
+                          lineHeight: Math.round(finalOrigSize * 1.4),
+                          textShadow: outlineShadow(),
+                        }}
+                      >
+                        {origTxt}
+                      </Text>
+                    );
+                  })()}
+                </If>
+                <If when={!zhFirst() && subMode() !== "en" && Boolean(liveSubtitle()?.zh)}>
+                  {renderZhBlock()}
+                </If>
+              </View>
+            }
+          >
+            <View
+              class="rounded-full px-3.5 py-1 flex-row items-center gap-1.5"
+              style={{ backgroundColor: "rgba(12, 11, 10, 0.72)" }}
+            >
+              <SipSpinner size={11} color="#F59E56" trackColor="rgba(255,255,255,0.22)" />
+              <Text class="text-[12px] text-white/90">识别中…</Text>
+            </View>
+          </If>
         </View>
       </If>
     );
@@ -1226,11 +1364,12 @@ export function MediaWorkspace() {
             <View
               onPress={togglePlay}
               role="button"
-              style={{ flexShrink: 0 }}
+              accessibilityLabel={isActuallyPlaying() ? "暂停播放" : "开始播放"}
+              style={{ flexShrink: 0, cursor: "pointer" }}
               class={
                 tProps.cinema
-                  ? "w-8 h-8 rounded-full bg-white items-center justify-center active:opacity-80"
-                  : "w-8 h-8 rounded-full bg-primary items-center justify-center active:opacity-80"
+                  ? "w-8 h-8 rounded-full bg-white items-center justify-center hover:opacity-90 active:opacity-80"
+                  : "w-8 h-8 rounded-full bg-primary items-center justify-center hover:opacity-90 active:opacity-80"
               }
             >
               <If
@@ -1250,23 +1389,13 @@ export function MediaWorkspace() {
                 />
               </If>
             </View>
-            <If when={isPlaybackLoading() && scrubWidth()>510}>
-              <Text
-                class={
-                  tProps.cinema
-                    ? "line-clamp-1 text-[11px] font-medium text-[#FFA45C] pl-0.5"
-                    : "line-clamp-1 text-[11px] font-medium text-sip-accent pl-0.5"
-                }
-              >
-                {resolvingStream() ? "解析视频流…" : "缓冲中…"}
-              </Text>
-            </If>
             <View
               onPress={() => listening.jump(currentTime() - 15)}
               role="button"
+              accessibilityLabel="后退 15 秒"
               tooltip={<SipTooltip label="后退 15 秒" placement="top" />}
               style={{ flexShrink: 0, cursor: "pointer" }}
-              class="flex-row items-center gap-0.5 px-1 py-1 rounded-md active:bg-black/10"
+              class="flex-row items-center gap-0.5 px-1 py-1 rounded-md hover:bg-accent/60 active:opacity-75"
             >
               <Ico
                 icon={RotateCcw}
@@ -1286,9 +1415,10 @@ export function MediaWorkspace() {
             <View
               onPress={() => listening.jump(currentTime() + 30)}
               role="button"
+              accessibilityLabel="前进 30 秒"
               tooltip={<SipTooltip label="前进 30 秒" placement="top" />}
               style={{ flexShrink: 0, cursor: "pointer" }}
-              class="flex-row items-center gap-0.5 px-1 py-1 rounded-md active:bg-black/10"
+              class="flex-row items-center gap-0.5 px-1 py-1 rounded-md hover:bg-accent/60 active:opacity-75"
             >
               <Text
                 class={
@@ -1306,15 +1436,27 @@ export function MediaWorkspace() {
               />
             </View>
             <If when={!narrow()}>
-            <Text
-              class={
-                tProps.cinema
-                  ? "line-clamp-1 text-[11px] font-mono text-white/80 pl-0.5"
-                  : "line-clamp-1 text-[11px] font-mono text-muted-foreground pl-0.5"
-              }
-            >
-              {formatClock(dragTime()??currentTime())} / {formatClock(duration())}
-            </Text>
+              <Text
+                class={
+                  tProps.cinema
+                    ? "line-clamp-1 text-[11px] font-mono text-white/80 pl-0.5"
+                    : "line-clamp-1 text-[11px] font-mono text-muted-foreground pl-0.5"
+                }
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {formatClock(dragTime() ?? currentTime())} / {formatClock(duration())}
+              </Text>
+            </If>
+            <If when={isPlaybackLoading() && scrubWidth() > 510}>
+              <Text
+                class={
+                  tProps.cinema
+                    ? "line-clamp-1 text-[11px] font-medium text-[#FFA45C] pl-0.5"
+                    : "line-clamp-1 text-[11px] font-medium text-sip-accent pl-0.5"
+                }
+              >
+                {resolvingStream() ? "解析视频流…" : "缓冲中…"}
+              </Text>
             </If>
             <If when={isActuallyPlaying() && scrubWidth() >= 515}>
               <View class="pl-0.5" style={{ flexShrink: 0 }}>
@@ -1358,6 +1500,34 @@ export function MediaWorkspace() {
                 >
                   {narrow()?"字幕":subMode()==="zh"?"中文字幕":subMode()==="en"?"原文字幕":"双语字幕"}
                 </Text>
+              </View>
+
+              <View
+                ref={styleMenuAnchor.ref}
+                testID="video-subtitle-style-btn"
+                onPress={() => {
+                  const next = !styleMenuOpen();
+                  styleMenuOpen.set(next);
+                  surface.interacting.set(next);
+                }}
+                role="button"
+                tooltip={<SipTooltip label="字幕颜色与样式" placement="top" disabled={styleMenuOpen} />}
+                style={{ cursor: "pointer" }}
+                class={
+                  styleMenuOpen()
+                    ? tProps.cinema
+                      ? "rounded-md bg-white/20 px-1.5 py-0.5 active:opacity-75"
+                      : "rounded-md bg-muted border border-border px-1.5 py-0.5 active:opacity-75"
+                    : tProps.cinema
+                      ? "rounded-md border border-white/20 px-1.5 py-0.5 hover:bg-white/10 active:opacity-75"
+                      : "rounded-md border border-border px-1.5 py-0.5 hover:bg-accent active:opacity-75"
+                }
+              >
+                <Ico
+                  icon={Palette}
+                  size={12}
+                  class={tProps.cinema ? "text-white/90" : "text-muted-foreground"}
+                />
               </View>
 
               <View
@@ -1942,6 +2112,24 @@ export function MediaWorkspace() {
 
               <If when={pane()!==null}>
                 <StudyDialog detail={det} index={activeSegmentIndex} jump={listening.jump} play={id=>void listening.play(id)}/>
+              </If>
+              <If when={styleMenuOpen()}>
+                <Popup
+                  anchor={styleMenuAnchor}
+                  above
+                  align="end"
+                  close={() => {
+                    styleMenuOpen.set(false);
+                    surface.interacting.set(false);
+                  }}
+                >
+                  <View
+                    class="rounded-2xl border border-border bg-card p-3.5 shadow-xl"
+                    style={{ width: 328 }}
+                  >
+                    <SubtitleStyleEditor compact />
+                  </View>
+                </Popup>
               </If>
               {/* Overflow Menu */}
               <If when={moreMenuOpen() && !mediaFullscreen()}>

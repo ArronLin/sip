@@ -14,6 +14,7 @@ use crate::social::{
 use crate::state::SipState;
 use anyhow::{anyhow, Result};
 use once_cell::sync::Lazy;
+#[cfg(test)]
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -209,6 +210,7 @@ pub(crate) struct XhsNoteParsed {
     pub likes: i64, pub comments: i64,
 }
 
+#[cfg(test)]
 pub(crate) fn parse_xiaohongshu_note_html(html: &str) -> Option<XhsNoteParsed> {
     static INIT_STATE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?is)window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*</script>").unwrap());
     let raw_state = INIT_STATE_RE.captures(html)?.get(1)?.as_str();

@@ -223,3 +223,25 @@ test("Cmd+K 搜人名优先展示账号、范围胶囊切换、二级平台筛�
 
   await app.keyboard.press("escape");
 });
+
+test("Cmd+K 宽屏搜索支持 ↑/↓/Enter 全键盘直达，且打开深层金句自动置顶高亮定位", async () => {
+  using app = await open("./SubscriptionManagement.tsx", { platform: "macos" });
+  await app.setViewport(1180, 820);
+  await app.waitFor("id:sidebar-cmd-btn");
+
+  await app.press("id:sidebar-cmd-btn");
+  await app.waitFor("id:command-input");
+  await app.type("id:command-input", "稀缺货币");
+  await app.waitFor("id:cmd-hit-article-art-1");
+  await app.waitFor("id:cmd-hit-highlight-hl-deep-50");
+
+  // Press Down twice (0 -> art-1, 1 -> hl-deep-50) and Enter to open without mouse!
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+
+  // Highlight #50 (normally hidden past PAGE_SIZE=40) MUST open in HighlightsView pinned at the top with focus badge!
+  await app.waitFor("id:highlights-view");
+  await app.waitFor("id:highlight-focused-badge-hl-deep-50");
+  expect(app.shows("text:注意力是你唯一真正拥有的稀缺货币。")).toBe(true);
+});

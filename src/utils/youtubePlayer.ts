@@ -185,6 +185,10 @@ export function buildYoutubeEmbedHtml(
       if (!ready && !disposed) post({ type: "error", code: "timeout" });
     }, 12000);
 
+    if (!window.YT || !window.YT.Player) {
+      post({ type: "error", code: "api-load" });
+      return;
+    }
     player = new window.YT.Player(iframe, {
       events: {
         onReady: function() {
@@ -238,7 +242,7 @@ export function buildYoutubeEmbedHtml(
           if ((code === 152 || code === 153) && hostIdx === 0) {
             hostIdx = 1;
             post({ type: "host-switch", host: "youtube-nocookie" });
-            mountPlayer();
+            setTimeout(mountPlayer, 0);
             return;
           }
           post({ type: "error", code: code });

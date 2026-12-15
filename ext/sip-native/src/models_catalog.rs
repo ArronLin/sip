@@ -340,7 +340,7 @@ pub async fn fetch_provider_models(
     {
         let native_url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000";
         match fetch_paginated_models(
-            &state.http,
+            &state.http(),
             native_url,
             "gemini-native",
             provider_id,
@@ -355,7 +355,7 @@ pub async fn fetch_provider_models(
             }
             _ => {
                 fetch_paginated_models(
-                    &state.http,
+                    &state.http(),
                     &primary_url,
                     protocol,
                     provider_id,
@@ -367,7 +367,7 @@ pub async fn fetch_provider_models(
         }
     } else {
         match fetch_paginated_models(
-            &state.http,
+            &state.http(),
             &primary_url,
             protocol,
             provider_id,
@@ -384,7 +384,7 @@ pub async fn fetch_provider_models(
                     let tags_url = format!("{root}/api/tags");
                     source_url = tags_url.clone();
                     fetch_paginated_models(
-                        &state.http,
+                        &state.http(),
                         &tags_url,
                         "openai",
                         provider_id,

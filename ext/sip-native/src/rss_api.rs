@@ -256,7 +256,7 @@ pub async fn sync_qiaomu_sources(state: &SipState) -> Result<Vec<QiaomuSource>> 
     let origin = clean_origin(&state.rss_db.lock().get_sip_settings().rss_origin);
     let url = format!("{origin}/api/sources");
     let resp: Value = state
-        .http
+        .http()
         .get(&url)
         .header("X-Rss-List", "reader-v1")
         .send()
@@ -346,7 +346,7 @@ pub async fn sync_qiaomu_entries(
     }
 
     let resp: Value = state
-        .http
+        .http()
         .get(&url)
         .header("X-Rss-List", "reader-v1")
         .send()
@@ -415,7 +415,7 @@ pub async fn sync_qiaomu_divider_entries(
 
     let mut join_set = tokio::task::JoinSet::new();
     for sid in target_ids {
-        let http = state.http.clone();
+        let http = state.http();
         let url = format!(
             "{origin}/api/sources/{}/entries?limit={limit}",
             urlencoding::encode(&sid)
@@ -469,9 +469,9 @@ pub async fn fetch_qiaomu_article_detail(state: &SipState, article_id: &str) -> 
     let tr_url = format!("{origin}/api/entry/{enc_id}/translation");
 
     let (detail_res, rw_res, tr_res) = tokio::join!(
-        state.http.get(&detail_url).send(),
-        state.http.get(&rw_url).send(),
-        state.http.get(&tr_url).send(),
+        state.http().get(&detail_url).send(),
+        state.http().get(&rw_url).send(),
+        state.http().get(&tr_url).send(),
     );
 
     let mut content_html: Option<String> = None;
@@ -841,7 +841,7 @@ pub async fn fetch_readable_article_html(state: &SipState, url: &str) -> Result<
         return Err(anyhow!("无效的文章链接"));
     }
     let resp = state
-        .http
+        .http()
         .get(trimmed)
         .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
         .send()
@@ -902,7 +902,7 @@ fn discover_feed_url_from_html(base_url: &str, html: &str) -> Option<String> {
 
 async fn fetch_feed_text(state: &SipState, url: &str) -> Result<String> {
     let resp = state
-        .http
+        .http()
         .get(url)
         .header(
             "Accept",
@@ -1021,7 +1021,7 @@ pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<us
         .lock()
         .get_personal_feed(feed_id)?
         .ok_or_else(|| anyhow!("订阅源不存在：{feed_id}"))?;
-    match state.http.get(&feed.url).send().await {
+    match state.http().get(&feed.url).send().await {
         Ok(resp) if resp.status().is_success() => {
             let text = resp.text().await?;
             let (_, _, articles) = parse_feed_xml(&feed.id, &feed.url, &feed.title, &text)?;

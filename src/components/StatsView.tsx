@@ -12,13 +12,14 @@ import {
   openEpisode,
   openSettingsPage,
   selectChannel,
+  sidebarVisible,
   sipSettings,
   startAiStreamPoll,
 } from "../store/appStore";
 import { openBookReader } from "../store/bookStore";
 import type { StatsHeatmapDay, StatsOverviewPayload, StatsRange, StatsTopSource } from "../types";
 import { resolveFontFamily } from "../utils/fonts";
-import { SIP_ACCENT } from "../utils/tokens";
+import { activeThemePalette, SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
   BarChart3,
   BookOpen,
@@ -30,12 +31,15 @@ import {
   Highlighter,
   Ico,
   MessageCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   Rss,
 } from "./Icons";
 import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipPixelFriend } from "./SipPixelFriend";
+import { SipTooltip } from "./SipTooltip";
 
 const RANGES: { id: StatsRange; label: string }[] = [
   { id: "week", label: "近 7 天" },
@@ -197,19 +201,23 @@ export function StatsView(props: { embedded?: boolean } = {}) {
     stopStreamPoll = null;
   });
 
+  let statsReqSeq = 0;
   async function loadStats(r: StatsRange) {
+    const seq = ++statsReqSeq;
     loading.set(true);
     error.set(null);
     portraitError.set("");
     try {
       const res = await sipApi.getStatsOverview(r);
-      if (range() !== r) return;
+      if (seq !== statsReqSeq || range() !== r) return;
       data.set(res);
       portraitText.set(res.portrait ?? null);
     } catch (e) {
-      error.set(String(e));
+      if (seq === statsReqSeq && range() === r) {
+        error.set(String(e));
+      }
     } finally {
-      if (range() === r) loading.set(false);
+      if (seq === statsReqSeq && range() === r) loading.set(false);
     }
   }
 
@@ -386,24 +394,59 @@ export function StatsView(props: { embedded?: boolean } = {}) {
                 </Each>
               </View>
               <View
-                onPress={() => void loadStats(range())}
+                onPress={() => {
+                  if (!loading()) void loadStats(range());
+                }}
                 role="button"
+                accessibilityLabel="刷新统计"
+                tooltip={<SipTooltip label="刷新统计" />}
                 style={{ cursor: "pointer" }}
                 class="p-1.5 rounded-lg border border-border/75 bg-card hover:bg-muted/60 active:opacity-75"
               >
-                <Ico icon={RefreshCw} size={13} class="text-muted-foreground" />
+                <If
+                  when={loading()}
+                  else={<Ico icon={RefreshCw} size={13} class="text-muted-foreground" />}
+                >
+                  <SipSpinner size={13} />
+                </If>
               </View>
             </View>
           </View>
         </View>
       </If>
 
-      <Scroll class="flex-1" contentClass="px-8 py-6 items-center">
-        {/* Titlebar Drag Inset (standalone only) */}
-        <If when={!props.embedded}>
-          <View desktop={{ windowDrag: true }} class="w-full" style={{ height: 22 }} />
-        </If>
+      {/* Standalone Header (only when not inside KnowledgeHub) */}
+      <If when={!props.embedded}>
+        <View
+          desktop={{ windowDrag: true }}
+          class="flex-row items-center justify-between pr-5 border-b border-border bg-sidebar/65"
+          style={{
+            height: 46,
+            paddingLeft: sidebarVisible() ? 20 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+          }}
+        >
+          <View class="flex-row items-center gap-2.5">
+            <View
+              onPress={() => sidebarVisible.update((v) => !v)}
+              role="button"
+              accessibilityLabel={sidebarVisible() ? "收起边栏" : "展开边栏"}
+              tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起边栏" : "展开边栏")} />}
+              style={{ cursor: "pointer" }}
+              class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
+            >
+              <Ico
+                icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
+                size={15}
+                class="text-muted-foreground"
+              />
+            </View>
+            <Ico icon={BarChart3} size={15} class={SIP_ACCENT.icon} />
+            <Text class="text-[14px] font-semibold text-foreground">学习统计</Text>
+          </View>
+        </View>
+      </If>
 
+      <Scroll class="flex-1" contentClass="px-8 py-6 items-center">
         <View class="w-full flex-col gap-5 pb-12" style={{ maxWidth: 880 }}>
           {/* Editorial Header + Time Range Switcher (standalone only) */}
           <If when={!props.embedded}>
@@ -452,12 +495,21 @@ export function StatsView(props: { embedded?: boolean } = {}) {
                   </Each>
                 </View>
                 <View
-                  onPress={() => void loadStats(range())}
+                  onPress={() => {
+                    if (!loading()) void loadStats(range());
+                  }}
                   role="button"
+                  accessibilityLabel="刷新统计"
+                  tooltip={<SipTooltip label="刷新统计" />}
                   style={{ cursor: "pointer" }}
                   class="p-1.5 rounded-lg border border-border/75 bg-card hover:bg-muted/60 active:opacity-75"
                 >
-                  <Ico icon={RefreshCw} size={13} class="text-muted-foreground" />
+                  <If
+                    when={loading()}
+                    else={<Ico icon={RefreshCw} size={13} class="text-muted-foreground" />}
+                  >
+                    <SipSpinner size={13} />
+                  </If>
                 </View>
               </View>
             </View>
@@ -1092,14 +1144,21 @@ export function StatsView(props: { embedded?: boolean } = {}) {
                                         }
                                       }}
                                       role={day().future ? undefined : "button"}
+                                      accessibilityLabel={
+                                        day().future
+                                          ? undefined
+                                          : `${day().day} ${day().totalSec > 0 ? formatSpan(day().totalSec) : "无学习时长"}`
+                                      }
                                       style={{
                                         width: 12,
                                         height: 12,
                                         borderRadius: 3,
                                         cursor: day().future ? "default" : "pointer",
                                         backgroundColor: cellBg(lvl(), day().future),
-                                        borderWidth: selected() ? 1.5 : 0,
-                                        borderColor: selected() ? "#181715" : "transparent",
+                                        borderWidth: 1.5,
+                                        borderColor: selected()
+                                          ? activeThemePalette(colorScheme()).ink
+                                          : "transparent",
                                       }}
                                     />
                                   );

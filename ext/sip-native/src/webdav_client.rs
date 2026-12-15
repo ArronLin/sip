@@ -468,14 +468,14 @@ impl WebDavClient {
         }
         let pace_ms = if is_loopback_url(&base_url) { 0 } else { 180 };
 
-        let http = Client::builder()
+        let builder = Client::builder()
             .user_agent("Sip-WebDAV/1.0 (macOS)")
             .http1_only()
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(180))
             .timeout(Duration::from_secs(900))
-            .pool_max_idle_per_host(2)
-            .build()?;
+            .pool_max_idle_per_host(2);
+        let http = crate::http_client::build_with_proxy(builder)?;
 
         let auth_header = if !username.trim().is_empty() || !password.is_empty() {
             let token = B64.encode(format!("{}:{}", username.trim(), password));

@@ -281,9 +281,8 @@ fn make_test_state(dir: &Path) -> SipState {
     let book_db = Arc::new(Mutex::new(
         BookDb::open(&dir.join("sip-books.db"), dir).unwrap(),
     ));
-    let http = reqwest::Client::builder().http1_only().build().unwrap();
     let book_server =
-        BookAssetServer::start(&rt, Arc::clone(&book_db), http.clone(), dir.to_path_buf())
+        BookAssetServer::start(&rt, Arc::clone(&book_db), dir.to_path_buf())
             .unwrap();
     let subcast = Arc::new(subcast_core::ctx::CoreCtx::open(Some(dir.join("subcast.db"))).unwrap());
     SipState {
@@ -301,7 +300,6 @@ fn make_test_state(dir: &Path) -> SipState {
         local_keys: Mutex::new(HashMap::new()),
         preview_articles: Arc::new(Mutex::new(HashMap::new())),
         preview_order: Arc::new(Mutex::new(std::collections::VecDeque::new())),
-        http,
         data_dir: dir.to_path_buf(),
     }
 }

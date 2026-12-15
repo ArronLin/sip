@@ -31,7 +31,6 @@ impl BookAssetServer {
     pub fn start(
         rt: &tokio::runtime::Runtime,
         book_db: Arc<Mutex<BookDb>>,
-        http: reqwest::Client,
         data_dir: PathBuf,
     ) -> Result<Self> {
         let token = format!(
@@ -50,7 +49,6 @@ impl BookAssetServer {
                 let db = Arc::clone(&book_db);
                 let tok = tok_clone.clone();
                 let roots = Arc::clone(&roots_clone);
-                let client = http.clone();
                 let dir = data_dir.clone();
                 tokio::spawn(async move {
                     loop {
@@ -60,10 +58,9 @@ impl BookAssetServer {
                         let db = Arc::clone(&db);
                         let tok = tok.clone();
                         let roots = Arc::clone(&roots);
-                        let client = client.clone();
                         let dir = dir.clone();
                         tokio::spawn(async move {
-                            let _ = handle_conn(stream, db, &tok, roots, client, dir).await;
+                            let _ = handle_conn(stream, db, &tok, roots, dir).await;
                         });
                     }
                 });
@@ -673,7 +670,6 @@ async fn handle_conn(
     book_db: Arc<Mutex<BookDb>>,
     expected_token: &str,
     vault_roots: Arc<Mutex<Vec<String>>>,
-    http: reqwest::Client,
     data_dir: PathBuf,
 ) -> Result<()> {
     let mut req_buf = vec![0u8; 8192];
@@ -755,6 +751,7 @@ async fn handle_conn(
         | "/fonts/zhuque.woff2"
         | "/fonts/smiley.ttf" => {
             let key = path_only.strip_prefix("/fonts/").unwrap_or("");
+            let http = crate::http_client::client();
             match crate::font_assets::ensure_font(&data_dir, &http, key).await {
                 Ok((path, spec)) => {
                     if spec.is_sfnt {
@@ -854,6 +851,7 @@ async fn handle_conn(
 
     if let Some(id) = path_only.strip_prefix("/hackerbooks/") {
         if let Some(cover_id) = id.parse::<u64>().ok() {
+            let http = crate::http_client::client();
             if let Some((data, mime)) =
                 crate::hackerbooks::fetch_cover(&data_dir, &http, cover_id).await
             {
@@ -983,6 +981,7 @@ async fn handle_conn(
         };
         let is_head = method.eq_ignore_ascii_case("HEAD");
         let origin = referer.trim_end_matches('/');
+        let http = crate::http_client::client();
         let mut req = if is_head {
             http.head(&target_url)
         } else {
@@ -1090,6 +1089,7 @@ async fn handle_conn(
             return write_bytes_response(&mut stream, "403 Forbidden", "text/plain", b"Host not allowed", "").await;
         };
         let origin = referer.trim_end_matches('/');
+        let http = crate::http_client::client();
         let req = http
             .get(&target_url)
             .header("User-Agent", MAC_SAFARI_UA)
@@ -1244,5 +1244,15 @@ mod tests {
         assert!(html.contains("surface-click"));
         assert!(html.contains("START_SEC = 42"));
         assert!(html.contains("RATE = 1.5"));
+    }
+
+    #[test]
+    fn embedded_joka_bundle_decompresses_and_retains_offline_wenkai_fallback() {
+        let mut decoder = flate2::read::GzDecoder::new(JOKA_JS_GZ);
+        let mut js = String::new();
+        decoder.read_to_string(&mut js).expect("valid gzipped sip-joka.js.gz");
+        assert!(js.len() > 50_000, "unexpectedly small joka bundle: {}", js.len());
+        assert!(js.contains("fallbackFont"), "missing offline fallbackFont flag");
+        assert!(js.contains("wenkai.ttf"), "missing bundled wenkai fallback asset");
     }
 }

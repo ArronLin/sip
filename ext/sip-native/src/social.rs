@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on state::SipState, rss_db::{PersonalFeed, RssArticle}, rss_api::{parse_feed_xml, sha256_short}, hn, social_filter, weibo, x_client, xiaohongshu, reqwest, regex, serde_json, chrono
- * [OUTPUT]: exports X / Weibo (users + SuperTopics + live search + following import + longtext + single-post clip) / Bluesky / Jike (users + topics + live search + following import) / Xiaohongshu (delegated WKWebView search, profile notes & lazy note hydration) / RSSHub social target resolver, live person & topic search, platform connector registry, Bluesky 4-embed extractor, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, connection test, and unified social AI material builder
+ * [OUTPUT]: exports X / Weibo (users + SuperTopics + live search + following import + resilient longtext hydration + truncation metadata + single-post clip) / Bluesky / Jike (users + topics + live search + following import) / Xiaohongshu (delegated WKWebView search, profile notes & lazy note hydration) / RSSHub social target resolver, live person & topic search, platform connector registry, Bluesky 4-embed extractor, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, connection test, and unified social AI material builder
  * [POS]: Native social subscription engine in ext/sip-native unifying micro-posts into Sip's local RSS/Knowledge pipeline
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -48,7 +48,7 @@ pub struct SocialVideoMeta {
     pub is_gif: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SocialQuotedPost {
     pub author: String,
@@ -59,6 +59,12 @@ pub struct SocialQuotedPost {
     pub images: Vec<String>,
     #[serde(default)]
     pub video: Option<SocialVideoMeta>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -113,6 +119,10 @@ pub struct SocialPostMeta {
     pub replies: i64,
     #[serde(default)]
     pub is_repost: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub longtext_checked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hn: Option<crate::hn::HnMeta>,
 }
@@ -1264,7 +1274,7 @@ pub fn plain_social_text_to_html(text: &str) -> String {
     }
 }
 
-fn recover_weibo_html_links(html: &str) -> String {
+pub(crate) fn recover_weibo_html_links(html: &str) -> String {
     static WEIBO_A_RE: Lazy<Regex> = Lazy::new(|| {
         Regex::new(r#"(?is)<a[^>]+href=["'](https?://[^"']+)["'][^>]*>\s*(?:<span[^>]*>.*?</span>)?\s*(网页链接|查看图片|秒拍视频)\s*</a>"#).unwrap()
     });
@@ -1496,7 +1506,7 @@ pub(crate) fn make_post_title(text: &str, author: &str) -> String {
     }
 }
 
-fn clean_weibo_text(raw: &str) -> String {
+pub(crate) fn clean_weibo_text(raw: &str) -> String {
     let s = raw
         .replace('\u{200b}', "")
         .trim()
@@ -1760,11 +1770,16 @@ pub(crate) fn parse_weibo_cards_json(
         if mid.is_empty() {
             continue;
         }
-        let raw_html = mblog
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let mut plain = clean_weibo_text(&strip_tags_keep_breaks(&recover_weibo_html_links(raw_html)));
+        let is_truncated = crate::weibo::weibo_obj_needs_longtext(mblog);
+        let mut plain = if let Some(embedded) = crate::weibo::extract_embedded_weibo_longtext(mblog) {
+            embedded
+        } else {
+            let raw_html = mblog
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            clean_weibo_text(&strip_tags_keep_breaks(&recover_weibo_html_links(raw_html)))
+        };
         let created_at = mblog
             .get("created_at")
             .and_then(Value::as_str)
@@ -1788,9 +1803,14 @@ pub(crate) fn parse_weibo_cards_json(
         let (video, links) = extract_weibo_video_and_links(&|u| proxy_if_needed(state, u), mblog, &mut plain);
 
         let quoted = mblog.get("retweeted_status").and_then(|rt| {
-            let mut rt_text = clean_weibo_text(&strip_tags_keep_breaks(&recover_weibo_html_links(
-                rt.get("text").and_then(Value::as_str).unwrap_or(""),
-            )));
+            let rt_truncated = crate::weibo::weibo_obj_needs_longtext(rt);
+            let mut rt_text = if let Some(embedded_rt) = crate::weibo::extract_embedded_weibo_longtext(rt) {
+                embedded_rt
+            } else {
+                clean_weibo_text(&strip_tags_keep_breaks(&recover_weibo_html_links(
+                    rt.get("text").and_then(Value::as_str).unwrap_or(""),
+                )))
+            };
             let (rt_video, _) = extract_weibo_video_and_links(&|u| proxy_if_needed(state, u), rt, &mut rt_text);
             let mut rt_imgs = Vec::new();
             if let Some(pics) = rt.get("pics").and_then(Value::as_array) {
@@ -1830,6 +1850,7 @@ pub(crate) fn parse_weibo_cards_json(
                 },
                 images: rt_imgs,
                 video: rt_video,
+                truncated: rt_truncated,
             })
         });
 
@@ -1875,6 +1896,8 @@ pub(crate) fn parse_weibo_cards_json(
             reposts: mblog.get("reposts_count").and_then(Value::as_i64).unwrap_or(0),
             replies: mblog.get("comments_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost: quoted.is_some(),
+            truncated: is_truncated,
+            longtext_checked: !is_truncated,
             ..Default::default()
         };
 
@@ -1924,7 +1947,7 @@ pub(crate) fn parse_weibo_cards_json(
             labels: vec!["微博".to_string()],
             doc_note: None,
             triage_status: String::new(),
-            reading_minutes: 1,
+            reading_minutes: ((clean_plain.chars().count() / 350).max(1)) as i32,
             highlight_count: 0,
             social_meta_json: serde_json::to_string(&meta).ok(),
         });
@@ -2030,18 +2053,23 @@ pub(crate) fn parse_weibo_desktop_ajax_list(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
 
-        let mut raw_text = clean_weibo_text(
-            &mblog
-                .get("text_raw")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_else(|| {
-                    strip_tags_keep_breaks(&recover_weibo_html_links(
-                        mblog.get("text").and_then(Value::as_str).unwrap_or(""),
-                    ))
-                }),
-        );
+        let is_truncated = crate::weibo::weibo_obj_needs_longtext(mblog);
+        let mut raw_text = if let Some(embedded) = crate::weibo::extract_embedded_weibo_longtext(mblog) {
+            embedded
+        } else {
+            clean_weibo_text(
+                &mblog
+                    .get("text_raw")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| {
+                        strip_tags_keep_breaks(&recover_weibo_html_links(
+                            mblog.get("text").and_then(Value::as_str).unwrap_or(""),
+                        ))
+                    }),
+            )
+        };
         let created_at = mblog.get("created_at").and_then(Value::as_str).unwrap_or("");
         let ts = parse_weibo_time_ms(created_at);
 
@@ -2079,17 +2107,22 @@ pub(crate) fn parse_weibo_desktop_ajax_list(
         let images = extract_weibo_desktop_pics(&proxy_fn, mblog, 9);
         let (video, links) = extract_weibo_video_and_links(&proxy_fn, mblog, &mut raw_text);
         let quoted = mblog.get("retweeted_status").and_then(|rt| {
-            let mut rt_text = clean_weibo_text(
-                &rt.get("text_raw")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_else(|| {
-                        strip_tags_keep_breaks(&recover_weibo_html_links(
-                            rt.get("text").and_then(Value::as_str).unwrap_or(""),
-                        ))
-                    }),
-            );
+            let rt_truncated = crate::weibo::weibo_obj_needs_longtext(rt);
+            let mut rt_text = if let Some(embedded_rt) = crate::weibo::extract_embedded_weibo_longtext(rt) {
+                embedded_rt
+            } else {
+                clean_weibo_text(
+                    &rt.get("text_raw")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_else(|| {
+                            strip_tags_keep_breaks(&recover_weibo_html_links(
+                                rt.get("text").and_then(Value::as_str).unwrap_or(""),
+                            ))
+                        }),
+                )
+            };
             let (rt_video, _) = extract_weibo_video_and_links(&proxy_fn, rt, &mut rt_text);
             let rt_imgs = extract_weibo_desktop_pics(&proxy_fn, rt, 4);
             if rt_text.is_empty() && rt_video.is_none() && rt_imgs.is_empty() {
@@ -2117,6 +2150,7 @@ pub(crate) fn parse_weibo_desktop_ajax_list(
                 },
                 images: rt_imgs,
                 video: rt_video,
+                truncated: rt_truncated,
             })
         });
 
@@ -2143,6 +2177,8 @@ pub(crate) fn parse_weibo_desktop_ajax_list(
             reposts: mblog.get("reposts_count").and_then(Value::as_i64).unwrap_or(0),
             replies: mblog.get("comments_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost: quoted.is_some(),
+            truncated: is_truncated,
+            longtext_checked: !is_truncated,
             ..Default::default()
         };
 
@@ -2192,7 +2228,7 @@ pub(crate) fn parse_weibo_desktop_ajax_list(
             labels: vec!["微博".to_string()],
             doc_note: None,
             triage_status: String::new(),
-            reading_minutes: 1,
+            reading_minutes: ((clean_raw.chars().count() / 350).max(1)) as i32,
             highlight_count: 0,
             social_meta_json: serde_json::to_string(&meta).ok(),
         });
@@ -2210,7 +2246,7 @@ async fn fetch_weibo_desktop_ajax(
 ) -> Result<(String, Option<String>, Vec<RssArticle>)> {
     let url = format!("https://weibo.com/ajax/statuses/mymblog?uid={uid}&page=1&feature=0");
     let mut req = state
-        .http
+        .http()
         .get(&url)
         .header("User-Agent", DESKTOP_UA)
         .header("Referer", format!("https://weibo.com/u/{uid}"))
@@ -2270,7 +2306,7 @@ async fn fetch_weibo_user(
     // Strategy 2: Mobile m.weibo.cn API (with MWeibo-Pwa & optional Cookie/XSRF)
     let profile_url = format!("https://m.weibo.cn/api/container/getIndex?type=uid&value={uid}");
     let mut req = state
-        .http
+        .http()
         .get(&profile_url)
         .header("User-Agent", MOBILE_UA)
         .header("Referer", format!("https://m.weibo.cn/u/{uid}"))
@@ -2321,7 +2357,7 @@ async fn fetch_weibo_user(
             "https://m.weibo.cn/api/container/getIndex?type=uid&value={uid}&containerid={container_id}"
         );
         let mut t_req = state
-            .http
+            .http()
             .get(&timeline_url)
             .header("User-Agent", MOBILE_UA)
             .header("Referer", format!("https://m.weibo.cn/u/{uid}"))
@@ -2459,6 +2495,7 @@ fn parse_twitterapi_tweets(
                 url: qt.get("url").and_then(Value::as_str).map(String::from),
                 images: q_imgs,
                 video: q_vid,
+                ..Default::default()
             })
         });
 
@@ -2642,7 +2679,7 @@ async fn fetch_x_user(
             urlencoding::encode(clean)
         );
         match state
-            .http
+            .http()
             .get(&url)
             .header("X-API-Key", api_key)
             .send()
@@ -2699,7 +2736,7 @@ async fn fetch_x_user(
         urlencoding::encode(clean)
     );
     if let Ok(resp) = state
-        .http
+        .http()
         .get(&syn_url)
         .header("Accept", "text/html,application/xhtml+xml")
         .send()
@@ -3052,6 +3089,7 @@ pub fn extract_bsky_embed(
                     url: at_uri_to_bsky_url(q_uri, q_handle),
                     images: q_imgs,
                     video: q_vid,
+                    ..Default::default()
                 })
             }
         } else {
@@ -3075,7 +3113,7 @@ async fn fetch_bluesky_user(
         "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor={}&limit=25",
         urlencoding::encode(clean)
     );
-    let resp = state.http.get(&url).send().await?.error_for_status()?;
+    let resp = state.http().get(&url).send().await?.error_for_status()?;
     let v: Value = resp.json().await?;
     let feed = v
         .get("feed")
@@ -3190,6 +3228,7 @@ async fn fetch_bluesky_user(
             replies: post.get("replyCount").and_then(Value::as_i64).unwrap_or(0),
             is_repost,
             hn: None,
+            ..Default::default()
         };
 
         let summary_text = if !text.is_empty() {
@@ -3319,7 +3358,7 @@ async fn refresh_jike_token(
     device_id: Option<&str>,
 ) -> Option<(String, Option<String>)> {
     let mut req = state
-        .http
+        .http()
         .post("https://api.ruguoapp.com/app_auth_tokens.refresh")
         .header("User-Agent", DESKTOP_UA)
         .header("x-jike-refresh-token", refresh_token)
@@ -3392,7 +3431,7 @@ async fn jike_api_send_json(
 
     for attempt in 0..2 {
         let mut req = apply_jike_api_headers(
-            state.http.request(method.clone(), url),
+            state.http().request(method.clone(), url),
             &access_token,
             auth.device_id.as_deref(),
         );
@@ -3455,7 +3494,7 @@ async fn fetch_jike_api_profile(
         return Err(401);
     };
     let mut req = apply_jike_api_headers(
-        state.http.get("https://api.ruguoapp.com/1.0/users/profile"),
+        state.http().get("https://api.ruguoapp.com/1.0/users/profile"),
         tok,
         auth.device_id.as_deref(),
     );
@@ -3837,6 +3876,7 @@ fn parse_jike_post_item(
             },
             images: q_images,
             video: q_video,
+            ..Default::default()
         })
     });
 
@@ -4022,7 +4062,7 @@ async fn fetch_jike_user_via_api(
     let body = json!({ "username": clean, "limit": 20 });
 
     let mut resp = apply_jike_api_headers(
-        state.http.post("https://api.ruguoapp.com/1.0/personalUpdate/single"),
+        state.http().post("https://api.ruguoapp.com/1.0/personalUpdate/single"),
         &access_token,
         active_auth.device_id.as_deref(),
     )
@@ -4047,7 +4087,7 @@ async fn fetch_jike_user_via_api(
                 active_auth.access_token = Some(new_tok);
                 active_auth.refresh_token = new_rt;
                 resp = apply_jike_api_headers(
-                    state.http.post("https://api.ruguoapp.com/1.0/personalUpdate/single"),
+                    state.http().post("https://api.ruguoapp.com/1.0/personalUpdate/single"),
                     &access_token,
                     active_auth.device_id.as_deref(),
                 )
@@ -4110,7 +4150,7 @@ async fn fetch_jike_user(
     }
 
     let mut req = state
-        .http
+        .http()
         .get(&mobile_url)
         .header("User-Agent", MOBILE_UA)
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -4279,7 +4319,7 @@ async fn fetch_jike_topic(
     }
 
     let mut req = state
-        .http
+        .http()
         .get(&mobile_url)
         .header("User-Agent", MOBILE_UA)
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -4352,7 +4392,7 @@ pub(crate) async fn fetch_social_rss_xml(
     avatar: Option<String>,
 ) -> Result<(String, Option<String>, Vec<RssArticle>)> {
     let resp = state
-        .http
+        .http()
         .get(url)
         .header("User-Agent", RSS_FETCH_UA)
         .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
@@ -4483,7 +4523,7 @@ async fn fetch_mastodon_user(
         urlencoding::encode(clean_user)
     );
     if let Ok(resp) = state
-        .http
+        .http()
         .get(&lookup_url)
         .header("User-Agent", RSS_FETCH_UA)
         .header("Accept", "application/json")
@@ -4516,7 +4556,7 @@ async fn fetch_mastodon_user(
                         "https://{host}/api/v1/accounts/{acc_id}/statuses?limit=20&exclude_replies=true"
                     );
                     if let Ok(st_resp) = state
-                        .http
+                        .http()
                         .get(&st_url)
                         .header("User-Agent", RSS_FETCH_UA)
                         .header("Accept", "application/json")
@@ -4709,7 +4749,7 @@ async fn fetch_reddit_feed(
     }
 
     let resp = state
-        .http
+        .http()
         .get(&direct_rss)
         .header("User-Agent", RSS_FETCH_UA)
         .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
@@ -5513,7 +5553,7 @@ pub async fn list_readwise_leaderboard(
         hit
     } else {
         let fetched = match state
-            .http
+            .http()
             .get(source_url)
             .header("User-Agent", DESKTOP_UA)
             .timeout(std::time::Duration::from_secs(7))
@@ -5632,7 +5672,7 @@ async fn search_x_live(state: &SipState, query: &str, max_items: usize) -> (Vec<
                 "https://api.twitterapi.io/twitter/user/search?query={}",
                 urlencoding::encode(query)
             );
-            if let Ok(resp) = state.http.get(&url).header("X-API-Key", key).send().await {
+            if let Ok(resp) = state.http().get(&url).header("X-API-Key", key).send().await {
                 if resp.status().is_success() {
                     if let Ok(v) = resp.json::<Value>().await {
                         let users = v
@@ -5737,7 +5777,7 @@ async fn search_bluesky_live(state: &SipState, query: &str, max_items: usize) ->
         urlencoding::encode(query),
         fetch_limit
     );
-    let Ok(resp) = state.http.get(&url).send().await else {
+    let Ok(resp) = state.http().get(&url).send().await else {
         return Vec::new();
     };
     if !resp.status().is_success() {
@@ -6820,7 +6860,7 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
         }
         "rsshub" => {
             let base = clean_rsshub_base(&state.rss_db.lock().get_sip_settings().rsshub_base_url);
-            let resp = state.http.get(&base).send().await?;
+            let resp = state.http().get(&base).send().await?;
             if resp.status().is_success() || resp.status().as_u16() == 403 {
                 Ok(json!({
                     "ok": true,
@@ -6920,7 +6960,7 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
     }
 
     let mut req = state
-        .http
+        .http()
         .get(&url)
         .header("User-Agent", DESKTOP_UA)
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -7045,6 +7085,7 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
         replies: 0,
         is_repost: false,
         hn: None,
+        ..Default::default()
     };
 
     let author_feed_url: Option<String> = resolve_social_target(&final_url).map(|t| t.canonical_url());
@@ -7777,6 +7818,7 @@ mod tests {
                 url: Some("https://x.com/paulg/status/999".to_string()),
                 images: vec![],
                 video: None,
+                ..Default::default()
             }),
             link_card: Some(SocialLinkCard {
                 url: "https://paulgraham.com/useful.html".to_string(),
@@ -7824,6 +7866,7 @@ mod tests {
                 url: Some("https://m.okjike.com/originalPosts/1".to_string()),
                 images: vec![],
                 video: None,
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -7943,5 +7986,54 @@ mod tests {
         assert!(is_single_post_url("https://www.zhihu.com/p/998877"));
         assert!(is_single_post_url("https://zhuanlan.zhihu.com/p/998877"));
         assert!(!is_single_post_url("https://www.zhihu.com/people/zhang-jia-wei"));
+    }
+
+    #[test]
+    fn weibo_parsers_prefer_embedded_longtext_and_record_truncation_flags() {
+        let list = vec![
+            json!({
+                "idstr": "7001",
+                "mblogid": "PcFull01",
+                "isLongText": true,
+                "text_raw": "截断内容...",
+                "longText": { "longTextContent": "这是内嵌的完整长文第一段。<br/>这是第二段内容。" },
+                "created_at": "2026-12-01",
+                "user": { "idstr": "1001", "screen_name": "博主甲" }
+            }),
+            json!({
+                "idstr": "7002",
+                "mblogid": "PcCut02",
+                "isLongText": true,
+                "text_raw": "未能展开的截断正文...展开",
+                "created_at": "2026-12-01",
+                "user": { "idstr": "1001", "screen_name": "博主甲" },
+                "retweeted_status": {
+                    "idstr": "6990",
+                    "isLongText": true,
+                    "text_raw": "被截断的引用正文...全文",
+                    "user": { "screen_name": "原博主" }
+                }
+            }),
+        ];
+        let (_, _, arts) = parse_weibo_desktop_ajax_list(
+            |u| u.to_string(),
+            "social:wb",
+            "1001",
+            "博主甲",
+            None,
+            &list,
+        );
+        let full = arts.iter().find(|a| a.id == "social:wb:7001").unwrap();
+        assert!(full.content_html.as_deref().unwrap().contains("这是内嵌的完整长文第一段"));
+        assert!(full.content_html.as_deref().unwrap().contains("这是第二段内容"));
+        let full_meta: SocialPostMeta = serde_json::from_str(full.social_meta_json.as_deref().unwrap()).unwrap();
+        assert!(!full_meta.truncated);
+        assert!(full_meta.longtext_checked);
+
+        let cut = arts.iter().find(|a| a.id == "social:wb:7002").unwrap();
+        let cut_meta: SocialPostMeta = serde_json::from_str(cut.social_meta_json.as_deref().unwrap()).unwrap();
+        assert!(cut_meta.truncated);
+        assert!(!cut_meta.longtext_checked);
+        assert!(cut_meta.quoted.as_ref().unwrap().truncated);
     }
 }

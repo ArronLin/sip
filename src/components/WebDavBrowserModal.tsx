@@ -172,6 +172,7 @@ export function WebDavBrowserModal() {
         testID="webdav-browser-modal"
         size="xl"
         title="浏览云端目录挑书"
+        bodyClass="p-0"
         subtitle={() =>
           currentPath()
             ? `${rootLabel()} / ${currentPath()}`

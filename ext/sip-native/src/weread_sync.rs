@@ -282,7 +282,7 @@ async fn call_weread_gateway(
         }
     }
     let resp = state
-        .http
+        .http()
         .post(WEREAD_GATEWAY_URL)
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Content-Type", "application/json")

@@ -48,6 +48,39 @@ export function normDiscoverUrl(url: string): string {
   return url.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
 
+const showsUrlSetCache = new WeakMap<MediaShow[], Set<string>>();
+const feedsUrlSetCache = new WeakMap<PersonalFeed[], Set<string>>();
+
+function getShowsUrlSet(shows: MediaShow[]): Set<string> {
+  let set = showsUrlSetCache.get(shows);
+  if (!set) {
+    set = new Set<string>();
+    for (const s of shows) {
+      const f = normDiscoverUrl(s.feedUrl);
+      if (f) set.add(f);
+      if (s.link) {
+        const l = normDiscoverUrl(s.link);
+        if (l) set.add(l);
+      }
+    }
+    showsUrlSetCache.set(shows, set);
+  }
+  return set;
+}
+
+function getFeedsUrlSet(feeds: PersonalFeed[]): Set<string> {
+  let set = feedsUrlSetCache.get(feeds);
+  if (!set) {
+    set = new Set<string>();
+    for (const f of feeds) {
+      const u = normDiscoverUrl(f.url);
+      if (u) set.add(u);
+    }
+    feedsUrlSetCache.set(feeds, set);
+  }
+  return set;
+}
+
 export function isDiscoverSubscribed(
   url: string,
   kind: "media" | "rss" | "social",
@@ -57,11 +90,9 @@ export function isDiscoverSubscribed(
   const k = normDiscoverUrl(url);
   if (!k) return false;
   if (kind === "media") {
-    return shows.some(
-      (s) => normDiscoverUrl(s.feedUrl) === k || (s.link ? normDiscoverUrl(s.link) === k : false)
-    );
+    return getShowsUrlSet(shows).has(k);
   }
-  return feeds.some((f) => normDiscoverUrl(f.url) === k);
+  return getFeedsUrlSet(feeds).has(k);
 }
 
 function matchRank(title: string, hay: string, q: string, unsubscribed: boolean): number {

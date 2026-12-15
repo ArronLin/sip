@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SubCast 的 SQLite 译文缓存、Google 短文本翻译和指定的翻译模型。
- * [OUTPUT]: translate 按需返回漫步标题和摘要的中文译文；translate_lines_batch 与 translate_paragraphs 提供 AI 优先+Google 兜底的批量翻译，允许单项成功。
+ * [OUTPUT]: translate 按需返回漫步标题和摘要的中文译文；translate_lines_batch 与 translate_paragraphs 提供 AI 优先+Google 兜底的批量翻译（适配本机 CLI Agent 冷启动与推理超时预算），允许单项成功。
  * [POS]: 只接收当前条目的预览。与信息流共用标题缓存，不启动字幕或全文任务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -37,24 +37,39 @@ enum Engine {
 }
 use Engine::{Google, Model};
 
-fn engines(cfg: &Value) -> &'static [Engine] {
-    match cfg["translateMode"].as_str() {
+fn bilingual_engines(cfg: &Value) -> &'static [Engine] {
+    match cfg["bilingualTranslateMode"].as_str() {
         Some("google") => &[Google],
         Some("llm" | "ai") => &[Model, Google],
-        _ if cfg["translateProvider"]
-            .as_str()
-            .is_some_and(|p| !p.is_empty()) =>
-        {
-            &[Model, Google]
-        }
-        _ => &[Google, Model],
+        Some("auto") => &[Model, Google],
+        _ => match cfg["translateMode"].as_str() {
+            Some("google")
+                if cfg["bilingualProvider"]
+                    .as_str()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty() =>
+            {
+                &[Google]
+            }
+            Some("llm" | "ai") => &[Model, Google],
+            _ if cfg["bilingualProvider"]
+                .as_str()
+                .is_some_and(|p| !p.trim().is_empty())
+                || cfg["translateProvider"]
+                    .as_str()
+                    .is_some_and(|p| !p.trim().is_empty()) =>
+            {
+                &[Model, Google]
+            }
+            _ => &[Google, Model],
+        },
     }
 }
 
 async fn model_lines(state: &SipState, lines: &[String]) -> Option<Vec<String>> {
     let ctx = &state.subcast;
-    let provider =
-        settings::resolve_translate_provider(ctx, None, None).filter(settings::provider_ready)?;
+    let provider = resolve_bilingual_ai_provider(ctx)?;
     let segments: Vec<_> = lines
         .iter()
         .map(|text| Segment {
@@ -116,9 +131,17 @@ pub async fn translate(state: &SipState, payload: &Value) -> Value {
         return out;
     }
     let cfg = settings::load_effective(ctx).unwrap_or_default();
-    for &engine in engines(&cfg) {
+    let ai_is_cli = resolve_bilingual_ai_provider(ctx)
+        .is_some_and(|p| p.provider.protocol == "cli");
+    for &engine in bilingual_engines(&cfg) {
         let lines: Vec<_> = pending.iter().map(|(_, s)| s.to_string()).collect();
-        let limit = if engine == Google { 17 } else { 12 };
+        let limit = if engine == Google {
+            17
+        } else if ai_is_cli {
+            45
+        } else {
+            20
+        };
         let result = timeout(Duration::from_secs(limit), async {
             if engine == Model {
                 model_lines(state, &lines).await
@@ -158,8 +181,33 @@ pub fn has_cjk_chars(s: &str) -> bool {
 }
 
 fn resolve_bilingual_ai_provider(ctx: &CoreCtx) -> Option<settings::ResolvedProvider> {
+    let s = settings::load_effective(ctx).ok()?;
+    let has_bilingual = s["bilingualProvider"]
+        .as_str()
+        .is_some_and(|p| !p.trim().is_empty())
+        || s["bilingualModel"]
+            .as_str()
+            .is_some_and(|m| !m.trim().is_empty());
+    if has_bilingual {
+        if let Ok(p) = crate::media::resolve_scenario_provider(
+            ctx,
+            "bilingualProvider",
+            "bilingualModel",
+            None,
+            None,
+        ) {
+            if settings::provider_ready(&p) {
+                return Some(p);
+            }
+        }
+    }
     settings::resolve_translate_provider(ctx, None, None)
         .filter(settings::provider_ready)
+        .or_else(|| {
+            settings::resolve_default_provider(ctx, None, None)
+                .ok()
+                .filter(settings::provider_ready)
+        })
         .or_else(|| {
             settings::resolve_chat_provider(ctx, None, None)
                 .ok()
@@ -255,7 +303,7 @@ async fn translate_paragraphs_with_llm(
             content: user_prompt,
         }],
         Some(4096),
-        Some(true),
+        Some(provider.provider.protocol == "openai" || provider.provider.protocol == "cli"),
         Some(true),
         &NoopSink,
     )
@@ -315,7 +363,14 @@ pub(crate) async fn translate_lines_batch(
 ) -> (Vec<Option<String>>, String) {
     let ctx = &state.subcast;
     let cfg = settings::load_effective(ctx).unwrap_or_default();
-    let force_google = cfg["translateMode"].as_str() == Some("google");
+    let force_google = cfg["bilingualTranslateMode"].as_str() == Some("google")
+        || (cfg["bilingualTranslateMode"].as_str().is_none()
+            && cfg["bilingualProvider"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            && cfg["translateMode"].as_str() == Some("google"));
     let ai_provider = if force_google {
         None
     } else {
@@ -366,9 +421,18 @@ pub(crate) async fn translate_lines_batch(
             if pending.is_empty() {
                 break;
             }
+            let ai_is_cli = ai_provider
+                .as_ref()
+                .is_some_and(|p| p.provider.protocol == "cli");
             for chunk in pending.clone().chunks(10) {
                 let lines: Vec<String> = chunk.iter().map(|(_, s)| s.clone()).collect();
-                let limit = if engine == Google { 20 } else { 32 };
+                let limit = if engine == Google {
+                    20
+                } else if ai_is_cli {
+                    95
+                } else {
+                    42
+                };
                 let result = timeout(Duration::from_secs(limit), async {
                     if engine == Model {
                         if let Some(ref prov) = ai_provider {
@@ -437,14 +501,22 @@ mod tests {
     #[test]
     fn respects_engine_preference_and_rejects_echoes() {
         assert_eq!(
-            engines(&json!({"translateMode":"google","translateProvider":"model"})),
+            bilingual_engines(&json!({"translateMode":"google","translateProvider":"model"})),
             &[Google]
         );
         assert_eq!(
-            engines(&json!({"translateMode":"auto","translateProvider":"model"})),
+            bilingual_engines(&json!({"bilingualTranslateMode":"google","bilingualProvider":"deepseek"})),
+            &[Google]
+        );
+        assert_eq!(
+            bilingual_engines(&json!({"bilingualTranslateMode":"auto","translateMode":"google","bilingualProvider":"deepseek"})),
             &[Model, Google]
         );
-        assert_eq!(engines(&json!({})), &[Google, Model]);
+        assert_eq!(
+            bilingual_engines(&json!({"translateMode":"auto","translateProvider":"model"})),
+            &[Model, Google]
+        );
+        assert_eq!(bilingual_engines(&json!({})), &[Google, Model]);
         assert!(usable("走进 Canva", "Inside Canva"));
         assert!(!usable("Inside Canva", "Inside Canva"));
         assert!(!usable("other English", "Inside Canva"));

@@ -117,18 +117,18 @@ export function ShelfQuote(p: {
             <If when={data().color}>
               <View class="w-2 h-2 rounded-full" style={{ backgroundColor: data().color }} />
             </If>
-            <Text class="text-[11px] text-[#827D75] dark:text-[#B2ADA6] line-clamp-1 flex-1">
+            <Text class="text-[11px] text-muted-foreground line-clamp-1 flex-1">
               {data().label || p.book.title}
             </Text>
             <If when={data().count !== null}>
-              <Text class="text-[11px] font-medium text-[#75604D] dark:text-[#CEB49A]">
+              <Text class="text-[11px] font-medium text-sip-accent tabular-nums">
                 {String(data().count).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} 人划线
               </Text>
             </If>
           </View>
         }
       >
-        <Text class="text-[14px] font-medium text-sip-accent">
+        <Text class="text-[14px] font-medium text-sip-accent tabular-nums">
           {data().count === null
             ? "我的书摘"
             : `热门划线　·　${String(data().count).replace(/\B(?=(\d{3})+(?!\d))/g, ",")} 人划线`}
@@ -137,23 +137,24 @@ export function ShelfQuote(p: {
       <View
         testID={`quote-copy-${p.index}`}
         role="button"
+        accessibilityLabel="复制书摘原文"
         onPress={() => void copy()}
         style={{ cursor: "pointer" }}
-        class="active:opacity-65"
+        class="rounded-md px-0.5 -mx-0.5 hover:bg-accent/55 active:opacity-75"
       >
-        <Text class="text-[#23211E] dark:text-[#F4F1EA]" style={textStyle()}>
+        <Text class="text-foreground" style={textStyle()}>
           {data().text}
         </Text>
       </View>
       <If when={p.standalone}>
-        <Text class="text-[14px] leading-[23px] text-[#77716B] dark:text-[#ABA69F]">
+        <Text class="text-[14px] leading-[23px] text-muted-foreground">
           《{p.book.title}》{p.book.author ? "　" + p.book.author : ""}
           {data().label ? "　·　" + data().label : ""}
         </Text>
       </If>
       <If when={data().note}>
-        <View class="pl-2.5 border-l-2 border-[#DFD8CE] dark:border-[#4D4840]">
-          <Text style={textStyle()} class="text-[#635E58] dark:text-[#B8B3AD]">
+        <View class="rounded-lg bg-muted/55 border border-border/60 px-3 py-2">
+          <Text style={textStyle()} class="text-muted-foreground">
             {data().note}
           </Text>
         </View>

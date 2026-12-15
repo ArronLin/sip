@@ -6,8 +6,8 @@
  */
 import { TranscriptionProgress } from "./TranscriptionControls";
 import { recognition } from "../store/transcription";
-import { SIP_ACCENT } from "../utils/tokens";
-import { Clipboard, computed, effect, Image, Scroll, signal, Text, View } from "nsh";
+import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
+import { cleanup, Clipboard, computed, effect, Image, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -27,6 +27,7 @@ import {
   previewSession,
   qiaomuSources,
   selectChannel,
+  sidebarVisible,
   sipSettings,
   socialLoginPrompt,
   subscribeSmart,
@@ -61,6 +62,7 @@ import {
   Link2,
   Mail,
   MessageCircle,
+  PanelLeftOpen,
   Plus,
   Rss,
   Search,
@@ -72,6 +74,7 @@ import {
 import { DiscoverBooksPanel } from "./DiscoverBooksPanel";
 import { SettingsObsidianSection, showFolderDialog } from "./SettingsObsidianPanel";
 import { SipButton } from "./SipButton";
+import { SipTooltip } from "./SipTooltip";
 import { PreviewDrawer } from "./PreviewDrawer";
 import { JikeFollowsDialog, WeiboFollowsDialog, ZhihuFollowsDialog } from "./JikeFollowsDialog";
 
@@ -373,6 +376,7 @@ export function DiscoverView() {
     if (!q.trim() || looksLikeLink(q)) {
       mediaSearchResults.set([]);
       rssSearchResults.set([]);
+      socialSearchResults.set([]);
       mediaSearchWarning.set(null);
       searching.set(false);
       return;
@@ -380,6 +384,9 @@ export function DiscoverView() {
     searchTimer = setTimeout(() => {
       void runUnifiedSearch(q);
     }, 300);
+  });
+  cleanup(() => {
+    if (searchTimer) clearTimeout(searchTimer);
   });
 
   const matchingQiaomuSources = computed<QiaomuSource[]>(() => {
@@ -1042,7 +1049,21 @@ export function DiscoverView() {
               {/* Clean Minimal Header + Search Bar (Zero Subtitle Bloat, Scrolls Naturally) */}
               <View class="flex-col gap-3 pt-2">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[24px] font-semibold tracking-tight text-foreground">探索发现</Text>
+                  <View class="flex-row items-center gap-2.5">
+                    <If when={!sidebarVisible()}>
+                      <View
+                        onPress={() => sidebarVisible.set(true)}
+                        role="button"
+                        accessibilityLabel="展开边栏"
+                        tooltip={<SipTooltip label="展开边栏" />}
+                        style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+                        class="items-center justify-center rounded-md border border-border bg-card hover:bg-accent active:opacity-75"
+                      >
+                        <Ico icon={PanelLeftOpen} size={15} class="text-muted-foreground" />
+                      </View>
+                    </If>
+                    <Text class="text-[24px] font-semibold tracking-tight text-foreground">探索发现</Text>
+                  </View>
                   <SipButton testID="discover-folder" label="添加本地文件夹" icon={Plus} variant="secondary" onPress={()=>showFolderDialog()} />
                 </View>
 
@@ -1083,7 +1104,9 @@ export function DiscoverView() {
                     <View
                       onPress={() => query.set("")}
                       role="button"
-                      class="p-1 rounded hover:bg-[#EAE8E3] dark:hover:bg-[#262522]"
+                      accessibilityLabel="清空搜索"
+                      style={{ cursor: "pointer" }}
+                      class="p-1 rounded hover:bg-accent active:opacity-75"
                     >
                       <Ico icon={X} size={13} class="text-muted-foreground" />
                     </View>
@@ -1093,7 +1116,8 @@ export function DiscoverView() {
                     <View
                       onPress={() => void runUnifiedSearch(query())}
                       role="button"
-                      class="rounded-lg bg-primary px-3 py-1 active:opacity-80"
+                      style={{ cursor: "pointer" }}
+                      class="rounded-lg bg-primary px-3 py-1 hover:opacity-90 active:opacity-80"
                     >
                       <Text class="text-[12px] font-medium text-primary-foreground">
                         {searching() ? "搜索中…" : "搜索"}
@@ -2250,17 +2274,18 @@ export function DiscoverView() {
                     >
                       <Each of={personalFeeds()}>
                         {(feed) => (
-                          <View class="flex-row items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5">
+                          <View class="flex-row items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5 gap-3">
                             <View
                               onPress={() =>
                                 void selectChannel({
-                                  mode: "personal",
+                                  mode: feed().feedKind === "social" ? "social" : "personal",
                                   feedId: feed().id,
                                   label: feed().title,
                                 })
                               }
                               role="button"
-                              class="flex-1 flex-col gap-0.5 overflow-hidden"
+                              style={{ cursor: "pointer" }}
+                              class="flex-1 flex-col gap-0.5 overflow-hidden active:opacity-75"
                             >
                               <Text class="line-clamp-1 text-[13.5px] font-medium text-foreground">
                                 {feed().title}
@@ -2272,6 +2297,7 @@ export function DiscoverView() {
                             <View
                               onPress={() => void deletePersonalFeedById(feed().id)}
                               role="button"
+                              style={{ cursor: "pointer" }}
                               class="flex-row items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900 px-2.5 py-1 hover:bg-rose-50 dark:hover:bg-rose-950/40 active:opacity-75"
                             >
                               <Ico icon={Trash2} size={11} class="text-rose-600 dark:text-rose-400" />
@@ -2291,7 +2317,7 @@ export function DiscoverView() {
                     </Text>
                     <Each of={mediaShows().filter((s) => s.id !== "single")}>
                       {(show) => (
-                        <View class="flex-row items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5">
+                        <View class="flex-row items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5 gap-3">
                           <View
                             onPress={() =>
                               void selectChannel({
@@ -2301,7 +2327,8 @@ export function DiscoverView() {
                               })
                             }
                             role="button"
-                            class="flex-1 flex-col gap-0.5 overflow-hidden"
+                            style={{ cursor: "pointer" }}
+                            class="flex-1 flex-col gap-0.5 overflow-hidden active:opacity-75"
                           >
                             <Text class="line-clamp-1 text-[13.5px] font-medium text-foreground">
                               {show().title}
@@ -2313,6 +2340,7 @@ export function DiscoverView() {
                           <View
                             onPress={() => void deleteMediaShowById(show().id)}
                             role="button"
+                            style={{ cursor: "pointer" }}
                             class="flex-row items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900 px-2.5 py-1 hover:bg-rose-50 dark:hover:bg-rose-950/40 active:opacity-75"
                           >
                             <Ico icon={Trash2} size={11} class="text-rose-600 dark:text-rose-400" />
@@ -2371,25 +2399,6 @@ export function DiscoverView() {
             onClose={() => weiboFollowsOpen.set(false)}
             onPreview={(p) => {
               weiboFollowsOpen.set(false);
-              previewTarget.set({
-                kind: "social",
-                input: p.inputUrl,
-                title: p.name,
-                platform: p.platform,
-                handle: p.handle,
-                avatar: p.avatar,
-                bio: p.bio,
-              });
-            }}
-            onImported={() => {
-              void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
-            }}
-          />
-          <ZhihuFollowsDialog
-            open={zhihuFollowsOpen}
-            onClose={() => zhihuFollowsOpen.set(false)}
-            onPreview={(p) => {
-              zhihuFollowsOpen.set(false);
               previewTarget.set({
                 kind: "social",
                 input: p.inputUrl,

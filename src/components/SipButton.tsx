@@ -27,6 +27,7 @@ export interface SipButtonProps {
   tooltip?: string | (() => string);
   tooltipShortcut?: string;
   tooltipPlacement?: SipTooltipProps["placement"];
+  accessibilityLabel?: string | (() => string);
   testID?: string;
 }
 
@@ -112,12 +113,22 @@ export function SipButton(props: SipButtonProps) {
     if (isDone() && props.doneLabel) return props.doneLabel;
     return typeof props.label === "function" ? props.label() : props.label;
   };
+  const resolvedA11yLabel = () => {
+    if (props.accessibilityLabel) {
+      return typeof props.accessibilityLabel === "function"
+        ? props.accessibilityLabel()
+        : props.accessibilityLabel;
+    }
+    return resolvedLabel();
+  };
   const styleSet = () => variantClasses(resolvedVariant(), isDisabled());
 
   return (
     <View
       testID={props.testID}
       role="button"
+      accessibilityLabel={resolvedA11yLabel() || undefined}
+      accessibilityState={{ disabled: isDisabled(), busy: isLoading() }}
       tooltip={
         props.tooltip ? (
           <SipTooltip

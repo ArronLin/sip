@@ -1,13 +1,27 @@
 /**
  * [INPUT]: nsh (Text, View) 与 nsh/base (Dialog)、Icons (Ico, X)
- * [OUTPUT]: SipDialog、SipDialogCloseButton、SipDialogFooter 与 SipDialogSize
+ * [OUTPUT]: SipDialog、SipDialogCloseButton、SipDialogFooter、SipDialogSize、openSipDialogCount 与 dismissTopSipDialog
  * [POS]: 全局统一弹窗容器。收敛遮罩点击关闭、Esc 退出、顶部图标关闭和底栏左辅右主动作层级。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Text, View, type ViewStyle } from "nsh";
+import { effect, signal, Text, View, type ViewStyle } from "nsh";
 import { Dialog } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import { Ico, X } from "./Icons";
+
+interface ActiveDialogEntry {
+  canEscape: () => boolean;
+  close: () => void;
+}
+const activeSipDialogs: ActiveDialogEntry[] = [];
+export const openSipDialogCount = signal(0);
+
+export function dismissTopSipDialog(): boolean {
+  const top = activeSipDialogs[activeSipDialogs.length - 1];
+  if (!top) return false;
+  if (top.canEscape()) top.close();
+  return true;
+}
 
 export type SipDialogSize = "sm" | "md" | "lg" | "xl";
 
@@ -56,7 +70,7 @@ export function SipDialogCloseButton(props: SipDialogCloseButtonProps) {
         icon={X}
         size={15}
         strokeWidth={1.85}
-        class="text-[#78726A] dark:text-muted-foreground"
+        class="text-muted-foreground"
       />
     </View>
   );
@@ -85,7 +99,7 @@ export function SipDialogFooter(props: SipDialogFooterProps) {
 }
 
 export interface SipDialogProps {
-  open?: boolean;
+  open?: boolean | (() => boolean);
   onClose: () => void;
   title?: string | (() => string);
   subtitle?: string | (() => string);
@@ -121,9 +135,26 @@ function resolveBool(val: boolean | (() => boolean) | undefined, fallback: boole
 }
 
 export function SipDialog(props: SipDialogProps) {
+  const isOpen = () => resolveBool(props.open, true);
   const isLocked = () => Boolean(props.closeDisabled?.());
   const canBackdropClose = () => !isLocked() && resolveBool(props.dismissOnBackdrop, true);
   const canEscapeClose = () => !isLocked() && resolveBool(props.dismissOnEscape, true);
+
+  effect(() => {
+    if (!isOpen()) return;
+    const entry: ActiveDialogEntry = {
+      canEscape: canEscapeClose,
+      close: () => props.onClose(),
+    };
+    activeSipDialogs.push(entry);
+    openSipDialogCount.set(activeSipDialogs.length);
+    return () => {
+      const idx = activeSipDialogs.lastIndexOf(entry);
+      if (idx >= 0) activeSipDialogs.splice(idx, 1);
+      openSipDialogCount.set(activeSipDialogs.length);
+    };
+  });
+
   const resolvedTitle = () =>
     typeof props.title === "function" ? props.title() : (props.title ?? "");
   const resolvedSubtitle = () =>
@@ -139,7 +170,7 @@ export function SipDialog(props: SipDialogProps) {
 
   return (
     <Dialog
-      open={props.open ?? true}
+      open={isOpen()}
       role={props.role ?? "dialog"}
       accessibilityLabel={resolvedTitle() || closeLabel()}
       closeOnBackdropPress={false}
@@ -184,17 +215,17 @@ export function SipDialog(props: SipDialogProps) {
               <Ico
                 icon={props.titleIcon!}
                 size={15}
-                class="text-[#6F6A62] dark:text-[#ADA89F]"
+                class="text-muted-foreground"
               />
             </If>
             <View class="flex-1 min-w-0">
               <If when={Boolean(resolvedTitle())}>
-                <Text class="text-[15px] font-semibold leading-[20px] line-clamp-1 text-[#1E1C19] dark:text-[#F4F1EC]">
+                <Text class="text-[15px] font-semibold leading-[20px] line-clamp-1 text-foreground">
                   {resolvedTitle()}
                 </Text>
               </If>
               <If when={Boolean(resolvedSubtitle())}>
-                <Text class="text-[11.5px] leading-[16px] line-clamp-1 text-[#7D776F] dark:text-muted-foreground mt-0.5">
+                <Text class="text-[11.5px] leading-[16px] line-clamp-1 text-muted-foreground mt-0.5">
                   {resolvedSubtitle()}
                 </Text>
               </If>
