@@ -5,6 +5,7 @@ Member list
 types.ts: 定义可扩展社交平台连接器（`SocialPlatformSpec`）、视频与外链卡片（`SocialVideoMeta`、`SocialLinkCard`）、双语排印模式/顺序/样式（`BilingualDisplayMode`、`BilingualOrder`、`BilingualStyle`、`autoBilingual`）、跨模态学习统计与开关偏好。EpisodeDetail 引用 study 的章节、校准和离线音频路径。 单集详情携带上一版标识。定义 Sip 独立的转写偏好、节目倍速与朗读语速。 定义阅读、媒体、文件夹、书架、学习和设置的 IPC 数据结构。
 api/client.ts: 封装 SipEngine 请求。提供动态搜索/预览/订阅（含即刻与 Bluesky 连接测试）、全文抓取、段落批量双语对照翻译（`translateBilingualParagraphs`，附带文章标题与作者语境）、学习心跳与跨模态统计、本地订阅、选文翻译、查词、生词收藏、逐书同步和海报预览与保存。
 utils/format.ts: 识别 X/微博/Bluesky/即刻/RSSHub 与小宇宙/播客 RSS 链接。Human-friendly date/time, media duration, timestamp parsing, and URL helpers.
+utils/discoverSearch.ts: 归一化并去重发现候选（乔木精选/RSS/博客/视听/Hacker Books/远程播客与社交博主），提供链接直达分类与已订阅判断，供 `CommandModal` 与发现流程复用。
 utils/socialMeta.ts: 统一可扩展平台注册表（`SOCIAL_PLATFORM_REGISTRY` 含图标字标与深浅自适应品牌色）、6 级列表缩略图提取（`extractSocialThumbnail` / `extractArticleThumbnail` 含正文 HTML 首图兜底）、多媒体角标提取（`extractArticleMediaFlags`）、`social_meta_json` 解析、代理地址重签、清理 `<img>` 占位（`stripHtmlImages`）与历史引用污染并去重短长动态/X书签正文。
 utils/bilingual.ts: 导出 `bilingualToggleTick` 快捷键信号、逐行/逐段切分非中文自然语言块（跳过代码块、纯 URL、纯数字与 `@handle`）并提供降级双语 HTML 合成，供 `BilingualArticleBody`、`ArticleReader` 与 `SipShell` 共用。
 utils/fonts.ts: Bundled WOFF2 Chinese font registry (LXGW WenKai, Noto Serif SC, Noto Sans SC, Zhuque Fangsong, PingFang SC) auto-registered by NSH.

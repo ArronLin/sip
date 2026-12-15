@@ -1,0 +1,335 @@
+/**
+ * [INPUT]: depends on types (DiscoverPreviewTarget, DiscoveryItem, HackerBookEntry, MediaSearchResult, MediaShow, PersonalFeed, QiaomuSource, SocialSearchPerson), classifyClipboardUrl/isLikelyMediaUrl/isLikelySocialUrl from ./format, platformBadgeMeta from ./socialMeta
+ * [OUTPUT]: exports DiscoverCandidate, normDiscoverUrl, isDiscoverSubscribed, buildLocalDiscoverCandidates, mergeRemoteDiscoverCandidates, and buildLinkDirectSpec
+ * [POS]: Shared discovery normalization, deduplication, and link classification helper used by Cmd+K Spotlight and Discover flows
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import type {
+  DiscoverPreviewTarget,
+  DiscoveryItem,
+  HackerBookEntry,
+  MediaSearchResult,
+  MediaShow,
+  PersonalFeed,
+  QiaomuSource,
+  SocialSearchPerson,
+} from "../types";
+import { classifyClipboardUrl, isLikelyMediaUrl, isLikelySocialUrl } from "./format";
+import { platformBadgeMeta } from "./socialMeta";
+
+export interface DiscoverCandidate {
+  id: string;
+  kind: "qiaomu" | "media" | "social" | "rss" | "book";
+  title: string;
+  subtitle: string;
+  url: string;
+  qiaomuSourceId?: string;
+  subscribed: boolean;
+  subscribeKind?: "media" | "rss" | "social" | "qiaomu";
+  groupHint?: string;
+  previewTarget?: DiscoverPreviewTarget;
+  bookQuery?: string;
+  isVideo?: boolean;
+  platform?: string;
+  isRemote?: boolean;
+}
+
+export interface LinkDirectSpec {
+  normalizedUrl: string;
+  kind: "media" | "rss" | "social";
+  isSinglePost: boolean;
+  previewTarget: DiscoverPreviewTarget;
+  singleLabel: string;
+  previewLabel: string;
+  subscribeLabel: string;
+}
+
+export function normDiscoverUrl(url: string): string {
+  return url.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
+}
+
+export function isDiscoverSubscribed(
+  url: string,
+  kind: "media" | "rss" | "social",
+  shows: MediaShow[],
+  feeds: PersonalFeed[]
+): boolean {
+  const k = normDiscoverUrl(url);
+  if (!k) return false;
+  if (kind === "media") {
+    return shows.some(
+      (s) => normDiscoverUrl(s.feedUrl) === k || (s.link ? normDiscoverUrl(s.link) === k : false)
+    );
+  }
+  return feeds.some((f) => normDiscoverUrl(f.url) === k);
+}
+
+function matchRank(title: string, hay: string, q: string, unsubscribed: boolean): number {
+  const t = title.toLowerCase();
+  let score = unsubscribed ? 4 : 0;
+  if (t === q) score += 100;
+  else if (t.startsWith(q)) score += 60;
+  else if (t.includes(q)) score += 30;
+  else if (hay.includes(q)) score += 10;
+  return score;
+}
+
+export function buildLocalDiscoverCandidates(params: {
+  query: string;
+  qiaomuSources: QiaomuSource[];
+  discoveryItems: DiscoveryItem[];
+  hackerBooks: HackerBookEntry[];
+  shows: MediaShow[];
+  feeds: PersonalFeed[];
+  limit?: number;
+}): DiscoverCandidate[] {
+  const q = params.query.trim().toLowerCase();
+  if (!q) return [];
+  const cap = params.limit ?? 6;
+  const scored: { rank: number; item: DiscoverCandidate }[] = [];
+  const seenUrls = new Set<string>();
+  const seenIds = new Set<string>();
+
+  for (const s of params.qiaomuSources) {
+    const hay = `${s.name} ${s.originalName ?? ""} ${s.divider} ${s.category}`.toLowerCase();
+    if (!hay.includes(q)) continue;
+    const id = `qm-${s.id}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const sub = s.subscribed !== false;
+    const siteKey = s.siteUrl ? normDiscoverUrl(s.siteUrl) : "";
+    if (siteKey) seenUrls.add(siteKey);
+    scored.push({
+      rank: matchRank(s.name, hay, q, !sub) + 8,
+      item: {
+        id,
+        kind: "qiaomu",
+        title: s.name,
+        subtitle: `乔木精选 · ${s.divider}`,
+        url: s.siteUrl || "",
+        qiaomuSourceId: s.id,
+        subscribed: sub,
+        subscribeKind: "qiaomu",
+        previewTarget: {
+          kind: "qiaomu",
+          sourceId: s.id,
+          title: s.name,
+          divider: s.divider,
+          siteUrl: s.siteUrl,
+        },
+      },
+    });
+  }
+
+  for (const d of params.discoveryItems) {
+    const uKey = normDiscoverUrl(d.url);
+    if (uKey && seenUrls.has(uKey)) continue;
+    if (uKey) seenUrls.add(uKey);
+    const hay = `${d.name} ${d.subtitle} ${d.description} ${d.tags.join(" ")}`.toLowerCase();
+    const isMedia = d.kind === "media";
+    const sub = isDiscoverSubscribed(d.url, isMedia ? "media" : "rss", params.shows, params.feeds);
+    const subtitle =
+      d.collection === "blogs"
+        ? "独立博客"
+        : d.collection === "wechat"
+          ? "微信公众号"
+          : isMedia
+            ? d.isVideo
+              ? "精选视频频道"
+              : "精选播客"
+            : d.subtitle || "精选 RSS";
+    scored.push({
+      rank: matchRank(d.name, hay, q, !sub) + (isMedia ? 6 : 4),
+      item: {
+        id: `${d.collection}-${d.id}`,
+        kind: isMedia ? "media" : "rss",
+        title: d.name,
+        subtitle,
+        url: d.url,
+        subscribed: sub,
+        subscribeKind: isMedia ? "media" : "rss",
+        groupHint: d.collection === "featured" ? d.subtitle : undefined,
+        isVideo: d.isVideo,
+        previewTarget: isMedia
+          ? {
+              kind: "media",
+              input: d.url,
+              title: d.name,
+              subtitle: d.subtitle,
+              intro: d.description,
+              cover: d.cover,
+              isVideo: d.isVideo,
+              hasDeep: d.hasDeep,
+            }
+          : {
+              kind: "rss",
+              url: d.url,
+              title: d.name,
+              subtitle: d.subtitle,
+              description: d.description,
+            },
+      },
+    });
+  }
+
+  let bookAdded = 0;
+  for (const b of params.hackerBooks) {
+    const title = b.tz ? `${b.tz} · ${b.t}` : b.t;
+    const hay = `${b.t} ${b.tz ?? ""} ${(b.a || []).join(" ")}`.toLowerCase();
+    if (!hay.includes(q)) continue;
+    const author = (b.a || []).slice(0, 2).join(", ");
+    scored.push({
+      rank: matchRank(title, hay, q, true) - 2,
+      item: {
+        id: `hb-${b.id}`,
+        kind: "book",
+        title,
+        subtitle: author ? `Hacker Books · ${author}` : "Hacker Books",
+        url: "",
+        subscribed: false,
+        bookQuery: b.tz || b.t,
+      },
+    });
+    if (++bookAdded >= 3) break;
+  }
+
+  scored.sort((a, b) => b.rank - a.rank);
+  return scored.slice(0, cap).map((s) => s.item);
+}
+
+export function mergeRemoteDiscoverCandidates(params: {
+  local: DiscoverCandidate[];
+  mediaResults: MediaSearchResult[];
+  socialResults: SocialSearchPerson[];
+  shows: MediaShow[];
+  feeds: PersonalFeed[];
+  showSocial: boolean;
+  maxTotal?: number;
+}): DiscoverCandidate[] {
+  const maxTotal = params.maxTotal ?? 8;
+  const out = [...params.local];
+  const seenUrls = new Set(out.map((c) => normDiscoverUrl(c.url)).filter(Boolean));
+  const seenTitles = new Set(out.map((c) => c.title.trim().toLowerCase()));
+
+  const pushUnique = (cand: DiscoverCandidate) => {
+    if (out.length >= maxTotal) return;
+    const uKey = normDiscoverUrl(cand.url);
+    const tKey = cand.title.trim().toLowerCase();
+    if (uKey && seenUrls.has(uKey)) return;
+    if (!uKey && seenTitles.has(tKey)) return;
+    if (uKey) seenUrls.add(uKey);
+    seenTitles.add(tKey);
+    out.push(cand);
+  };
+
+  if (params.showSocial) {
+    for (const p of params.socialResults) {
+      const meta = platformBadgeMeta(p.platform);
+      const sub = isDiscoverSubscribed(p.inputUrl, "social", params.shows, params.feeds);
+      const handleStr = p.handle ? ` · ${p.handle}` : "";
+      pushUnique({
+        id: `soc-${p.platform}-${p.id}`,
+        kind: "social",
+        title: p.name,
+        subtitle: `${meta.label} 博主${handleStr}`,
+        url: p.inputUrl,
+        subscribed: sub,
+        subscribeKind: "social",
+        platform: p.platform,
+        isRemote: true,
+        previewTarget: {
+          kind: "social",
+          input: p.inputUrl,
+          title: p.name,
+          platform: p.platform,
+          handle: p.handle,
+          avatar: p.avatar,
+          bio: p.bio,
+        },
+      });
+    }
+  }
+
+  for (const r of params.mediaResults) {
+    const sub = isDiscoverSubscribed(r.feedUrl, "media", params.shows, params.feeds);
+    const sourceLabel = r.source === "youtube" ? "YouTube 频道" : "播客 · Apple";
+    const metaTail = r.author && r.author !== r.title ? ` · ${r.author}` : "";
+    pushUnique({
+      id: `media-${r.source}-${normDiscoverUrl(r.feedUrl)}`,
+      kind: "media",
+      title: r.title,
+      subtitle: `${sourceLabel}${metaTail}`,
+      url: r.feedUrl,
+      subscribed: sub,
+      subscribeKind: "media",
+      isVideo: r.isVideo,
+      isRemote: true,
+      previewTarget: {
+        kind: "media",
+        input: r.feedUrl,
+        title: r.title,
+        subtitle: r.author,
+        intro: r.intro,
+        cover: r.cover,
+        isVideo: r.isVideo,
+        hasDeep: r.hasDeep,
+      },
+    });
+  }
+
+  return out;
+}
+
+export function buildLinkDirectSpec(rawInput: string, showSocial: boolean): LinkDirectSpec {
+  const raw = rawInput.trim();
+  const classified = classifyClipboardUrl(raw);
+  const isSocial = showSocial && (isLikelySocialUrl(raw) || raw.startsWith("@"));
+  const isMedia = !isSocial && isLikelyMediaUrl(raw);
+  const normalizedUrl = isSocial
+    ? raw.startsWith("@")
+      ? `x:${raw}`
+      : raw
+    : raw.startsWith("http") || isMedia
+      ? raw
+      : `https://${raw}`;
+
+  const kind: "media" | "rss" | "social" = isSocial ? "social" : isMedia ? "media" : "rss";
+  const previewTarget: DiscoverPreviewTarget =
+    kind === "social"
+      ? { kind: "social", input: normalizedUrl, title: raw }
+      : kind === "media"
+        ? {
+            kind: "media",
+            input: normalizedUrl,
+            title: raw,
+            isVideo: raw.toLowerCase().includes("youtube"),
+          }
+        : { kind: "rss", url: normalizedUrl, title: raw };
+
+  const isSinglePost = classified?.kind === "single_post" || classified?.kind === "article";
+  const singleLabel = classified
+    ? `精读此${classified.label}（抓取正文并直接阅读）`
+    : `精读此链接：${raw}`;
+  const previewLabel =
+    kind === "social"
+      ? "在线预览博主近期动态"
+      : kind === "media"
+        ? "在线试看 / 试听频道单集"
+        : "在线预览订阅源近期文章";
+  const subscribeLabel =
+    kind === "social"
+      ? `直接订阅动态源：${raw}`
+      : kind === "media"
+        ? `直接订阅音视频频道：${raw}`
+        : `直接订阅 RSS：${raw}`;
+
+  return {
+    normalizedUrl,
+    kind,
+    isSinglePost,
+    previewTarget,
+    singleLabel,
+    previewLabel,
+    subscribeLabel,
+  };
+}

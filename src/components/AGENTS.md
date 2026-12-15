@@ -32,7 +32,7 @@ BookReaderInspector.tsx: Resizable 4-tab book reading companion (AI 伴读 with 
 WalkView.tsx: 收藏词与例句支持点查。查词保留自测状态。单条漫步、分类、回看与原文查词。WalkTab 统一选项尺寸。WalkReturn 内嵌阅读器顶栏。英文标题和摘要支持原文、中文和对照。
 ForYouView.tsx: Cross-media "为你推荐" (For You) studio feed uniting RSS articles, SubCast episodes, and local ebooks with local privacy-first scoring transparency, learned topic chips, explainable reason pills, media filters, and More-Like / Not-Interested feedback loop.
 hackerBooks.ts: 共享离线书目请求和首屏排序。搜索、主题和清单按窗口筛选。
-DiscoverBooksPanel.tsx: 本地封面由 bookServer 提供。书目下展开详情。 Three-source book discovery panel shared by BookshelfView and DiscoverView uniting Hacker Books (rankings, local recommendations, want/read lists, HN reviews), Project Gutenberg OPDS search/download + external catalogs, and opt-in Qiaomu Ebook Library (ebook-mcp.qiaomu.ai).
+DiscoverBooksPanel.tsx: 本地封面由 bookServer 提供。书目下展开详情，支持 `pendingDiscoverBookQuery` 外部带词直达 Hacker Books 检索。 Three-source book discovery panel shared by BookshelfView and DiscoverView uniting Hacker Books (rankings, local recommendations, want/read lists, HN reviews), Project Gutenberg OPDS search/download + external catalogs, and opt-in Qiaomu Ebook Library (ebook-mcp.qiaomu.ai).
 CalibreKindleModals.tsx: 导入和推送各用原生 Dialog。Global desktop power-tool modals for native Rust Calibre `metadata.db` import and Kindle/KOReader wireless delivery + bidirectional progress & annotation sync (SSH `.sdr`, USB, and `My Clippings.txt`).
 SettingsBooksPanel.tsx: Standalone Settings › 书籍与同步 panel with WebDAV cloud sync at top, WatchFolders auto-ingestion, copy/link storage mode, custom library folder, 6 starter books restore, custom fonts, translation defaults, AnkiConnect sync, Calibre, and Kindle/KOReader sync.
 TranscriptionControls.tsx: 首次和重新识别共用引擎与语言选择。按任务阶段提供暂停、继续和停止。
@@ -45,7 +45,8 @@ JokaCanvas.tsx: 按需启动本机海报页面。按请求编号接收 PNG。失
 JokaThemes.ts: 构建脚本生成的 48 款模板目录和实际样张。
 PosterModal.tsx: 四组样张共用 JokaCanvas。可选字体、比例和标志。复制图片与保存分开。自动保存默认关闭。
 VocabView.tsx: 生词列表和复习卡按节目片段重听。 复用词卡发音按钮。 展示原句、译文和出处。Integrated SubCast vocabulary wordbook with offline/AI lookup, SM-2/FSRS flashcard review, and Anki .apkg / CSV export. 最后一张评分成功后通知书友眨眼。
-CommandModal.tsx: Spotlight 全局命令与搜索面板，支持输入关键词实时全文检索（`hybridSearchKnowledge`）及回车直接搜索本地内容/探索发现，同时提供频道、五套主题/明暗外观及侧栏功能（按需显隐）快捷跳转。
+commandCatalog.ts: 从 CommandModal 拆出的静态命令、外观主题及已订阅频道快速跳转目录构建器（`buildCommandCatalog`）。
+CommandModal.tsx: 0-Tab Spotlight 全局搜索与命令面板，统一串联站内全文/单集检索（`hybridSearchKnowledge`）、零延迟本地发现目录、延时全网发现（YouTube/播客/X微博博主）流式追加、行内静默订阅、预览抽屉直达、`>` 纯命令模式、智能链接直达与 `↑↓` 键盘导航，同时提供频道、五套主题/明暗外观及侧栏功能（按需显隐）快捷跳转。
 PreviewDrawer.tsx: Full-height editorial preview canvas for SubCast Media shows (with playable episodes and auto-bilingual titles before subscribing), Social feeds (incl. Readwise X accounts), Qiaomu curated columns (with subscribe/unsubscribe toggle and open stream), and RSS/Blog/WeChat feeds.
 DiscoverView.tsx: 书店式探索发现工作台，点击分类与精选源在探索发现页内钻取、预览并一键订阅，支持清晰返回（`← 返回精选推荐` / `← 返回探索发现`）；集成 Readwise X 高被引长推/单推热藏榜与 X Cookie 搜人登录引导、音视频与独立博客发现。
 AdaptiveMediaGrid.tsx: 自适应自然比例图片画廊组件（按 `onLoad` 真实宽高比动态适配单图完整展示、长图标签、2/3/4/9 宫格排版与轻量比例缓存），供 `ArticleReader` 与 `SocialStreamView` 共用。

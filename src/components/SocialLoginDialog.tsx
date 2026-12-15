@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (cleanup, effect, signal, Text, View, WebView, WebViewRef), SipDialog, SipButton, sipApi, appStore (notify), Icons
- * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account), Weibo, Zhihu, and Jike (640px desktop viewport + automatic cookie / localStorage token capture)
+ * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account), Weibo, Zhihu, Xiaohongshu, and Jike (640px desktop viewport + automatic cookie / localStorage token capture)
  * [POS]: Shared one-click social login modal invoked by SocialSettingsCard and PreviewDrawer
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,16 +13,17 @@ import { RefreshCw } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
 
-const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu", string> = {
+const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu", string> = {
   x: "https://x.com/i/flow/login",
   weibo:
     "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2F",
   jike: "https://web.okjike.com",
   zhihu: "https://www.zhihu.com/signin",
+  xiaohongshu: "https://www.xiaohongshu.com/explore",
 };
 
 export function SocialLoginDialog(props: {
-  platform: () => "x" | "weibo" | "jike" | "zhihu" | null;
+  platform: () => "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | null;
   reason?: () => string | null;
   onClose: () => void;
   onSuccess: (config: SocialConfigStatus) => void;
@@ -89,7 +90,9 @@ export function SocialLoginDialog(props: {
               ? "已登录即刻，动态直连已就绪"
               : p === "zhihu"
                 ? "已登录知乎，答主与专栏直连已就绪"
-                : "已登录微博，实时直连已就绪"
+                : p === "xiaohongshu"
+                  ? "已登录小红书，笔记直连已就绪"
+                  : "已登录微博，实时直连已就绪"
         );
         props.onSuccess(res.config);
         props.onClose();
@@ -139,7 +142,9 @@ export function SocialLoginDialog(props: {
                 ? "登录即刻账号"
                 : plat() === "zhihu"
                   ? "登录知乎账号"
-                  : "登录微博"
+                  : plat() === "xiaohongshu"
+                    ? "登录小红书账号"
+                    : "登录微博"
           }
           subtitle={() => {
             const custom = props.reason?.();
@@ -150,7 +155,9 @@ export function SocialLoginDialog(props: {
                 ? "使用即刻 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
                 : plat() === "zhihu"
                   ? "使用知乎 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
-                  : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
+                  : plat() === "xiaohongshu"
+                    ? "使用小红书 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
+                    : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
           }}
           bodyClass="flex-1 flex-col overflow-hidden bg-white dark:bg-[#141311]"
           footerLeft={

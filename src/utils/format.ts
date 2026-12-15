@@ -74,10 +74,13 @@ export function extractTimestamps(text: string): { label: string; seconds: numbe
   return out;
 }
 
-/** Returns true when user input looks like a URL, RSS address, or @handle rather than a search keyword. */
+/** Returns true when user input looks like a URL, share snippet containing http(s) URL, RSS address, or @handle rather than a search keyword. */
 export function looksLikeLink(input: string): boolean {
-  const s = input.trim();
-  if (!s || /\s/.test(s)) return false;
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  if (/https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%\uFF1F\uFF06]+/i.test(trimmed)) return true;
+  const s = trimmed;
+  if (/\s/.test(s)) return false;
   const low = s.toLowerCase();
   if (
     low.startsWith("http://") ||
@@ -194,8 +197,17 @@ export interface ClassifiedClipboardUrl {
  * Classifies a pasted or copied URL so global Cmd+V and Magic Clipboard can route
  * single posts straight into ArticleReader and profiles/repos into Discover/Subscribe.
  */
+export function normalizePastedUrl(raw: string): string {
+  const match = raw.match(/https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%\uFF1F\uFF06]+/i);
+  if (!match) return "";
+  return match[0]
+    .replace(/[，。！,.)\]》]+$/, "")
+    .replace(/？/g, "?")
+    .replace(/＆/g, "&");
+}
+
 export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null {
-  const s = raw.trim();
+  const s = normalizePastedUrl(raw);
   if (!/^https?:\/\/\S+$/i.test(s)) return null;
   const low = s.toLowerCase();
 

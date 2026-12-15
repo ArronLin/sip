@@ -80,7 +80,7 @@ export function PreviewDrawer(props: {
   const socialPlatform = signal<string>("");
   const socialFetchMode = signal<string>("");
   const socialNotice = signal<string | null>(null);
-  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | null>(null);
   const openingArtId = signal<string | null>(null);
 
   const attempt = signal(0);
@@ -407,7 +407,13 @@ export function PreviewDrawer(props: {
                             ? "Bluesky"
                             : socialPlatform() === "x"
                               ? "X (Twitter)"
-                              : "动态源"
+                              : socialPlatform() === "xiaohongshu"
+                                ? "小红书"
+                                : socialPlatform() === "zhihu"
+                                  ? "知乎"
+                                  : socialPlatform() === "jike"
+                                    ? "即刻"
+                                    : "动态源"
                         : previewShow()?.kind === "youtube" ||
                             (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
                           ? "YouTube 视频频道"
@@ -608,7 +614,9 @@ export function PreviewDrawer(props: {
                       ? "扫码登录知乎"
                       : authPlat === "weibo"
                         ? "扫码登录微博"
-                        : "";
+                        : authPlat === "xiaohongshu"
+                          ? "扫码登录小红书"
+                          : "";
               return (
                 <View class="rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/25 p-5 flex-col gap-3">
                   <Text class="text-[13px] text-rose-700 dark:text-rose-300">

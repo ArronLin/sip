@@ -32,15 +32,16 @@ export function SocialSettingsCard() {
   const weiboCookie = signal("");
   const jikeCookie = signal("");
   const zhihuCookie = signal("");
+  const xhsCookie = signal("");
   const twitterApiKey = signal("");
   const xAuthToken = signal("");
   const xCt0 = signal("");
   const advancedOpen = signal(false);
-  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | null>(null);
   const saving = signal(false);
-  const loggingOut = signal<"" | "x" | "weibo" | "jike" | "zhihu">("");
+  const loggingOut = signal<"" | "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu">("");
   const resettingCircuit = signal(false);
-  const testingPlatform = signal<"" | "weibo" | "x" | "jike" | "zhihu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub">("");
+  const testingPlatform = signal<"" | "weibo" | "x" | "jike" | "zhihu" | "xiaohongshu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub">("");
   const testResults = signal<Record<string, { ok: boolean; text: string }>>({});
 
   async function loadConfig() {
@@ -77,6 +78,7 @@ export function SocialSettingsCard() {
       if (patch.weiboCookie !== undefined) weiboCookie.set("");
       if (patch.jikeCookie !== undefined) jikeCookie.set("");
       if (patch.zhihuCookie !== undefined) zhihuCookie.set("");
+      if (patch.xhsCookie !== undefined) xhsCookie.set("");
       if (patch.twitterApiKey !== undefined) twitterApiKey.set("");
       if (patch.xCookie !== undefined) {
         xAuthToken.set("");
@@ -104,7 +106,7 @@ export function SocialSettingsCard() {
     return ct0 ? `auth_token=${raw}; ct0=${ct0}` : raw;
   }
 
-  async function handleLogout(platform: "x" | "weibo" | "jike" | "zhihu") {
+  async function handleLogout(platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu") {
     if (loggingOut()) return;
     loggingOut.set(platform);
     try {
@@ -117,7 +119,9 @@ export function SocialSettingsCard() {
             ? "已退出即刻登录态"
             : platform === "zhihu"
               ? "已退出知乎登录态"
-              : "已退出微博登录态"
+              : platform === "xiaohongshu"
+                ? "已退出小红书登录态"
+                : "已退出微博登录态"
       );
     } catch (e) {
       notify(`退出失败：${String(e)}`, "error");
@@ -140,7 +144,7 @@ export function SocialSettingsCard() {
     }
   }
 
-  async function runTest(platform: "weibo" | "x" | "jike" | "zhihu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub") {
+  async function runTest(platform: "weibo" | "x" | "jike" | "zhihu" | "xiaohongshu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub") {
     if (testingPlatform()) return;
     testingPlatform.set(platform);
     try {
@@ -539,6 +543,64 @@ export function SocialSettingsCard() {
               </If>
             </View>
 
+            {/* Xiaohongshu In-App Scan Login */}
+            <View class="gap-1.5 pt-2.5 border-t border-border">
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="flex-1 gap-0.5">
+                  <View class="flex-row items-center gap-2">
+                    <PlatformIcon platform="xiaohongshu" size={14} variant="badge" />
+                    <Text class="text-[12.5px] font-semibold text-[#28251F] dark:text-[#F0EDE6]">
+                      小红书笔记直读
+                    </Text>
+                    <Text class="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {cfg()?.xhsCookieConfigured ? `已登录 ${cfg()?.xhsCookieMask}` : "扫码直连（推荐）"}
+                    </Text>
+                  </View>
+                  <Text class="text-[11.5px] text-muted-foreground">
+                    粘贴小红书单篇笔记链接直接提取图文正文与视频，支持应用内扫码获取本地凭证。
+                  </Text>
+                </View>
+                <View class="flex-row items-center gap-1.5">
+                  <SipButton
+                    testID="social-xhs-login-btn"
+                    size="xs"
+                    variant="secondary"
+                    label={cfg()?.xhsCookieConfigured ? "重新登录" : "登录小红书"}
+                    onPress={() => loginPlatform.set("xiaohongshu")}
+                  />
+                  <If when={Boolean(cfg()?.xhsCookieConfigured)}>
+                    <SipButton
+                      size="xs"
+                      variant="ghost"
+                      label="退出"
+                      loadingLabel="退出中…"
+                      loading={() => loggingOut() === "xiaohongshu"}
+                      onPress={() => void handleLogout("xiaohongshu")}
+                    />
+                  </If>
+                  <SipButton
+                    size="xs"
+                    variant="secondary"
+                    label="测试"
+                    loadingLabel="测试中…"
+                    loading={() => testingPlatform() === "xiaohongshu"}
+                    onPress={() => void runTest("xiaohongshu")}
+                  />
+                </View>
+              </View>
+              <If when={Boolean(testResults().xiaohongshu)}>
+                <Text
+                  class={
+                    testResults().xiaohongshu?.ok
+                      ? "text-[11.5px] text-emerald-700 dark:text-emerald-400"
+                      : "text-[11.5px] text-rose-600 dark:text-rose-400"
+                  }
+                >
+                  {testResults().xiaohongshu?.text}
+                </Text>
+              </If>
+            </View>
+
             {/* Open Protocols Summary (Zero Config) */}
             <View class="gap-1.5 pt-2.5 border-t border-border">
               <View class="flex-row items-center justify-between gap-3">
@@ -714,6 +776,30 @@ export function SocialSettingsCard() {
                       loading={saving}
                       disabled={() => !zhihuCookie().trim()}
                       onPress={() => void savePatch({ zhihuCookie: zhihuCookie() }, "知乎 Cookie")}
+                    />
+                  </View>
+                </View>
+
+                {/* Manual Xiaohongshu Cookie */}
+                <View class="gap-1.5 pt-2 border-t border-border">
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">
+                    手动粘贴小红书 Cookie（web_session; a1）
+                  </Text>
+                  <View class="flex-row items-center gap-2">
+                    <Input
+                      class={field}
+                      masked
+                      value={xhsCookie()}
+                      placeholder="粘贴含 web_session=... 的 Cookie"
+                      onChange={(e) => xhsCookie.set(e.value)}
+                      onSubmit={() => void savePatch({ xhsCookie: xhsCookie() }, "小红书 Cookie")}
+                    />
+                    <SipButton
+                      size="xs"
+                      label="保存"
+                      loading={saving}
+                      disabled={() => !xhsCookie().trim()}
+                      onPress={() => void savePatch({ xhsCookie: xhsCookie() }, "小红书 Cookie")}
                     />
                   </View>
                 </View>

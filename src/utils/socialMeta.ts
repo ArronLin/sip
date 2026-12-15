@@ -685,7 +685,7 @@ export function prepareSocialArticleView(
 export function inferSocialAuthPlatform(
   err: unknown,
   hintUrl?: string | null,
-): "x" | "weibo" | "jike" | "zhihu" | null {
+): "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | null {
   const msg = String(err ?? "").toLowerCase();
   if (msg.includes("账号本身不可用") || msg.includes("不存在或已改名") || msg.includes("已被封禁")) {
     return null;
@@ -704,6 +704,16 @@ export function inferSocialAuthPlatform(
     msg.includes("过期") ||
     msg.includes("失败");
   if (!hasFailSignal) return null;
+
+  if (
+    msg.includes("小红书") ||
+    msg.includes("xiaohongshu") ||
+    msg.includes("xhs") ||
+    hint.includes("xiaohongshu.com") ||
+    hint.includes("xhslink.com")
+  ) {
+    return "xiaohongshu";
+  }
 
   if (
     msg.includes("知乎") ||

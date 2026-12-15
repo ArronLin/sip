@@ -122,6 +122,8 @@ export interface SocialConfigStatus {
   jikeCookieMask?: string;
   zhihuCookieConfigured?: boolean;
   zhihuCookieMask?: string;
+  xhsCookieConfigured?: boolean;
+  xhsCookieMask?: string;
   xCircuitOpen?: boolean;
   xCircuitRemainingSecs?: number;
   xCircuitReason?: string;
@@ -375,7 +377,7 @@ export interface AmbientConnection {
 }
 
 export interface BrainSearchHit {
-  kind: "highlight" | "article" | "book" | "obsidian";
+  kind: "highlight" | "article" | "book" | "obsidian" | "episode";
   id: string;
   title: string;
   subtitle: string;

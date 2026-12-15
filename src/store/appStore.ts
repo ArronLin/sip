@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on signal/computed/colorScheme/Storage from "nsh", sipApi from ../api/client, types from ../types, theme helpers from ../utils/tokens
- * [OUTPUT]: 管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、单篇预览会话、社交动态源、跨模态阅读心跳。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [OUTPUT]: 管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、单篇预览会话、社交动态源、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -114,7 +114,7 @@ export const escapeDismissTick = signal(0);
 export const lightboxActive = signal(false);
 
 export interface PendingSocialLoginRequest {
-  platform: "x" | "weibo" | "jike" | "zhihu";
+  platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu";
   reason?: string;
   onSuccess?: () => void | Promise<void>;
 }
@@ -686,6 +686,7 @@ export const previewSession = signal<PreviewSessionState | null>(null);
 export const pendingDiscoverPreview = signal<DiscoverPreviewTarget | null>(null);
 export const pendingDiscoverQiaomuDivider = signal<string | null>(null);
 export const pendingDiscoverQuery = signal<string | null>(null);
+export const pendingDiscoverBookQuery = signal<string | null>(null);
 
 export function openDiscoverPage(tab?: string, qiaomuDivider?: string, initialQuery?: string) {
   previewSession.set(null);
@@ -696,6 +697,26 @@ export function openDiscoverPage(tab?: string, qiaomuDivider?: string, initialQu
     pendingDiscoverQuery.set(initialQuery.trim());
   }
   void selectChannel({ mode: "discover", tab, label: "探索发现" });
+}
+
+export function openDiscoverPreviewFromCommand(target: DiscoverPreviewTarget) {
+  previewSession.set(null);
+  pendingDiscoverPreview.set(target);
+  void selectChannel({ mode: "discover", label: "探索发现" });
+}
+
+export function openDiscoverBookFromCommand(bookQuery: string) {
+  previewSession.set(null);
+  pendingDiscoverBookQuery.set(bookQuery.trim());
+  void selectChannel({ mode: "discover", tab: "books", label: "探索发现" });
+}
+
+export async function openEpisodeFromCommand(episodeId: string) {
+  selectedEpisodeId.set(episodeId);
+  if (activeChannel().mode !== "media") {
+    await selectChannel({ mode: "media", label: "全部音视频" });
+  }
+  await openEpisode(episodeId);
 }
 
 export async function searchLibraryFromCommand(rawQuery: string) {
@@ -2537,7 +2558,9 @@ export async function tryPromptSocialLogin(
         ? Boolean(cfg?.weiboCookieConfigured)
         : platform === "zhihu"
           ? Boolean(cfg?.zhihuCookieConfigured)
-          : Boolean(cfg?.jikeCookieConfigured);
+          : platform === "xiaohongshu"
+            ? Boolean(cfg?.xhsCookieConfigured)
+            : Boolean(cfg?.jikeCookieConfigured);
 
   const msg = String(err ?? "");
   const explicitAuthHint =
@@ -2546,7 +2569,8 @@ export async function tryPromptSocialLogin(
     msg.includes("限流") ||
     msg.includes("Cookie") ||
     msg.includes("cookie") ||
-    msg.includes("一键登录");
+    msg.includes("一键登录") ||
+    msg.includes("登录小红书");
 
   if (isLoggedIn && !explicitAuthHint) return false;
 
@@ -2557,7 +2581,9 @@ export async function tryPromptSocialLogin(
         ? "即刻"
         : platform === "zhihu"
           ? "知乎"
-          : "微博";
+          : platform === "xiaohongshu"
+            ? "小红书"
+            : "微博";
   const reason = opts.label
     ? `读取「${opts.label}」需要先登录${platName}，登录成功后将自动继续`
     : `请先登录${platName}，登录成功后将自动继续`;

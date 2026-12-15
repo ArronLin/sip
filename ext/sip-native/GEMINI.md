@@ -17,7 +17,7 @@ src/obsidian_source.rs: 读取 Obsidian 目录建议。确认后索引 Markdown 
 src/query_dsl.rs: 解析文章搜索、划线筛选和导出条件。
 src/weread_sync.rs: 同步书架、进度和笔记。唯一书名匹配到本地书。按章节获取热门划线。
 src/web_archive.rs: Pure-Rust Monolith-inspired single-file offline HTML archiver with bounded Base64 image inlining served via `/archive/{id}`.
-src/ambient_brain.rs: Local privacy-first bilingual CJK/EN cross-modal hybrid search (exact + bigram IDF cosine + RRF fusion) and Ambient Connections recommender while reading.
+src/ambient_brain.rs: Local privacy-first bilingual CJK/EN cross-modal hybrid search across highlights, full-history articles, books, Obsidian notes, and SubCast media episodes (exact + bigram IDF cosine + RRF fusion) and Ambient Connections recommender while reading.
 src/mcp_server.rs: Embedded local MCP 2025-03-26 JSON-RPC 2.0 Streamable HTTP server (`127.0.0.1:41937/mcp`, Bearer-authenticated) exposing 5 knowledge tools for Claude Code / Codex / Antigravity / Cursor.
 src/rss_api.rs: Qiaomu RSS public API client (https://rss.qiaomu.ai), priority-ordered full-text RSS 2.0/Atom 1.0 XML parser (content before summary + multi-node CDATA/XHTML), non-mutating RSS feed preview, and OPML 2.0 import/export.
 src/discovery.rs: Offline/online discovery catalog unifying Qiaomu featured feeds, WeChat RSS, 1,342 independent blogs, and SubCast video/podcast picks.

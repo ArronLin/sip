@@ -220,6 +220,12 @@ test("inferSocialAuthPlatform 准确识别即刻/微博/X 鉴权与读取失败�
   expect(inferSocialAuthPlatform("404 Not Found", "https://web.okjike.com/u/123")).toBe("jike");
   expect(
     inferSocialAuthPlatform(
+      "需要扫码登录小红书才能读取该笔记（小红书限制未登录访问）",
+      "https://www.xiaohongshu.com/explore/6b1fa1a5000000000d0396d5"
+    )
+  ).toBe("xiaohongshu");
+  expect(
+    inferSocialAuthPlatform(
       "该 X 账号 @orangebook_ 不存在或已改名（账号本身不可用）",
       "https://x.com/orangebook_"
     )
@@ -230,6 +236,11 @@ test("inferSocialAuthPlatform 准确识别即刻/微博/X 鉴权与读取失败�
 test("classifyClipboardUrl 准确区分单篇直读与博主/社区/仓库主页", () => {
   expect(classifyClipboardUrl("https://www.zhihu.com/question/12345/answer/67890")?.kind).toBe("single_post");
   expect(classifyClipboardUrl("https://www.xiaohongshu.com/explore/674ab1234")?.kind).toBe("single_post");
+  expect(
+    classifyClipboardUrl(
+      "分享小红书笔记 https://www.xiaohongshu.com/explore/6b1fa1a5000000000d0396d5？xsec_token=ABC&xsec_source=pc_feed"
+    )?.url
+  ).toBe("https://www.xiaohongshu.com/explore/6b1fa1a5000000000d0396d5?xsec_token=ABC&xsec_source=pc_feed");
   expect(classifyClipboardUrl("https://www.reddit.com/r/LocalLLaMA/comments/abc/title")?.kind).toBe("single_post");
   expect(classifyClipboardUrl("https://www.reddit.com/r/LocalLLaMA")?.kind).toBe("social_profile");
   expect(classifyClipboardUrl("https://github.com/anthropics/claude-code")?.kind).toBe("social_profile");

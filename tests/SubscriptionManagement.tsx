@@ -116,8 +116,81 @@ sipApi.syncQiaomu = async () => ({
   sources: qiaomuList,
   sync: { count: 0, hasMore: false, nextCursor: null },
 });
-sipApi.queryDiscovery = async () => ({ items: [], total: 0 });
-sipApi.searchSocialPeople = async () => ({ results: [], curatedOnly: true, xLiveAvailable: true });
+sipApi.hackerbooksFetch = async () => ({ data: [] });
+sipApi.queryDiscovery = async (_col, q) => ({
+  items: q?.toLowerCase().includes("latent")
+    ? [
+        {
+          id: "blog-latent",
+          name: "Latent Space Notes",
+          subtitle: "独立博客",
+          description: "AI Engineering Notes",
+          collection: "blogs",
+          kind: "rss",
+          url: "https://example.org/latent.xml",
+          tags: ["AI"],
+          isVideo: false,
+          hasDeep: false,
+        },
+      ]
+    : [],
+  total: 0,
+});
+sipApi.searchMedia = async (q) => ({
+  results: q.toLowerCase().includes("latent")
+    ? [
+        {
+          title: "Latent Space Podcast",
+          origTitle: "Latent Space",
+          author: "swyx",
+          intro: "AI Engineering Podcast",
+          feedUrl: "https://feeds.megaphone.fm/latentspace",
+          source: "podcast",
+          isVideo: false,
+          hasDeep: false,
+          curated: false,
+          subscribed: false,
+        },
+      ]
+    : [],
+  warning: null,
+});
+sipApi.searchSocialPeople = async (q) => ({
+  results: q.toLowerCase().includes("karpathy")
+    ? [
+        {
+          id: "karpathy",
+          platform: "x",
+          name: "Andrej Karpathy",
+          handle: "@karpathy",
+          bio: "Building Eureka Labs, previously OpenAI & Tesla AI.",
+          avatar: null,
+          followers: "1.1M",
+          inputUrl: "https://x.com/karpathy",
+          category: "AI",
+          curated: true,
+          subscribed: false,
+        },
+      ]
+    : [],
+  curatedOnly: false,
+  xLiveAvailable: true,
+});
+sipApi.subscribeSocial = async (input, title, group) => {
+  const feed: PersonalFeed = {
+    id: `soc-${personalList.length + 1}`,
+    title: title || "Andrej Karpathy",
+    url: input,
+    groupName: group || "",
+    updatedAt: 2,
+    unreadCount: 5,
+    feedKind: "social",
+    platform: "x",
+    handle: "@karpathy",
+  };
+  personalList = [...personalList, feed];
+  return { feed, count: 5, personalFeeds: personalList };
+};
 sipApi.hybridSearchKnowledge = async ({ query }) => ({
   hits: query.includes("信息源")
     ? [

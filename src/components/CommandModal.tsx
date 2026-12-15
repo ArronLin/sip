@@ -1,568 +1,569 @@
 /**
- * [INPUT]: depends on nsh primitives, Dialog/Input/Clipboard from "nsh/base" and "nsh", appStore, sipApi, Icons, SIP_THEMES, looksLikeLink
- * [OUTPUT]: 提供关键词回车直搜本地内容/探索发现、混合全文检索直达以及频道/主题/导航命令面板。exports CommandModal (Cmd+K global Spotlight & command palette)
- * [POS]: Readwise/Linear-style Spotlight launcher mounted inside SipShell
+ * [INPUT]: depends on nsh primitives (computed, effect, keymap, Scroll, signal, Text, View), Dialog/Input from "nsh/base", sipApi, appStore, bookStore, hackerBooks, discoverSearch, commandCatalog, SipArt (SipSpinner), SipButton, Icons, format utilities, tokens
+ * [OUTPUT]: 0-Tab 全局 Spotlight 搜索与命令面板（站内全文与音视频单集 + 零延迟本地发现目录 + 延时全网发现流式追加 + 行内静默订阅 + 预览抽屉直达 + > 纯命令模式 + 智能链接直达 + ↑↓ 键盘导航）。exports CommandModal
+ * [POS]: Readwise/Linear-style unified Spotlight launcher mounted inside SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
   commandOpen,
-  inspectorVisible,
-  loadCurrentStream,
-  markCurrentAllRead,
   mediaShows,
   notify,
   openArticleFromCommand,
+  openDiscoverBookFromCommand,
   openDiscoverPage,
-  openSettingsPage,
+  openDiscoverPreviewFromCommand,
+  openEpisodeFromCommand,
   openSingleUrlInReader,
   personalFeeds,
+  qiaomuSources,
   searchLibraryFromCommand,
-  subscribedQiaomuSources,
   selectChannel,
-  setAppColorMode,
-  setAppTheme,
-  sidebarVisible,
   sipSettings,
-  socialFeeds,
-  toggleAppColorMode,
+  subscribeSmart,
+  tryPromptSocialLogin,
+  updateQiaomuSourceMeta,
 } from "../store/appStore";
-import type { BrainSearchHit } from "../types";
+import { openBookReader } from "../store/bookStore";
+import type { BrainSearchHit, DiscoveryItem, MediaSearchResult, SocialSearchPerson } from "../types";
+import {
+  buildLinkDirectSpec,
+  buildLocalDiscoverCandidates,
+  mergeRemoteDiscoverCandidates,
+  normDiscoverUrl,
+  type DiscoverCandidate,
+} from "../utils/discoverSearch";
 import { looksLikeLink } from "../utils/format";
-import { PLATFORM_ORDER, platformBadgeMeta } from "../utils/socialMeta";
+import { SIP_BACKDROP } from "../utils/tokens";
+import { buildCommandCatalog, type CommandAction } from "./commandCatalog";
+import { loadCatalog, type Catalog } from "./hackerBooks";
 import {
-  books,
-  calibreModalOpen,
-  importBooksViaPicker,
-  kindleModalBookId,
-  openBookReader,
-  openBookshelf,
-  reloadBooks,
-  syncWebDavNow,
-  webDavBrowserOpen,
-  webDavModalOpen,
-  webDavStatus,
-} from "../store/bookStore";
-import {
-  ArrowLeftRight,
-  BarChart3,
-  BookMarked,
   BookOpen,
-  Bookmark,
-  Cloud,
   CommandIcon,
   Compass,
-  Copy,
+  Eye,
+  FileText,
   FolderSync,
-  GraduationCap,
+  Globe,
   Headphones,
   Highlighter,
   Ico,
-  Inbox,
+  Link2,
   MessageCircle,
-  Monitor,
-  Palette,
-  PanelLeftClose,
-  PanelRightOpen,
-  RefreshCw,
+  Plus,
   Rss,
   Search,
-  Settings,
-  Shuffle,
-  Sun,
   Tv,
   X,
 } from "./Icons";
-import { SIP_BACKDROP, SIP_THEMES } from "../utils/tokens";
+import { SipSpinner } from "./SipArt";
+import { SipButton } from "./SipButton";
 
-interface CommandAction {
+interface PaletteRow {
   id: string;
+  kind: "command" | "hit" | "discover" | "action";
   label: string;
-  group: string;
-  shortcut?: string;
+  meta: string;
   icon: string;
+  shortcut?: string;
+  cand?: DiscoverCandidate;
   run: () => void;
+}
+
+interface PaletteSection {
+  id: string;
+  title: string;
+  status?: "busy" | "done";
+  rows: PaletteRow[];
 }
 
 export function CommandModal() {
   const query = signal("");
   const knowledgeHits = signal<BrainSearchHit[]>([]);
-  const searchBusy = signal(false);
+  const knowledgeTotal = signal(0);
+  const localDiscoveryItems = signal<DiscoveryItem[]>([]);
+  const remoteMediaHits = signal<MediaSearchResult[]>([]);
+  const remoteSocialHits = signal<SocialSearchPerson[]>([]);
+  const hbCatalog = signal<Catalog | null>(null);
+  const fastBusy = signal(false);
+  const remoteBusy = signal(false);
+  const remoteDone = signal(false);
+  const subscribingId = signal<string | null>(null);
   const selectedIndex = signal(0);
+  const selectedRowId = signal<string | null>(null);
+  const userNavigated = signal(false);
+
   let searchSeq = 0;
-  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let fastTimer: ReturnType<typeof setTimeout> | null = null;
+  let remoteTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearTimers() {
+    if (fastTimer) {
+      clearTimeout(fastTimer);
+      fastTimer = null;
+    }
+    if (remoteTimer) {
+      clearTimeout(remoteTimer);
+      remoteTimer = null;
+    }
+  }
+
+  function resetSearchState() {
+    clearTimers();
+    searchSeq++;
+    knowledgeHits.set([]);
+    knowledgeTotal.set(0);
+    localDiscoveryItems.set([]);
+    remoteMediaHits.set([]);
+    remoteSocialHits.set([]);
+    fastBusy.set(false);
+    remoteBusy.set(false);
+    remoteDone.set(false);
+  }
+
+  function resetSelection() {
+    selectedIndex.set(0);
+    selectedRowId.set(null);
+    userNavigated.set(false);
+  }
+
+  function closeModal() {
+    commandOpen.set(false);
+    query.set("");
+  }
 
   effect(() => {
     if (!commandOpen()) {
       query.set("");
-      knowledgeHits.set([]);
-      searchBusy.set(false);
-      selectedIndex.set(0);
-      if (searchTimer) clearTimeout(searchTimer);
+      resetSearchState();
+      resetSelection();
+      subscribingId.set(null);
+      return;
     }
+    if (!hbCatalog()) {
+      void loadCatalog()
+        .then((cat) => hbCatalog.set(cat))
+        .catch(() => {});
+    }
+  });
+
+  const allCommands = computed<CommandAction[]>(() => buildCommandCatalog());
+
+  const isCommandOnlyMode = computed(() => query().trim().startsWith(">"));
+  const isLinkMode = computed(() => {
+    const raw = query().trim();
+    return Boolean(raw) && !raw.startsWith(">") && looksLikeLink(raw);
   });
 
   effect(() => {
     if (!commandOpen()) return;
-    const q = query().trim();
-    selectedIndex.set(0);
-    if (searchTimer) clearTimeout(searchTimer);
-    if (!q || looksLikeLink(q)) {
-      knowledgeHits.set([]);
-      searchBusy.set(false);
+    const rawQ = query().trim();
+    resetSelection();
+    resetSearchState();
+    if (!rawQ || rawQ.startsWith(">") || looksLikeLink(rawQ)) {
       return;
     }
+
+    const qLow = rawQ.toLowerCase();
+    const hasStrongCmd = allCommands().some((c) => {
+      const lbl = c.label.toLowerCase();
+      return lbl === qLow || lbl.startsWith(qLow);
+    });
+
     const seq = ++searchSeq;
-    searchBusy.set(true);
-    searchTimer = setTimeout(() => {
-      void sipApi
-        .hybridSearchKnowledge({ query: q, limit: 8 })
-        .then((res) => {
-          if (seq !== searchSeq) return;
-          knowledgeHits.set(res.hits ?? []);
-        })
-        .catch(() => {
-          if (seq === searchSeq) knowledgeHits.set([]);
-        })
-        .finally(() => {
-          if (seq === searchSeq) searchBusy.set(false);
-        });
+    fastBusy.set(true);
+    fastTimer = setTimeout(() => {
+      void Promise.all([
+        sipApi.hybridSearchKnowledge({ query: rawQ, limit: 8 }).catch(() => ({ hits: [], total: 0 })),
+        sipApi.queryDiscovery("all", rawQ, 16).catch(() => ({ items: [], total: 0 })),
+      ]).then(([brainRes, discRes]) => {
+        if (seq !== searchSeq) return;
+        knowledgeHits.set(brainRes.hits ?? []);
+        knowledgeTotal.set(brainRes.total ?? (brainRes.hits ?? []).length);
+        localDiscoveryItems.set(discRes.items ?? []);
+        fastBusy.set(false);
+      });
     }, 150);
+
+    if (rawQ.length >= 2 && !hasStrongCmd) {
+      remoteBusy.set(true);
+      remoteTimer = setTimeout(() => {
+        const socialOn = sipSettings().showSocial !== false;
+        void Promise.all([
+          sipApi.searchMedia(rawQ).catch(() => ({ results: [] as MediaSearchResult[] })),
+          socialOn
+            ? sipApi.searchSocialPeople(rawQ, "all").catch(() => ({ results: [] as SocialSearchPerson[] }))
+            : Promise.resolve({ results: [] as SocialSearchPerson[] }),
+        ]).then(([mRes, sRes]) => {
+          if (seq !== searchSeq) return;
+          remoteMediaHits.set(mRes.results ?? []);
+          remoteSocialHits.set(sRes.results ?? []);
+          remoteBusy.set(false);
+          remoteDone.set(true);
+        });
+      }, 400);
+    }
   });
 
-  const allCommands = computed<CommandAction[]>(() => {
-    const base: CommandAction[] = [
-      {
-        id: "nav-inbox",
-        label: "前往今日精选（收件箱）",
-        group: "导航",
-        icon: Inbox,
-        run: () => void selectChannel({ mode: "qiaomu", label: "今日精选" }),
+  function hitToRow(h: BrainSearchHit): PaletteRow {
+    const icon =
+      h.kind === "highlight"
+        ? Highlighter
+        : h.kind === "book"
+          ? BookOpen
+          : h.kind === "obsidian"
+            ? FolderSync
+            : h.kind === "episode"
+              ? h.sourceKind === "youtube"
+                ? Tv
+                : Headphones
+              : FileText;
+    const meta =
+      h.kind === "highlight"
+        ? `金句${h.subtitle ? ` · ${h.subtitle}` : ""}`
+        : h.kind === "book"
+          ? `电子书架${h.subtitle ? ` · ${h.subtitle}` : ""}`
+          : h.kind === "obsidian"
+            ? `本地笔记${h.subtitle ? ` · ${h.subtitle}` : ""}`
+            : h.kind === "episode"
+              ? h.subtitle || "音视频单集"
+              : h.subtitle || "文章";
+    return {
+      id: `hit-${h.kind}-${h.id}`,
+      kind: "hit",
+      label: h.title || h.snippet,
+      meta,
+      icon,
+      run: () => {
+        if (h.kind === "book") void openBookReader(h.id);
+        else if (h.kind === "highlight") void selectChannel({ mode: "highlights", label: "金句与海报" });
+        else if (h.kind === "episode") void openEpisodeFromCommand(h.id);
+        else void openArticleFromCommand(h.id);
       },
-      {
-        id: "nav-recommend",
-        label: "前往为你推荐（跨文章 · 视听 · 书籍）",
-        group: "导航",
-        icon: Sun,
-        run: () => void selectChannel({ mode: "recommend", label: "为你推荐" }),
-      },
-      {
-        id: "nav-walk",
-        label: "前往随机漫步",
-        group: "导航",
-        icon: Shuffle,
-        run: () => void selectChannel({ mode: "walk", label: "随机漫步" }),
-      },
-      {
-        id: "nav-media",
-        label: "前往全部音视频",
-        group: "导航",
-        icon: Tv,
-        run: () => void selectChannel({ mode: "media", label: "全部音视频" }),
-      },
-      ...(sipSettings().showStats !== false
-        ? [
-            {
-              id: "nav-stats",
-              label: "打开学习统计（跨模态学习分析）",
-              group: "导航",
-              icon: BarChart3,
-              run: () => void selectChannel({ mode: "stats", label: "学习统计" }),
-            },
-          ]
-        : []),
-      ...(sipSettings().showSocial !== false
-        ? [
-            {
-              id: "nav-social",
-              label: "前往全部动态（X / 微博 / RSSHub）",
-              group: "导航",
-              icon: MessageCircle,
-              run: () => void selectChannel({ mode: "social", label: "全部动态" }),
-            },
-            {
-              id: "nav-social-discover",
-              label: "搜索并订阅 X / 微博博主",
-              group: "快捷操作",
-              icon: MessageCircle,
-              run: () => openDiscoverPage("social"),
-            },
-          ]
-        : []),
-      {
-        id: "nav-bookshelf",
-        label: "打开电子书架（EPUB / PDF / MOBI / 文本）",
-        group: "导航",
-        icon: BookOpen,
-        run: () => openBookshelf("all"),
-      },
-      {
-        id: "act-webdav-sync",
-        label: "书籍云同步（iCloud / 坚果云 / WebDAV / Alist）",
-        group: "快捷操作",
-        icon: Cloud,
-        run: () => {
-          if (webDavStatus()?.configured) {
-            void syncWebDavNow(true);
-          } else {
-            openSettingsPage("books");
-          }
-        },
-      },
-      {
-        id: "act-webdav-browse",
-        label: "浏览云端目录挑书（WebDAV / iCloud / Alist）",
-        group: "快捷操作",
-        icon: Cloud,
-        run: () => {
-          if (webDavStatus()?.configured) {
-            webDavBrowserOpen.set(true);
-          } else {
-            openSettingsPage("books");
-          }
-        },
-      },
-      {
-        id: "act-webdav-config",
-        label: "设置书籍云同步（iCloud / 坚果云 / WebDAV）",
-        group: "快捷操作",
-        icon: Cloud,
-        run: () => {
-          openBookshelf("all");
-          webDavModalOpen.set(true);
-        },
-      },
-      {
-        id: "act-kindle-sync",
-        label: "Kindle / KOReader 无线传书与双向进度批注同步",
-        group: "快捷操作",
-        icon: ArrowLeftRight,
-        run: () => kindleModalBookId.set(books()[0]?.id ?? "__sync__"),
-      },
-      {
-        id: "act-watch-scan",
-        label: "检查自动导入文件夹",
-        group: "快捷操作",
-        icon: FolderSync,
-        run: () => {
-          void sipApi.scanWatchFolder().then(async (res) => {
-            if (!res.configured) {
-              notify("请先在「书籍与同步」添加文件夹");
-            } else {
-              await reloadBooks();
-              notify(`已导入 ${res.imported} 本，补全 ${res.scraped} 本书的信息`);
-            }
-          }).catch(e=>notify(String(e),"error"));
-        },
-      },
-      {
-        id: "act-import-books",
-        label: "导入本地书籍",
-        group: "快捷操作",
-        icon: BookOpen,
-        run: () => void importBooksViaPicker(),
-      },
-      {
-        id: "act-calibre",
-        label: "从本机 Calibre 书库按需导入图书",
-        group: "快捷操作",
-        icon: BookMarked,
-        run: () => calibreModalOpen.set(true),
-      },
-      {
-        id: "act-discover-books",
-        label: "发现图书 · Hacker Books / Gutenberg / 乔木书库",
-        group: "快捷操作",
-        icon: Compass,
-        run: () => openDiscoverPage("books"),
-      },
-      ...(sipSettings().showHighlights
-        ? [
-            {
-              id: "nav-highlights",
-              label: "打开金句笔记库与海报工坊",
-              group: "笔记库",
-              icon: Highlighter,
-              run: () => void selectChannel({ mode: "highlights", label: "金句与海报" }),
-            },
-          ]
-        : []),
-      ...(sipSettings().showVocab
-        ? [
-            {
-              id: "nav-vocab",
-              label: "打开生词本与间隔复习闪卡",
-              group: "笔记库",
-              icon: GraduationCap,
-              run: () => void selectChannel({ mode: "vocab", label: "生词与闪卡" }),
-            },
-          ]
-        : []),
-      ...(sipSettings().showXBookmarks !== false
-        ? [
-            {
-              id: "nav-x-bookmarks",
-              label: "打开 X 书签",
-              group: "笔记库",
-              icon: MessageCircle,
-              run: () => void selectChannel({ mode: "x_bookmarks", label: "X 书签" }),
-            },
-          ]
-        : []),
-      {
-        id: "nav-bookmarks",
-        label: "前往收藏夹",
-        group: "导航",
-        shortcut: "S",
-        icon: Bookmark,
-        run: () => void selectChannel({ mode: "bookmarks", label: "收藏夹" }),
-      },
-      {
-        id: "act-discover",
-        label: "打开探索发现 · 搜索并预览 YouTube / 播客 / 乔木精选 / RSS",
-        group: "快捷操作",
-        icon: Compass,
-        run: () => openDiscoverPage(),
-      },
-      {
-        id: "act-focus",
-        label: "切换左侧栏（专注阅读模式）",
-        group: "视图",
-        shortcut: "[",
-        icon: PanelLeftClose,
-        run: () => sidebarVisible.update((v) => !v),
-      },
-      {
-        id: "act-inspector",
-        label: "切换右侧 AI 助手与笔记栏",
-        group: "视图",
-        shortcut: "]",
-        icon: PanelRightOpen,
-        run: () => inspectorVisible.update((v) => !v),
-      },
-      {
-        id: "act-toggle-color-mode",
-        label: "切换浅色 / 深色模式",
-        group: "外观",
-        icon: Sun,
-        run: () => void toggleAppColorMode(),
-      },
-      {
-        id: "act-follow-system-mode",
-        label: "外观跟随系统（自动浅色/深色）",
-        group: "外观",
-        icon: Monitor,
-        run: () => void setAppColorMode("system"),
-      },
-      ...SIP_THEMES.map((t) => ({
-        id: `act-theme-${t.id}`,
-        label: `切换主题：${t.name}${t.isDefault ? "（默认）" : ""} · ${t.description}`,
-        group: "外观",
-        icon: Palette,
-        run: () => void setAppTheme(t.id),
-      })),
-      {
-        id: "act-refresh",
-        label: "刷新当前频道内容",
-        group: "快捷操作",
-        icon: RefreshCw,
-        run: () => void loadCurrentStream(true),
-      },
-      {
-        id: "act-readall",
-        label: "当前频道全部标为已读",
-        group: "快捷操作",
-        icon: Inbox,
-        run: () => void markCurrentAllRead(),
-      },
-      {
-        id: "act-export-hl",
-        label: "复制全部金句笔记为 Markdown",
-        group: "笔记库",
-        icon: Copy,
-        run: () => {
-          void sipApi.exportHighlightsMarkdown().then(({ markdown }) => {
-            void Clipboard.write({ text: markdown });
-            notify("已复制全部金句笔记 Markdown");
+    };
+  }
+
+  function openDiscoverCandidate(cand: DiscoverCandidate) {
+    if (cand.kind === "book") {
+      openDiscoverBookFromCommand(cand.bookQuery || cand.title);
+      return;
+    }
+    if (cand.subscribed) {
+      if (cand.kind === "qiaomu" && cand.qiaomuSourceId) {
+        void selectChannel({ mode: "qiaomu", sourceId: cand.qiaomuSourceId, label: cand.title });
+        return;
+      }
+      if (cand.kind === "media") {
+        const k = normDiscoverUrl(cand.url);
+        const show = mediaShows().find(
+          (s) => normDiscoverUrl(s.feedUrl) === k || (s.link ? normDiscoverUrl(s.link) === k : false)
+        );
+        if (show) {
+          void selectChannel({ mode: "media", showId: show.id, label: show.title });
+          return;
+        }
+      } else {
+        const k = normDiscoverUrl(cand.url);
+        const feed = personalFeeds().find((f) => normDiscoverUrl(f.url) === k);
+        if (feed) {
+          void selectChannel({
+            mode: feed.feedKind === "social" ? "social" : "personal",
+            feedId: feed.id,
+            label: feed.title,
           });
-        },
-      },
-      {
-        id: "act-settings",
-        label: "打开设置",
-        group: "系统",
-        shortcut: "⌘,",
-        icon: Settings,
-        run: () => openSettingsPage("ai"),
-      },
-    ];
+          return;
+        }
+      }
+    }
+    if (cand.previewTarget) {
+      openDiscoverPreviewFromCommand(cand.previewTarget);
+    } else {
+      openDiscoverPage(undefined, undefined, cand.title);
+    }
+  }
 
-    const showCmds: CommandAction[] = mediaShows()
-      .filter((s) => s.id !== "single")
-      .slice(0, 20)
-      .map((s) => ({
-        id: `show-${s.id}`,
-        label: s.title,
-        group: "视频与播客节目",
-        icon: s.kind === "youtube" ? Tv : Headphones,
-        run: () => void selectChannel({ mode: "media", showId: s.id, label: s.title }),
-      }));
+  function discoverCandidateIcon(cand: DiscoverCandidate): string {
+    if (cand.kind === "book") return BookOpen;
+    if (cand.kind === "social") return MessageCircle;
+    if (cand.kind === "media") return cand.isVideo ? Tv : Headphones;
+    if (cand.subtitle.includes("独立博客")) return Globe;
+    return Rss;
+  }
 
-    const feedCmds: CommandAction[] = personalFeeds()
-      .filter((f) => f.feedKind !== "social")
-      .map((f) => ({
-        id: `feed-${f.id}`,
-        label: f.title,
-        group: "我的 RSS",
-        icon: Rss,
-        run: () => void selectChannel({ mode: "personal", feedId: f.id, label: f.title }),
-      }));
+  async function handleInlineSubscribe(cand: DiscoverCandidate, retried = false) {
+    if (subscribingId()) return;
+    subscribingId.set(cand.id);
+    try {
+      if (cand.kind === "qiaomu" && cand.qiaomuSourceId) {
+        await updateQiaomuSourceMeta(cand.qiaomuSourceId, { subscribed: true });
+      } else if (cand.subscribeKind && cand.subscribeKind !== "qiaomu" && cand.url) {
+        await subscribeSmart(cand.url, cand.subscribeKind, cand.groupHint, false);
+      }
+    } catch (e) {
+      const handled = await tryPromptSocialLogin(e, {
+        url: cand.url,
+        label: cand.title,
+        retried,
+        onRetry: () => handleInlineSubscribe(cand, true),
+      });
+      if (handled) {
+        closeModal();
+        return;
+      }
+      notify(`订阅「${cand.title}」失败：${String(e)}`, "error");
+    } finally {
+      subscribingId.set(null);
+    }
+  }
 
-    const socialPlatSet = new Set(
-      socialFeeds().map((f) => (f.platform || "rsshub").toLowerCase())
-    );
-    const socialPlatCmds: CommandAction[] = PLATFORM_ORDER.filter((pid) =>
-      socialPlatSet.has(pid)
-    ).map((pid) => {
-      const meta = platformBadgeMeta(pid);
-      return {
-        id: `social-plat-${pid}`,
-        label: `只看「${meta.label}」动态流`,
-        group: "动态 · 按平台筛选",
-        icon: MessageCircle,
-        run: () =>
-          void selectChannel({ mode: "social", platform: pid, label: meta.label }),
-      };
-    });
+  async function handleLinkDirectSubscribe(url: string, kind: "media" | "rss" | "social", retried = false) {
+    try {
+      await subscribeSmart(url, kind, undefined, true);
+    } catch (e) {
+      const handled = await tryPromptSocialLogin(e, {
+        url,
+        label: url,
+        retried,
+        onRetry: () => handleLinkDirectSubscribe(url, kind, true),
+      });
+      if (!handled) notify(`订阅失败：${String(e)}`, "error");
+    }
+  }
 
-    const socialFeedCmds: CommandAction[] = socialFeeds().map((f) => {
-      const meta = platformBadgeMeta(f.platform);
-      return {
-        id: `social-feed-${f.id}`,
-        label: `${f.title}${f.handle ? ` (${f.handle})` : ""}`,
-        group: `动态 · ${meta.label}`,
-        icon: MessageCircle,
-        run: () => void selectChannel({ mode: "social", feedId: f.id, label: f.title }),
-      };
-    });
+  function cmdToRow(c: CommandAction): PaletteRow {
+    return {
+      id: c.id,
+      kind: "command",
+      label: c.label,
+      meta: c.group,
+      icon: c.icon,
+      shortcut: c.shortcut,
+      run: c.run,
+    };
+  }
 
-    const qiaomuCmds: CommandAction[] = subscribedQiaomuSources()
-      .slice(0, 25)
-      .map((s) => ({
-        id: `qm-${s.id}`,
-        label: s.name,
-        group: `乔木精选 · ${s.divider}`,
-        icon: Rss,
-        run: () => void selectChannel({ mode: "qiaomu", sourceId: s.id, label: s.name }),
-      }));
-
-    const bookCmds: CommandAction[] = books().map((b) => ({
-      id: `book-${b.id}`,
-      label: `《${b.title}》${b.author ? ` · ${b.author}` : ""}`,
-      group: `电子书架 · ${b.format.toUpperCase()}`,
-      icon: BookOpen,
-      run: () => void openBookReader(b.id),
-    }));
-
-    return [...base, ...socialPlatCmds, ...socialFeedCmds, ...bookCmds, ...showCmds, ...feedCmds, ...qiaomuCmds];
-  });
-
-  const filtered = computed<CommandAction[]>(() => {
+  const sections = computed<PaletteSection[]>(() => {
     const rawQ = query().trim();
     const list = allCommands();
-    if (!rawQ) return list.slice(0, 18);
-    const q = rawQ.toLowerCase();
 
-    const searchActions: CommandAction[] = [];
-    if (looksLikeLink(rawQ)) {
-      searchActions.push({
-        id: "cmd-open-url",
-        label: `直读 / 预览此链接：${rawQ}`,
-        group: "链接直达",
-        shortcut: "↵",
-        icon: Compass,
-        run: () => void openSingleUrlInReader(rawQ),
-      });
+    if (!rawQ) {
+      return [
+        {
+          id: "sec-default",
+          title: "快捷导航与命令",
+          rows: list.slice(0, 18).map(cmdToRow),
+        },
+      ];
     }
 
-    const localSearchAction: CommandAction = {
+    if (rawQ.startsWith(">")) {
+      const cmdQ = rawQ.slice(1).trim().toLowerCase();
+      const matched = cmdQ
+        ? list.filter((c) => c.label.toLowerCase().includes(cmdQ) || c.group.toLowerCase().includes(cmdQ))
+        : list.slice(0, 20);
+      const strong = cmdQ
+        ? matched.filter((c) => {
+            const lbl = c.label.toLowerCase();
+            return lbl === cmdQ || lbl.startsWith(cmdQ);
+          })
+        : [];
+      const ordered = [...strong, ...matched.filter((c) => !strong.includes(c))].slice(0, 24);
+      return ordered.length > 0 ? [{ id: "sec-cmd-only", title: "命令面板", rows: ordered.map(cmdToRow) }] : [];
+    }
+
+    if (looksLikeLink(rawQ)) {
+      const spec = buildLinkDirectSpec(rawQ, sipSettings().showSocial !== false);
+      const rows: PaletteRow[] = [];
+      if (spec.isSinglePost) {
+        rows.push({
+          id: "cmd-link-single",
+          kind: "action",
+          label: spec.singleLabel,
+          meta: "精读",
+          icon: BookOpen,
+          shortcut: "↵",
+          run: () => void openSingleUrlInReader(rawQ),
+        });
+      }
+      rows.push(
+        {
+          id: "cmd-link-preview",
+          kind: "action",
+          label: spec.previewLabel,
+          meta: "预览",
+          icon: Eye,
+          shortcut: spec.isSinglePost ? undefined : "↵",
+          run: () => openDiscoverPreviewFromCommand(spec.previewTarget),
+        },
+        {
+          id: "cmd-link-subscribe",
+          kind: "action",
+          label: spec.subscribeLabel,
+          meta: "订阅",
+          icon: Plus,
+          run: () => void handleLinkDirectSubscribe(spec.normalizedUrl, spec.kind),
+        }
+      );
+      return [{ id: "sec-link", title: "链接直达", rows }];
+    }
+
+    const qLow = rawQ.toLowerCase();
+    const matchedCmds = list.filter(
+      (c) => c.label.toLowerCase().includes(qLow) || c.group.toLowerCase().includes(qLow)
+    );
+    const strongCmds = matchedCmds.filter((c) => {
+      const lbl = c.label.toLowerCase();
+      return lbl === qLow || lbl.startsWith(qLow);
+    });
+    const otherCmds = matchedCmds.filter((c) => !strongCmds.includes(c));
+
+    const localHitRows = knowledgeHits().slice(0, 5).map(hitToRow);
+    const localFooterRow: PaletteRow = {
       id: "cmd-search-local",
-      label: `搜索本地文章与笔记：「${rawQ}」`,
-      group: "回车搜索",
-      shortcut: "↵",
+      kind: "action",
+      label:
+        knowledgeTotal() > 0
+          ? `查看全部站内匹配结果（${knowledgeTotal()}）…`
+          : `搜索本地文章与笔记：「${rawQ}」`,
+      meta: "站内搜索",
       icon: Search,
+      shortcut: localHitRows.length === 0 ? "↵" : undefined,
       run: () => void searchLibraryFromCommand(rawQ),
     };
-    const discoverSearchAction: CommandAction = {
+    const localSec: PaletteSection = {
+      id: "sec-local",
+      title: knowledgeTotal() > 0 ? `站内已有（${localHitRows.length} / ${knowledgeTotal()}）` : "站内已有",
+      rows: [...localHitRows, localFooterRow],
+    };
+
+    const showSocial = sipSettings().showSocial !== false;
+    const localCands = buildLocalDiscoverCandidates({
+      query: rawQ,
+      qiaomuSources: qiaomuSources(),
+      discoveryItems: localDiscoveryItems(),
+      hackerBooks: hbCatalog()?.entries ?? [],
+      shows: mediaShows(),
+      feeds: personalFeeds(),
+      limit: 6,
+    });
+    const mergedCands = mergeRemoteDiscoverCandidates({
+      local: localCands,
+      mediaResults: remoteMediaHits(),
+      socialResults: remoteSocialHits(),
+      shows: mediaShows(),
+      feeds: personalFeeds(),
+      showSocial,
+      maxTotal: 8,
+    });
+    const discoverRows: PaletteRow[] = mergedCands.map((cand) => ({
+      id: `disc-${cand.id}`,
+      kind: "discover",
+      label: cand.title,
+      meta: cand.subtitle,
+      icon: discoverCandidateIcon(cand),
+      cand,
+      run: () => openDiscoverCandidate(cand),
+    }));
+    const discoverFooterRow: PaletteRow = {
       id: "cmd-search-discover",
-      label: `在探索发现搜索「${rawQ}」（播客 / X 博主 / RSS / 图书）`,
-      group: "全网发现",
+      kind: "action",
+      label: `在探索发现查看全部「${rawQ}」结果 →`,
+      meta: "探索发现",
       icon: Compass,
       run: () => openDiscoverPage(undefined, undefined, rawQ),
     };
+    const discoverStatus: "busy" | "done" | undefined = remoteBusy()
+      ? "busy"
+      : remoteDone() && rawQ.length >= 2 && strongCmds.length === 0
+        ? "done"
+        : undefined;
+    const discoverSec: PaletteSection = {
+      id: "sec-discover",
+      title: "探索发现",
+      status: discoverStatus,
+      rows: [...discoverRows, discoverFooterRow],
+    };
 
-    const hitActions: CommandAction[] = knowledgeHits().map((h) => ({
-      id: `hit-${h.kind}-${h.id}`,
-      label: h.title || h.snippet,
-      group:
-        h.kind === "highlight"
-          ? "金句命中"
-          : h.kind === "book"
-            ? "电子书命中"
-            : h.kind === "obsidian"
-              ? "本地笔记"
-              : `文章 · ${h.subtitle || ""}`,
-      icon:
-        h.kind === "highlight"
-          ? Highlighter
-          : h.kind === "book"
-            ? BookOpen
-            : h.kind === "obsidian"
-              ? FolderSync
-              : Rss,
-      run: () => {
-        if (h.kind === "book") {
-          void openBookReader(h.id);
-        } else if (h.kind === "highlight") {
-          void selectChannel({ mode: "highlights", label: "金句与海报" });
-        } else {
-          void openArticleFromCommand(h.id);
-        }
-      },
-    }));
-
-    const matchedCmds = list.filter(
-      (c) => c.label.toLowerCase().includes(q) || c.group.toLowerCase().includes(q)
-    );
-    const strongCmd = matchedCmds.filter((c) => {
-      const lbl = c.label.toLowerCase();
-      return lbl === q || lbl.startsWith(q);
-    });
-    const otherCmds = matchedCmds.filter((c) => !strongCmd.includes(c));
-
-    const primarySearches = [localSearchAction, discoverSearchAction];
-
-    if (looksLikeLink(rawQ)) {
-      return [...searchActions, ...primarySearches, ...matchedCmds].slice(0, 20);
+    const out: PaletteSection[] = [];
+    if (strongCmds.length > 0) {
+      out.push({
+        id: "sec-strong-cmds",
+        title: "快捷命令",
+        rows: strongCmds.slice(0, 3).map(cmdToRow),
+      });
+      out.push(localSec, discoverSec);
+    } else if (localHitRows.length <= 1 && discoverRows.length > 0) {
+      out.push(discoverSec, localSec);
+      if (otherCmds.length > 0) {
+        out.push({
+          id: "sec-other-cmds",
+          title: "相关频道与命令",
+          rows: otherCmds.slice(0, 3).map(cmdToRow),
+        });
+      }
+    } else {
+      out.push(localSec, discoverSec);
+      if (otherCmds.length > 0) {
+        out.push({
+          id: "sec-other-cmds",
+          title: "相关频道与命令",
+          rows: otherCmds.slice(0, 3).map(cmdToRow),
+        });
+      }
     }
-    if (strongCmd.length > 0) {
-      return [...strongCmd, ...primarySearches, ...hitActions, ...otherCmds].slice(0, 24);
-    }
-    return [...primarySearches, ...hitActions, ...otherCmds].slice(0, 24);
+    return out;
   });
 
-  function runCommand(cmd: CommandAction) {
-    commandOpen.set(false);
-    query.set("");
-    cmd.run();
+  const flatRows = computed<PaletteRow[]>(() => sections().flatMap((s) => s.rows));
+
+  const resolvedSelectedIndex = computed(() => {
+    const list = flatRows();
+    if (list.length === 0) return 0;
+    if (userNavigated()) {
+      const targetId = selectedRowId();
+      if (targetId) {
+        const found = list.findIndex((r) => r.id === targetId);
+        if (found >= 0) return found;
+      }
+      return Math.max(0, Math.min(selectedIndex(), list.length - 1));
+    }
+    return 0;
+  });
+
+  const activeRowId = computed(() => flatRows()[resolvedSelectedIndex()]?.id ?? null);
+
+  function moveSelection(delta: number) {
+    const list = flatRows();
+    if (list.length === 0) return;
+    userNavigated.set(true);
+    const cur = resolvedSelectedIndex();
+    const next = (cur + delta + list.length) % list.length;
+    selectedIndex.set(next);
+    selectedRowId.set(list[next]?.id ?? null);
+  }
+
+  effect(() => {
+    if (!commandOpen()) return;
+    return keymap.bind(
+      {
+        down: () => moveSelection(1),
+        up: () => moveSelection(-1),
+      },
+      { when: "always", repeat: true }
+    );
+  });
+
+  function runRow(row: PaletteRow) {
+    closeModal();
+    row.run();
   }
 
   function runSelected() {
-    const items = filtered();
-    const target = items[selectedIndex()] ?? items[0];
-    if (target) runCommand(target);
+    const list = flatRows();
+    const target = list[resolvedSelectedIndex()] ?? list[0];
+    if (target) runRow(target);
   }
 
   return (
@@ -570,21 +571,15 @@ export function CommandModal() {
       open={commandOpen()}
       closeOnBackdropPress={false}
       onOpenChange={(e) => {
-        if (!e.open) {
-          commandOpen.set(false);
-          query.set("");
-        }
+        if (!e.open) closeModal();
       }}
       animation="fade"
       backdropStyle={{ backgroundColor: "rgba(24, 19, 15, 0.40)" }}
-      class="flex-1 items-center pt-20 px-4 relative"
+      class="flex-1 items-center pt-16 px-4 relative"
     >
       <View
         testID="command-backdrop"
-        onPress={() => {
-          commandOpen.set(false);
-          query.set("");
-        }}
+        onPress={closeModal}
         focusable={false}
         class="absolute inset-0"
       />
@@ -592,87 +587,194 @@ export function CommandModal() {
         onPress={() => {}}
         macos={SIP_BACKDROP.popover}
         class="w-full rounded-2xl bg-popover/95 border border-border overflow-hidden flex-col shadow-2xl"
-        style={{ width: 600, maxWidth: "92%", maxHeight: 520 }}
+        style={{ width: 640, maxWidth: "92%", maxHeight: 560 }}
       >
-          {/* Search Input Row */}
-          <View class="flex-row items-center gap-2.5 px-4 py-3 border-b border-border">
-            <Ico icon={Search} size={16} class="text-muted-foreground" />
-            <Input
-              testID="command-input"
-              value={query()}
-              autoFocus
-              placeholder="搜索文章、金句、电子书、博主，或输入命令…（回车直接搜索）"
-              onChange={(e) => query.set(e.value)}
-              onSubmit={runSelected}
-              class="flex-1 text-[14px] text-foreground"
-            />
-            <If when={searchBusy()}>
-              <Text class="text-[11px] text-muted-foreground">检索中…</Text>
-            </If>
-            <View
-              onPress={() => commandOpen.set(false)}
-              role="button"
-              class="p-1 rounded"
-            >
-              <Ico icon={X} size={14} class="text-muted-foreground" />
-            </View>
-          </View>
-
-          {/* Filtered Commands */}
-          <Scroll class="flex-1" contentClass="p-2 gap-0.5">
-            <If
-              when={filtered().length > 0}
-              else={
-                <View class="py-10 items-center">
-                  <Text class="text-[13px] text-muted-foreground">没有匹配的命令或频道</Text>
-                </View>
+        {/* Top Input Row */}
+        <View class="flex-row items-center gap-2.5 px-4 py-3 border-b border-border">
+          <Ico
+            icon={isLinkMode() ? Link2 : Search}
+            size={16}
+            class={isLinkMode() ? "text-[#E96F1A]" : "text-muted-foreground"}
+          />
+          <Input
+            testID="command-input"
+            value={query()}
+            autoFocus
+            placeholder="搜索文章、单集、书架、新播客/博主，粘贴链接，或输入 > 搜命令…"
+            onChange={(e) => query.set(e.value)}
+            onSubmit={runSelected}
+            class="flex-1 text-[14px] text-foreground"
+          />
+          <If when={fastBusy()}>
+            <SipSpinner size={13} color="#E96F1A" />
+          </If>
+          <View
+            testID="command-clear-btn"
+            onPress={() => {
+              if (query().trim() !== "") {
+                query.set("");
+              } else {
+                closeModal();
               }
-            >
-              <Each of={filtered()}>
-                {(cmd, idx) => (
-                  <View
-                    testID={cmd().id}
-                    onPress={() => runCommand(cmd())}
-                    role="button"
-                    style={{ cursor: "pointer" }}
-                    class={
-                      idx() === selectedIndex() && query().trim() !== ""
-                        ? "flex-row items-center justify-between rounded-lg px-3 py-2 bg-accent"
-                        : "flex-row items-center justify-between rounded-lg px-3 py-2 hover:bg-accent active:bg-muted"
-                    }
-                  >
-                    <View class="flex-row items-center gap-2.5 flex-1 overflow-hidden">
-                      <Ico icon={cmd().icon} size={14} class="text-muted-foreground" />
-                      <Text class="line-clamp-1 text-[13px] text-foreground flex-1">
-                        {cmd().label}
-                      </Text>
-                    </View>
-                    <View class="flex-row items-center gap-2">
-                      <Text class="text-[11px] text-muted-foreground">{cmd().group}</Text>
-                      <If when={Boolean(cmd().shortcut)}>
-                        <View class="rounded border border-[#DFDDD6] dark:border-[#33312C] bg-[#F5F3EE] dark:bg-[#24231F] px-1.5 py-0.5">
-                          <Text class="text-[10px] font-mono text-muted-foreground">
-                            {cmd().shortcut}
-                          </Text>
-                        </View>
-                      </If>
-                    </View>
-                  </View>
-                )}
-              </Each>
-            </If>
-          </Scroll>
-
-          {/* Footer Shortcut Legend */}
-          <View class="flex-row items-center justify-between px-4 py-2 border-t border-border bg-muted">
-            <View class="flex-row items-center gap-1.5">
-              <Ico icon={CommandIcon} size={11} class="text-muted-foreground" />
-              <Text class="text-[11px] text-muted-foreground">
-                J / K 切换 · E 归档 · S 收藏 · [ ] 专注模式 · / 搜索
-              </Text>
-            </View>
-            <Text class="text-[11px] text-muted-foreground">ESC 关闭</Text>
+            }}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="p-1 rounded hover:bg-accent active:opacity-75"
+          >
+            <Ico icon={X} size={14} class="text-muted-foreground" />
           </View>
+        </View>
+
+        {/* Unified 0-Tab Result Sections */}
+        <Scroll class="flex-1" contentClass="px-2.5 py-2 gap-3">
+          <If
+            when={flatRows().length > 0}
+            else={
+              <View class="py-10 items-center">
+                <Text class="text-[13px] text-muted-foreground">
+                  {isCommandOnlyMode() ? "没有匹配的命令" : "没有匹配的内容或命令"}
+                </Text>
+              </View>
+            }
+          >
+            <Each of={sections()} key={(s) => s.id}>
+              {(sec) => (
+                <View class="flex-col gap-0.5">
+                  <View class="flex-row items-center justify-between px-2.5 pt-1 pb-1">
+                    <Text class="text-[11px] font-medium text-muted-foreground">
+                      {sec().title}
+                    </Text>
+                    <If when={sec().status === "busy"}>
+                      <View class="flex-row items-center gap-1.5">
+                        <SipSpinner size={11} color="#E96F1A" />
+                        <Text class="text-[11px] text-muted-foreground">搜全网中…</Text>
+                      </View>
+                    </If>
+                    <If when={sec().status === "done"}>
+                      <Text class="text-[11px] text-muted-foreground">已补全全网结果</Text>
+                    </If>
+                  </View>
+
+                  <Each of={sec().rows} key={(r) => r.id}>
+                    {(row) => {
+                      const isSel = () =>
+                        activeRowId() === row().id && (query().trim() !== "" || userNavigated());
+                      return (
+                        <If
+                          when={row().kind === "discover" && row().cand}
+                          else={
+                            <View
+                              testID={row().id}
+                              onPress={() => runRow(row())}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class={
+                                isSel()
+                                  ? "flex-row items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 bg-accent"
+                                  : "flex-row items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 hover:bg-accent active:bg-muted"
+                              }
+                            >
+                              <View class="flex-row items-center gap-2.5 flex-1 min-w-0 overflow-hidden">
+                                <Ico icon={row().icon} size={14} class="text-muted-foreground" />
+                                <Text class="line-clamp-1 text-[13px] text-foreground flex-1">
+                                  {row().label}
+                                </Text>
+                              </View>
+                              <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
+                                <Text class="text-[11px] text-muted-foreground">{row().meta}</Text>
+                                <If when={Boolean(row().shortcut)}>
+                                  <View class="rounded border border-[#DFDDD6] dark:border-[#33312C] bg-[#F5F3EE] dark:bg-[#24231F] px-1.5 py-0.5">
+                                    <Text class="text-[10px] font-mono text-muted-foreground">
+                                      {row().shortcut}
+                                    </Text>
+                                  </View>
+                                </If>
+                              </View>
+                            </View>
+                          }
+                        >
+                          <View
+                            class={
+                              isSel()
+                                ? "flex-row items-center justify-between gap-2.5 rounded-xl px-2.5 py-1.5 bg-accent"
+                                : "flex-row items-center justify-between gap-2.5 rounded-xl px-2.5 py-1.5 hover:bg-accent"
+                            }
+                          >
+                            <View
+                              testID={row().id}
+                              onPress={() => runRow(row())}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class="flex-1 min-w-0 flex-row items-center gap-2.5 overflow-hidden py-0.5"
+                            >
+                              <Ico icon={row().icon} size={14} class="text-muted-foreground" />
+                              <View class="flex-1 min-w-0 flex-col">
+                                <Text class="line-clamp-1 text-[13px] font-medium text-foreground">
+                                  {row().label}
+                                </Text>
+                                <Text class="line-clamp-1 text-[11px] text-muted-foreground">
+                                  {row().meta}
+                                </Text>
+                              </View>
+                            </View>
+
+                            <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                              <If
+                                when={row().cand!.kind === "book"}
+                                else={
+                                  <SipButton
+                                    size="xs"
+                                    variant="primary"
+                                    icon={Plus}
+                                    label="订阅"
+                                    loading={() => subscribingId() === row().cand!.id}
+                                    loadingLabel="订阅中…"
+                                    done={() => row().cand!.subscribed}
+                                    doneLabel="已订阅"
+                                    testID={`cmd-discover-sub-${row().cand!.id}`}
+                                    onPress={() => {
+                                      const cand = row().cand!;
+                                      if (cand.subscribed) {
+                                        runRow(row());
+                                      } else {
+                                        void handleInlineSubscribe(cand);
+                                      }
+                                    }}
+                                  />
+                                }
+                              >
+                                <SipButton
+                                  size="xs"
+                                  variant="secondary"
+                                  label="查看"
+                                  testID={`cmd-discover-view-${row().cand!.id}`}
+                                  onPress={() => runRow(row())}
+                                />
+                              </If>
+                            </View>
+                          </View>
+                        </If>
+                      );
+                    }}
+                  </Each>
+                </View>
+              )}
+            </Each>
+          </If>
+        </Scroll>
+
+        {/* Footer Shortcut Legend */}
+        <View class="flex-row items-center justify-between px-4 py-2 border-t border-border bg-muted">
+          <View class="flex-row items-center gap-1.5">
+            <Ico icon={CommandIcon} size={11} class="text-muted-foreground" />
+            <Text class="text-[11px] text-muted-foreground">
+              {isLinkMode()
+                ? "↑↓ 选择 · ↵ 执行"
+                : "↑↓ 选择 · ↵ 打开/预览 · > 仅搜命令"}
+            </Text>
+          </View>
+          <Text class="text-[11px] text-muted-foreground">ESC 关闭</Text>
+        </View>
       </View>
     </Dialog>
   );

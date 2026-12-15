@@ -39,7 +39,13 @@ import type {
   QiaomuSource,
   SocialSearchPerson,
 } from "../types";
-import { classifyClipboardUrl, isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
+import {
+  classifyClipboardUrl,
+  isLikelyMediaUrl,
+  isLikelySocialUrl,
+  looksLikeLink,
+  normalizePastedUrl,
+} from "../utils/format";
 import { platformBadgeMeta } from "../utils/socialMeta";
 import {
   ArrowLeft,
@@ -424,23 +430,24 @@ export function DiscoverView() {
   function handleLinkPreview() {
     const raw = trimmedQuery();
     if (!raw || !looksLikeLink(raw)) return;
-    if (sipSettings().showSocial !== false && (isLikelySocialUrl(raw) || raw.startsWith("@"))) {
-      const input = raw.startsWith("@") ? `x:${raw}` : raw;
+    const clean = normalizePastedUrl(raw) || raw;
+    if (sipSettings().showSocial !== false && (isLikelySocialUrl(clean) || clean.startsWith("@"))) {
+      const input = clean.startsWith("@") ? `x:${clean}` : clean;
       previewTarget.set({
         kind: "social",
         input,
-        title: raw,
+        title: clean,
       });
-    } else if (isLikelyMediaUrl(raw)) {
+    } else if (isLikelyMediaUrl(clean)) {
       previewTarget.set({
         kind: "media",
-        input: raw,
-        title: raw,
-        isVideo: raw.toLowerCase().includes("youtube"),
+        input: clean,
+        title: clean,
+        isVideo: clean.toLowerCase().includes("youtube"),
       });
     } else {
-      const normalized = raw.startsWith("http") ? raw : `https://${raw}`;
-      previewTarget.set({ kind: "rss", url: normalized, title: raw });
+      const normalized = clean.startsWith("http") ? clean : `https://${clean}`;
+      previewTarget.set({ kind: "rss", url: normalized, title: clean });
     }
   }
 

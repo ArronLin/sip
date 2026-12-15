@@ -80,4 +80,27 @@ test("目录与侧栏订阅分离，探索发现和设置页支持统一管理�
   await app.press("id:sub-filter-all");
   await app.waitFor("text:Simon Willison");
   await app.waitFor("text:Next Token");
+
+  // 5. 验证 0-Tab Cmd+K：发现博主原地订阅不关窗、> 纯命令模式、智能链接直达
+  await app.press("id:sidebar-cmd-btn");
+  await app.waitFor("id:command-input");
+  await app.type("id:command-input", "karpathy");
+  await app.waitFor("text:Andrej Karpathy");
+  await app.waitFor("id:cmd-discover-sub-soc-x-karpathy");
+  await app.press("id:cmd-discover-sub-soc-x-karpathy");
+  await app.waitFor("text:已订阅");
+  expect(app.shows("id:command-input")).toBe(true);
+
+  await app.press("id:command-clear-btn");
+  await app.type("id:command-input", ">主题");
+  await app.waitFor("text:命令面板");
+  await app.waitFor("id:act-theme-frost-amber");
+  expect(app.shows("id:cmd-search-discover")).toBe(false);
+
+  await app.press("id:command-clear-btn");
+  await app.type("id:command-input", "https://x.com/karpathy/status/123");
+  await app.waitFor("id:cmd-link-single");
+  await app.waitFor("id:cmd-link-preview");
+  await app.waitFor("id:cmd-link-subscribe");
+  await app.keyboard.press("escape");
 });

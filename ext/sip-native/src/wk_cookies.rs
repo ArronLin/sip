@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on src/macos_cookies.m C ABI on macOS and serde/serde_json
- * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, and extract_platform_cookie for X (auth_token + ct0), Weibo (SUB + SUBP), and Jike (x-jike-access-token)
+ * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, and extract_platform_cookie for X (auth_token + ct0), Weibo (SUB + SUBP), Jike (x-jike-access-token), Zhihu (z_c0), and Xiaohongshu (web_session + a1)
  * [POS]: Native WebKit cookie bridge in ext/sip-native powering one-click in-app X/Weibo/Jike login without DevTools or Keychain prompts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -70,6 +70,7 @@ pub fn clear_platform_wk_cookies(platform: &str) -> i32 {
         "weibo" => ffi::clear_domains("weibo.cn,weibo.com,sina.com.cn"),
         "jike" => ffi::clear_domains("okjike.com,ruguoapp.com"),
         "zhihu" => ffi::clear_domains("zhihu.com,zhuanlan.zhihu.com"),
+        "xiaohongshu" => ffi::clear_domains("xiaohongshu.com,www.xiaohongshu.com,edith.xiaohongshu.com"),
         _ => 0,
     }
 }
@@ -154,6 +155,29 @@ pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Opti
             }
             Some(parts.join("; "))
         }
+        "xiaohongshu" => {
+            let web_sess = pick_cookie(cookies, "web_session", &["www.xiaohongshu.com", "xiaohongshu.com"])?;
+            if web_sess.len() < 12 {
+                return None;
+            }
+            let mut parts = vec![format!("web_session={web_sess}")];
+            for extra in [
+                "a1",
+                "webId",
+                "gid",
+                "xsecappid",
+                "webBuild",
+                "abRequestId",
+                "loadts",
+                "websectiga",
+                "sec_poison_id",
+            ] {
+                if let Some(val) = pick_cookie(cookies, extra, &["www.xiaohongshu.com", "xiaohongshu.com"]) {
+                    parts.push(format!("{extra}={val}"));
+                }
+            }
+            Some(parts.join("; "))
+        }
         _ => None,
     }
 }
@@ -214,5 +238,21 @@ mod tests {
         let header = extract_platform_cookie("zhihu", &cookies).unwrap();
         assert!(header.contains("z_c0=2|1:0|"));
         assert!(header.contains("d_c0=ABC_dc0_val"));
+    }
+
+    #[test]
+    fn extracts_xiaohongshu_web_session_cookie() {
+        let missing_session = vec![mk("a1", "abc1234567890", ".xiaohongshu.com", false)];
+        assert_eq!(extract_platform_cookie("xiaohongshu", &missing_session), None);
+
+        let valid = vec![
+            mk("web_session", "040069b1a2c3d4e5f6070809", ".xiaohongshu.com", true),
+            mk("a1", "190a1b2c3d4e5", ".xiaohongshu.com", false),
+            mk("webId", "wid123", ".xiaohongshu.com", false),
+        ];
+        let header = extract_platform_cookie("xiaohongshu", &valid).unwrap();
+        assert!(header.contains("web_session=040069b1a2c3d4e5f6070809"));
+        assert!(header.contains("a1=190a1b2c3d4e5"));
+        assert!(header.contains("webId=wid123"));
     }
 }

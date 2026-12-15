@@ -1151,22 +1151,23 @@ export const sipApi = {
     xCookie?: string;
     jikeCookie?: string;
     zhihuCookie?: string;
+    xhsCookie?: string;
     rsshubKey?: string;
   }) => rpc<SocialConfigStatus>("/social/config/save", patch),
 
   resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
 
-  captureSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu") =>
+  captureSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu") =>
     rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", { platform }),
 
-  logoutSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu") =>
+  logoutSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu") =>
     rpc<{ ok: boolean; clearedCookies: number; config: SocialConfigStatus }>(
       "/social/logout-cookie",
       { platform }
     ),
 
   testSocialConnection: (
-    platform: "weibo" | "x" | "jike" | "zhihu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub"
+    platform: "weibo" | "x" | "jike" | "zhihu" | "xiaohongshu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub"
   ) =>
     rpc<{ ok: boolean; ms: number; message: string; fetchMode?: string; notice?: string | null }>(
       "/social/test",

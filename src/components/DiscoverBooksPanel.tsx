@@ -1,13 +1,13 @@
 /**
- * [INPUT]: depends on nsh primitives (Image, openUrl, Scroll, computed, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, hackerBooks, Icons, SipButton
+ * [INPUT]: depends on nsh primitives (Image, openUrl, Scroll, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, hackerBooks, Icons, SipButton
  * [OUTPUT]: exports DiscoverBooksPanel uniting Hacker Books rankings/local recommendations/HN reviews, Project Gutenberg OPDS search & download, and opt-in Qiaomu Ebook Library (ebook-mcp.qiaomu.ai)
  * [POS]: 书架内的「发现好书」与全局发现页共用书源和搜索。详情在书目下展开。导航由宿主提供。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, Image, openUrl, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
-import { notify } from "../store/appStore";
+import { notify, pendingDiscoverBookQuery } from "../store/appStore";
 import { loadCatalog, visibleBooks, type Catalog, type Ranking } from "./hackerBooks";
 import { bookServer, openBookReader, reloadBooks } from "../store/bookStore";
 import type { GutenbergResult, HackerBookEntry, QiaomuEbookCandidate } from "../types";
@@ -37,6 +37,15 @@ interface HbDetail {
 export function DiscoverBooksPanel() {
   const sourceTab = signal<"hackerbooks" | "gutenberg" | "qiaomu">("hackerbooks");
   const sharedQuery = signal("");
+
+  effect(() => {
+    const pq = pendingDiscoverBookQuery();
+    if (pq !== null) {
+      pendingDiscoverBookQuery.set(null);
+      sourceTab.set("hackerbooks");
+      sharedQuery.set(pq);
+    }
+  });
 
   // ── 1. Hacker Books State ──────────────────────────────────────────────────
   const catalog = signal<Catalog | null>(null);

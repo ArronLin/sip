@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on serde, serde_json, state::SipState, rss_db::{HighlightItem, RssArticle}
- * [OUTPUT]: exports cross-modal bilingual hybrid search (exact + CJK/EN bigram IDF cosine + RRF fusion) and Ambient Connections recommender
+ * [INPUT]: depends on serde, serde_json, state::SipState, rss_db::{HighlightItem, RssArticle}, subcast_core::db
+ * [OUTPUT]: exports cross-modal bilingual hybrid search across highlights, full-history articles, books, Obsidian notes, and SubCast media episodes (exact + CJK/EN bigram IDF cosine + RRF fusion) and Ambient Connections recommender
  * [POS]: Local privacy-first personal knowledge brain powering Ambient Connections while reading and sip-mcp retrieval
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
@@ -31,7 +31,7 @@ pub struct AmbientConnection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrainSearchHit {
-    pub kind: String, // "highlight" | "article" | "book" | "obsidian"
+    pub kind: String, // "highlight" | "article" | "book" | "obsidian" | "episode"
     pub id: String,
     pub title: String,
     pub subtitle: String,
@@ -351,11 +351,20 @@ pub fn hybrid_search_knowledge(
     }
 
     if allow("article") || allow("rss") || allow("obsidian") {
-        let arts = state
-            .rss_db
-            .lock()
-            .list_articles(None, None, None, None, false, false, None, 350)?;
-        for a in arts {
+        let mut seen_article_ids: HashSet<String> = HashSet::new();
+        let (matched_arts, recent_arts) = {
+            let db = state.rss_db.lock();
+            let m = db
+                .list_articles(None, None, None, None, false, false, Some(clean_q), 80)
+                .unwrap_or_default();
+            let r = db
+                .list_articles(None, None, None, None, false, false, None, 350)?;
+            (m, r)
+        };
+        for a in matched_arts.into_iter().chain(recent_arts.into_iter()) {
+            if !seen_article_ids.insert(a.id.clone()) {
+                continue;
+            }
             let k = if a.origin == "obsidian" {
                 "obsidian"
             } else {
@@ -386,6 +395,56 @@ pub fn hybrid_search_knowledge(
                     snippet: a.summary.chars().take(240).collect(),
                     url: a.link,
                     source_kind: a.origin,
+                    score: 0.0,
+                    matched_terms: Vec::new(),
+                },
+                text,
+            ));
+        }
+    }
+
+    if allow("episode") || allow("media") {
+        let eps = {
+            let conn = state.subcast.db.lock();
+            let mut list = subcast_core::db::list_episodes(&conn, None, 400).unwrap_or_default();
+            list.extend(subcast_core::db::list_episodes(&conn, Some("single"), 100).unwrap_or_default());
+            list
+        };
+        let mut seen_ep_ids: HashSet<String> = HashSet::new();
+        for ep in eps {
+            if !seen_ep_ids.insert(ep.id.clone()) {
+                continue;
+            }
+            let show_name = ep.show_title.clone().unwrap_or_default();
+            let mins = ep.duration.unwrap_or(0.0).floor() as i64 / 60;
+            let dur_label = if mins >= 60 {
+                format!("{}h{}m", mins / 60, mins % 60)
+            } else if mins >= 1 {
+                format!("{}m", mins)
+            } else {
+                String::new()
+            };
+            let subtitle = match (show_name.is_empty(), dur_label.is_empty()) {
+                (false, false) => format!("{show_name} · {dur_label}"),
+                (false, true) => show_name.clone(),
+                (true, false) => dur_label,
+                (true, true) => "音视频单集".to_string(),
+            };
+            let text = format!("{} {}", ep.title, show_name);
+            let source_kind = if ep.video_id.is_some() {
+                "youtube".to_string()
+            } else {
+                "podcast".to_string()
+            };
+            raw_docs.push((
+                BrainSearchHit {
+                    kind: "episode".to_string(),
+                    id: ep.id,
+                    title: ep.title,
+                    subtitle,
+                    snippet: show_name,
+                    url: ep.link.unwrap_or_default(),
+                    source_kind,
                     score: 0.0,
                     matched_terms: Vec::new(),
                 },

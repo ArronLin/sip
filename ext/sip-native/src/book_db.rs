@@ -314,6 +314,7 @@ impl BookDb {
         std::fs::create_dir_all(default_books_dir.join("fonts"))?;
 
         let conn = Connection::open(db_path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(

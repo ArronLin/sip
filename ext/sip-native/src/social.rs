@@ -18,6 +18,7 @@ pub const KEY_TWITTERAPI_KEY: &str = "social_twitterapi_key";
 pub const KEY_X_COOKIE: &str = "social_x_cookie";
 pub const KEY_JIKE_COOKIE: &str = "social_jike_cookie";
 pub const KEY_ZHIHU_COOKIE: &str = "social_zhihu_cookie";
+pub const KEY_XHS_COOKIE: &str = "social_xhs_cookie";
 pub const KEY_RSSHUB_KEY: &str = "social_rsshub_key";
 
 const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
@@ -736,6 +737,7 @@ pub fn list_platform_specs(state: &SipState) -> Vec<SocialPlatformSpec> {
     let (has_x, x_mask) = mask_secret(get_secret(state, KEY_X_COOKIE));
     let (has_jk, jk_mask) = mask_secret(get_secret(state, KEY_JIKE_COOKIE));
     let (has_zh, zh_mask) = mask_secret(get_secret(state, KEY_ZHIHU_COOKIE));
+    let (has_xhs, xhs_mask) = mask_secret(get_secret(state, KEY_XHS_COOKIE));
     vec![
         SocialPlatformSpec {
             id: "x".to_string(),
@@ -793,6 +795,17 @@ pub fn list_platform_specs(state: &SipState) -> Vec<SocialPlatformSpec> {
             supports_search: false,
         },
         SocialPlatformSpec {
+            id: "xiaohongshu".to_string(),
+            name: "小红书".to_string(),
+            short_label: "小红书".to_string(),
+            auth_kind: "webkit_login".to_string(),
+            login_url: Some("https://www.xiaohongshu.com/explore".to_string()),
+            placeholder: "https://www.xiaohongshu.com/explore/... 或主页链接".to_string(),
+            connected: has_xhs,
+            account_mask: xhs_mask,
+            supports_search: false,
+        },
+        SocialPlatformSpec {
             id: "reddit".to_string(),
             name: "Reddit".to_string(),
             short_label: "Reddit".to_string(),
@@ -846,6 +859,7 @@ pub fn get_social_config(state: &SipState) -> Value {
     let (has_x, x_mask) = mask_secret(get_secret(state, KEY_X_COOKIE));
     let (has_jk, jk_mask) = mask_secret(get_secret(state, KEY_JIKE_COOKIE));
     let (has_zh, zh_mask) = mask_secret(get_secret(state, KEY_ZHIHU_COOKIE));
+    let (has_xhs, xhs_mask) = mask_secret(get_secret(state, KEY_XHS_COOKIE));
     let (has_rh, rh_mask) = mask_secret(get_secret(state, KEY_RSSHUB_KEY));
     let (x_circuit_open, x_circuit_rem, x_circuit_reason) = crate::x_client::circuit_status();
     let platforms = list_platform_specs(state);
@@ -862,6 +876,8 @@ pub fn get_social_config(state: &SipState) -> Value {
         "jikeCookieMask": jk_mask,
         "zhihuCookieConfigured": has_zh,
         "zhihuCookieMask": zh_mask,
+        "xhsCookieConfigured": has_xhs,
+        "xhsCookieMask": xhs_mask,
         "xCircuitOpen": x_circuit_open,
         "xCircuitRemainingSecs": x_circuit_rem,
         "xCircuitReason": x_circuit_reason,
@@ -904,6 +920,9 @@ pub fn capture_webview_cookie(state: &SipState, platform: &str) -> Result<Value>
         "zhihu" => {
             state.set_local_api_key(KEY_ZHIHU_COOKIE, &extracted)?;
         }
+        "xiaohongshu" => {
+            state.set_local_api_key(KEY_XHS_COOKIE, &extracted)?;
+        }
         _ => return Err(anyhow!("不支持一键登录捕获的平台：{platform}")),
     }
     Ok(json!({
@@ -926,6 +945,9 @@ pub fn logout_platform_cookie(state: &SipState, platform: &str) -> Result<Value>
         }
         "zhihu" => {
             state.set_local_api_key(KEY_ZHIHU_COOKIE, "")?;
+        }
+        "xiaohongshu" => {
+            state.set_local_api_key(KEY_XHS_COOKIE, "")?;
         }
         _ => return Err(anyhow!("未知平台：{platform}")),
     }
@@ -954,6 +976,7 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
         ("xCookie", KEY_X_COOKIE),
         ("jikeCookie", KEY_JIKE_COOKIE),
         ("zhihuCookie", KEY_ZHIHU_COOKIE),
+        ("xhsCookie", KEY_XHS_COOKIE),
         ("rsshubKey", KEY_RSSHUB_KEY),
     ] {
         if let Some(v) = payload.get(field).and_then(Value::as_str) {
@@ -970,6 +993,8 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
                 crate::wk_cookies::clear_platform_wk_cookies("jike");
             } else if slot == KEY_ZHIHU_COOKIE && clean.is_empty() {
                 crate::wk_cookies::clear_platform_wk_cookies("zhihu");
+            } else if slot == KEY_XHS_COOKIE && clean.is_empty() {
+                crate::wk_cookies::clear_platform_wk_cookies("xiaohongshu");
             }
         }
     }
@@ -981,6 +1006,9 @@ pub fn normalize_social_media_url(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     if s.is_empty() {
         return s;
+    }
+    if s.starts_with("//") {
+        s = format!("https:{s}");
     }
     if s.starts_with("http://127.0.0.1:") && (s.contains("/img-proxy?") || s.contains("/media-proxy?")) {
         if let Ok(parsed) = reqwest::Url::parse(&s) {
@@ -3901,8 +3929,54 @@ async fn fetch_by_target(
 }
 
 pub async fn preview_social(state: &SipState, input: &str, custom_title: Option<&str>) -> Result<Value> {
-    let target = resolve_social_target(input)
-        .ok_or_else(|| anyhow!("无法识别的动态链接或路由：{input}"))?;
+    let clean_in = normalize_pasted_url(input);
+    let Some(target) = resolve_social_target(&clean_in) else {
+        if is_single_post_url(&clean_in) {
+            let clipped = clip_single_url(state, &clean_in).await?;
+            let article_val = clipped.get("article").cloned().unwrap_or(Value::Null);
+            let platform = clipped.get("platform").and_then(Value::as_str).unwrap_or("rsshub");
+            let author_name = clipped
+                .get("authorName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| article_val.get("sourceName").and_then(Value::as_str))
+                .unwrap_or("单篇精读")
+                .to_string();
+            let feed_url = clipped
+                .get("authorFeedUrl")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&clean_in)
+                .to_string();
+            let avatar = article_val
+                .get("socialMetaJson")
+                .and_then(Value::as_str)
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|m| m.get("avatar").and_then(Value::as_str).map(String::from));
+            let title = custom_title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or(author_name);
+            return Ok(json!({
+                "feedUrl": feed_url,
+                "title": title,
+                "platform": platform,
+                "handle": article_val
+                    .get("socialMetaJson")
+                    .and_then(Value::as_str)
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .and_then(|m| m.get("handle").and_then(Value::as_str).map(String::from))
+                    .unwrap_or_else(|| domain_from_url(&clean_in)),
+                "avatar": avatar,
+                "siteUrl": clean_in,
+                "fetchMode": "single_post",
+                "notice": Value::Null,
+                "articles": [article_val],
+            }));
+        }
+        return Err(anyhow!("无法识别的动态链接或路由：{input}"));
+    };
     let canonical = target.canonical_url();
     let feed_id = format!("preview-social:{}", sha256_short(&canonical.to_lowercase()));
     let mut outcome = fetch_by_target(state, &feed_id, &target, false).await?;
@@ -4844,6 +4918,31 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
                 "message": format!("知乎直连成功（已读取「{name}」最新 {} 条）", arts.len()),
             }))
         }
+        "xiaohongshu" => {
+            let Some(cookie) = get_secret(state, KEY_XHS_COOKIE) else {
+                return Err(anyhow!("尚未登录小红书，请点击「登录小红书」扫码授权"));
+            };
+            let resp = state
+                .http
+                .get("https://www.xiaohongshu.com/explore")
+                .header("User-Agent", DESKTOP_UA)
+                .header("Cookie", &cookie)
+                .header("Referer", "https://www.xiaohongshu.com/")
+                .send()
+                .await
+                .map_err(|e| anyhow!("小红书连接失败：{e}"))?;
+            let status = resp.status().as_u16();
+            let final_url = resp.url().to_string();
+            let body = resp.text().await.unwrap_or_default();
+            if status == 401 || status == 403 || final_url.contains("/404") || body.contains("error_code=300031") {
+                return Err(anyhow!("小红书 Cookie 已失效（HTTP {status}），请重新扫码登录小红书"));
+            }
+            Ok(json!({
+                "ok": true,
+                "ms": started.elapsed().as_millis() as i64,
+                "message": "小红书 Cookie 已连接，可直接粘贴单篇笔记直读",
+            }))
+        }
         "reddit" => {
             let (_, _, arts) = fetch_social_rss_xml(
                 state,
@@ -4917,12 +5016,197 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
     }
 }
 
+pub(crate) fn normalize_pasted_url(raw: &str) -> String {
+    static SHARE_URL_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%\u{FF1F}\u{FF06}]+").unwrap()
+    });
+    let s = raw.trim();
+    let extracted = SHARE_URL_RE
+        .find(s)
+        .map(|m| m.as_str())
+        .unwrap_or(s)
+        .trim_end_matches(|c: char| matches!(c, '，' | '。' | '！' | ',' | '.' | ')' | ']' | '》'));
+    extracted.replace('？', "?").replace('＆', "&")
+}
+
+fn is_single_post_url(url: &str) -> bool {
+    let low = url.to_ascii_lowercase();
+    low.contains("xiaohongshu.com/explore/")
+        || low.contains("xiaohongshu.com/discovery/item/")
+        || low.contains("xhslink.com/")
+        || (low.contains("zhihu.com/question/") && low.contains("/answer/"))
+        || low.contains("zhuanlan.zhihu.com/p/")
+        || ((low.contains("x.com/") || low.contains("twitter.com/")) && low.contains("/status/"))
+        || (low.contains("reddit.com/r/") && low.contains("/comments/"))
+        || low.contains("news.ycombinator.com/item?id=")
+        || low.contains("v2ex.com/t/")
+        || (low.contains("bsky.app/profile/") && low.contains("/post/"))
+        || low.contains("okjike.com/originalpost")
+        || low.contains("m.weibo.cn/detail/")
+        || low.contains("m.weibo.cn/status/")
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct XhsNoteParsed {
+    pub title: String,
+    pub desc: String,
+    pub author_name: String,
+    pub author_id: String,
+    pub avatar: Option<String>,
+    pub images: Vec<String>,
+    pub video: Option<SocialVideoMeta>,
+    pub likes: i64,
+    pub comments: i64,
+}
+
+fn xhs_str_count(v: Option<&Value>) -> i64 {
+    let Some(val) = v else { return 0 };
+    if let Some(n) = val.as_i64() {
+        return n;
+    }
+    if let Some(s) = val.as_str() {
+        let clean = s.trim();
+        if let Some(w) = clean.strip_suffix('万') {
+            if let Ok(f) = w.parse::<f64>() {
+                return (f * 10_000.0) as i64;
+            }
+        }
+        return clean.parse::<i64>().unwrap_or(0);
+    }
+    0
+}
+
+fn xhs_upgrade_url(raw: &str) -> String {
+    let s = raw.trim().replace("\\u002F", "/").replace("\\u0026", "&");
+    if s.starts_with("//") {
+        format!("https:{s}")
+    } else if let Some(rest) = s.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else {
+        s
+    }
+}
+
+pub(crate) fn parse_xiaohongshu_note_html(html: &str) -> Option<XhsNoteParsed> {
+    static INIT_STATE_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"(?is)window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*</script>").unwrap()
+    });
+    let raw_state = INIT_STATE_RE.captures(html)?.get(1)?.as_str();
+    let json_ready = raw_state
+        .replace(":undefined", ":null")
+        .replace(",undefined", ",null")
+        .replace("[undefined", "[null");
+    let root: Value = serde_json::from_str(&json_ready).ok()?;
+
+    let mut note_val: Option<&Value> = None;
+    if let Some(map) = root.pointer("/note/noteDetailMap").and_then(Value::as_object) {
+        for entry in map.values() {
+            if let Some(n) = entry.get("note") {
+                if n.get("noteId").is_some() || n.get("title").is_some() || n.get("desc").is_some() || n.get("imageList").is_some() {
+                    note_val = Some(n);
+                    break;
+                }
+            }
+        }
+    }
+    if note_val.is_none() {
+        note_val = root.pointer("/noteData/data/noteData");
+    }
+    let note = note_val?;
+
+    let title = note.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let desc = note.get("desc").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let user = note.get("user");
+    let author_name = user
+        .and_then(|u| u.get("nickname").or_else(|| u.get("nickName")))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let author_id = user
+        .and_then(|u| u.get("userId").or_else(|| u.get("userid")))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let avatar = user
+        .and_then(|u| u.get("avatar").or_else(|| u.get("images")))
+        .and_then(Value::as_str)
+        .map(|s| normalize_social_media_url(&xhs_upgrade_url(s)))
+        .filter(|s| !s.is_empty());
+
+    let mut images = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(arr) = note.get("imageList").and_then(Value::as_array) {
+        for item in arr {
+            let mut candidate = item
+                .get("urlDefault")
+                .or_else(|| item.get("url"))
+                .or_else(|| item.get("urlPre"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if candidate.is_none() {
+                if let Some(infos) = item.get("infoList").and_then(Value::as_array) {
+                    candidate = infos
+                        .iter()
+                        .filter_map(|i| i.get("url").and_then(Value::as_str))
+                        .map(str::trim)
+                        .find(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
+            }
+            if let Some(raw_img) = candidate {
+                let norm = normalize_social_media_url(&xhs_upgrade_url(&raw_img));
+                if !norm.is_empty() && seen.insert(norm.clone()) {
+                    images.push(norm);
+                }
+            }
+        }
+    }
+
+    let video_url = note
+        .pointer("/video/media/stream/h264/0/masterUrl")
+        .or_else(|| note.pointer("/video/media/stream/h265/0/masterUrl"))
+        .and_then(Value::as_str)
+        .map(xhs_upgrade_url)
+        .filter(|s| !s.is_empty());
+    let video = video_url.map(|u| SocialVideoMeta {
+        url: u,
+        poster: images.first().cloned(),
+        duration_ms: note
+            .pointer("/video/media/video/duration")
+            .and_then(Value::as_i64)
+            .map(|sec| if sec > 10_000 { sec } else { sec * 1000 }),
+        is_gif: false,
+    });
+
+    if title.is_empty() && desc.is_empty() && images.is_empty() && video.is_none() {
+        return None;
+    }
+
+    let likes = xhs_str_count(note.pointer("/interactInfo/likedCount"));
+    let comments = xhs_str_count(note.pointer("/interactInfo/commentCount"));
+    Some(XhsNoteParsed {
+        title,
+        desc,
+        author_name,
+        author_id,
+        avatar,
+        images,
+        video,
+        likes,
+        comments,
+    })
+}
+
 pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
-    let url = raw_url.trim();
+    let url = normalize_pasted_url(raw_url);
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(anyhow!("仅支持 http/https 链接"));
     }
-    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow!("无效链接：{e}"))?;
+    let parsed = reqwest::Url::parse(&url).map_err(|e| anyhow!("无效链接：{e}"))?;
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
 
     let (platform, label) = if host.contains("zhihu.com") {
@@ -4951,7 +5235,7 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
 
     let mut req = state
         .http
-        .get(url)
+        .get(&url)
         .header("User-Agent", DESKTOP_UA)
         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
@@ -4960,6 +5244,11 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
             req = req.header("Cookie", c);
         }
         req = req.header("Referer", "https://www.zhihu.com/");
+    } else if host.contains("xiaohongshu.com") || host.contains("xhslink.com") {
+        if let Some(c) = get_secret(state, KEY_XHS_COOKIE) {
+            req = req.header("Cookie", c);
+        }
+        req = req.header("Referer", "https://www.xiaohongshu.com/");
     } else if host.contains("weibo.") {
         if let Some(c) = get_secret(state, KEY_WEIBO_COOKIE) {
             req = req.header("Cookie", c);
@@ -4983,9 +5272,104 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
         if platform == "zhihu" {
             return Err(anyhow!("无法读取该知乎页面（HTTP {status}），请扫码登录知乎后重试。"));
         }
+        if platform == "xiaohongshu" {
+            return Err(anyhow!("需要扫码登录小红书才能读取该笔记（HTTP {status}），请点击登录小红书后重试。"));
+        }
         return Err(anyhow!("{label} 返回 HTTP {status}，可在浏览器打开查看"));
     }
     let html = resp.text().await.unwrap_or_default();
+
+    if platform == "xiaohongshu" {
+        if let Some(note) = parse_xiaohongshu_note_html(&html) {
+            let author_name = if !note.author_name.is_empty() {
+                note.author_name.clone()
+            } else {
+                "小红书作者".to_string()
+            };
+            let title = if !note.title.is_empty() {
+                note.title.clone()
+            } else {
+                note.desc.lines().next().unwrap_or("小红书笔记").chars().take(60).collect()
+            };
+            let body_text = if !note.title.is_empty() && !note.desc.is_empty() && !note.desc.starts_with(&note.title) {
+                format!("{}\n\n{}", note.title, note.desc)
+            } else if !note.desc.is_empty() {
+                note.desc.clone()
+            } else {
+                title.clone()
+            };
+            let content_html = plain_social_text_to_html(&body_text);
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let author_feed_url = if !note.author_id.is_empty() {
+                Some(format!("https://www.xiaohongshu.com/user/profile/{}", note.author_id))
+            } else {
+                None
+            };
+            let meta = SocialPostMeta {
+                platform: "xiaohongshu".to_string(),
+                author: author_name.clone(),
+                handle: if !note.author_id.is_empty() {
+                    format!("xhs:{}", note.author_id)
+                } else {
+                    "xiaohongshu.com".to_string()
+                },
+                avatar: note.avatar,
+                images: note.images.clone(),
+                video: note.video,
+                quoted: None,
+                link_card: None,
+                links: vec![],
+                repost_by: None,
+                likes: note.likes,
+                reposts: 0,
+                replies: note.comments,
+                is_repost: false,
+            };
+            let article = RssArticle {
+                id: format!("clip:{}", sha256_short(&final_url)),
+                source_id: format!("preview-clip:{}", sha256_short(&final_url)),
+                source_name: format!("小红书 · {author_name}"),
+                origin: "social".to_string(),
+                title,
+                title_zh: None,
+                summary: body_text.chars().take(240).collect(),
+                link: final_url.clone(),
+                image: note.images.first().cloned(),
+                audio_url: None,
+                video_url: meta.video.as_ref().map(|v| v.url.clone()),
+                published: Some(chrono::Utc::now().to_rfc3339()),
+                published_ts: now_ms,
+                content_html: Some(content_html),
+                rewrite_title: None,
+                rewrite_body: None,
+                translation_md: None,
+                is_read: false,
+                is_bookmarked: false,
+                has_rewrite: false,
+                has_translation: false,
+                local_path: None,
+                labels: vec!["小红书".to_string()],
+                doc_note: None,
+                triage_status: String::new(),
+                reading_minutes: ((body_text.chars().count() / 350).max(1)) as i32,
+                highlight_count: 0,
+                social_meta_json: serde_json::to_string(&meta).ok(),
+            };
+            return Ok(json!({
+                "article": article,
+                "platform": "xiaohongshu",
+                "authorName": author_name,
+                "authorFeedUrl": author_feed_url,
+            }));
+        }
+        let has_xhs_cookie = get_secret(state, KEY_XHS_COOKIE).is_some();
+        if final_url.contains("/404") || html.contains("error_code=300031") || html.contains("xhs_sec_server") || html.contains("小红书 - 你的生活兴趣社区") || html.contains("小红书 - 你访问的页面不见了") {
+            if !has_xhs_cookie {
+                return Err(anyhow!("需要扫码登录小红书才能读取该笔记（小红书限制未登录访问，请点击登录小红书后自动重试）。"));
+            }
+            return Err(anyhow!("小红书暂无法读取该笔记（可能是链接中的 xsec_token 已过期，或需要重新登录小红书刷新凭证）。"));
+        }
+    }
 
     static SCRIPT_STYLE_RE: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"(?is)<(?:script|style|noscript)[^>]*>[\s\S]*?</(?:script|style|noscript)>").unwrap());
@@ -5453,5 +5837,36 @@ mod tests {
         assert_eq!(items[2].name, "宝玉");
         assert_eq!(items[2].followers.as_deref(), Some("7134 次 Readwise 收藏"));
         assert_eq!(items[3].name, "@somehandle");
+    }
+
+    #[test]
+    fn normalizes_pasted_xhs_share_text_and_protocol_relative_media() {
+        let dirty = "76 复制打开小红书：https://www.xiaohongshu.com/explore/6b1fa1a5000000000d0396d5？xsec_token=ABUJI&xsec_source=pc_feed，快来看";
+        assert_eq!(
+            normalize_pasted_url(dirty),
+            "https://www.xiaohongshu.com/explore/6b1fa1a5000000000d0396d5?xsec_token=ABUJI&xsec_source=pc_feed"
+        );
+        assert_eq!(
+            normalize_social_media_url("//picasso-static.xiaohongshu.com/fe-platform/demo.png"),
+            "https://picasso-static.xiaohongshu.com/fe-platform/demo.png"
+        );
+    }
+
+    #[test]
+    fn parses_xiaohongshu_initial_state_note_with_images_and_author() {
+        let html = r#"
+            <html><head><title>测试笔记</title></head><body>
+            <script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"6b1fa1a5":{"note":{"noteId":"6b1fa1a5","title":"Sip 阅读工作流实测","desc":"支持播客双语精读\n还支持 X 书签与小红书配图。","user":{"nickname":"向阳乔木","userId":"5f998877","avatar":"//sns-avatar-qc.xhscdn.com/a.jpg"},"imageList":[{"urlDefault":"http://sns-img-bd.xhscdn.com/pic1.jpg"},{"urlPre":"https://sns-img-bd.xhscdn.com/pic2.jpg"}],"interactInfo":{"likedCount":"1.2万","commentCount":"86"}}}}}}</script>
+            </body></html>
+        "#;
+        let parsed = parse_xiaohongshu_note_html(html).expect("parsed xhs note");
+        assert_eq!(parsed.title, "Sip 阅读工作流实测");
+        assert_eq!(parsed.author_name, "向阳乔木");
+        assert_eq!(parsed.author_id, "5f998877");
+        assert_eq!(parsed.avatar.as_deref(), Some("https://sns-avatar-qc.xhscdn.com/a.jpg"));
+        assert_eq!(parsed.images.len(), 2);
+        assert_eq!(parsed.images[0], "https://sns-img-bd.xhscdn.com/pic1.jpg");
+        assert_eq!(parsed.likes, 12_000);
+        assert_eq!(parsed.comments, 86);
     }
 }
