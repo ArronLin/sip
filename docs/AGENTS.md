@@ -2,6 +2,7 @@
 > L2 | Parent: ../AGENTS.md
 
 RELEASING.md: Sip 正式发布与 Apple 公证（Notarization / Stapling）操作手册、官网同步与重试步骤。
+UX_REVIEW_RUBRIC.md: Sip 屏幕与交互 UX 审查清单（按耗时分层反馈、静默退场、折叠箭头居左、Modal×Toast 层级、文案零夸大与直达补齐）。
 images/for-you.webp: 官网「为你推荐」文章列表截图。
 images/cards-progress.webp: 官网图文卡片生成进度截图。
 images/card-sample.webp: 官网图文卡片单页预览截图。

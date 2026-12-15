@@ -20,6 +20,7 @@ import {
   lightboxNavTick,
   localAgents,
   notify,
+  notifyFileSaved,
   openSettingsPage,
   previewSession,
   sipSettings,
@@ -106,6 +107,24 @@ export function MediaCardDeckPanel(props: {
   const themes = signal<JokaThemeInfo[]>(DEFAULT_THEMES);
   const activeTheme = signal<string>("magazine");
   const activeFont = signal<string>("auto");
+  const ratioOverride = signal<string | null>(null);
+  const activeRatio = computed(() => ratioOverride() ?? sipSettings().cardAspectRatio ?? "3:4");
+  const activeBrandMode = computed(() => sipSettings().cardBrandMode ?? "auto");
+  const activeBrandText = computed(() => sipSettings().cardBrandText ?? "");
+  const numericAspectRatio = computed(() => {
+    switch (activeRatio()) {
+      case "4:5":
+        return 4 / 5;
+      case "1:1":
+        return 1;
+      case "16:9":
+        return 16 / 9;
+      case "9:16":
+        return 9 / 16;
+      default:
+        return 3 / 4;
+    }
+  });
   const currentIdx = signal(0);
   const showTitle = signal("");
   const episodeTitle = signal("");
@@ -263,6 +282,9 @@ export function MediaCardDeckPanel(props: {
         fontId,
         showTitle: sTitle,
         episodeTitle: epTitle,
+        aspectRatio: activeRatio(),
+        brandMode: activeBrandMode(),
+        brandText: activeBrandText(),
       });
       images.set(res.images);
       activeTheme.set(res.themeId);
@@ -469,10 +491,13 @@ export function MediaCardDeckPanel(props: {
         fontId: activeFont(),
         showTitle: showTitle(),
         episodeTitle: episodeTitle(),
+        aspectRatio: activeRatio(),
+        brandMode: activeBrandMode(),
+        brandText: activeBrandText(),
         exportDir: companionPrefs().cardExportDir || undefined,
       });
       exportedDir.set(res.dir);
-      notify(`已导出全部 ${res.count} 张高清卡片`);
+      notifyFileSaved(`已导出全部 ${res.count} 张高清卡片`, res.dir);
     } catch (e) {
       notify(`导出失败：${String(e)}`, "error");
     } finally {
@@ -489,9 +514,9 @@ export function MediaCardDeckPanel(props: {
             <Text class="text-[12px] font-semibold text-foreground">
               {images().length > 0 ? `${currentIdx() + 1} / ${images().length} 张` : "金句图文卡片"}
             </Text>
-            {/* 生成进度舞台已展示模型时，顶栏不再重复（避免与右侧按钮挤压遮挡） */}
-            <If when={sourceLabel() !== "" && !generating() && !(rendering() && images().length === 0)}>
-              <Text class="line-clamp-1 text-[10.5px] text-muted-foreground">{`· ${sourceLabel()}`}</Text>
+            {/* 仅在本地兜底等异常来源时提示，隐藏冗长模型名避免窄栏挤压遮挡 */}
+            <If when={isFallbackSourceLabel(sourceLabel()) && !generating() && !(rendering() && images().length === 0)}>
+              <Text class="line-clamp-1 text-[10.5px] text-amber-600 dark:text-amber-400">· 本地兜底</Text>
             </If>
           </View>
           <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
@@ -630,6 +655,44 @@ export function MediaCardDeckPanel(props: {
                     }}
                   </Each>
                 </View>
+
+                <View class="pt-2 mt-0.5 border-t border-border gap-1.5">
+                  <Text class="text-[10.5px] font-medium text-muted-foreground">卡片比例</Text>
+                  <View class="flex-row flex-wrap gap-1">
+                    {(["3:4", "4:5", "1:1", "16:9", "9:16"] as const).map((r) => {
+                      const active = () => activeRatio() === r;
+                      return (
+                        <View
+                          testID={`card-ratio-opt-${r}`}
+                          onPress={() => {
+                            ratioOverride.set(r);
+                            moreStylesOpen.set(false);
+                            if (slides().length > 0) {
+                              void renderDeck(slides(), activeTheme(), activeFont(), showTitle(), episodeTitle());
+                            }
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class={
+                            active()
+                              ? "rounded-md bg-primary border border-transparent px-2 py-0.5 active:opacity-75"
+                              : "rounded-md border border-border bg-muted hover:bg-accent px-2 py-0.5 active:opacity-75"
+                          }
+                        >
+                          <Text
+                            class={
+                              active()
+                                ? "text-[10.5px] font-mono font-medium text-primary-foreground"
+                                : "text-[10.5px] font-mono text-muted-foreground"
+                            }
+                          >
+                            {r}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
               </View>
             </Popup>
           </If>
@@ -700,7 +763,7 @@ export function MediaCardDeckPanel(props: {
                   <View
                     onPress={() => lightboxOpen.set(true)}
                     role="button"
-                    style={{ width: "100%", aspectRatio: 3 / 4, cursor: "pointer" }}
+                    style={{ width: "100%", aspectRatio: numericAspectRatio(), cursor: "pointer" }}
                     class="rounded-2xl overflow-hidden border border-black/10 shadow-lg relative bg-white"
                   >
                     <If when={Boolean(images()[currentIdx()])}>
@@ -942,7 +1005,7 @@ export function MediaCardDeckPanel(props: {
               onPress={() => {}}
               focusable={false}
               class="rounded-2xl overflow-hidden shadow-2xl border border-white/12 relative bg-black"
-              style={{ height: "100%", aspectRatio: 3 / 4, maxWidth: "100%", pointerEvents: "auto" }}
+              style={{ height: "100%", aspectRatio: numericAspectRatio(), maxWidth: "100%", pointerEvents: "auto" }}
             >
               <If when={Boolean(images()[currentIdx()])}>
                 <Image

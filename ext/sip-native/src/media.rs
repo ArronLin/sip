@@ -971,9 +971,9 @@ pub async fn fetch_local_agent_models(state: &SipState, kind_str: &str) -> Resul
         .ok_or_else(|| anyhow!("未知的本地 Agent：{kind_str}"))?;
     let list = if kind == agents::Kind::Claude {
         vec![
-            agents::AgentModel { id: "sonnet".into(), name: "Claude Sonnet（默认）".into() },
-            agents::AgentModel { id: "opus".into(), name: "Claude Opus".into() },
-            agents::AgentModel { id: "haiku".into(), name: "Claude Haiku".into() },
+            agents::AgentModel { id: "sonnet".into(), name: "Claude Sonnet（默认）".into(), efforts: Vec::new(), default_effort: None },
+            agents::AgentModel { id: "opus".into(), name: "Claude Opus".into(), efforts: Vec::new(), default_effort: None },
+            agents::AgentModel { id: "haiku".into(), name: "Claude Haiku".into(), efforts: Vec::new(), default_effort: None },
         ]
     } else {
         let path = agents::path_of(kind)
@@ -987,6 +987,13 @@ pub async fn fetch_local_agent_models(state: &SipState, kind_str: &str) -> Resul
         .map(|m| m.id.trim().to_string())
         .filter(|id| !id.is_empty() && seen.insert(id.clone()))
         .collect();
+    let mut efforts_map = serde_json::Map::new();
+    for m in &list {
+        let id = m.id.trim();
+        if !id.is_empty() && !m.efforts.is_empty() {
+            efforts_map.insert(id.to_string(), json!(m.efforts));
+        }
+    }
 
     let cli_id = format!("cli-{}", kind.id());
     if !ids.is_empty() {
@@ -1007,6 +1014,7 @@ pub async fn fetch_local_agent_models(state: &SipState, kind_str: &str) -> Resul
             });
         }
         sub["providers"][&cli_id]["models"] = json!(ids);
+        sub["providers"][&cli_id]["modelEfforts"] = Value::Object(efforts_map.clone());
         ops::set_settings(&state.subcast, &sub)?;
     }
 
@@ -1014,6 +1022,7 @@ pub async fn fetch_local_agent_models(state: &SipState, kind_str: &str) -> Resul
         "models": list,
         "providerId": cli_id,
         "savedIds": ids,
+        "modelEfforts": efforts_map,
     }))
 }
 
@@ -1537,7 +1546,14 @@ pub fn resolve_scenario_provider(
             s[m_key].as_str().map(str::trim).filter(|x| !x.is_empty())
         }
     });
-    let primary = settings::resolve_default_provider(ctx, task_p, task_m)?;
+    let task_e = p_key
+        .strip_suffix("Provider")
+        .map(|prefix| format!("{prefix}Effort"))
+        .and_then(|ek| s[&ek].as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string));
+    let mut primary = settings::resolve_default_provider(ctx, task_p, task_m)?;
+    if let Some(e) = task_e {
+        primary.provider.effort = Some(e);
+    }
     if task_p.is_some() && !settings::provider_ready(&primary) {
         if let Ok(def_res) = settings::resolve_default_provider(ctx, None, None) {
             if settings::provider_ready(&def_res) {
@@ -1546,6 +1562,30 @@ pub fn resolve_scenario_provider(
         }
     }
     Ok(primary)
+}
+
+fn default_cloud_model_efforts(provider_id: &str, models: &[String]) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for m in models {
+        let ml = m.to_ascii_lowercase();
+        let levels: Option<&[&str]> = match provider_id {
+            "openai" if ml.starts_with("gpt-5") || ml.starts_with("o3") || ml.starts_with("o4") => {
+                Some(&["low", "medium", "high"])
+            }
+            "google-gemini" if ml.starts_with("gemini-4") || ml.starts_with("gemini-3") || ml.starts_with("gemini-2.5") => {
+                Some(&["minimal", "low", "medium", "high"])
+            }
+            "anthropic" if ml.starts_with("claude-opus") || ml.starts_with("claude-sonnet") => {
+                Some(&["off", "low", "medium", "high"])
+            }
+            "deepseek" if ml.contains("v4") || ml.contains("v3.2") => Some(&["off", "on"]),
+            _ => None,
+        };
+        if let Some(lvls) = levels {
+            out.insert(m.clone(), json!(lvls));
+        }
+    }
+    out
 }
 
 pub fn get_unified_settings(state: &SipState) -> Result<Value> {
@@ -1575,6 +1615,20 @@ pub fn get_unified_settings(state: &SipState) -> Result<Value> {
             } else {
                 p.models.iter().map(|s| (*s).to_string()).collect()
             };
+            let mut eff_model_efforts = default_cloud_model_efforts(p.id, &eff_models);
+            if let Some(saved_map) = saved["modelEfforts"].as_object() {
+                for (k, v) in saved_map {
+                    if v.as_array().is_some_and(|a| !a.is_empty()) {
+                        eff_model_efforts.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            let oauth_info = subcast_core::oauth::oauth_status(p.id);
+            let has_key = if p.id == "chatgpt" {
+                oauth_info.connected
+            } else {
+                llm::get_key(p.id).is_some()
+            };
             json!({
                 "id": p.id,
                 "name": p.name,
@@ -1582,9 +1636,13 @@ pub fn get_unified_settings(state: &SipState) -> Result<Value> {
                 "protocol": p.protocol,
                 "baseUrl": eff_base,
                 "model": eff_model,
+                "effort": saved["effort"].as_str().unwrap_or(""),
                 "needsKey": p.needs_key,
                 "models": eff_models,
-                "hasKey": llm::get_key(p.id).is_some(),
+                "modelEfforts": eff_model_efforts,
+                "hasKey": has_key,
+                "oauthSupported": oauth_info.supported,
+                "oauthEmail": oauth_info.email,
             })
         })
         .collect();
@@ -1636,6 +1694,7 @@ pub fn get_unified_settings(state: &SipState) -> Result<Value> {
         "useCohere": state.rss_db.lock().get_kv("use_cohere").as_deref()==Some("1"),
         "localTts": local_tts_status,
         "crispasrInstalled": crispasr_installed,
+        "hasImageCustomKey": llm::get_key("image.custom").is_some(),
         "dataDir": state.data_dir.to_string_lossy(),
         "subcastDataDir": state.subcast.data.to_string_lossy(),
     }))

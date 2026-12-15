@@ -15,5 +15,8 @@ playback.ts: 转发查找字幕动作。 有序字幕二分定位。乱序时顺
 study.ts: 换算字幕时间，识别漏译，核对引用（受 `showCiteStamps` 控制，`T` 快捷键切换），解析章节，输出双语字幕。持有搜索、跟读（`shadowMode` / `shadowTriggerSignal`）与队列状态。
 listening.ts: 接收原生播放进度，调度跟读（句末触发 `shadowTriggerSignal`）、循环、定时停止与续播。仅恢复因查词暂停的当前节目。
 xBookmarks.ts: 维护 X 书签状态、文件夹筛选、忽略列表与删除确认弹窗，驱动删除与恢复流程。
+activity.ts: 统一后台任务与待处理中心状态源，聚合后端异步任务与前端追踪任务，提供运行中/失败计数、清理与直达验收回调。
+aiMemory.ts: 透明可编辑的 AI 阅读记忆（MEMORY.md）状态与持久化封装。
+featureTips.ts: 持久化语境式轻提示已关闭状态（`dismissedTips`）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

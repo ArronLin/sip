@@ -6,9 +6,10 @@
  */
 import { Popup, popupAnchor } from "./Popup";
 import { SelectionBar } from "./SelectionTools";
+import { TtsTransportBar } from "./TtsTransportBar";
 import { bookPassage } from "../store/selection";
+import { sipTts } from "../utils/ttsController";
 import {
-  AudioPlayer,
   Clipboard,
   cleanup,
   computed,
@@ -21,7 +22,7 @@ import {
   WebView,
   type WebViewRef,type ViewRef,type Bounds,Overlay,
 } from "nsh";
-import { SIP_ACCENT, SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
+import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -157,8 +158,7 @@ export function BookReaderWorkspace() {
   let dirtyProgress = false;
   let unflushedSeconds = 0;
   let pendingChapterResolver: ((text: string) => void) | null = null;
-  let ttsPlayer: AudioPlayer | null = null;
-  let ttsGen = 0;
+  const BOOK_TTS_OWNER = "book-reader";
 
   // ── Core Reader State ──────────────────────────────────────────────────────
   const hudVisible = signal(true);
@@ -207,25 +207,10 @@ export function BookReaderWorkspace() {
     postToCanvas({type:"clearSelection"});
   }
 
-  // ── Read-Aloud TTS Transport State ─────────────────────────────────────────
+  // ── Read-Aloud TTS Transport State (powered by shared sipTts) ─────────────
   const ttsOpen = signal(false);
-  const ttsState = signal<"idle" | "loading" | "playing" | "paused" | "error">("idle");
-  const ttsError = signal<string | null>(null);
-  const ttsItems = signal<TtsSentenceItem[]>([]);
-  const ttsIndex = signal(0);
   const ttsHasNextSection = signal(false);
-  const ttsFollow = signal(true);
-  const ttsAwayFromReader = signal(false);
-  const ttsRate = signal(1.0);
-  const ttsEngine = signal("edge");
-  const ttsVoice = signal("zh-CN-XiaoxiaoNeural");
-  const ttsVoicePopoverOpenAnchor = popupAnchor();
-  const ttsVoicePopoverOpen = signal(false);
-  const ttsSpeedPopoverOpenAnchor = popupAnchor();
-  const ttsSpeedPopoverOpen = signal(false);
-  const macVoices = signal<MacOsVoiceItem[]>([]);
-  const auditionBusy = signal<string | null>(null);
-  let auditionPlayer: AudioPlayer | null = null;
+  const ttsSelectionScope = signal(false);
 
   let lastEscTick = escapeDismissTick();
 
@@ -348,7 +333,6 @@ export function BookReaderWorkspace() {
       flushBookReadingSession(true);
     }
     stopTtsPlayback();
-    stopAudition();
     if (progressTimer) {
       clearTimeout(progressTimer);
       progressTimer = null;
@@ -458,8 +442,6 @@ export function BookReaderWorkspace() {
       aaPopoverOpen.set(false);
       timerPopoverOpen.set(false);
       overflowOpen.set(false);
-      ttsVoicePopoverOpen.set(false);
-      ttsSpeedPopoverOpen.set(false);
       selection.set(null);
       held.set(false);
       postToCanvas({ type: "clearSelection" });
@@ -491,7 +473,6 @@ export function BookReaderWorkspace() {
     if (sessionTickTimer) clearInterval(sessionTickTimer);
     const flushJob = flushBookReadingSession(true);
     stopTtsPlayback();
-    stopAudition();
     if (flushJob) {
       void flushJob.finally(() => scheduleWebDavAutoSync(3500));
     } else {
@@ -569,11 +550,10 @@ export function BookReaderWorkspace() {
 
       // If TTS is playing and user manually browsed elsewhere, decouple viewport follow
       const reason = String(msg.reason || "");
-      if (ttsOpen() && ttsState() === "playing" && reason !== "tts-follow") {
-        const activeItem = ttsItems()[ttsIndex()];
+      if (ttsOpen() && sipTts.isOwner(BOOK_TTS_OWNER) && sipTts.state() === "playing" && reason !== "tts-follow") {
+        const activeItem = sipTts.items()[sipTts.index()];
         if (activeItem && activeItem.page !== pg) {
-          ttsFollow.set(false);
-          ttsAwayFromReader.set(true);
+          sipTts.markManualScroll();
         }
       }
 
@@ -691,15 +671,30 @@ export function BookReaderWorkspace() {
       const items = (Array.isArray(msg.items) ? msg.items : []) as TtsSentenceItem[];
       ttsHasNextSection.set(Boolean(msg.hasNext));
       if (!items.length) {
-        ttsState.set("idle");
+        sipTts.stop(BOOK_TTS_OWNER);
         notify("当前页没有可朗读的文字内容");
         return;
       }
-      ttsItems.set(items);
-      ttsIndex.set(0);
-      ttsFollow.set(true);
-      ttsAwayFromReader.set(false);
-      void playTtsAtIndex(0);
+      sipTts.start({
+        ownerId: BOOK_TTS_OWNER,
+        items,
+        index: 0,
+        selectionOnly: ttsSelectionScope(),
+        callbacks: {
+          onSegment: (item) => {
+            postToCanvas({
+              type: "ttsHighlight",
+              cfi: item.cfi,
+              page: item.page,
+              text: item.text,
+              follow: sipTts.follow(),
+            });
+          },
+          onClearHighlight: () => postToCanvas({ type: "ttsClear" }),
+          hasNextSection: () => !ttsSelectionScope() && ttsHasNextSection(),
+          onNeedNextSection: () => postToCanvas({ type: "ttsExtract", scope: "nextSection" }),
+        },
+      });
       return;
     }
     if (type === "tapZone") {
@@ -750,137 +745,23 @@ export function BookReaderWorkspace() {
     inspectorTab.set("ai");inspectorVisible.set(true);clearSelection();
   }
 
-  // ── Read-Aloud TTS Transport Controller ────────────────────────────────────
+  // ── Read-Aloud TTS Transport Controller (delegated to shared sipTts) ───────
   function stopTtsPlayback() {
-    ttsGen++;
-    if (ttsPlayer) {
-      try { ttsPlayer.pause(); ttsPlayer.dispose(); } catch {}
-      ttsPlayer = null;
-    }
+    sipTts.stop(BOOK_TTS_OWNER);
     postToCanvas({ type: "ttsClear" });
-    ttsState.set("idle");
-  }
-
-  function stopAudition() {
-    if (auditionPlayer) {
-      try { auditionPlayer.pause(); auditionPlayer.dispose(); } catch {}
-      auditionPlayer = null;
-    }
-    auditionBusy.set(null);
-  }
-
-  async function playTtsAtIndex(idx: number) {
-    const items = ttsItems();
-    const item = items[idx];
-    if (!item) {
-      if (ttsHasNextSection() && ttsFollow()) {
-        ttsState.set("loading");
-        postToCanvas({ type: "ttsExtract", scope: "nextSection" });
-      } else {
-        postToCanvas({ type: "ttsClear" });
-        ttsState.set("idle");
-      }
-      return;
-    }
-    const myGen = ++ttsGen;
-    if (ttsPlayer) {
-      try { ttsPlayer.pause(); ttsPlayer.dispose(); } catch {}
-      ttsPlayer = null;
-    }
-    ttsIndex.set(idx);
-    ttsError.set(null);
-    ttsState.set("loading");
-    try {
-      const preset = unifiedSettings()?.ttsPresets?.find((p) => p.id === ttsEngine());
-      const res = await sipApi.synthesizeBookTts({
-        text: item.text,
-        engine: ttsEngine(),
-        voice: ttsVoice(),
-        rate: ttsRate(),
-        protocol: preset?.protocol,
-        model: preset?.model,
-        baseUrl: preset?.baseUrl,
-        resource: preset?.resource ?? undefined,
-      });
-      if (myGen !== ttsGen) return;
-      const audioPath = res.filePath || res.path;
-      if (!audioPath) throw new Error("未返回音频文件");
-      const player = new AudioPlayer(`file://${audioPath}`, { rate: ttsRate() });
-      ttsPlayer = player;
-      player.on("end", () => {
-        if (myGen !== ttsGen) return;
-        void playTtsAtIndex(idx + 1);
-      });
-      player.on("error", (err) => {
-        if (myGen !== ttsGen) return;
-        ttsState.set("error");
-        ttsError.set(err.message || "播放失败");
-      });
-      postToCanvas({
-        type: "ttsHighlight",
-        cfi: item.cfi,
-        page: item.page,
-        text: item.text,
-        follow: ttsFollow(),
-      });
-      await player.play();
-      if (myGen !== ttsGen) return;
-      ttsState.set("playing");
-    } catch (e) {
-      if (myGen !== ttsGen) return;
-      ttsState.set("error");
-      ttsError.set(String(e));
-    }
   }
 
   function startReadAloud(scope: "currentPage" | "selection" = "currentPage") {
     ttsOpen.set(true);
-    ttsError.set(null);
-    ttsState.set("loading");
+    ttsSelectionScope.set(scope === "selection");
     postToCanvas({ type: "ttsExtract", scope });
   }
 
-  function toggleTtsPlayPause() {
-    if (ttsState() === "playing") {
-      ttsPlayer?.pause();
-      ttsState.set("paused");
-    } else if (ttsState() === "paused" && ttsPlayer) {
-      void ttsPlayer.play();
-      ttsState.set("playing");
-    } else if (ttsItems().length > 0) {
-      void playTtsAtIndex(ttsIndex());
-    } else {
-      startReadAloud("currentPage");
-    }
-  }
-
-  async function auditionVoice(engine: string, voice: string) {
-    stopAudition();
-    const key = `${engine}:${voice}`;
-    auditionBusy.set(key);
-    try {
-      const preset = unifiedSettings()?.ttsPresets?.find((p) => p.id === engine);
-      const res = await sipApi.synthesizeBookTts({
-        text: "细品慢读，不离开书页，留下一条真正有用的笔记。",
-        engine,
-        voice,
-        rate: 1.0,
-        protocol: preset?.protocol,
-        model: preset?.model,
-        baseUrl: preset?.baseUrl,
-        resource: preset?.resource ?? undefined,
-      });
-      const p = res.filePath || res.path;
-      if (p) {
-        const pl = new AudioPlayer(`file://${p}`);
-        auditionPlayer = pl;
-        pl.on("end", () => auditionBusy.set(null));
-        await pl.play();
-      }
-    } catch (e) {
-      notify(`试听失败：${String(e)}`, "error");
-      auditionBusy.set(null);
-    }
+  function locateActiveTtsSentence() {
+    const it = sipTts.items()[sipTts.index()];
+    if (!it) return;
+    if (it.cfi) postToCanvas({ type: "navigate", action: "gotoCfi", target: it.cfi });
+    else if (it.page) postToCanvas({ type: "navigate", action: "gotoPage", target: it.page });
   }
 
   const activeTheme = computed(
@@ -1162,132 +1043,17 @@ export function BookReaderWorkspace() {
           }
         />
 
-        {/* Floating Read-Aloud Transport Pill with Native macOS HUD Vibrancy */}
+        {/* Unified Zero-Jitter Read-Aloud Transport Bar */}
         <If when={ttsOpen()}>
-          <View
-            macos={SIP_BACKDROP.hud}
-            class="px-4 py-2 border-b border-border bg-sidebar/90 flex-row items-center justify-between gap-3"
-          >
-            <View class="flex-row items-center gap-2">
-              <View ref={ttsVoicePopoverOpenAnchor.ref}
-                onPress={() => {
-                  ttsVoicePopoverOpen.update((v) => !v);
-                  ttsSpeedPopoverOpen.set(false);
-                  if (macVoices().length === 0) {
-                    void sipApi.listMacOsVoices().then((r) => macVoices.set(r.voices));
-                  }
-                }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 h-8 hover:bg-accent"
-              >
-                <Ico icon={Headphones} size={12.5} class={SIP_ACCENT.icon} />
-                <Text class="text-[12px] font-medium text-foreground">
-                  {ttsEngine() === "edge"
-                    ? "Edge · 晓晓"
-                    : ttsEngine() === "macos"
-                    ? `Mac · ${ttsVoice() || "系统"}`
-                    : `${ttsEngine()} · ${ttsVoice().slice(0, 12)}`}
-                </Text>
-              </View>
-
-              <View
-                onPress={() => void playTtsAtIndex(Math.max(0, ttsIndex() - 1))}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="h-8 w-8 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent"
-              >
-                <Ico icon={ChevronLeft} size={14} class="text-foreground" />
-              </View>
-
-              <View
-                onPress={toggleTtsPlayPause}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="h-8 px-3 rounded-lg bg-primary flex-row items-center gap-1.5 active:opacity-80"
-              >
-                <If
-                  when={ttsState() === "loading"}
-                  else={
-                    <Ico
-                      icon={ttsState() === "playing" ? Pause : Play}
-                      size={13}
-                      class="text-primary-foreground"
-                    />
-                  }
-                >
-                  <SipSpinner size={12} color="#FAF5EC" />
-                </If>
-                <Text class="text-[12px] font-medium text-primary-foreground">
-                  {ttsState() === "playing" ? "暂停" : ttsState() === "loading" ? "合成中" : "继续"}
-                </Text>
-              </View>
-
-              <View
-                onPress={() => void playTtsAtIndex(ttsIndex() + 1)}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="h-8 w-8 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent"
-              >
-                <Ico icon={ChevronRight} size={14} class="text-foreground" />
-              </View>
-
-              <View ref={ttsSpeedPopoverOpenAnchor.ref}
-                onPress={() => {
-                  ttsSpeedPopoverOpen.update((v) => !v);
-                  ttsVoicePopoverOpen.set(false);
-                }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="h-8 px-2.5 rounded-lg border border-border bg-card items-center justify-center"
-              >
-                <Text class="text-[12px] font-medium text-foreground">
-                  {ttsRate().toFixed(2).replace(/\.00$/, "")}x
-                </Text>
-              </View>
-            </View>
-
-            {/* Current Sentence Preview & Viewport Decoupled Recovery */}
-            <View class="flex-1 min-w-0 flex-row items-center justify-end gap-2">
-              <If when={Boolean(ttsError())}>
-                <Text class="line-clamp-1 text-[11.5px] text-[#B91C1C]">{ttsError()}</Text>
-              </If>
-              <If when={!ttsError() && ttsItems()[ttsIndex()]}>
-                <Text class="line-clamp-1 text-[11.5px] text-muted-foreground flex-1 min-w-0">
-                  {ttsItems()[ttsIndex()]?.text}
-                </Text>
-              </If>
-              <If when={ttsAwayFromReader()}>
-                <SipButton
-                  label="回到朗读处"
-                  variant="secondary"
-                  onPress={() => {
-                    const it = ttsItems()[ttsIndex()];
-                    ttsFollow.set(true);
-                    ttsAwayFromReader.set(false);
-                    if (it?.cfi) postToCanvas({ type: "navigate", action: "gotoCfi", target: it.cfi });
-                    else if (it?.page) postToCanvas({ type: "navigate", action: "gotoPage", target: it.page });
-                  }}
-                />
-                <SipButton
-                  label="从当前页读"
-                  variant="secondary"
-                  onPress={() => startReadAloud("currentPage")}
-                />
-              </If>
-              <View
-                onPress={() => {
-                  stopTtsPlayback();
-                  ttsOpen.set(false);
-                }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="h-8 w-8 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-              >
-                <Ico icon={X} size={14} class="text-muted-foreground" />
-              </View>
-            </View>
-          </View>
+          <TtsTransportBar
+            hudBackdrop
+            onClose={() => {
+              stopTtsPlayback();
+              ttsOpen.set(false);
+            }}
+            onLocate={locateActiveTtsSentence}
+            onReadFromHere={() => startReadAloud("currentPage")}
+          />
         </If>
 
         {/* Native WKWebView Book Rendering Canvas */}
@@ -1616,137 +1382,6 @@ export function BookReaderWorkspace() {
               >
                 <Text class="text-[12.5px] text-foreground">标记为已读</Text>
               </View>
-            </View>
-            </Popup>
-          </If>
-
-          {/* Popover: TTS Voice Picker with Independent Audition */}
-          <If when={ttsVoicePopoverOpen()}>
-            <Popup anchor={ttsVoicePopoverOpenAnchor} close={()=>ttsVoicePopoverOpen.set(false)}>
-            <View
-              class="w-[320px] max-h-[75%] rounded-2xl border border-border bg-card shadow-2xl overflow-hidden"
-            >
-              <Scroll contentStyle={{ padding: 14, gap: 10 }}>
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-[13px] font-semibold text-foreground">
-                    朗读音色（试听不改变当前选择）
-                  </Text>
-                  <View onPress={() => ttsVoicePopoverOpen.set(false)} role="button" style={{ cursor: "pointer" }}>
-                    <Ico icon={X} size={13} class="text-muted-foreground" />
-                  </View>
-                </View>
-                {(
-                  [
-                    { engine: "edge", voice: "zh-CN-XiaoxiaoNeural", label: "Edge · 晓晓（女声 · 默认免 Key）" },
-                    { engine: "edge", voice: "zh-CN-YunxiNeural", label: "Edge · 云希（男声 · 免 Key）" },
-                    { engine: "edge", voice: "zh-CN-YunjianNeural", label: "Edge · 云健（播音男声）" },
-                    { engine: "edge", voice: "en-US-AriaNeural", label: "Edge · Aria（英文女声）" },
-                    { engine: "doubao", voice: "zh_female_vv_uranus_bigtts", label: "豆包 Seed-TTS · Vivi 2.0" },
-                    { engine: "openai", voice: "coral", label: "OpenAI · Coral" },
-                    { engine: "qwen", voice: "Cherry", label: "通义千问 · Cherry" },
-                  ] as const
-                ).map((item) => {
-                  const active = () => ttsEngine() === item.engine && ttsVoice() === item.voice;
-                  const key = `${item.engine}:${item.voice}`;
-                  return (
-                    <View class="flex-row items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-2">
-                      <View
-                        onPress={() => {
-                          ttsEngine.set(item.engine);
-                          ttsVoice.set(item.voice);
-                          ttsVoicePopoverOpen.set(false);
-                        }}
-                        role="button"
-                        style={{ cursor: "pointer" }}
-                        class="flex-1 min-w-0"
-                      >
-                        <Text
-                          class={
-                            active()
-                              ? "text-[12px] font-semibold text-sip-accent"
-                              : "text-[12px] text-foreground"
-                          }
-                        >
-                          {active() ? "✓ " : ""}
-                          {item.label}
-                        </Text>
-                      </View>
-                      <SipButton
-                        label={auditionBusy() === key ? "试听中" : "试听"}
-                        loading={() => auditionBusy() === key}
-                        variant="secondary"
-                        onPress={() => void auditionVoice(item.engine, item.voice)}
-                      />
-                    </View>
-                  );
-                })}
-                <If when={macVoices().length > 0}>
-                  <Text class="text-[11px] font-semibold text-muted-foreground mt-1">
-                    Mac 离线朗读
-                  </Text>
-                  <Each of={macVoices().filter((v) => v.lang.startsWith("zh") || v.lang.startsWith("en")).slice(0, 12)}>
-                    {(mv) => {
-                      const active = () => ttsEngine() === "macos" && ttsVoice() === mv().name;
-                      const key = `macos:${mv().name}`;
-                      return (
-                        <View class="flex-row items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-1.5">
-                          <View
-                            onPress={() => {
-                              ttsEngine.set("macos");
-                              ttsVoice.set(mv().name);
-                              ttsVoicePopoverOpen.set(false);
-                            }}
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="flex-1 min-w-0"
-                          >
-                            <Text class={active() ? "text-[12px] font-semibold text-sip-accent" : "text-[12px] text-foreground"}>
-                              {active() ? "✓ " : ""}
-                              {mv().name} ({mv().lang})
-                            </Text>
-                          </View>
-                          <SipButton
-                            label="试听"
-                            loading={() => auditionBusy() === key}
-                            variant="secondary"
-                            onPress={() => void auditionVoice("macos", mv().name)}
-                          />
-                        </View>
-                      );
-                    }}
-                  </Each>
-                </If>
-              </Scroll>
-            </View>
-            </Popup>
-          </If>
-
-          {/* Popover: TTS Speed */}
-          <If when={ttsSpeedPopoverOpen()}>
-            <Popup anchor={ttsSpeedPopoverOpenAnchor} close={()=>ttsSpeedPopoverOpen.set(false)}>
-            <View
-              class="rounded-xl border border-border bg-card p-2 flex-row gap-1 shadow-xl"
-            >
-              {[0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map((r) => (
-                <View
-                  onPress={() => {
-                    ttsRate.set(r);
-                    if (ttsPlayer) ttsPlayer.rate = r;
-                    ttsSpeedPopoverOpen.set(false);
-                  }}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class={
-                    ttsRate() === r
-                      ? "rounded-lg bg-primary px-2.5 py-1"
-                      : "rounded-lg hover:bg-accent px-2.5 py-1 active:opacity-75"
-                  }
-                >
-                  <Text class={ttsRate() === r ? "text-[11.5px] font-medium text-primary-foreground tabular-nums" : "text-[11.5px] text-foreground tabular-nums"}>
-                    {r}x
-                  </Text>
-                </View>
-              ))}
             </View>
             </Popup>
           </If>

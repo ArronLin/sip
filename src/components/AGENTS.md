@@ -1,24 +1,29 @@
 # components/
 > L2 | Parent: ../AGENTS.md
 
-Icons.tsx: 提供静音、上下排序、侧栏排序（`ArrowUpDown`/`ChevronsDownUp`/`GripVertical`）图标。 Lucide vector icon wrappers plus official SipLogo (orange ribbon S PNG, zero sparkles icons).
+Icons.tsx: 提供静音、上下排序、侧栏排序（`ArrowUpDown`/`ChevronsDownUp`/`GripVertical`）与导图/图解（`GitBranch`/`Code2`/`Minus`）图标。 Lucide vector icon wrappers plus official SipLogo (orange ribbon S PNG, zero sparkles icons).
+AiArtifactCard.tsx: AI 对话内联交互卡片（`mindmap`/`svg`/`html`）与 `AiArtifactMessage` 统一渲染器，内置 `repairStreamingMarkdown` 流式不闪源码、窄栏可折叠树状预览+播客时间戳跳转、一键放大。
+AiArtifactModal.tsx: 全局全屏 WKWebView AI Artifact 交互画布（离线 MindMap 缩放/拖拽/折叠/展开、SVG 缩放、HTML 沙盒交互、霞鹜文楷与主题自适应、高清 PNG/复制图片/独立 HTML 及 `~/OpenArtifacts` 导出）。
 SipArt.tsx: 提供品牌标志、播放指示、进度转圈和加载骨架。空状态独立绘制。
 PixelFriends.ts: 按场景保存 18 个图集区域。两组闭眼帧另存眼部坐标。
 SipPixelFriend.tsx: NSH Canvas 按原比例显示图集局部。评分成功后可触发一次眨眼。
-SipEmptyState.tsx: 组合像素书友、业务标题、说明和操作。窄栏图案宽 64 pt。
+SipEmptyState.tsx: 组合像素书友、业务标题、说明、标准化直达补齐主次动作（`primaryAction`/`secondaryAction`）和自定义操作。窄栏图案宽 64 pt。
+ActivityCenterDialog.tsx: 统一后台任务与待处理中心弹窗（`⌘⇧A`），按进行中/需要处理/已完成分组展示并支持清理、重试与一键跳转验收。
+AiMemoryDialog.tsx: 透明可编辑的 AI 阅读记忆（`MEMORY.md`）弹窗编辑器，支持模板填充、复制与持久化保存。
+FeatureTipBanner.tsx: 克制、可永久关闭的语境式轻提示横幅，替代阻断式新手弹窗。
 SipAiCraftStage.tsx: Shared 60fps AI crafting theater (bespoke Canvas animations, 4-step live pipeline checklist, queue-state banner, task cancellation, asymptotic progress bar, and clickable rotating reading aphorisms) for Cards, Deep Read, and Guide processing.
-SipButton.tsx: Shared 5-state interactive button primitive enforcing pointer cursor, hover/active press feedback, 60fps SipSpinner loading lock, danger variant, inline confirmation state, and optional custom SipTooltip with zero layout jitter.
+SipButton.tsx: Shared 5-state interactive button primitive enforcing pointer cursor, hover/active press feedback, 60fps SipSpinner loading lock with 4s slow-network tabular-nums elapsed cue and 45s safety-timeout unlock, danger variant, inline confirmation state, and optional custom SipTooltip with zero layout jitter.
 SipTooltip.tsx: Custom Sip-styled floating tooltip primitive powered by nsh/base `<Tooltip>` with optional monospaced keyboard shortcut keycap, reactive label/disabled getters, and zero hover jitter.
 SipDialog.tsx: 统一弹窗容器。导出 SipDialog、SipDialogCloseButton、SipDialogFooter、SipDialogSize、openSipDialogCount 与 dismissTopSipDialog；内置遮罩点击关闭、Esc 分层退出、进行态关闭锁定、顶部图标关闭和底栏左辅右主动作层级。
 Splitter.tsx: Reusable PanResponder-driven vertical column splitter supporting reactive max bounds, col-resize cursor, and double-click width reset.
 Sidebar.tsx: 左栏导航壳，包含每日阅读与发现入口、3 项聚合书房（电子书架/收藏/知识本）、带自定义 `SipTooltip` 的折叠态图标栏、底栏设置/明暗切换，并将「订阅」区委托给 `SidebarSubscriptions`。
-SidebarSubscriptions.tsx: 侧栏「订阅」核心区块，将跨模态自定义分组（默认折叠并持久化展开状态、12.5px 加粗目录头与 12px 子行清晰区分，零左竖线与零悬停抖动）与 `来源` 分支（乔木精选/我的 RSS/动态/频道与播客/本地文件夹）分层隔离；支持四维排序（手动/未读/A–Z/最新）、`PanResponder + ViewRef.measure() + Overlay` 拖拽重排/跨组移入/移出分组、右键上下移兜底，以及支持添加多个 Obsidian/Markdown 目录的「本地文件夹」分支。
+SidebarSubscriptions.tsx: 侧栏「订阅」核心区块，极简 2 按钮顶栏（`+` 添加订阅 / `···` 排序与管理）、跨形态「全部订阅」总流入口、任意订阅源/乔木精选分类栏目/HN 的星标置顶一级区、可选自定义分组（默认折叠、跨模态拖拽重排/移入）、「乔木精选」折叠合集与未分组多模态订阅源统一平铺列表，严格零左竖线与零悬停抖动。
 KnowledgeHub.tsx: 「知识本」统一工作台壳，顶部单行分段 Tab 栏切换金句（`HighlightsView`）、生词本（`VocabView`）与学习统计（`StatsView`），仅开启单项时自动隐藏 Tab 栏。
 StreamList.tsx: 非当前单集支持加入或移出待播队列。 文章/动态/收藏/X书签与音视频列表均采用原生虚拟 `<List>` 按视口渲染，滚到底部无感加载下一页（`loadOlderArticles` / `loadOlderEpisodes`）。 菜单由 Popup 绘制，顶栏与 HN 图标按钮统一接入自定义 `SipTooltip`。在「收藏」模式下顶部提供「站内收藏 | X 书签」分段 Tab 切换（关闭 X 书签开关时自动隐藏）。仅在聚合「全部动态」呈现轻量化发现博主 `+` 按钮；动态模式下按已订阅平台动态呈现带未读数筛选芯片、支持「仅原创」过滤、HN 频道内嵌榜单话题切换与热度/评论排序、`SocialAvatar`/`PlatformIcon` 头像与矢量品牌角标、去重短博摘要、论坛/视觉/短博体裁自适应与 6 级缩略图兜底。文章与节目列表、筛选和搜索。本地文件夹可筛选有划线的文章。
 ArticleReader.tsx: 等信息流加载完再显示选文提示。顶栏与伴读栏图标按钮统一接入自定义 `SipTooltip`；动态头卡自动隐藏 `uid:...`/UUID 等内部技术 ID 并去除重复平台小徽标。显示 RSS、本地 Markdown 与全平台社交动态（Hacker News 条目路由至 `HnReaderPane` 原文×速读×评论双核阅读，其余平台保持短博 / 论坛标题优先 / 小红书视觉图集置顶三体裁自适应、`SocialAvatar` 头卡、微博截断长文与引用按需「展开完整微博」/「展开完整引用」及登录重拉闭环、非中文按行 AI 语境自动双语对照与 `双语 | 中文 | 原文` + 强制重译/`T` 快捷键 + 失败/空返回行内重试与 AI 设置恢复横幅、`BilingualArticleBody` 4 套排印样式、`SocialVideoPlayer` 内嵌视频、多图灯箱、外链卡+`抓全文阅读`、无左竖线完整包边自动折叠引用卡及完整 Aa/TTS/划线/AI 能力）。右键菜单和浮条共享工具设置。选文记录原文链接、版本与位置。漫步返回按钮内嵌顶栏，右侧伴读栏最小宽 310pt 并保护右内边距。
 HnReaderPane.tsx: Hacker News 精简双核精读组件（顶栏零冗余灰框，标题直跳 HN 原讨论、标题下紧凑展示 Lucide 点赞与评论计数），默认自动抓取「原文正文」（保留双语/Aa/划线/查词），平级切换「讨论速读」（导语/要点/分歧/可定位评论观点/本机 AI 总结）与「评论区」（进入双语/中文模式自动批量翻译评论、最佳/全部筛选、收金句与做海报）。
 SelectionTools.tsx: SelectionBar 渲染常用工具、更多菜单、颜色和笔记。SelectionSettings 编辑位置。SelectionTranslation 使用 SipDialog 呈现分段引擎/语种切换、译文复制与收藏。
-WordCard.tsx: 使用 SipDialog。限定候选词范围。保留完整原句。词典发音与原声共用一个播放器槽。原声支持循环。PronounceButton 提供系统发音，切换时停止。 LookupSentence 把例句中的英文词映射到原文位置。接收选词与出处。查询 SubCast 词典。确认后保存到同一生词本。书籍可直接发送到 Anki。
+WordCard.tsx: 使用 SipDialog。限定候选词范围。保留完整原句。词典发音与原声共用一个播放器槽。原声支持循环。PronounceButton 支持词光英美/例句真人音频、macOS TTS 兜底与加载态反馈，切换时停止。fetchWordAtlasCached 提供会话级词光缓存。LookupSentence 把例句中的英文词映射到原文位置。接收选词与出处，查询 SubCast 词典并异步水合词光插画、搭配、例句与辨析提示。确认后保存到同一生词本。书籍可直接发送到 Anki。
 BookshelfView.tsx: 顶栏以书源标签区分双书架、本地导入与拖放。书架内的发现页保留原书架，支持返回和 Esc。
 LocalShelfPanel.tsx: 本地续读与筛选。空状态通过宿主打开书架内的发现页。在虚拟网格和列表间切换。
 ShelfGrid.tsx: NSH List 按列复用书格。ShelfCover 解析封面和缺图版式。
@@ -45,13 +50,15 @@ MediaTranscriptBody.tsx: 整句与选段共用浮条。保存校准前后的时�
 ShadowingBar.tsx: 行内跟读教练条，自动探测本地或云端（DeepSeek/豆包/OpenAI）ASR，提供 120ms 实时声纹音量条、停顿自动识别逐词亮绿评分与智能/定时停顿倒计时。
 SubtitleStyleEditor.tsx: 播放器浮层与设置页共用的双语视频字幕实时预览舞台，提供 3 套观影场景预设、中/原文 6 色独立配色、黑底胶囊/描边无底切换、语序与字号调节。
 MediaCompanionPanel.tsx: 选文标明精读、导读或问答。精读、导读和回答中的时间先查字幕，再换算到播放时间（支持 `T` 快捷键显隐正文时间戳）。 精读生成完成后可进入 DeepReader。 SubCast-style .ep-right companion panel with 5 clean underline tabs (字幕 / 精读 / 卡片 / 导读 / 问答), per-tab context-aware Aa typography popover, 2px top reading progress bars, native A4 PDF export buttons (精读/导读/问答), inline proximity stage progress bars, clickable AI ConnectCard, and magazine-grade Chinese typography.
-MediaCardDeckPanel.tsx: Unified full-width Joka-style 3:4 Xiaohongshu multi-slide workspace for both Media Episodes and RSS Articles honoring `cardsProvider`/`defaultProvider` scenario routing (with live CLI queue/progress & cancellation, inline `aiWarning` recovery banner, anti-fallback session LRU memory cache, community JSON sharing, article photos, keyboard ←/→ paging, backdrop-dismissible full-screen Lightbox dialog, 4 bundled CJK fonts, and batch PNG export).
+MediaCardDeckPanel.tsx: Unified full-width Joka-style multi-ratio (`3:4`/`4:5`/`1:1`/`16:9`/`9:16`) multi-slide workspace for both Media Episodes and RSS Articles honoring `cardsProvider`/`defaultProvider` scenario routing, configurable footer brand (`auto`/`custom`/`hidden`), W3C CLReq CJK-Latin typography, clean model-free header, live CLI queue/progress & cancellation, anti-fallback session LRU memory cache, keyboard ←/→ paging, full-screen Lightbox dialog, 4 bundled CJK fonts, and batch PNG export with Finder reveal.
 MediaWorkspace.tsx: 优先播放已下载音频；等待 `episodeLoading()` 结束后再按规范 ID 自动拉取共享或官方字幕，避免乐观 stub 竞态。将进度交给 listeningSession。按校准时间定位。字幕变化时构建当前句索引。原生画面单击播放，双击全屏。切换原声和精读时停止另一方。默认优先使用基于 `BookAssetServer` `localhost /yt-embed` 的无边框 `YT.Player` 官方播放器（含 6 秒预热、20 秒起播/缓冲看门狗与 `yt-shield` 点击/双击/快捷键桥接），受限或代理场景自动无缝切换原生视频流三级容灾（`native-hls` → `proxy-hls` → `mp4`，含 14 秒起播超时、2 秒轮询播中卡顿自愈与过期前 15 分钟续期）。 SubCast-authentic video/podcast stage with 3-state play/loading/pause SipSpinner machine, zero-jitter fixed-height audio card, bilingual titles, in-video overlaid bilingual subtitles, zero-reload native fullscreen cinema mode, draggable Splitter, and MediaCompanionPanel.
 HighlightsView.tsx: 支持从 Cmd+K 精准定位任意深层金句并置顶高亮（`pendingHighlightFocus`）；按当前字幕校准回到节目，书摘按保存位置返回原书。单行整合工具栏+导出 Popup+40 条分页展开，统一语义色卡。Unified Knowledge Studio notebook for RSS, Obsidian, WeRead, Book, and SubCast media highlights with Markdown export, and Poster Studio.
 JokaCanvas.tsx: 按需启动本机海报页面。按请求编号接收 PNG 并透传离线字体回退霞鹜文楷标识（`fallbackFont`）。失败允许重试。
 JokaThemes.ts: 构建脚本生成的 48 款模板目录和实际样张。
 PosterModal.tsx: 四组样张共用 JokaCanvas，断网未缓存可选字体时就近提示已暂用霞鹜文楷出图。可选字体、比例和标志。复制图片与保存分开。自动保存默认关闭。
-VocabView.tsx: 单行工具栏+可折叠查词+Anki/CSV 导出 Popup；闪卡居中发音声标行、全部生词搜索与分组列表分页；生词列表和复习卡按节目片段重听，复用词卡发音按钮。最后一张评分成功后通知书友眨眼。
+VocabView.tsx: 三段式生词学习工作台（闪卡复习 / 拼写练习 / 全部生词图鉴列表）；批量水合词光右侧缩略插画与英美发音、状态筛选胶囊、点击任意生词行弹出 VocabDetailDialog 学习卡、Anki/CSV 导出 Popup；最后一张评分成功后通知书友眨眼。
+VocabDetailDialog.tsx: 沉浸式单词详情学习卡（SipDialog 540px），展示 124px 高清词光插画、掌握度徽标、英美真人发音、中英文双语释义、常用搭配、词族、辨析提示、收藏原句与词光双轨例句朗读，支持上一词/下一词连翻与一键跳转拼写练习。
+VocabSpellingStage.tsx: 吸收 SubCast 拼写节奏并融合词光多模态的拼写练习台，提供插画与中文提示、语境挖空句、逐字母实时反馈格、提示字母/看答案、词光按键与连胜音效开关、以及按拼写表现自动推荐的 FSRS 四档评分闭环。
 commandCatalog.ts: 从 CommandModal 拆出的静态命令（含订阅整理台）、外观主题及已订阅频道快速跳转目录构建器（`buildCommandCatalog`）。
 CommandSearchCards.tsx: 从 `CommandSearchCanvas` 拆出的纯卡片网格渲染器（链接直达、站内知识命中、播客/视频、社交博主含精选/认证/搬运微标、乔木精选、RSS 与 Hacker Books），支持零布局抖动的 `selectedKey` 键盘选中高亮环。
 CommandSearchCanvas.tsx: 形态 2 宽屏 Cmd+K 的探索发现式搜索画布，提供吸顶范围胶囊（全部 / 博主账号 / 播客与视频 / 站内已有 / RSS 与精选 / 图书）、博主二级平台筛选（X / 微博 / 即刻 / Bluesky）、人物意图优先排序、两级渐进展开（总览 `4–6 → 10`，单分类 `10 → 20 → 搜索更多结果`）与扁平有序键盘导航投影（`CommandNavItem`）。
@@ -59,17 +66,26 @@ CommandModal.tsx: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（空输
 PreviewDrawer.tsx: Full-height editorial preview canvas for SubCast Media shows (with playable episodes and auto-bilingual titles before subscribing), Social feeds (incl. Readwise X accounts, Mastodon/Substack/GitHub/HN/V2EX/Reddit, with RSSHub & open-in-browser error recovery), Qiaomu curated columns (with subscribe/unsubscribe toggle and open stream), and RSS/Blog/WeChat feeds; supports embedded mode inside `CommandModal`.
 DiscoverView.tsx: 书店式探索发现工作台，点击分类与精选源在探索发现页内钻取、预览并一键订阅，按来源展示上下文返回标签（如 `返回 Readwise 热藏榜`）且从单篇阅读返回时还原原标签页与 Readwise 筛选/分页状态；集成 Readwise X 高被引长推/单推热藏榜、首排置顶 `Hacker News` 入口（含免订阅直达 HN 速读）、X / 微博 / 即刻 / 知乎登录引导横幅、微博/即刻/知乎关注批量导入入口、音视频与独立博客发现。
 AdaptiveMediaGrid.tsx: 自适应自然比例图片画廊组件（`onLayout` 测量容器宽并赋予显式像素高度避免 NSH flex 塌陷，自动代理兜底、按 `onLoad` 真实宽高比动态适配单图完整展示、长图标签、2/3/4/9 宫格排版与轻量比例缓存），供 `ArticleReader` 与 `SocialStreamView` 共用。
-ChatModelPicker.tsx: SubCast-style inline Model & Local Agent switcher inside AI Q&A composers with live search and progressive collapse for large Agent model catalogs.
+BrandIcon.tsx: 集中化 AI 厂商/本机 Agent/模型家族彩色品牌图标组件（31 枚 3x 透明 PNG 源自 yetone/magpie MIT & @lobehub/icons MIT，支持按模型 ID 自动推断厂商图标 `inferBrandId`）、Magpie 同款 4 格递增推理强度柱状图 `EffortBars` 及通用推理档解析 `resolveProviderEfforts`（保障 Codex CLI 等原生支持推理档的模型始终可配置）。
+MagpieModelPicker.tsx: 吸收 yetone/magpie 设计的通用双栏模型选择器（顶部搜索与自定义模型 ID 直选、左侧 40px 全部/收藏/厂商图标纵栏 Rail、右侧按厂商分组列表、FREE 徽章与收藏星标持久化）及同行紧凑推理档下拉胶囊 `MagpieEffortPicker`（支持 `above` / `compact`）。
+QuickPromptsPopover.tsx: 对话输入框闪电图标（`Zap`）快捷指令弹层，支持分类筛选、关键词搜索、一键发送/填入编辑、弹层内快速新建及跳转设置页完整管理。
+SettingsQuickPrompts.tsx: 后台设置 › AI 模型与路由「快捷指令」子标签完整 CRUD 管理页（12 条精选内置高价值阅读/思辨/转化/生图 Prompt、搜索、分类筛选、新增、编辑、排序、内联二次确认删除与一键恢复默认）。
+ChatModelPicker.tsx: 基于 `MagpieModelPickerPanel` 与 `BrandIcon` 的对话模型/本机 Agent 双栏切换器（带彩色品牌图标胶囊、左侧图标纵栏、收藏与实时搜索），嵌入文章、音视频与电子书问答框。
 AiChatEmptyIntro.tsx: 问答空状态显示章鱼和提示词列表。流式光标只用于回答。
+AiChatPrimitives.tsx: 跨模态问答共享组件（内置 Cindy 式对话工作节奏条 `classifyRhythmStep` 与折叠步骤的 `AiThinkingPill`、多轮对话顶部快速跳转轨 `AiQuestionNavRail`、来源引用折叠胶囊 `AiSourceStack`、统一回答动作条 `AiAnswerActionBar` 含一键画成图解与复制反馈、问答/画图模式与比例切换条 `AiComposerModeBar`、追问建议芯片 `AiFollowUpChips`、`/画图` 指令解析及自然语言生图/图文并茂意图识别 `detectImageIntent`）。
+SettingsImageGenCard.tsx: 对话生图与视觉图解引擎配置卡片（带彩色品牌图标，支持火山方舟 Seedream、自定义 OpenAI 兼容/即梦 API、本机 Codex CLI、Google Gemini、OpenAI、硅基流动，支持拉取远端生图模型与默认比例配置），挂载于 `SettingsAiPanel` 与 `SettingsAiScenarios`。
+SettingsVideoGenCard.tsx: AI 讲解视频生成（纯客户端 MP4）全局后台设置卡片（支持模型路由、画幅比例 `9:16`/`3:4`/`16:9`/`1:1`、时长档位、720p/1080p 与 24/30fps、TTS 配音与双语字幕开关、创意防重复策略），挂载于 `SettingsAiPanel` 与 `SettingsAiScenarios`。
+AiVideoArtifactCard.tsx: AI 问答内联视频卡片与全屏 Lightbox 播放器组件（封面点击原地播放、Lightbox 大窗沉浸播放、一键导出 MP4 到下载、在 Finder 显示便于转发小红书/微信、换个创意重做）。
+VideoGenPopover.tsx: 问答输入框上方轻量视频配置浮层（临时覆写画幅/时长/配音/双语字幕/创意想法）及实时渲染进度条 `VideoGenProgressBar`。
 ProviderModelCatalog.tsx: Inline saved-model chip manager (collapses >8 saved chips with inline filter), Gemini model ID normalization (`normalizeModelId`), and remote model catalog fetcher (OpenRouter / OpenAI-compatible / Anthropic / Ollama) with real-time search, vendor/free quick filters, one-click pin/remove, and instant selection.
-SettingsPrimitives.tsx: Shared zero-jitter SettingsSegmentedTabs, SettingsSwitchRow, and splitModelId namespace/short-name formatter for Settings panels.
-AgentModelSelector.tsx: Progressive-disclosure local CLI Agent model tier picker (inline chips for <=6 models; collapsed by default with live multi-token search and family filters for >6 models).
-SettingsAiAgents.tsx: Local CLI Agent discovery, concurrency cap (1..6), live pool status & connection reset, model-tier fetching, and AgentModelSelector integration inside SettingsAiPanel.
-SettingsAiScenarios.tsx: Per-scenario Provider & Model routing card covering all 8 AI workflows (Global Default, Chat & Companion Q&A, Deep Read, AI Guide & HN Summary, Knowledge Cards, Bilingual & Selection Translation, Subtitle Translation, Smart Chapters) with free Google Translate support on both translation scenarios and searchable ScenarioPicker dropdowns.
-SettingsAiPanel.tsx: Standalone Settings › AI 模型与路由 panel with compact default engine overview bar, 1-click DeepSeek shortcut, and 3 segmented sub-tabs (模型与 Agent / 按场景分配 / 自动生成).
+SettingsPrimitives.tsx: Shared zero-jitter SettingsSegmentedTabs, SettingsSwitchRow, SettingsSecretField (masked saved-key state + replace toggle), and splitModelId namespace/short-name formatter for Settings panels.
+AgentModelSelector.tsx: 基于 `MagpieModelPickerPanel` 与 `MagpieEffortPicker` 的本机 CLI Agent 紧凑双胶囊模型与推理档选择器（带品牌图标、左侧厂商纵栏、收藏、搜索与自定义模型 ID 直选）。
+SettingsAiAgents.tsx: Local CLI Agent discovery with brand icons, concurrency cap (1..6), live pool status & connection reset, deduplicated model + native `modelEfforts` fetching, and Magpie-style AgentModelSelector integration inside SettingsAiPanel.
+SettingsAiScenarios.tsx: Per-scenario Provider, Model & conditional native reasoning-effort routing card covering all 8 AI workflows plus `SettingsImageGenCard` for conversational image generation.
+SettingsAiPanel.tsx: Standalone Settings › AI 模型与路由 panel with compact default dialogue + image-gen overview bar (with brand icons), 1-click DeepSeek shortcut, clean account-only OAuth login UX for ChatGPT (SIWC) plus TokenDance / OpenRouter, Magpie-style effort pill, embedded `SettingsImageGenCard`, and 3 segmented sub-tabs (模型与 Agent / 按场景分配 / 自动生成).
 SettingsAppearancePanel.tsx: Standalone Settings › 外观与界面 panel managing 5 four-character themes, Light/Dark/System mode, 书房与侧栏栏目开关（收藏内 X 书签 Tab、知识本金句/生词本/学习统计 Tab 与动态开关）, and stream list density/thumbnail/summary options.
-SettingsReadingPanel.tsx: Standalone Settings › 阅读、双语与输出 panel unifying typography (with `FontChipStrip` / `EnglishFontChipStrip` / `EnglishSizeOffsetControl` local/custom font pairing) & media layout, bilingual display & selection translation defaults (moved from Books), selection toolbar settings, and poster/card export directories (moved from General).
-SettingsVoicePanel.tsx: Standalone Settings › 语音与朗读 panel with segmented sub-tabs for ASR (local + cloud audio recognition models) and TTS (hydrated engine/voice/rate read-aloud settings with live audio preview).
+SettingsReadingPanel.tsx: Standalone Settings › 阅读、双语与输出 panel unifying typography (with `FontChipStrip` / `EnglishFontChipStrip` / `EnglishSizeOffsetControl` local/custom font pairing) & media layout, bilingual display & selection translation defaults (moved from Books), selection toolbar settings, and poster/card export settings (default card aspect ratio `3:4`/`4:5`/`1:1`/`16:9`/`9:16`, footer brand `auto`/`custom`/`hidden`, and export directories).
+SettingsVoicePanel.tsx: Standalone Settings › 语音与朗读 panel with segmented sub-tabs for ASR (mutually exclusive local/cloud mode tabs + saved-key masking) and TTS (hydrated engine/voice/rate read-aloud settings with live audio preview).
 SettingsSocialPanel.tsx: Standalone Settings › 社交平台 workspace ([X] [微博] [即刻] [知乎] [更多平台], with feature-flagged [小红书] via `SHOW_XHS_UI_ENTRY`) uniting account connection, inline per-platform subscriptions, X Bookmarks, and collapsed advanced options.
 SocialXTab.tsx: Unified [X] tab in SettingsSocialPanel combining X account login, inline X creator subscriptions, X Bookmarks sync & rules, and progressively disclosed Official X API v2 (default-preferred with toggle) + legacy compat options.
 SocialPlatformTab.tsx: Unified per-platform tab in SettingsSocialPanel for Weibo, Jike, Zhihu, and Xiaohongshu with clean connection status, follow batch import, inline subscriptions, and collapsed manual credentials.
@@ -94,17 +110,19 @@ WebDavSettings.tsx: 书籍云同步配置卡片与后台静默同步钩子（use
 WebDavBrowserModal.tsx: 全局云端目录挑书弹窗，支持多级子文件夹钻取、本页筛选、单本「加入并阅读」与多选批量加入书架，兼容 WebDAV 与本机云盘文件夹。
 ArtControls.tsx: 卡片与海报共用字体、比例等控件。设置复用开关。
 
-FeedGroups.tsx: 等头像加载成功后再隐藏首字。导出 `openSubscriptionManager` 与预设状态；侧栏弹窗和设置页共用分组编辑器与全类型重命名/新建分组移入弹窗（`SubscriptionActionDialog`）。按跨模态已建索引统计成员。订阅图标缺失时显示首字。
+FeedGroups.tsx: 导出 `resolveSiteFaviconUrl`（为 Newsletter/乔木精选/个人 RSS 解析站点 favicon）与 `SubscriptionMark`（首字彩色占位并在原生头像加载完成后无缝覆盖）、`openSubscriptionManager` 与预设状态；侧栏弹窗和设置页共用分组编辑器与全类型重命名/新建分组移入弹窗（`SubscriptionActionDialog`）。
 
 PlaybackControls.tsx: 拖动预览进度，松开定位。节目和朗读共用倍速浮层，分别保存选择。
 
-DeepReader.tsx: 复用书籍语音引擎。按句跟读、点选、暂停、预取下一句。会话内记住位置。
+DeepReader.tsx: 接入共享 `sipTts` 与 `TtsTransportBar`，支持按句拖动跳句、暂停态安全跳转、可搜索音色弹窗、最近 8 组历史、指纹持久化续播与自动跟随开关。
+TtsTransportBar.tsx: 零抖动统一朗读控制条，提供可搜索音色触发器、按句 `PanResponder` 进度滑块（拖动预览、松手跳转且保持暂停态）、常驻跟随/定位回读按钮与实时倍速切换，供电子书、文章与精读面板共用。
+TtsVoicePopover.tsx: 统一可搜索音色选择器弹窗，支持全引擎芯片切换、最近实际播放的 8 组「引擎+模型+音色」历史（不含密钥、可清空）、macOS 本机音色加载、无损试听（自动挂起并恢复原朗读）及全局持久化保存。
 
 StudyDialog.tsx: 章节、字幕轨、补译、校准、校订、导出、下载和队列共用一个弹窗。修改带上字幕版本。
 SocialStreamView.tsx: 640 pt 居中纸感动态卡片速览视图。仅在聚合「全部动态」保留轻量「找博主」按钮，自动隐藏 `uid:...`/UUID 内部 ID 并修复时间戳隔点；支持按已订阅平台筛选、`SocialAvatar` 头像角标、长文 5 行收起、长引用 2 行收起、微博截断正文与引用按需点击拉取完整长文（`/social/weibo-hydrate`）、顶栏 `双语 | 中文 | 原文` 模式切换与 4 套排印样式、内嵌 `SocialVideoPlayer`、多外链展示、`MediaLightbox` 全屏多图灯箱、收金句、做海报、自定义 `SipTooltip` 与一键切回三栏精读。
 SocialAvatar.tsx: 统一社交作者圆形头像与右下角 11px `PlatformIcon` 矢量平台品牌微角标组件，无头像时降级首字圆标。
 PlatformIcon.tsx: 从各平台官网抓取并本地打包的 15 个官方 favicon PNG（X、微博、Bluesky、即刻、知乎、Reddit、GitHub、Hacker News、Mastodon、Substack、V2EX、小红书、Threads、B 站、RSSHub）离线渲染组件，自动为透明底图标补齐浅色衬底。
-BilingualArticleBody.tsx: 出版级逐行/逐段双语对照正文渲染组件，组内紧凑对齐、组间留白呼吸，支持 `原文在上/中文在上` 与 `纯排/批注/微底/遮罩` 四套译文样式及原生划词划线高亮。
+BilingualArticleBody.tsx: 出版级逐行/逐段双语对照正文渲染组件，纯排/批注/微底及仅中文/仅原文模式合并输出单一原生可拖选 `<TextView>`（同时支持中文译文自由选中、跨段跨语种连续拖选与双语划线高亮），遮罩模式展开后亦使用可拖选 `<TextView>`。
 SocialVideoPlayer.tsx: 统一行内社交视频/GIF 播放器，展示视频封面与时长角标，支持即刻 `/social/mediaMeta` 与微博 `/social/weibo-video` 按需解析与过期地址自动续签、行内 NSH `<Video controls>` 播放、右上角呼起 `MediaLightbox` 全屏放大，以及解码受限时自动无缝切换 Safari UA `WKWebView` 内嵌播放或浏览器打开。
 MediaLightbox.tsx: 基于 NSH `<Dialog>` 的统一全屏图片画廊翻页（`object-contain` + `pointerEvents: "none"` 穿透空白点关 + `←`/`→`/`Esc`/页码条）与视频全屏播放（含自动 Safari `WKWebView` 降级）灯箱组件。
 SocialLoginDialog.tsx: 基于 SipDialog（640px 桌面视口）与 Safari UA `WKWebView` 的应用内 X/微博/即刻/知乎/小红书一键登录弹窗（支持自定义引导副标题 `reason`）。登录成功后自动通过原生 `WKHTTPCookieStore` 或即刻 `localStorage`（`JK_ACCESS_TOKEN` 等）抓取登录凭证、关闭弹窗并续传原订阅/预览动作。

@@ -323,6 +323,12 @@ pub struct SipSettings {
     pub sidebar_sort_mode: String,
     #[serde(default)]
     pub sidebar_expanded_folders: Vec<String>,
+    #[serde(default)]
+    pub sidebar_pinned_keys: Vec<String>,
+    #[serde(default)]
+    pub ai_memory_markdown: String,
+    #[serde(default)]
+    pub dismissed_tips: Vec<String>,
 }
 
 impl Default for SipSettings {
@@ -381,6 +387,9 @@ impl Default for SipSettings {
             hn_source_mode: default_hn_source_mode(),
             sidebar_sort_mode: default_sidebar_sort_mode(),
             sidebar_expanded_folders: Vec::new(),
+            sidebar_pinned_keys: Vec::new(),
+            ai_memory_markdown: String::new(),
+            dismissed_tips: Vec::new(),
         }
     }
 }
@@ -1752,10 +1761,20 @@ impl RssDb {
         let mut bind: Vec<String> = Vec::new();
         let has_explicit_source = source_id.is_some_and(|s| !s.is_empty());
         if let Some(o) = origin.filter(|s| !s.is_empty()) {
-            sql.push_str(" AND a.origin = ?");
-            bind.push(o.to_string());
-            if o == "qiaomu" && !has_explicit_source {
-                sql.push_str(" AND (qs.id IS NULL OR qs.subscribed = 1)");
+            if o == "all" {
+                sql.push_str(
+                    " AND a.origin IN ('qiaomu', 'personal', 'social', 'obsidian') AND (a.origin != 'qiaomu' OR qs.id IS NULL OR qs.subscribed = 1)",
+                );
+            } else if o == "article" {
+                sql.push_str(
+                    " AND a.origin IN ('qiaomu', 'personal', 'obsidian') AND (a.origin != 'qiaomu' OR qs.id IS NULL OR qs.subscribed = 1)",
+                );
+            } else {
+                sql.push_str(" AND a.origin = ?");
+                bind.push(o.to_string());
+                if o == "qiaomu" && !has_explicit_source {
+                    sql.push_str(" AND (qs.id IS NULL OR qs.subscribed = 1)");
+                }
             }
         }
         if let Some(sid) = source_id.filter(|s| !s.is_empty()) {

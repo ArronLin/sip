@@ -19,6 +19,7 @@ import {
 import type { AgentPoolStatus } from "../types";
 import { Check, Ico, RefreshCw, RotateCcw, Terminal } from "./Icons";
 import { AgentModelSelector } from "./AgentModelSelector";
+import { BrandIcon, resolveProviderEfforts } from "./BrandIcon";
 import { SipButton } from "./SipButton";
 
 export function SettingsAiAgents() {
@@ -105,21 +106,51 @@ export function SettingsAiAgents() {
     }
   }
 
+  function effortsForAgent(agId: string): string[] {
+    return resolveProviderEfforts(sub(), unifiedSettings()?.providers, agId);
+  }
+
   async function selectAgentDefaultModel(agId: string, agName: string, modelId: string) {
     const u = unifiedSettings();
     if (!u) return;
     const prevProvs = ((u.subcast.providers as Record<string, Record<string, unknown>>) ?? {});
     const prevOne = prevProvs[agId] ?? {};
     const nextModel = modelId.trim();
+    const nextEfforts = resolveProviderEfforts(sub(), u.providers, agId, nextModel);
+    const prevEffort = typeof prevOne.effort === "string" ? prevOne.effort : "";
+    const nextEffort = prevEffort && nextEfforts.includes(prevEffort) ? prevEffort : "";
     try {
       const saved = await sipApi.saveSettings({
         subcast: {
           ...u.subcast,
-          providers: { ...prevProvs, [agId]: { ...prevOne, id: agId, protocol: "cli", model: nextModel } },
+          providers: {
+            ...prevProvs,
+            [agId]: { ...prevOne, id: agId, protocol: "cli", model: nextModel, effort: nextEffort },
+          },
         },
       });
       unifiedSettings.set(saved);
-      notify(nextModel ? `已设 ${agName} 默认档位：${nextModel}` : `已恢复 ${agName} 自带默认模型`);
+      notify(nextModel ? `已设 ${agName} 默认模型：${nextModel}` : `已恢复 ${agName} 自带默认模型`);
+    } catch (e) {
+      notify(`保存失败：${String(e)}`, "error");
+    }
+  }
+
+  async function selectAgentDefaultEffort(agId: string, agName: string, effort: string) {
+    const u = unifiedSettings();
+    if (!u) return;
+    const prevProvs = ((u.subcast.providers as Record<string, Record<string, unknown>>) ?? {});
+    const prevOne = prevProvs[agId] ?? {};
+    const nextEffort = effort.trim();
+    try {
+      const saved = await sipApi.saveSettings({
+        subcast: {
+          ...u.subcast,
+          providers: { ...prevProvs, [agId]: { ...prevOne, id: agId, protocol: "cli", effort: nextEffort } },
+        },
+      });
+      unifiedSettings.set(saved);
+      notify(nextEffort ? `已设 ${agName} 推理档：${nextEffort}` : `已恢复 ${agName} 默认推理档`);
     } catch (e) {
       notify(`保存失败：${String(e)}`, "error");
     }
@@ -273,6 +304,7 @@ export function SettingsAiAgents() {
                 >
                   <View class="flex-row items-center justify-between gap-3">
                     <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+                      <BrandIcon providerId={ag().id} preferProvider size={17} />
                       <View
                         class={
                           rowResult()?.ok === false || ag().login === "needsLogin"
@@ -344,6 +376,13 @@ export function SettingsAiAgents() {
                       return typeof val === "string" ? val : "";
                     }}
                     onSelectModel={(mdl) => selectAgentDefaultModel(ag().id, ag().name, mdl)}
+                    efforts={() => effortsForAgent(ag().id)}
+                    selectedEffort={() => {
+                      const provs = (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {};
+                      const val = provs[ag().id]?.effort;
+                      return typeof val === "string" ? val : "";
+                    }}
+                    onSelectEffort={(lvl) => selectAgentDefaultEffort(ag().id, ag().name, lvl)}
                   />
                   <If when={Boolean(rowResult())}>
                     <View

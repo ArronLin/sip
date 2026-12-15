@@ -616,6 +616,53 @@ export interface VocabLookupResult {
   source: "dict" | "ai" | "manual";
 }
 
+export interface WordAtlasSense {
+  pos: string;
+  zh: string;
+  en: string;
+}
+
+export interface WordAtlasExample {
+  en: string;
+  zh: string;
+}
+
+export interface WordAtlasEntry {
+  found: boolean;
+  id?: string;
+  word?: string;
+  zh?: string;
+  uk?: string;
+  us?: string;
+  cefr?: string;
+  topic?: string;
+  topicZh?: string;
+  imagePath?: string | null;
+  hasUk?: boolean;
+  hasUs?: boolean;
+  hasEx?: boolean;
+  hasEx2?: boolean;
+  senses?: WordAtlasSense[];
+  examples?: WordAtlasExample[];
+  collocations?: string[];
+  family?: string[];
+  tip?: string;
+}
+
+export interface WordAtlasBrief {
+  id: string;
+  word: string;
+  cefr: string;
+  topicZh: string;
+  thumbUrl?: string | null;
+  hasUk: boolean;
+  hasUs: boolean;
+  hasEx: boolean;
+  hasEx2: boolean;
+}
+
+export type WordAtlasSfxName = "key" | "tap" | "correct" | "streak" | "flip" | "complete";
+
 export interface DiscoveryItem {
   id: string;
   name: string;
@@ -762,6 +809,12 @@ export interface SipSettings {
   hnSourceMode?: "hybrid" | "local";
   sidebarSortMode?: SidebarSortMode;
   sidebarExpandedFolders?: string[];
+  sidebarPinnedKeys?: string[];
+  cardAspectRatio?: "3:4" | "4:5" | "1:1" | "16:9" | "9:16";
+  cardBrandMode?: "auto" | "custom" | "hidden";
+  cardBrandText?: string;
+  aiMemoryMarkdown?: string;
+  dismissedTips?: string[];
 }
 
 export interface ProviderPreset {
@@ -771,9 +824,13 @@ export interface ProviderPreset {
   protocol: string;
   baseUrl: string;
   model: string;
+  effort?: string;
   needsKey: boolean;
   models: string[];
+  modelEfforts?: Record<string, string[]>;
   hasKey: boolean;
+  oauthSupported?: boolean;
+  oauthEmail?: string | null;
 }
 
 export interface RemoteModelInfo {
@@ -828,6 +885,8 @@ export interface LocalAgentInfo {
 export interface AgentModelOption {
   id: string;
   name: string;
+  efforts?: string[];
+  defaultEffort?: string;
 }
 
 export interface AgentPoolStatus {
@@ -855,6 +914,7 @@ export interface UnifiedSettings {
   useCohere?: boolean;
   localTts?: Record<string, unknown>;
   crispasrInstalled?: boolean;
+  hasImageCustomKey?: boolean;
   dataDir?: string;
   subcastDataDir?: string;
 }
@@ -1409,7 +1469,10 @@ export interface StatsOverviewPayload {
   portrait?: string | null;
 }
 
+export type StreamModality = "all" | "article" | "social" | "media";
+
 export type ChannelSelection =
+  | { mode: "all"; label: string }
   | { mode: "discover"; tab?: string; label: string }
   | { mode: "walk"; label: string }
   | { mode: "recommend"; label: string }

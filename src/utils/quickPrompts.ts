@@ -1,0 +1,254 @@
+/**
+ * [INPUT]: depends on sipApi from "../api/client", unifiedSettings from "../store/appStore"
+ * [OUTPUT]: exports QuickPromptScope, QuickPromptItem, QUICK_PROMPT_SCOPES, DEFAULT_QUICK_PROMPTS, readQuickPrompts, listQuickPromptCategories, filterQuickPrompts, expandSlashQuickPrompt, saveQuickPrompts, upsertQuickPrompt, deleteQuickPrompt, moveQuickPrompt, resetQuickPrompts
+ * [POS]: Centralized Quick Prompts store with user-defined freeform categories (no forced presets), persisted inside subcast.quickPrompts and shared by QuickPromptsPopover and SettingsQuickPrompts
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { sipApi } from "../api/client";
+import { unifiedSettings } from "../store/appStore";
+
+export type QuickPromptScope = "all" | "article" | "media" | "book";
+
+export interface QuickPromptItem {
+  id: string;
+  title: string;
+  slash?: string;
+  /** Optional user-defined category name (empty = uncategorized). */
+  category?: string;
+  scope: QuickPromptScope;
+  body: string;
+  builtin?: boolean;
+}
+
+export const QUICK_PROMPT_SCOPES: ReadonlyArray<{
+  id: QuickPromptScope;
+  label: string;
+}> = [
+  { id: "all", label: "全部场景" },
+  { id: "article", label: "仅文章" },
+  { id: "media", label: "仅音视频" },
+  { id: "book", label: "仅电子书" },
+];
+
+export const DEFAULT_QUICK_PROMPTS: readonly QuickPromptItem[] = [
+  {
+    id: "builtin-feynman",
+    title: "费曼大白话讲透",
+    slash: "feynman",
+    scope: "all",
+    builtin: true,
+    body: "请用费曼学习法，把当前内容最核心的原理用通俗大白话讲透：1）给出一个日常生活中的精准类比；2）用 3 步讲清底层机制，尽量不用术语；3）指出初学者最容易误解的 1 个关键点。",
+  },
+  {
+    id: "builtin-outline",
+    title: "一页纸核心骨架",
+    slash: "outline",
+    scope: "all",
+    builtin: true,
+    body: "请提炼当前内容的「一页纸核心骨架」：1）一句话核心主旨；2）3~5 条关键论证与支撑证据；3）明确区分哪些是「原文客观事实/数据」，哪些是「作者观点或推断」。",
+  },
+  {
+    id: "builtin-redteam",
+    title: "红队反方挑战",
+    slash: "redteam",
+    scope: "all",
+    builtin: true,
+    body: "请扮演最挑剔的领域专家（红队），对当前内容的核心论点提出 3 个最有力的反方观点、现实反例或潜在逻辑漏洞，并评估作者是否给出了足够回应。",
+  },
+  {
+    id: "builtin-assumptions",
+    title: "隐含前提与边界条件",
+    slash: "assumptions",
+    scope: "all",
+    builtin: true,
+    body: "请帮我挖出当前内容里「作者默认成立、但没有明说」的 3 个隐含前提或幸存者偏差，并说明：在什么边界条件或场景变化下，这套结论会失效？",
+  },
+  {
+    id: "builtin-action",
+    title: "3 条可落地行动",
+    slash: "action",
+    scope: "all",
+    builtin: true,
+    body: "请把当前内容转化为 3 条明天就能执行的微行动清单。每条按「触发场景 → 具体动作 → 预期反馈」写出，拒绝空泛口号。",
+  },
+  {
+    id: "builtin-socratic",
+    title: "苏格拉底深度追问",
+    slash: "socratic",
+    scope: "all",
+    builtin: true,
+    body: "不要直接给我答案。请扮演苏格拉底，基于当前内容向我提出 3 个层层递进、最能检验深度理解的启发式问题，并说明每个问题背后想帮我看清的盲点。",
+  },
+  {
+    id: "builtin-quotes",
+    title: "金句摘录与跨界类比",
+    slash: "quote",
+    scope: "all",
+    builtin: true,
+    body: "请挑选 3 句最值得长期收藏的核心原句或洞见，并为每句配一句精准的跨领域类比，帮助我把这条认知挂钩到已有知识网络中。",
+  },
+  {
+    id: "builtin-diagram",
+    title: "画成核心逻辑信息图",
+    slash: "diagram",
+    scope: "all",
+    builtin: true,
+    body: "/画图 请将当前内容的核心逻辑与关键要点绘制成一张清晰、现代编辑杂志风的中文概念信息图（Infographic），使用温润浅米白底色、清晰的层级卡片与逻辑箭头、高对比度中文标题与要点关键词。",
+  },
+  {
+    id: "builtin-share-post",
+    title: "提炼为分享短文",
+    slash: "post",
+    scope: "all",
+    builtin: true,
+    body: "请把当前内容最有启发的一个洞见，改写成一篇适合发 X / 即刻 / 朋友圈的 250~350 字高密度分享短文：用反直觉或具象场景开头，中段讲透核心逻辑，结尾留一个值得讨论的启发句。",
+  },
+];
+
+// Legacy hardcoded category IDs from earlier builds are ignored unless user explicitly creates Chinese/custom labels
+const LEGACY_INTERNAL_CATEGORIES = new Set(["understand", "critical", "action", "visual"]);
+
+function sanitizeItem(raw: unknown): QuickPromptItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === "string" ? r.id.trim() : "";
+  const title = typeof r.title === "string" ? r.title.trim() : "";
+  const body =
+    typeof r.body === "string"
+      ? r.body.trim()
+      : typeof r.prompt === "string"
+        ? r.prompt.trim()
+        : "";
+  if (!id || !title || !body) return null;
+  const rawCat = typeof r.category === "string" ? r.category.trim() : "";
+  const category = rawCat && !LEGACY_INTERNAL_CATEGORIES.has(rawCat) ? rawCat : undefined;
+  const sc = r.scope;
+  const scope: QuickPromptScope =
+    sc === "all" || sc === "article" || sc === "media" || sc === "book" ? sc : "all";
+  const slash =
+    typeof r.slash === "string" && r.slash.trim()
+      ? r.slash.trim().replace(/^\/+/, "").toLowerCase()
+      : undefined;
+  return {
+    id,
+    title,
+    slash,
+    category,
+    scope,
+    body,
+    builtin: Boolean(r.builtin),
+  };
+}
+
+/** Read current quick prompts from unified settings (falls back to curated defaults). */
+export function readQuickPrompts(): QuickPromptItem[] {
+  const sub = (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>;
+  const raw = sub.quickPrompts;
+  if (Array.isArray(raw)) {
+    return raw.map(sanitizeItem).filter((x): x is QuickPromptItem => x !== null);
+  }
+  return DEFAULT_QUICK_PROMPTS.map((x) => ({ ...x }));
+}
+
+/** Collect unique user-defined categories actually used in the current list. */
+export function listQuickPromptCategories(items: readonly QuickPromptItem[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const it of items) {
+    const c = it.category?.trim();
+    if (c && !seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  }
+  return out;
+}
+
+export function filterQuickPrompts(
+  items: readonly QuickPromptItem[],
+  opts: { scope?: QuickPromptScope; category?: string; query?: string }
+): QuickPromptItem[] {
+  const scope = opts.scope ?? "all";
+  const cat = (opts.category ?? "").trim();
+  const q = (opts.query ?? "").trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  return items.filter((item) => {
+    if (scope !== "all" && item.scope !== "all" && item.scope !== scope) return false;
+    if (cat && cat !== "all" && (item.category ?? "") !== cat) return false;
+    if (tokens.length === 0) return true;
+    const hay = `${item.title} ${item.slash ?? ""} ${item.category ?? ""} ${item.body}`.toLowerCase();
+    return tokens.every((t) => hay.includes(t));
+  });
+}
+
+/**
+ * If user typed `/slash` or `/slash extra note`, expand it into the matching quick prompt body.
+ * Leaves built-in `/画图` `/draw` commands untouched.
+ */
+export function expandSlashQuickPrompt(raw: string, scope: QuickPromptScope = "all"): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/")) return null;
+  const m = trimmed.match(/^\/([a-zA-Z0-9_\u4e00-\u9fff-]+)(?:\s+([\s\S]+))?$/);
+  if (!m) return null;
+  const cmd = (m[1] ?? "").toLowerCase();
+  if (["画图", "生图", "配图", "图解", "draw", "image", "img"].includes(cmd)) return null;
+  const extra = (m[2] ?? "").trim();
+  const list = filterQuickPrompts(readQuickPrompts(), { scope });
+  const hit = list.find(
+    (p) => p.slash?.toLowerCase() === cmd || p.title.toLowerCase() === cmd
+  );
+  if (!hit) return null;
+  return extra ? `${hit.body}\n\n补充要求：${extra}` : hit.body;
+}
+
+export async function saveQuickPrompts(items: QuickPromptItem[]): Promise<QuickPromptItem[]> {
+  const u = unifiedSettings();
+  if (!u) return items;
+  const clean = items.map(sanitizeItem).filter((x): x is QuickPromptItem => x !== null).slice(0, 60);
+  const saved = await sipApi.saveSettings({
+    subcast: {
+      ...u.subcast,
+      quickPrompts: clean,
+    },
+  });
+  unifiedSettings.set(saved);
+  return clean;
+}
+
+export async function upsertQuickPrompt(
+  draft: Omit<QuickPromptItem, "id"> & { id?: string }
+): Promise<QuickPromptItem[]> {
+  const cur = readQuickPrompts();
+  const id = draft.id?.trim() || `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const nextItem: QuickPromptItem = {
+    id,
+    title: draft.title.trim(),
+    slash: draft.slash?.trim().replace(/^\/+/, "").toLowerCase() || undefined,
+    category: draft.category?.trim() || undefined,
+    scope: draft.scope,
+    body: draft.body.trim(),
+    builtin: Boolean(draft.builtin),
+  };
+  const exists = cur.some((x) => x.id === id);
+  const next = exists ? cur.map((x) => (x.id === id ? nextItem : x)) : [nextItem, ...cur];
+  return saveQuickPrompts(next);
+}
+
+export async function deleteQuickPrompt(id: string): Promise<QuickPromptItem[]> {
+  const next = readQuickPrompts().filter((x) => x.id !== id);
+  return saveQuickPrompts(next);
+}
+
+export async function moveQuickPrompt(id: string, delta: -1 | 1): Promise<QuickPromptItem[]> {
+  const cur = [...readQuickPrompts()];
+  const idx = cur.findIndex((x) => x.id === id);
+  const target = idx + delta;
+  if (idx < 0 || target < 0 || target >= cur.length) return cur;
+  const [item] = cur.splice(idx, 1);
+  cur.splice(target, 0, item!);
+  return saveQuickPrompts(cur);
+}
+
+export async function resetQuickPrompts(): Promise<QuickPromptItem[]> {
+  return saveQuickPrompts(DEFAULT_QUICK_PROMPTS.map((x) => ({ ...x })));
+}

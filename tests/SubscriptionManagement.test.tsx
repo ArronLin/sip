@@ -127,26 +127,30 @@ test("目录与侧栏订阅分离，探索发现和设置页支持统一管理�
 test("侧栏一键打开订阅整理台：平台与状态筛选、反选、批量静默、标已读、确认退订与一键撤销", async () => {
   using app = await open("./SubscriptionManagement.tsx", { platform: "macos" });
   await app.setViewport(1180, 820);
-  await app.waitFor("id:sidebar-social-manage-btn");
+  await app.waitFor("id:sidebar-more-btn");
 
-  // 1. 点击「动态 → 整理」直接以动态标签打开订阅整理台
-  await app.press("id:sidebar-social-manage-btn");
+  // 1. 通过侧栏「···」菜单打开订阅整理台并切到动态筛选
+  await app.press("id:sidebar-more-btn");
+  await app.wait(120);
+  await app.chooseMenuItem("批量管理订阅…");
   await app.waitFor("id:feed-groups-dialog");
   await app.waitFor("id:subscription-search");
   await app.waitFor("text:Dickie Bush");
   await app.waitFor("text:AndyXu");
   await app.waitFor("text:FridaS");
 
-  // 2. 平台筛选（X）与状态筛选（异常/沉寂）
+  // 2. 切到动态维度，验证平台筛选（X）与状态筛选（异常/沉寂）
+  await app.press("text:动态 (3)");
+  await app.waitFor("id:sub-platform-x");
   await app.press("id:sub-platform-x");
-  await app.waitFor("text:Dickie Bush");
-  expect(app.shows("text:FridaS")).toBe(false);
+  await app.waitFor("id:feed-groups-dialog >> text:Dickie Bush");
+  expect(app.shows("id:feed-groups-dialog >> text:FridaS")).toBe(false);
 
   await app.press("id:sub-platform-all");
   await app.waitFor("id:sub-health-unhealthy");
   await app.press("id:sub-health-unhealthy");
-  await app.waitFor("text:FridaS");
-  expect(app.shows("text:Dickie Bush")).toBe(false);
+  await app.waitFor("id:feed-groups-dialog >> text:FridaS");
+  expect(app.shows("id:feed-groups-dialog >> text:Dickie Bush")).toBe(false);
 
   await app.press("id:sub-health-all");
   await app.waitFor("text:Dickie Bush");

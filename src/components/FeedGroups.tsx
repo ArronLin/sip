@@ -27,6 +27,36 @@ const swatches = [
   ["#EAE2F2","#5D447C"],["#F1DADB","#854143"],["#E0E9E9","#315860"],
 ];
 
+const FAVICON_SKIP_HOSTS = new Set([
+  "localhost",
+  "127.0.0.1",
+  "::1",
+  "mp.weixin.qq.com",
+  "rsshub.app",
+  "feedburner.com",
+  "feeds.feedburner.com",
+]);
+
+/** Derives a crisp 64px site favicon URL from a channel's siteUrl or feed URL, skipping non-brand relays. */
+export function resolveSiteFaviconUrl(
+  siteUrl?: string | null,
+  fallbackUrl?: string | null
+): string | null {
+  for (const raw of [siteUrl, fallbackUrl]) {
+    const clean = (raw ?? "").trim();
+    if (!clean) continue;
+    try {
+      const normalized = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
+      const host = new URL(normalized).hostname.toLowerCase();
+      if (!host || !host.includes(".") || FAVICON_SKIP_HOSTS.has(host)) continue;
+      return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 export function SubscriptionMark(p:{id:string; title:string; cover?:string|null; size?:number}) {
   const loaded=signal("");
   const size=p.size ?? 18;

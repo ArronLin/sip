@@ -25,21 +25,11 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
   await app.setViewport(1380, 860);
 
-  // 1. 侧栏显示精简「动态」，支持「按人物 / 按平台 / 按主题」切换；展开后进入「全部动态」并可开关「仅原创」
-  await app.waitFor("id:sidebar-social-branch");
-  await app.press("id:sidebar-social-branch");
-  await app.waitFor("id:sidebar-social-all");
-  await app.waitFor("id:sidebar-social-groupby-btn");
-  await app.press("id:sidebar-social-groupby-btn");
-  await app.waitFor("id:sidebar-social-platform-x");
-  await app.press("id:sidebar-social-platform-x");
-  await app.waitFor("id:article-social-masthead");
-  expect(app.shows("id:social-add-btn")).toBe(false);
-  await app.press("id:sidebar-social-groupby-btn");
-  await app.waitFor("text:未分组");
-  await app.press("id:sidebar-social-groupby-btn");
-  await app.waitFor("text:按人物");
-  await app.press("id:sidebar-social-all");
+  // 1. 通过侧栏「全部订阅」进入跨形态聚合流，切到「动态」形态后支持平台筛选与开关「仅原创」
+  await app.waitFor("id:sidebar-all-subs");
+  await app.press("id:sidebar-all-subs");
+  await app.waitFor("id:stream-modality-social");
+  await app.press("id:stream-modality-social");
   await app.waitFor("id:article-social-masthead");
   await app.waitFor("id:social-add-btn");
   await app.waitFor("id:social-original-only-btn");
@@ -144,16 +134,16 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.keyboard.press("enter");
   await app.waitFor("text:uid:1749127163");
 
-  // 3. 在设置 → 外观与界面关闭「动态」开关，侧栏与发现页入口同步隐藏，再开启后恢复
+  // 3. 在设置 → 外观与界面关闭「动态」开关，侧栏动态入口同步隐藏，再开启后恢复
   await app.keyboard.press("mod+,");
   await app.waitFor("id:settings-nav-appearance");
   await app.press("id:settings-nav-appearance");
   await app.waitFor("id:toggle-show-social");
   await app.press("id:toggle-show-social");
   await app.wait(250);
-  expect(app.shows("id:sidebar-social-branch")).toBe(false);
+  expect(app.shows("id:sidebar-hn-entry")).toBe(false);
   await app.press("id:toggle-show-social");
-  await app.waitFor("id:sidebar-social-branch");
+  await app.waitFor("id:sidebar-hn-entry");
 });
 
 test("公众号与 RSS 预览列表支持点击进入单篇正文阅读，并可返回发现预览", async () => {
@@ -173,6 +163,7 @@ test("公众号与 RSS 预览列表支持点击进入单篇正文阅读，并可
   await app.press("id:preview-rss-item-prev-1");
   await app.waitFor("id:article-preview-banner");
   await app.waitFor("text:实测跨模态阅读工作流：从播客到书房沉淀");
+  await app.waitFor("label:正文架构图");
   await app.press("label:正文架构图");
   await app.waitFor("id:media-lightbox-image");
   await app.waitFor("text:图片预览 · 1 / 2");
@@ -222,8 +213,8 @@ test("X 免登录预览支持一键登录入口与跳转设置，设置页精简
   await app.press("text:探索发现");
   await app.waitFor("id:discover-tab-social");
   await app.press("id:discover-tab-social");
-  await app.waitFor("text:向阳乔木");
-  await app.press("text:向阳乔木");
+  await app.waitFor("id:discover-view >> text:向阳乔木");
+  await app.press("id:discover-view >> text:向阳乔木");
   await app.waitFor("id:discover-preview-panel");
   await app.waitFor("id:preview-social-notice");
   await app.waitFor("text:免登录热门快照");
@@ -244,9 +235,7 @@ test("X 免登录预览支持一键登录入口与跳转设置，设置页精简
   await app.press("id:social-x-compat-toggle");
   await app.waitFor("id:social-twitterapi-link");
 
-  // 4. 单博主视图展示矢量平台角标 + 紧凑模式下依然显示缩略图与媒体微标
-  await app.waitFor("id:sidebar-social-branch");
-  await app.press("id:sidebar-social-branch");
+  // 4. 单博主直接在一级平铺列出，点击后展示矢量平台角标 + 紧凑模式下依然显示缩略图与媒体微标
   await app.waitFor("text:向阳乔木 >> nth=0");
   await app.press("text:向阳乔木 >> nth=0");
   await app.waitFor("id:stream-single-author-badge");
@@ -523,4 +512,71 @@ test("prepareDocumentImages 归一化相对与防盗链图片、解包独立图�
   if (p3.type === "paragraph") {
     expect(p3.content[0].type).toBe("link");
   }
+});
+
+test("prepareDocumentImages 拆分图文混排段落并移除固定宽高，避免文章配图超宽裁切或缩成行内小图", () => {
+  const html = [
+    '<p><strong>OpenMono：一个清新的编程字体</strong><br><a href="https://openmono.com/">https://openmono.com/</a><br>这个字体应该有不少程序员喜欢。<br><img src="https://cdn.example.com/openmono.png" width="800" /></p>',
+    '<p><img src="https://cdn.example.com/wide.jpg" width="1456" height="900" /></p>',
+    '<p><img src="https://cdn.example.com/a.jpg" width="800" /><img src="https://cdn.example.com/b.jpg" width="800" /></p>',
+    '<p><span style="color:#4a4a45;">微信正文<br><img src="https://cdn.example.com/wx.png" width="1080" height="720" /></span></p>',
+  ].join("");
+
+  const parsed = TextView.parseHtml(html);
+  const prepared = prepareDocumentImages(parsed, { baseUrl: "https://example.com/" });
+
+  // 1) Mixed text + <br> + <img width="800"> splits into text paragraph + standalone responsive image paragraph
+  expect(prepared.doc.blocks.length).toBe(7);
+
+  const b0 = prepared.doc.blocks[0];
+  expect(b0.type).toBe("paragraph");
+  if (b0.type === "paragraph") {
+    // Trailing <br> before the extracted image is trimmed
+    expect(b0.content[b0.content.length - 1].type).not.toBe("break");
+    expect(b0.content.some((n) => n.type === "image")).toBe(false);
+  }
+
+  const b1 = prepared.doc.blocks[1];
+  expect(b1.type).toBe("paragraph");
+  if (b1.type === "paragraph") {
+    expect(b1.content.length).toBe(1);
+    expect(b1.content[0].type).toBe("image");
+    if (b1.content[0].type === "image") {
+      expect(b1.content[0].src).toBe("https://cdn.example.com/openmono.png");
+      expect(b1.content[0].width).toBeUndefined();
+      expect(b1.content[0].height).toBeUndefined();
+    }
+  }
+
+  // 2) Standalone image with explicit width/height strips both so TextView scales naturally to content box width
+  const b2 = prepared.doc.blocks[2];
+  expect(b2.type).toBe("paragraph");
+  if (b2.type === "paragraph" && b2.content[0].type === "image") {
+    expect(b2.content[0].width).toBeUndefined();
+    expect(b2.content[0].height).toBeUndefined();
+  }
+
+  // 3) Two images in one paragraph split into two standalone image paragraphs
+  expect(prepared.doc.blocks[3].type).toBe("paragraph");
+  expect(prepared.doc.blocks[4].type).toBe("paragraph");
+
+  // 4) Span-wrapped text + image splits into text paragraph + standalone image paragraph
+  const b5 = prepared.doc.blocks[5];
+  const b6 = prepared.doc.blocks[6];
+  expect(b5.type).toBe("paragraph");
+  expect(b6.type).toBe("paragraph");
+  if (b6.type === "paragraph" && b6.content[0].type === "image") {
+    expect(b6.content[0].src).toBe("https://cdn.example.com/wx.png");
+    expect(b6.content[0].width).toBeUndefined();
+    expect(b6.content[0].height).toBeUndefined();
+  }
+
+  // All 5 content images collected in reading order for MediaLightbox
+  expect(prepared.images.map((i) => i.src)).toEqual([
+    "https://cdn.example.com/openmono.png",
+    "https://cdn.example.com/wide.jpg",
+    "https://cdn.example.com/a.jpg",
+    "https://cdn.example.com/b.jpg",
+    "https://cdn.example.com/wx.png",
+  ]);
 });

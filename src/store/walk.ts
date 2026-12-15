@@ -6,7 +6,8 @@
  */
 import { signal } from "nsh";
 import { sipApi } from "../api/client";
-import { highlights, mediaShows, vocabBook } from "./appStore";
+import { highlights, mediaShows, sipSettings, vocabBook } from "./appStore";
+import { scoreTextByMemory } from "../utils/aiMemoryPrompt";
 import { books, reloadWeReadStatus, weReadStatus } from "./bookStore";
 import type { BookItem, HighlightItem, MediaEpisode, VocabWord, WeReadBook, WeReadPopularItem } from "../types";
 
@@ -110,7 +111,18 @@ async function candidates(kind: Kind, previousBook?: string): Promise<Encounter[
       for (const showId of sources) {
         const { episodes } = await sipApi.listEpisodes(showId, 200);
         const audio = episodes.filter((ep) => ep.audioUrl && !ep.videoId);
-        if (audio.length) return audio.map((episode) => ({ kind, id: "podcast:" + episode.id, episode }));
+        if (audio.length) {
+          const mem = sipSettings().aiMemoryMarkdown ?? "";
+          const ordered = mem.trim()
+            ? [...audio].sort(
+                (a, b) =>
+                  scoreTextByMemory(`${b.title} ${b.showTitle ?? ""}`, mem) -
+                  scoreTextByMemory(`${a.title} ${a.showTitle ?? ""}`, mem) +
+                  (Math.random() - 0.5) * 1.5,
+              )
+            : audio;
+          return ordered.map((episode) => ({ kind, id: "podcast:" + episode.id, episode }));
+        }
       }
       return [];
     }

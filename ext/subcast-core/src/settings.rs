@@ -46,6 +46,7 @@ pub struct TtsServicePreset {
 
 // i18n-ignore-start (mirrored from src/lib/settings.ts presets)
 pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
+    ProviderPreset { id: "chatgpt", name: "ChatGPT（账号登录）", group: "account", protocol: "chatgpt-siwc", base_url: "https://api.openai.com/v1", model: "gpt-5.4", needs_key: true, models: &["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex"] },
     ProviderPreset { id: "deepseek", name: "DeepSeek", group: "provider", protocol: "openai", base_url: "https://api.deepseek.com/v1", model: "deepseek-flash", needs_key: true, models: &["deepseek-flash", "deepseek-v4-pro"] },
     ProviderPreset { id: "siliconflow", name: "硅基流动", group: "relay", protocol: "openai", base_url: "https://api.siliconflow.cn/v1", model: "deepseek-ai/deepseek-v4-flash", needs_key: true, models: &["deepseek-ai/deepseek-v4-flash", "deepseek-ai/deepseek-v4-pro"] },
     ProviderPreset { id: "tokendance", name: "TokenDance", group: "relay", protocol: "openai", base_url: "https://tokendance.space/gateway/v1", model: "deepseek-v4-flash", needs_key: true, models: &["deepseek-v4-flash", "qwen3.8-flash", "kimi-k3"] },
@@ -140,6 +141,10 @@ pub fn defaults_json() -> Value {
         ("guideProvider", "".into()),
         ("chaptersProvider", "".into()),
         ("translateProvider", "".into()),
+        ("imageProvider", "".into()),
+        ("imageModel", "".into()),
+        ("imageSize", "1:1".into()),
+        ("imageCustomBaseUrl", "".into()),
         ("translateMode", "auto".into()),
         ("onboarded", false.into()),
         ("proxy", "".into()),
@@ -304,7 +309,12 @@ pub struct ResolvedProvider {
     pub needs_key: bool,
 }
 
-fn resolve_id_from_settings(s: &Value, id: &str, model_override: Option<&str>) -> Option<ResolvedProvider> {
+fn resolve_id_from_settings(
+    s: &Value,
+    id: &str,
+    model_override: Option<&str>,
+    effort_override: Option<&str>,
+) -> Option<ResolvedProvider> {
     if let Some(kind_name) = id.strip_prefix("cli-") {
         if agents::Kind::parse(kind_name).is_some() {
             let p = &s["providers"][id];
@@ -313,12 +323,17 @@ fn resolve_id_from_settings(s: &Value, id: &str, model_override: Option<&str>) -
                 .or_else(|| p["model"].as_str().filter(|m| !m.is_empty()))
                 .unwrap_or("")
                 .to_string();
+            let effort = effort_override
+                .filter(|e| !e.is_empty())
+                .or_else(|| p["effort"].as_str().filter(|e| !e.is_empty()))
+                .map(str::to_string);
             return Some(ResolvedProvider {
                 provider: llm::Provider {
                     id: id.to_string(),
                     protocol: "cli".into(),
                     base_url: String::new(),
                     model,
+                    effort,
                 },
                 group: "cli".into(),
                 needs_key: false,
@@ -334,11 +349,15 @@ fn resolve_id_from_settings(s: &Value, id: &str, model_override: Option<&str>) -
             .or_else(|| p["model"].as_str().filter(|m| !m.is_empty()))
             .unwrap_or("");
         let model = normalize_model_id(id, &base_url, raw_model);
+        let effort = effort_override
+            .filter(|e| !e.is_empty())
+            .or_else(|| p["effort"].as_str().filter(|e| !e.is_empty()))
+            .map(str::to_string);
         let group = p["group"].as_str().unwrap_or("provider").to_string();
         let needs_key = p["needsKey"].as_bool().unwrap_or(group != "local");
         if protocol == "cli" || !base_url.is_empty() || !model.is_empty() {
             return Some(ResolvedProvider {
-                provider: llm::Provider { id: id.to_string(), protocol, base_url, model },
+                provider: llm::Provider { id: id.to_string(), protocol, base_url, model, effort },
                 group,
                 needs_key,
             });
@@ -352,6 +371,7 @@ fn resolve_id_from_settings(s: &Value, id: &str, model_override: Option<&str>) -
                 protocol: preset.protocol.into(),
                 base_url: preset.base_url.into(),
                 model: normalize_model_id(preset.id, preset.base_url, raw_model),
+                effort: effort_override.filter(|e| !e.is_empty()).map(str::to_string),
             },
             group: preset.group.into(),
             needs_key: preset.needs_key,
@@ -368,6 +388,44 @@ pub fn provider_ready(r: &ResolvedProvider) -> bool {
     !r.provider.model.is_empty()
         && !r.provider.base_url.is_empty()
         && (!r.needs_key || llm::get_key(&r.provider.id).is_some_and(|k| !k.is_empty()))
+}
+
+fn is_lightweight_auxiliary_task(task_provider_key: &str) -> bool {
+    matches!(
+        task_provider_key,
+        "translateProvider" | "bilingualProvider" | "chaptersProvider"
+    )
+}
+
+fn is_heavy_effort(level: &str) -> bool {
+    matches!(
+        level.trim().to_ascii_lowercase().as_str(),
+        "xhigh" | "high" | "max" | "heavy" | "very_high"
+    )
+}
+
+/// Picks the lightest safe effort ("low" > "medium", never "minimal") when a lightweight
+/// auxiliary task inherits or falls back to a provider configured with a heavy reasoning budget.
+fn clamp_auxiliary_effort(
+    s: &Value,
+    provider_id: &str,
+    model_id: &str,
+    effort: Option<String>,
+) -> Option<String> {
+    let cur = effort?;
+    if !is_heavy_effort(&cur) {
+        return Some(cur);
+    }
+    if let Some(arr) = s["providers"][provider_id]["modelEfforts"][model_id].as_array() {
+        let levels: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+        if let Some(low) = levels.iter().find(|l| l.eq_ignore_ascii_case("low")) {
+            return Some((*low).to_string());
+        }
+        if let Some(med) = levels.iter().find(|l| l.eq_ignore_ascii_case("medium")) {
+            return Some((*med).to_string());
+        }
+    }
+    Some("low".to_string())
 }
 
 fn resolve_task_provider(
@@ -389,11 +447,22 @@ fn resolve_task_provider(
             .filter(|x| !x.is_empty())
             .or_else(|| s["chatModel"].as_str().filter(|x| !x.is_empty()))
     };
+    let def_e = if explicit_def.is_some() {
+        s["defaultEffort"].as_str().filter(|x| !x.is_empty())
+    } else {
+        s["defaultEffort"]
+            .as_str()
+            .filter(|x| !x.is_empty())
+            .or_else(|| s["chatEffort"].as_str().filter(|x| !x.is_empty()))
+    };
     let task_p = if task_provider_key.is_empty() {
         None
     } else {
         s[task_provider_key].as_str().filter(|x| !x.is_empty())
     };
+    let task_effort_key = task_provider_key
+        .strip_suffix("Provider")
+        .map(|prefix| format!("{prefix}Effort"));
     let id = id_override
         .filter(|x| !x.is_empty())
         .or(task_p)
@@ -412,16 +481,47 @@ fn resolve_task_provider(
     } else {
         model_override
     };
-    let resolved = resolve_id_from_settings(s, id, model);
+    let explicit_task_effort = if id_override.is_none() {
+        task_effort_key
+            .as_deref()
+            .and_then(|k| s[k].as_str().filter(|x| !x.is_empty()))
+    } else {
+        None
+    };
+    let effort = if id_override.is_none() {
+        explicit_task_effort.or_else(|| if task_p.is_none() { def_e } else { None })
+    } else {
+        None
+    };
+    let clamp_aux = is_lightweight_auxiliary_task(task_provider_key) && explicit_task_effort.is_none();
+    let mut resolved = resolve_id_from_settings(s, id, model, effort);
     if id_override.filter(|x| !x.is_empty()).is_none()
         && task_p.is_some()
         && id != def_p
         && resolved.as_ref().is_none_or(|r| !provider_ready(r))
     {
-        if let Some(def_res) = resolve_id_from_settings(s, def_p, def_m) {
+        if let Some(mut def_res) = resolve_id_from_settings(s, def_p, def_m, def_e) {
             if provider_ready(&def_res) {
+                if clamp_aux {
+                    def_res.provider.effort = clamp_auxiliary_effort(
+                        s,
+                        &def_res.provider.id,
+                        &def_res.provider.model,
+                        def_res.provider.effort.take(),
+                    );
+                }
                 return Some(def_res);
             }
+        }
+    }
+    if clamp_aux {
+        if let Some(ref mut r) = resolved {
+            r.provider.effort = clamp_auxiliary_effort(
+                s,
+                &r.provider.id,
+                &r.provider.model,
+                r.provider.effort.take(),
+            );
         }
     }
     resolved
@@ -569,5 +669,69 @@ mod tests {
         let resolved = resolve_task_provider(&s, "chatProvider", "chatModel", None, None).unwrap();
         assert_eq!(resolved.provider.id, "ollama");
         assert_eq!(resolved.provider.model, "qwen3.5");
+    }
+
+    #[test]
+    fn task_provider_resolves_native_effort_precedence() {
+        let s = json!({
+            "defaultProvider": "cli-codex",
+            "defaultModel": "gpt-5.6-codex",
+            "defaultEffort": "medium",
+            "chatProvider": "cli-codex",
+            "chatModel": "gpt-5.6-codex",
+            "chatEffort": "xhigh",
+            "providers": {
+                "cli-codex": { "model": "gpt-5.6-codex", "effort": "low" }
+            }
+        });
+        let chat = resolve_task_provider(&s, "chatProvider", "chatModel", None, None).unwrap();
+        assert_eq!(chat.provider.effort.as_deref(), Some("xhigh"));
+        let def = resolve_task_provider(&s, "", "", None, None).unwrap();
+        assert_eq!(def.provider.effort.as_deref(), Some("medium"));
+        let s_provider_only = json!({
+            "defaultProvider": "cli-codex",
+            "providers": { "cli-codex": { "model": "gpt-5.6-codex", "effort": "high" } }
+        });
+        let p_only = resolve_task_provider(&s_provider_only, "", "", None, None).unwrap();
+        assert_eq!(p_only.provider.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn auxiliary_task_clamps_inherited_heavy_effort_but_respects_explicit_override() {
+        let s = json!({
+            "defaultProvider": "cli-codex",
+            "defaultModel": "gpt-5.6-codex",
+            "defaultEffort": "xhigh",
+            "providers": {
+                "cli-codex": {
+                    "model": "gpt-5.6-codex",
+                    "modelEfforts": {
+                        "gpt-5.6-codex": ["minimal", "low", "medium", "high", "xhigh"]
+                    }
+                }
+            }
+        });
+        // Inherited heavy defaultEffort is clamped to "low" (never "minimal") for lightweight translation
+        let tr = resolve_task_provider(&s, "translateProvider", "translateModel", None, None).unwrap();
+        assert_eq!(tr.provider.effort.as_deref(), Some("low"));
+        // Chapters also clamps inherited xhigh
+        let ch = resolve_task_provider(&s, "chaptersProvider", "chaptersModel", None, None).unwrap();
+        assert_eq!(ch.provider.effort.as_deref(), Some("low"));
+        // Deep-read / chat keeps full xhigh
+        let chat = resolve_task_provider(&s, "chatProvider", "chatModel", None, None).unwrap();
+        assert_eq!(chat.provider.effort.as_deref(), Some("xhigh"));
+
+        // Explicit translateEffort override is respected
+        let s_explicit = json!({
+            "defaultProvider": "cli-codex",
+            "defaultModel": "gpt-5.6-codex",
+            "defaultEffort": "xhigh",
+            "translateEffort": "high",
+            "providers": {
+                "cli-codex": { "model": "gpt-5.6-codex" }
+            }
+        });
+        let tr_explicit = resolve_task_provider(&s_explicit, "translateProvider", "translateModel", None, None).unwrap();
+        assert_eq!(tr_explicit.provider.effort.as_deref(), Some("high"));
     }
 }

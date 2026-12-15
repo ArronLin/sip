@@ -68,6 +68,9 @@ import type {
   UnifiedSettings,
   VocabBookResponse,
   VocabLookupResult,
+  WordAtlasBrief,
+  WordAtlasEntry,
+  WordAtlasSfxName,
   VocabWord,
   WeReadPopularItem,
   WeReadStatus,
@@ -509,6 +512,9 @@ export const sipApi = {
     fontId?: string;
     showTitle: string;
     episodeTitle: string;
+    aspectRatio?: string;
+    brandMode?: string;
+    brandText?: string;
   }) => rpc<{ images: string[]; themeId: string }>("/media/xhs-render", opts),
 
   exportXhsSlides: (opts: {
@@ -526,6 +532,9 @@ export const sipApi = {
     fontId?: string;
     showTitle: string;
     episodeTitle: string;
+    aspectRatio?: string;
+    brandMode?: string;
+    brandText?: string;
     exportDir?: string;
   }) => rpc<{ dir: string; files: string[]; count: number }>("/media/xhs-export", opts),
 
@@ -562,6 +571,121 @@ export const sipApi = {
       model,
       streamKey,
     }),
+
+  // ── OAuth One-Click Login (ChatGPT SIWC / TokenDance / OpenRouter) ─────────
+  oauthStart: (provider: string) =>
+    rpc<{ ok: boolean; provider: string; label: string; email?: string | null }>("/oauth/start", {
+      provider,
+    }),
+
+  oauthCancel: () => rpc<{ ok: boolean }>("/oauth/cancel"),
+
+  oauthStatus: (provider: string) =>
+    rpc<{
+      provider: string;
+      supported: boolean;
+      connected: boolean;
+      email?: string | null;
+      expires?: number | null;
+    }>("/oauth/status", { provider }),
+
+  oauthLogout: (provider: string) =>
+    rpc<{ ok: boolean; provider: string; revoked: boolean }>("/oauth/logout", { provider }),
+
+  // ── Conversational Image Generation ────────────────────────────────────────
+  generateChatImage: (payload: {
+    prompt: string;
+    providerId?: string;
+    model?: string;
+    aspectRatio?: string;
+    baseUrl?: string;
+  }) =>
+    rpc<{
+      ok: boolean;
+      path: string;
+      fileUrl: string;
+      markdown: string;
+      prompt: string;
+      revisedPrompt?: string | null;
+      provider: string;
+      model: string;
+      aspectRatio: string;
+      elapsedMs: number;
+    }>("/ai/image-gen", payload),
+
+  fetchImageModels: (payload: {
+    providerId: string;
+    baseUrl?: string;
+    apiKey?: string;
+  }) =>
+    rpc<{
+      providerId: string;
+      models: Array<{ id: string; name: string }>;
+      count?: number;
+    }>("/ai/image-models", payload),
+
+  startChatVideo: (payload: {
+    prompt: string;
+    title?: string;
+    sourceText?: string;
+    sourceHtml?: string;
+    contentKind?: "article" | "media" | "book";
+    images?: Array<{ url: string; caption?: string }>;
+    aspectRatio?: string;
+    quality?: string;
+    fps?: number;
+    durationSec?: number;
+    enableTts?: boolean;
+    showSubtitles?: boolean;
+    bilingualSubtitles?: boolean;
+    secondaryLang?: string;
+    creativeHint?: string;
+    providerId?: string;
+    model?: string;
+    ttsVoice?: string;
+  }) => rpc<{ jobId: string }>("/ai/video-start", payload),
+
+  getChatVideoStatus: (jobId: string) =>
+    rpc<{
+      jobId: string;
+      status: "running" | "done" | "error" | "cancelled";
+      stage: string;
+      message: string;
+      progress: number;
+      result?: {
+        id: string;
+        title: string;
+        archetype: string;
+        colorMood: string;
+        layoutMetaphor: string;
+        mp4Path: string;
+        mp4Url: string;
+        posterPath: string;
+        posterUrl: string;
+        stageHtmlPath: string;
+        aspectRatio: string;
+        width: number;
+        height: number;
+        fps: number;
+        durationSec: number;
+        hasAudio: boolean;
+        bilingual: boolean;
+        provider: string;
+        model: string;
+        elapsedMs: number;
+        warning?: string | null;
+      } | null;
+      error?: string | null;
+    }>("/ai/video-status", { jobId }),
+
+  cancelChatVideo: (jobId: string) =>
+    rpc<{ ok: boolean; jobId: string }>("/ai/video-cancel", { jobId }),
+
+  exportChatVideo: (payload: { path: string; title?: string }) =>
+    rpc<{ path: string }>("/ai/video-export", payload),
+
+  revealChatVideo: (path: string) =>
+    rpc<{ ok: boolean; path: string }>("/ai/video-reveal", { path }),
 
   setEpisodeFavorite: (id: string, favorite: boolean) =>
     rpc<{ ok: boolean; isFavorite: boolean }>("/media/favorite", { id, favorite }),
@@ -618,11 +742,25 @@ export const sipApi = {
   }) => rpc<PosterResult>("/knowledge/poster", payload),
 
   savePoster: (dataUri: string) => rpc<{filePath: string}>("/knowledge/poster/save", {dataUri}),
+  saveArtifactHtml: (payload: { title: string; html: string; toOpenArtifacts?: boolean }) =>
+    rpc<{ filePath: string }>("/knowledge/artifact/save-html", payload),
 
   getVocabBook: () => rpc<VocabBookResponse>("/vocab/book"),
 
   lookupVocab: (word: string, context?: string) =>
     rpc<VocabLookupResult>("/vocab/lookup", { word, context }),
+
+  lookupWordAtlas: (word: string) =>
+    rpc<WordAtlasEntry>("/vocab/atlas/lookup", { word }),
+
+  lookupWordAtlasBatch: (words: string[]) =>
+    rpc<{ items: Record<string, WordAtlasBrief> }>("/vocab/atlas/batch", { words }),
+
+  getWordAtlasAudio: (id: string, kind: "uk" | "us" | "ex" | "ex2") =>
+    rpc<{ filePath: string; id: string; kind: string }>("/vocab/atlas/audio", { id, kind }),
+
+  getWordAtlasSfx: (name: WordAtlasSfxName) =>
+    rpc<{ filePath: string; name: string }>("/vocab/atlas/sfx", { name }),
 
   addVocabWord: (payload: {
     word: string;

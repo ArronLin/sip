@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on TextView / TextViewBlock / TextViewDocument / TextViewImage / TextViewInline from "nsh/base", openImageLightbox from "../store/appStore", and resolveSocialMediaUrl from "./socialMeta"
  * [OUTPUT]: exports ArticleImageItem, PreparedDocumentImages, normalizeArticleImageUrl, isSkippableGalleryImage, looksLikeImageUrl, sanitizeImageCaption, prepareDocumentImages, openDocumentImageLightbox, and openMarkdownImageLightbox
- * [POS]: Pure AST utility normalizing inline document images across RSS, Obsidian, BilingualArticleBody, HnReaderPane, external fulltext, and AI companion Markdown so every image opens in the unified MediaLightbox with gallery paging
+ * [POS]: Pure AST utility normalizing inline document images across RSS, Obsidian, BilingualArticleBody, HnReaderPane, external fulltext, and AI companion Markdown — promoting mixed-paragraph content images to standalone responsive blocks, stripping fixed pixel dimensions that cause overflow/clipping, and bridging every image to the unified MediaLightbox with gallery paging
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {
@@ -97,10 +97,15 @@ export function sanitizeImageCaption(img: TextViewImage): string | null {
 }
 
 function isWhitespaceText(node: TextViewInline): boolean {
-  return node.type === "text" && node.text.trim() === "";
+  if (node.type === "break") return true;
+  if (node.type !== "text") return false;
+  return node.text.replace(/[\s\u00a0\u200b\u200c\u200d\ufeff]+/g, "") === "";
 }
 
-function extractSoleImageFromLink(content: TextViewInline[]): (TextViewImage & { type: "image" }) | null {
+function extractSoleImageFromInlines(
+  content: TextViewInline[],
+  allowLink = false
+): (TextViewImage & { type: "image" }) | null {
   let found: (TextViewImage & { type: "image" }) | null = null;
   for (const child of content) {
     if (isWhitespaceText(child)) continue;
@@ -108,9 +113,29 @@ function extractSoleImageFromLink(content: TextViewInline[]): (TextViewImage & {
       found = child;
       continue;
     }
+    if (
+      !found &&
+      (child.type === "textStyle" ||
+        child.type === "strong" ||
+        child.type === "emphasis" ||
+        child.type === "underline" ||
+        child.type === "small" ||
+        child.type === "highlight" ||
+        (allowLink && child.type === "link"))
+    ) {
+      const inner = extractSoleImageFromInlines(child.content, allowLink);
+      if (inner) {
+        found = inner;
+        continue;
+      }
+    }
     return null;
   }
   return found;
+}
+
+function extractSoleImageFromLink(content: TextViewInline[]): (TextViewImage & { type: "image" }) | null {
+  return extractSoleImageFromInlines(content, false);
 }
 
 function hasSingleNonWhitespaceInline(inlines: TextViewInline[], targetIdx: number): boolean {
@@ -121,10 +146,136 @@ function hasSingleNonWhitespaceInline(inlines: TextViewInline[], targetIdx: numb
   return true;
 }
 
+function stripBlockImageDimensions(
+  img: TextViewImage & { type: "image" }
+): TextViewImage & { type: "image" } {
+  if (img.width === undefined && img.height === undefined) return img;
+  // Preserve compact explicit dimensions (e.g. small diagrams/QR codes <= 360pt)
+  // that fit comfortably inside any reading column without overflow or layout shift.
+  const smallWidth = typeof img.width === "number" && img.width > 0 && img.width <= 360;
+  const smallOrUnsetHeight =
+    img.height === undefined ||
+    (typeof img.height === "number" && img.height > 0 && img.height <= 360);
+  if (smallWidth && smallOrUnsetHeight) return img;
+  const { width: _w, height: _h, ...rest } = img;
+  return rest;
+}
+
+function isFormattingWrapper(
+  node: TextViewInline
+): node is Extract<
+  TextViewInline,
+  {
+    type:
+      | "textStyle"
+      | "strong"
+      | "emphasis"
+      | "strikethrough"
+      | "underline"
+      | "superscript"
+      | "subscript"
+      | "small"
+      | "highlight";
+  }
+> {
+  return (
+    node.type === "textStyle" ||
+    node.type === "strong" ||
+    node.type === "emphasis" ||
+    node.type === "strikethrough" ||
+    node.type === "underline" ||
+    node.type === "superscript" ||
+    node.type === "subscript" ||
+    node.type === "small" ||
+    node.type === "highlight"
+  );
+}
+
+/** Returns the image if this inline node represents a standalone non-skippable content image. */
+function extractBlockContentImage(
+  node: TextViewInline
+): (TextViewImage & { type: "image" }) | null {
+  if (node.type === "image") {
+    return isSkippableGalleryImage(node) ? null : node;
+  }
+  if (node.type === "link" || isFormattingWrapper(node)) {
+    const sole = extractSoleImageFromInlines(node.content, true);
+    if (sole && !isSkippableGalleryImage(sole)) return sole;
+  }
+  return null;
+}
+
+function hasAnyBlockContentImage(inlines: TextViewInline[]): boolean {
+  for (const node of inlines) {
+    if (extractBlockContentImage(node)) return true;
+    if (isFormattingWrapper(node) && hasAnyBlockContentImage(node.content)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function trimEdgeBreaks(inlines: TextViewInline[]): TextViewInline[] {
+  let start = 0;
+  let end = inlines.length;
+  while (start < end && isWhitespaceText(inlines[start])) start++;
+  while (end > start && isWhitespaceText(inlines[end - 1])) end--;
+  if (start === 0 && end === inlines.length) return inlines;
+  return inlines.slice(start, end);
+}
+
+type SplitInlineSegment =
+  | { kind: "inlines"; content: TextViewInline[] }
+  | { kind: "image"; image: TextViewImage & { type: "image" } };
+
+/**
+ * Splits a mixed paragraph's inline stream around non-skippable content images so each
+ * content image becomes its own standalone paragraph (clamped to content box width with
+ * natural aspect ratio) instead of an inline-in-text image that overflows or shrinks.
+ */
+function splitInlinesByBlockImages(inlines: TextViewInline[]): SplitInlineSegment[] {
+  const segments: SplitInlineSegment[] = [];
+  let current: TextViewInline[] = [];
+
+  function flushCurrent() {
+    const trimmed = trimEdgeBreaks(current);
+    if (trimmed.length > 0) {
+      segments.push({ kind: "inlines", content: trimmed });
+    }
+    current = [];
+  }
+
+  for (const node of inlines) {
+    const blockImg = extractBlockContentImage(node);
+    if (blockImg) {
+      flushCurrent();
+      segments.push({ kind: "image", image: stripBlockImageDimensions(blockImg) });
+      continue;
+    }
+    if (isFormattingWrapper(node) && hasAnyBlockContentImage(node.content)) {
+      const childSegs = splitInlinesByBlockImages(node.content);
+      for (const seg of childSegs) {
+        if (seg.kind === "image") {
+          flushCurrent();
+          segments.push(seg);
+        } else {
+          current.push({ ...node, content: seg.content });
+        }
+      }
+      continue;
+    }
+    current.push(node);
+  }
+
+  flushCurrent();
+  return segments;
+}
+
 /**
  * Rewrites image URLs across a TextViewDocument AST, unwraps standalone/image-linked `<img>`
  * wrappers so clicks open the unified Lightbox instead of jumping out to the browser,
- * and collects clean gallery items in reading order.
+ * promotes mixed-paragraph content images to standalone responsive blocks without fixed
+ * pixel overflow, and collects clean gallery items in reading order.
  */
 export function prepareDocumentImages(
   doc: TextViewDocument,
@@ -224,31 +375,60 @@ export function prepareDocumentImages(
 
   function mapBlocks(blocks: TextViewBlock[]): TextViewBlock[] {
     let changed = false;
-    const nextBlocks = blocks.map((block) => {
+    const nextBlocks: TextViewBlock[] = [];
+
+    for (const block of blocks) {
       switch (block.type) {
         case "paragraph": {
           const nextContent = mapInlines(block.content, true);
+          if (hasAnyBlockContentImage(nextContent)) {
+            const segments = splitInlinesByBlockImages(nextContent);
+            if (segments.length > 0) {
+              const isUnchangedSingleImage =
+                segments.length === 1 &&
+                segments[0].kind === "image" &&
+                block.content.length === 1 &&
+                block.content[0] === segments[0].image;
+              if (!isUnchangedSingleImage) {
+                changed = true;
+                for (const seg of segments) {
+                  if (seg.kind === "image") {
+                    nextBlocks.push({ type: "paragraph", content: [seg.image] });
+                  } else {
+                    nextBlocks.push({ type: "paragraph", content: seg.content });
+                  }
+                }
+                break;
+              }
+            }
+          }
           if (nextContent !== block.content) {
             changed = true;
-            return { ...block, content: nextContent };
+            nextBlocks.push({ ...block, content: nextContent });
+          } else {
+            nextBlocks.push(block);
           }
-          return block;
+          break;
         }
         case "heading": {
           const nextContent = mapInlines(block.content, false);
           if (nextContent !== block.content) {
             changed = true;
-            return { ...block, content: nextContent };
+            nextBlocks.push({ ...block, content: nextContent });
+          } else {
+            nextBlocks.push(block);
           }
-          return block;
+          break;
         }
         case "blockquote": {
           const nextChildren = mapBlocks(block.children);
           if (nextChildren !== block.children) {
             changed = true;
-            return { ...block, children: nextChildren };
+            nextBlocks.push({ ...block, children: nextChildren });
+          } else {
+            nextBlocks.push(block);
           }
-          return block;
+          break;
         }
         case "list": {
           let listChanged = false;
@@ -262,23 +442,38 @@ export function prepareDocumentImages(
           });
           if (listChanged) {
             changed = true;
-            return { ...block, items: nextItems };
+            nextBlocks.push({ ...block, items: nextItems });
+          } else {
+            nextBlocks.push(block);
           }
-          return block;
+          break;
         }
         case "details": {
           const nextSummary = mapInlines(block.summary, false);
           const nextChildren = mapBlocks(block.children);
           if (nextSummary !== block.summary || nextChildren !== block.children) {
             changed = true;
-            return { ...block, summary: nextSummary, children: nextChildren };
+            nextBlocks.push({ ...block, summary: nextSummary, children: nextChildren });
+          } else {
+            nextBlocks.push(block);
           }
-          return block;
+          break;
         }
         case "table": {
           let tableChanged = false;
+          const normalizeCellInlines = (cellContent: TextViewInline[]): TextViewInline[] => {
+            const mapped = mapInlines(cellContent, true);
+            const soleImg = extractSoleImageFromInlines(mapped, true);
+            if (soleImg && !isSkippableGalleryImage(soleImg)) {
+              const clean = stripBlockImageDimensions(soleImg);
+              if (mapped.length !== 1 || mapped[0] !== clean) {
+                return [clean];
+              }
+            }
+            return mapped;
+          };
           const nextHead = block.head.map((cell) => {
-            const nextContent = mapInlines(cell.content, false);
+            const nextContent = normalizeCellInlines(cell.content);
             if (nextContent !== cell.content) {
               tableChanged = true;
               return { ...cell, content: nextContent };
@@ -287,7 +482,7 @@ export function prepareDocumentImages(
           });
           const nextRows = block.rows?.map((row) =>
             row.map((cell) => {
-              const nextContent = mapInlines(cell.content, false);
+              const nextContent = normalizeCellInlines(cell.content);
               if (nextContent !== cell.content) {
                 tableChanged = true;
                 return { ...cell, content: nextContent };
@@ -297,23 +492,28 @@ export function prepareDocumentImages(
           );
           if (tableChanged) {
             changed = true;
-            return { ...block, head: nextHead, rows: nextRows };
+            nextBlocks.push({ ...block, head: nextHead, rows: nextRows });
+          } else {
+            nextBlocks.push(block);
           }
-          return block;
+          break;
         }
         case "custom": {
           const nextChildren = block.children ? mapBlocks(block.children) : undefined;
           const nextContent = block.content ? mapInlines(block.content, false) : undefined;
           if (nextChildren !== block.children || nextContent !== block.content) {
             changed = true;
-            return { ...block, children: nextChildren, content: nextContent };
+            nextBlocks.push({ ...block, children: nextChildren, content: nextContent });
+          } else {
+            nextBlocks.push(block);
           }
-          return block;
+          break;
         }
         default:
-          return block;
+          nextBlocks.push(block);
+          break;
       }
-    });
+    }
 
     return changed ? nextBlocks : blocks;
   }

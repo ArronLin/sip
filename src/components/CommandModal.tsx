@@ -686,12 +686,16 @@ export function CommandModal() {
                               style={{ cursor: "pointer" }}
                               class={
                                 isSel()
-                                  ? "flex-row items-center justify-between gap-2.5 rounded-xl px-3 py-2 bg-accent"
-                                  : "flex-row items-center justify-between gap-2.5 rounded-xl px-3 py-2 hover:bg-accent active:bg-muted"
+                                  ? "flex-row items-center justify-between gap-2.5 rounded-xl px-3 py-2 border border-sip-dot/40 bg-sip-dot/10"
+                                  : "flex-row items-center justify-between gap-2.5 rounded-xl px-3 py-2 border border-transparent hover:bg-accent active:bg-muted"
                               }
                             >
                               <View class="flex-row items-center gap-2.5 flex-1 min-w-0 overflow-hidden">
-                                <Ico icon={cmd().icon} size={14} class="text-muted-foreground" />
+                                <Ico
+                                  icon={cmd().icon}
+                                  size={14}
+                                  class={isSel() ? "text-sip-accent" : "text-muted-foreground"}
+                                />
                                 <Text class="line-clamp-1 text-[13px] text-foreground flex-1">
                                   {cmd().label}
                                 </Text>

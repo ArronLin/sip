@@ -44,9 +44,11 @@ const OPENCODE_MODELS = [
 ];
 
 const CLAUDE_MODELS = ["sonnet", "opus", "haiku"];
+const CODEX_MODELS = ["gpt-5.6-codex"];
 
 const MOCK_AGENTS: LocalAgentInfo[] = [
   { id: "cli-claude", kind: "claude", name: "Claude Code", path: "/usr/local/bin/claude", version: "2.1.0", login: "ready" },
+  { id: "cli-codex", kind: "codex", name: "Codex CLI", path: "/usr/local/bin/codex", version: "0.121.0", login: "ready" },
   { id: "cli-opencode", kind: "opencode", name: "OpenCode", path: "/usr/local/bin/opencode", version: "v2.0.16", login: "ready" },
 ];
 
@@ -66,6 +68,14 @@ function patchSettings(u: UnifiedSettings): UnifiedSettings {
       providers: {
         ...prevProvs,
         "cli-claude": { ...(prevProvs["cli-claude"] ?? {}), id: "cli-claude", protocol: "cli", model: "", models: CLAUDE_MODELS },
+        "cli-codex": {
+          ...(prevProvs["cli-codex"] ?? {}),
+          id: "cli-codex",
+          protocol: "cli",
+          model: "gpt-5.6-codex",
+          models: CODEX_MODELS,
+          modelEfforts: { "gpt-5.6-codex": ["low", "medium", "high", "xhigh"] },
+        },
         "cli-opencode": { ...(prevProvs["cli-opencode"] ?? {}), id: "cli-opencode", protocol: "cli", model: "", models: OPENCODE_MODELS },
       },
     },

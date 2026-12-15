@@ -1,10 +1,13 @@
 /**
- * [INPUT]: depends on nsh primitives (Text, View), tokens (SIP_ACCENT)
- * [OUTPUT]: exports SettingsSegmentedTabs, SettingsSwitchRow, and splitModelId helper for consistent, zero-jitter settings UI
+ * [INPUT]: depends on nsh primitives (Text, View), Input from "nsh/base", Icons (Check), SipButton
+ * [OUTPUT]: exports SettingsSegmentedTabs, SettingsSwitchRow, SettingsSecretField, and splitModelId helper for consistent, zero-jitter settings UI
  * [POS]: Shared presentation primitives across all SettingsView panels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Text, View } from "nsh";
+import { Input } from "nsh/base";
+import { Check, Ico } from "./Icons";
+import { SipButton } from "./SipButton";
 
 export interface SegmentedTabItem {
   id: string;
@@ -99,6 +102,82 @@ export function SettingsSwitchRow(props: {
       >
         <View class="rounded-full bg-white shadow-sm" style={{ width: 16, height: 16 }} />
       </View>
+    </View>
+  );
+}
+
+export function SettingsSecretField(props: {
+  testID?: string;
+  label?: string;
+  hasSavedKey: () => boolean;
+  editing: () => boolean;
+  onToggleEdit: (next: boolean) => void;
+  value: () => string;
+  onChange: (value: string) => void;
+  placeholder: () => string;
+  savedHint?: string;
+}) {
+  const showSavedMask = () => props.hasSavedKey() && !props.editing();
+
+  return (
+    <View class="gap-1.5" testID={props.testID}>
+      <If when={Boolean(props.label)}>
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-[11px] font-medium text-muted-foreground">
+            {props.label}
+          </Text>
+          <If when={props.hasSavedKey() && props.editing()}>
+            <Text class="text-[11px] text-muted-foreground">留空保存将保留原密钥</Text>
+          </If>
+        </View>
+      </If>
+
+      <If
+        when={showSavedMask()}
+        else={
+          <View class="flex-row items-center gap-2">
+            <View class="flex-1 rounded-lg border border-border bg-card px-3 py-2">
+              <Input
+                value={props.value()}
+                masked
+                placeholder={props.placeholder()}
+                onChange={(e) => props.onChange(e.value)}
+                class="text-[12.5px] text-foreground"
+              />
+            </View>
+            <If when={props.hasSavedKey()}>
+              <SipButton
+                label="取消"
+                size="xs"
+                variant="ghost"
+                onPress={() => {
+                  props.onChange("");
+                  props.onToggleEdit(false);
+                }}
+              />
+            </If>
+          </View>
+        }
+      >
+        <View class="flex-row items-center justify-between gap-2 rounded-lg border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/25 px-3 py-1.5">
+          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+            <Ico icon={Check} size={13} class="text-emerald-600 dark:text-emerald-400" />
+            <Text class="text-[12.5px] font-mono tracking-wider text-foreground">
+              ••••••••••••••••
+            </Text>
+            <Text class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+              {props.savedHint ?? "已安全保存"}
+            </Text>
+          </View>
+          <SipButton
+            testID={props.testID ? `${props.testID}-change` : undefined}
+            label="更换密钥"
+            size="xs"
+            variant="secondary"
+            onPress={() => props.onToggleEdit(true)}
+          />
+        </View>
+      </If>
     </View>
   );
 }

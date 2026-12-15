@@ -58,9 +58,9 @@ test("Sip (细品) E2E 1: Icon-Only Sidebar Chrome, WeChat Channel & Full-Page D
   expect(app.texts().includes("探索发现")).toBe(true);
 
   // 2. Expand 乔木精选 -> 微信公众号 and verify real WeChat articles appear (not empty!)
-  await app.press("text:乔木精选");
-  await app.waitFor("text:微信公众号");
-  await app.press("text:微信公众号");
+  await app.press("id:sidebar-qiaomu-collection");
+  await app.waitFor("text:微信公众号 >> nth=1");
+  await app.press("text:微信公众号 >> nth=1");
   await app.waitFor("text:120 篇", { timeout: 10000 }).catch(() => {});
   expect(app.shows("text:当前频道暂无内容")).toBe(false);
 
@@ -98,13 +98,14 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   using app = await open("./tests/Subscriptions.tsx");
   await app.setViewport(1380, 860);
 
-  await app.waitFor("text:频道与播客");
+  await app.waitFor("id:sidebar-all-subs");
   expect(app.shows("id:onboarding-overlay")).toBe(false);
-  await app.press("text:频道与播客");
-  await app.press("text:全部音视频");
+  await app.press("id:sidebar-all-subs");
+  await app.waitFor("id:stream-modality-media");
+  await app.press("id:stream-modality-media");
 
   // SubCast right companion panel has clean underline tabs: (字幕 if side mode) / 精读 / 导读 / 问答 + Aa
-  await app.waitFor("text:精读");
+  await app.waitFor("label:精读");
   await app.press("id:stream-options");
   await app.waitFor("id:popup-content");
   expect(app.shows("text:列表密度")).toBe(true);
@@ -113,8 +114,8 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   await app.press("id:stream-options");
   await app.keyboard.press("escape");
   expect(app.shows("id:popup-content")).toBe(false);
-  expect(app.shows("text:导读")).toBe(true);
-  expect(app.shows("text:问答")).toBe(true);
+  expect(app.shows("label:导读")).toBe(true);
+  expect(app.shows("label:问答")).toBe(true);
   expect(app.shows("text:Aa")).toBe(true);
 
   // Open context-aware Aa popover and verify independent typography controls for active tab
@@ -146,7 +147,7 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   // Switch companion tabs smoothly and test inline Model/Local-Agent switcher inside Q&A
   await app.press("text:导读");
   await app.press("text:问答");
-  await app.waitFor("text:发送");
+  await app.waitFor("id:ai-composer-send");
   if (app.shows("text:字幕")) {
     await app.press("text:字幕");
   }
@@ -173,7 +174,12 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
 
   await app.press("id:settings-nav-voice");
   await app.waitFor("text:本机离线模型");
-  expect(app.shows("text:云端语音识别服务配置")).toBe(true);
+  await app.press("id:asr-mode-local");
+  await app.waitFor("text:本机模型库");
+  expect(app.shows("text:云端语音识别服务配置")).toBe(false);
+  await app.press("id:asr-mode-cloud");
+  await app.waitFor("text:云端语音识别服务配置");
+  expect(app.shows("text:本机模型库")).toBe(false);
   await app.press("id:settings-tab-tts");
   await app.waitFor("text:朗读引擎");
   expect(app.shows("text:试听朗读")).toBe(true);
@@ -270,7 +276,7 @@ test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Insp
   await app.waitFor("id:for-you-view");
   await app.waitFor("text:换一批");
   expect(app.shows("text:全部精选")).toBe(true);
-  expect(app.shows("text:不感兴趣")).toBe(true);
+  await app.waitFor("text:不感兴趣");
   expect(app.shows("text:近期关注主题")).toBe(false);
   await app.press("text:换一批");
   await app.waitFor("text:全部精选");

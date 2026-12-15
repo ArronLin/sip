@@ -13,18 +13,22 @@ import { playerAction, type PlayerAction } from "../store/playback";
 import {
   activeArticle,
   activeChannel,
+  aiArtifactModal,
   archiveAndAdvance,
   articleReadAloudTick,
   articleVersion,
   bootstrapApp,
   cardDeckNavTick,
+  closeAiArtifactModal,
   closeImageLightbox,
   commandOpen,
+  dismissToast,
   escapeDismissTick,
   handleAppLifecycleChange,
   imageLightbox,
   inspectorTab,
   inspectorVisible,
+  isEffectiveMediaView,
   initSavedAppearance,
   lightboxActionTick,
   lightboxActive,
@@ -35,8 +39,11 @@ import {
   onboardingOpen,
   openSettingsPage,
   openSingleUrlInReader,
+  pauseToastTimer,
   pendingDiscoverPreview,
   posterDraft,
+  registerDialogEpochReader,
+  resumeToastTimer,
   searchOpen,
   selectChannel,
   setImageLightboxIndex,
@@ -67,7 +74,7 @@ import { CalibreImportModal, KindleSendModal } from "./CalibreKindleModals";
 import { WebDavBrowserModal } from "./WebDavBrowserModal";
 import { CommandModal, dismissCommandStep } from "./CommandModal";
 import { closeTopPopup, openPopupCount } from "./Popup";
-import { dismissTopSipDialog, openSipDialogCount } from "./SipDialog";
+import { dismissTopSipDialog, openSipDialogCount, sipDialogEpoch } from "./SipDialog";
 import { SipTooltip } from "./SipTooltip";
 import { DiscoverView } from "./DiscoverView";
 import { ForYouView } from "./ForYouView";
@@ -79,6 +86,10 @@ import { XBookmarkDeleteDialog } from "./XBookmarkDeleteDialog";
 import { useFolderScan } from "./WatchFolders";
 import { useWebDavSync } from "./WebDavSettings";
 import { PosterModal, type PosterOptions } from "./PosterModal";
+import { ActivityCenterDialog } from "./ActivityCenterDialog";
+import { AiMemoryDialog } from "./AiMemoryDialog";
+import { AiArtifactModal } from "./AiArtifactModal";
+import { openActivityCenter } from "../store/activity";
 import { SettingsView } from "./SettingsView";
 import { SubscriptionActionDialog } from "./FeedGroups";
 import { FeedGroupDialog } from "./SettingsFeedsPanel";
@@ -100,6 +111,7 @@ export function SipShell(props: PosterOptions = {}) {
   useWebDavSync();
   if (!booted) {
     booted = true;
+    registerDialogEpochReader(() => sipDialogEpoch());
     void initSavedAppearance();
     void bootstrapApp();
   }
@@ -188,6 +200,7 @@ export function SipShell(props: PosterOptions = {}) {
       wordCardVisible() ||
       commandOpen() ||
       posterDraft() ||
+      aiArtifactModal() ||
       settingsOpen() ||
       searchOpen() ||
       groupDialogOpen() ||
@@ -195,7 +208,7 @@ export function SipShell(props: PosterOptions = {}) {
       socialLoginPrompt()
     );
   function media(action:PlayerAction){
-    if(activeChannel().mode!=="media")return false;
+    if(!isEffectiveMediaView())return false;
     if(!overlayBlocked())playerAction(action);
     return true;
   }
@@ -218,6 +231,7 @@ export function SipShell(props: PosterOptions = {}) {
     { when: "notEditing" }
   );
   keymap.bind("mod+k", () => commandOpen.update((v) => !v), { when: "always" });
+  keymap.bind("mod+shift+a", () => openActivityCenter(), { when: "always" });
   keymap.bind(
     "mod+,",
     () => {
@@ -257,6 +271,10 @@ export function SipShell(props: PosterOptions = {}) {
       }
       if (posterDraft()) {
         posterDraft.set(null);
+        return;
+      }
+      if (aiArtifactModal()) {
+        closeAiArtifactModal();
         return;
       }
       if (openSipDialogCount() > 0) {
@@ -568,7 +586,7 @@ export function SipShell(props: PosterOptions = {}) {
                 onCommit={(w) => void updateSipTypography({ streamWidth: w })}
               />
             </If>
-            <If when={activeChannel().mode === "media"} else={<ArticleReader />}>
+            <If when={isEffectiveMediaView()} else={<ArticleReader />}>
               <MediaWorkspace />
             </If>
           </View>
@@ -610,7 +628,10 @@ export function SipShell(props: PosterOptions = {}) {
       <FeedGroupDialog />
       <SubscriptionActionDialog />
       <CommandModal />
+      <ActivityCenterDialog />
+      <AiMemoryDialog />
       <PosterModal renderPoster={props.renderPoster} />
+      <AiArtifactModal />
       <CalibreImportModal />
       <KindleSendModal />
       <WebDavBrowserModal />
@@ -722,6 +743,8 @@ export function SipShell(props: PosterOptions = {}) {
           const isError = () => toast().tone === "error";
           const pal = () => activeThemePalette(colorScheme());
           const fgColor = () => (isError() ? "#FFFFFF" : pal().btnFg);
+          const dimmedBehindModal = () =>
+            openSipDialogCount() > 0 && toast().dialogEpoch < sipDialogEpoch();
           const actionBg = () =>
             isError()
               ? "rgba(255, 255, 255, 0.16)"
@@ -730,13 +753,25 @@ export function SipShell(props: PosterOptions = {}) {
                 : "rgba(255, 255, 255, 0.16)";
           return (
             <View
+              testID="sip-toast"
+              onMouseEnter={() => {
+                if (toast().action && !dimmedBehindModal()) pauseToastTimer();
+              }}
+              onMouseLeave={() => {
+                if (toast().action && !dimmedBehindModal()) resumeToastTimer();
+              }}
               class="absolute right-5 rounded-xl px-4 py-2.5 border flex-row items-center gap-2 shadow-xl"
               style={[
                 motion.style,
                 {
                   bottom: walking() ? 98 : 20,
                   maxWidth: "70%",
-                  pointerEvents: toast().action ? "auto" : "none",
+                  opacity: dimmedBehindModal() ? 0.42 : 1,
+                  pointerEvents: dimmedBehindModal()
+                    ? "none"
+                    : toast().action
+                      ? "auto"
+                      : "none",
                   backgroundColor: isError() ? "#991B1B" : pal().btnBg,
                   borderColor: isError()
                     ? "rgba(248, 113, 113, 0.35)"
@@ -752,7 +787,12 @@ export function SipShell(props: PosterOptions = {}) {
               </Text>
               <If when={Boolean(toast().action)}>
                 <View
-                  onPress={() => toast().action?.onPress()}
+                  testID="sip-toast-action"
+                  onPress={() => {
+                    const act = toast().action;
+                    dismissToast();
+                    act?.onPress();
+                  }}
                   role="button"
                   style={{ cursor: "pointer", backgroundColor: actionBg() }}
                   class="ml-1 rounded-md px-2.5 py-1 hover:opacity-85 active:opacity-70"

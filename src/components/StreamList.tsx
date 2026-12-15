@@ -16,6 +16,9 @@ import {
   ensureBilingualTitles,
   episodes,
   escapeDismissTick,
+  groupIndex,
+  isEffectiveMediaView,
+  isUnifiedStreamChannel,
   loadCurrentStream,
   loadOlderArticles,
   markCurrentAllRead,
@@ -30,6 +33,7 @@ import {
   selectChannel,
   selectedArticleId,
   selectedEpisodeId,
+  setStreamModality,
   sidebarVisible,
   sipSettings,
   socialFeeds,
@@ -37,12 +41,14 @@ import {
   streamError,
   streamFilter,
   streamLoading,
+  streamModality,
   streamWidth,
+  subscribedShows,
   translatedTitles,
   updateSipTypography,
 } from "../store/appStore";
 import { sipApi } from "../api/client";
-import type { HnTopicId } from "../types";
+import type { HnTopicId, StreamModality } from "../types";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   dedupeSocialSummary,
@@ -109,11 +115,45 @@ export function StreamList() {
     }
   });
 
-  const isMedia = computed(() => activeChannel().mode === "media");
-  const isSocial = computed(() => activeChannel().mode === "social");
+  const isMedia = computed(() => isEffectiveMediaView());
+  const isSocial = computed(() => {
+    const ch = activeChannel();
+    return ch.mode === "social" || (isUnifiedStreamChannel(ch) && streamModality() === "social");
+  });
   const isSocialAggregate = computed(() => {
     const ch = activeChannel();
-    return ch.mode === "social" && !ch.feedId && !ch.platform;
+    return (
+      (ch.mode === "social" && !ch.feedId && !ch.platform) ||
+      (ch.mode === "all" && streamModality() === "social")
+    );
+  });
+  const availableModalities = computed<{ id: StreamModality; label: string }[]>(() => {
+    const ch = activeChannel();
+    if (!isUnifiedStreamChannel(ch)) return [];
+    const specific: { id: StreamModality; label: string }[] = [];
+    if (ch.mode === "all") {
+      specific.push({ id: "article", label: "文章" });
+      if (sipSettings().showSocial !== false && socialFeeds().length > 0) {
+        specific.push({ id: "social", label: "动态" });
+      }
+      if (subscribedShows().length > 0) {
+        specific.push({ id: "media", label: "视听" });
+      }
+    } else if (ch.mode === "personal" && ch.groupName) {
+      const m = groupIndex().get(ch.groupName);
+      if (!m) return [];
+      if (m.qiaomu.length + m.feeds.length + m.obsidian.length > 0) {
+        specific.push({ id: "article", label: "文章" });
+      }
+      if (sipSettings().showSocial !== false && m.socials.length > 0) {
+        specific.push({ id: "social", label: "动态" });
+      }
+      if (m.shows.length > 0) {
+        specific.push({ id: "media", label: "视听" });
+      }
+    }
+    if (specific.length < 2) return [];
+    return [{ id: "all", label: "全部" }, ...specific];
   });
   const isCompact = computed(() => sipSettings().listDensity === "compact");
 
@@ -320,7 +360,12 @@ export function StreamList() {
             <If when={isSocial()}>
               <View
                 testID="social-view-cards-btn"
-                onPress={() => void updateSipTypography({ socialViewMode: "cards" })}
+                onPress={() => {
+                  void updateSipTypography({ socialViewMode: "cards" });
+                  if (activeChannel().mode !== "social") {
+                    void selectChannel({ mode: "social", label: "全部动态" });
+                  }
+                }}
                 role="button"
                 tooltip={<SipTooltip label="切换卡片速览" />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
@@ -479,6 +524,42 @@ export function StreamList() {
           </Popup>
         </If>
 
+        {/* Unified Modality Filter Bar (全部 | 文章 | 动态 | 视听) for 全部订阅 & Multi-Modal Folders */}
+        <If when={availableModalities().length > 0}>
+          <View class="px-3 py-1.5 border-b border-border bg-sidebar/50">
+            <View class="flex-row items-center gap-0.5 rounded-lg bg-muted/75 p-0.5 border border-border/60">
+              <Each of={availableModalities()}>
+                {(tab) => {
+                  const active = () => streamModality() === tab().id;
+                  return (
+                    <View
+                      testID={`stream-modality-${tab().id}`}
+                      onPress={() => void setStreamModality(tab().id)}
+                      role="button"
+                      style={{ cursor: "pointer", minHeight: 24 }}
+                      class={
+                        active()
+                          ? "flex-1 flex-row items-center justify-center rounded-md bg-card border border-border/80 px-2 py-0.5 shadow-xs"
+                          : "flex-1 flex-row items-center justify-center rounded-md border border-transparent px-2 py-0.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-75"
+                      }
+                    >
+                      <Text
+                        class={
+                          active()
+                            ? "text-[11.5px] font-medium text-foreground"
+                            : "text-[11.5px] text-muted-foreground"
+                        }
+                      >
+                        {tab().label}
+                      </Text>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+        </If>
+
         {/* Saved Hub Tabs (站内收藏 | X 书签) */}
         <If when={(activeChannel().mode === "bookmarks" || activeChannel().mode === "x_bookmarks") && sipSettings().showXBookmarks !== false}>
           <View class="px-3 py-1.5 border-b border-border bg-sidebar/50">
@@ -611,7 +692,7 @@ export function StreamList() {
           </View>
         </If>
         {/* Dynamic Platform Filter Chips in Social Mode (only shows platforms actually subscribed!) */}
-        <If when={(() => { const ch = activeChannel(); return ch.mode === "social" && !ch.feedId && !ch.platform && subscribedPlatforms().length >= 2; })()}>
+        <If when={(() => { const ch = activeChannel(); return ((ch.mode === "social" && !ch.feedId && !ch.platform) || (ch.mode === "all" && streamModality() === "social")) && subscribedPlatforms().length >= 2; })()}>
           <View class="flex-row items-center flex-wrap gap-1 px-3.5 py-1.5 border-b border-border">
             <View
               role="button"
@@ -1096,13 +1177,13 @@ export function StreamList() {
                                       <View class="flex-row items-center gap-2">
                                         <View class="flex-row items-center gap-0.5">
                                           <Ico icon={ChevronUp} size={11.5} class="text-muted-foreground" />
-                                          <Text class="text-[11px] font-mono tabular-nums text-muted-foreground">
+                                          <Text class="text-[11px] tabular-nums text-muted-foreground">
                                             {`${sMeta()?.likes ?? 0}`}
                                           </Text>
                                         </View>
                                         <View class="flex-row items-center gap-1">
                                           <Ico icon={MessageSquare} size={10} class="text-muted-foreground" />
-                                          <Text class="text-[11px] font-mono tabular-nums text-muted-foreground">
+                                          <Text class="text-[11px] tabular-nums text-muted-foreground">
                                             {`${sMeta()?.replies ?? 0}`}
                                           </Text>
                                         </View>

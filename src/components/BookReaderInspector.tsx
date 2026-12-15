@@ -6,7 +6,7 @@
  */
 import { colorScheme } from "nsh";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
-import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Input, TextView } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -36,7 +36,31 @@ import type {
 } from "../types";
 import { HIGHLIGHT_PALETTE, parseHighlightColor, stripHighlightColorTag } from "../utils/textHighlights";
 import { AiStreamCaret } from "./AiChatEmptyIntro";
-import { ChatModelPicker } from "./ChatModelPicker";
+import { AiArtifactMessage } from "./AiArtifactCard";
+import { useChatVideoGen } from "../utils/useChatVideoGen";
+import { detectVideoIntent, shouldSuggestVideoForAnswer } from "../utils/videoArtifacts";
+import { VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
+import {
+  buildMindMapPrompt,
+  buildVisualArtifactPrompt,
+} from "../utils/aiArtifacts";
+import {
+  AiAnswerActionBar,
+  AiFollowUpChips,
+  AiQuestionNavRail,
+  AiSourceStack,
+  AiThinkingPill,
+  AiUnifiedComposer,
+  buildDiagramPromptFromAnswer,
+  extractAnswerSources,
+  detectImageIntent,
+  enrichImagePromptWithContext,
+  parseImageCommand,
+  type AiComposerMode,
+  type ImageAspectRatio,
+} from "./AiChatPrimitives";
+import { expandSlashQuickPrompt } from "../utils/quickPrompts";
+import { openMarkdownImageLightbox } from "../utils/articleImages";
 import {
   Bookmark,
   BookOpen,
@@ -117,6 +141,124 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   const savingNotePage = signal(1);
   const savedKeys = signal<Record<string, boolean>>({});
   const confirmDeleteChatId = signal<string | null>(null);
+  const aiChatMode = signal<AiComposerMode>("ask");
+  const aiImageRatio = signal<ImageAspectRatio>("1:1");
+  const aiImageBusy = signal(false);
+  const aiDrawingTurnIdx = signal<number | null>(null);
+  const jumpedTurnIdx = signal<number | null>(null);
+  const bookTurnRefs = new Map<number, ViewRef>();
+  let jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+  cleanup(() => {
+    if (jumpHighlightTimer) clearTimeout(jumpHighlightTimer);
+  });
+  const localBookImageTurns = signal<Array<{ bookId: string; role: "user" | "assistant"; content: string; model?: string; createdAt?: number }>>([]);
+  const bookVideoGen = useChatVideoGen();
+
+  async function runBookVideoGen(promptText: string, displayUserLabel?: string) {
+    const book = props.book();
+    const cleanPrompt =
+      promptText.trim() || `请将《${book.title}》核心洞见做成一条有创意的讲解短视频`;
+    if (bookVideoGen.busy() || aiImageBusy() || sending()) return;
+    localBookImageTurns.update((list) => [
+      ...list,
+      {
+        bookId: book.id,
+        role: "user",
+        content: displayUserLabel || `/视频 ${cleanPrompt}`,
+        createdAt: Date.now(),
+      },
+    ]);
+    const images: Array<{ url: string; caption?: string }> = [];
+    if (book.coverPath) {
+      images.push({
+        url: book.coverPath.startsWith("file://") ? book.coverPath : `file://${book.coverPath}`,
+        caption: book.title,
+      });
+    }
+    const ctx = props.aiContext();
+    await bookVideoGen.start({
+      prompt: cleanPrompt,
+      title: `${book.title}${props.currentChapter() ? ` · ${props.currentChapter()}` : ""}`,
+      sourceText: (ctx?.text || "").slice(0, 12000),
+      contentKind: "book",
+      images,
+      onSuccess: (markdown, modelLabel) => {
+        localBookImageTurns.update((list) => [
+          ...list,
+          {
+            bookId: book.id,
+            role: "assistant",
+            content: markdown,
+            model: modelLabel,
+            createdAt: Date.now(),
+          },
+        ]);
+      },
+      onError: (errMd) => {
+        localBookImageTurns.update((list) => [
+          ...list,
+          {
+            bookId: book.id,
+            role: "assistant",
+            content: errMd,
+            model: "VideoGen",
+            createdAt: Date.now(),
+          },
+        ]);
+      },
+    });
+  }
+
+  async function runBookImageGen(promptText: string, displayUserLabel?: string, turnIdx?: number) {
+    if (!promptText.trim() || aiImageBusy() || sending()) return;
+    const bookId = props.book().id;
+    aiImageBusy.set(true);
+    if (turnIdx !== undefined) aiDrawingTurnIdx.set(turnIdx);
+    localBookImageTurns.update((list) => [
+      ...list,
+      { bookId, role: "user", content: displayUserLabel || `/画图 ${promptText}`, createdAt: Date.now() },
+    ]);
+    try {
+      const ctx = props.aiContext();
+      const enrichedPrompt = enrichImagePromptWithContext(promptText, {
+        title: `${props.book().title}${props.currentChapter() ? ` · ${props.currentChapter()}` : ""}`,
+        body: ctx?.text || "",
+        kindLabel: "电子书",
+      });
+      const res = await sipApi.generateChatImage({
+        prompt: enrichedPrompt,
+        aspectRatio: aiImageRatio(),
+      });
+      const caption = res.revisedPrompt ? `\n\n${res.revisedPrompt}` : "";
+      localBookImageTurns.update((list) => [
+        ...list,
+        {
+          bookId,
+          role: "assistant",
+          content: `${res.markdown}${caption}`,
+          model: `${res.provider} · ${res.model} (${(res.elapsedMs / 1000).toFixed(1)}s)`,
+          createdAt: Date.now(),
+        },
+      ]);
+      notify("图解已生成，点击图片可放大查看");
+    } catch (e) {
+      const msg = String(e).replace(/^Error:\s*/, "");
+      localBookImageTurns.update((list) => [
+        ...list,
+        {
+          bookId,
+          role: "assistant",
+          content: `生图失败：${msg}\n\n可在「设置 → AI 模型 → 按场景分配 → 对话生图与视觉图解」中配置生图模型。`,
+          model: "ImageGen",
+          createdAt: Date.now(),
+        },
+      ]);
+      notify(`生图失败：${msg}`, "error");
+    } finally {
+      aiImageBusy.set(false);
+      aiDrawingTurnIdx.set(null);
+    }
+  }
 
   // ── TOC / Bookmarks / Search Sub-tabs ──────────────────────────────────────
   const navSubTab = signal<"toc" | "bookmarks" | "search">("toc");
@@ -280,8 +422,25 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   }
 
   async function sendQuestion(explicitPrompt?: string) {
-    const q = (explicitPrompt ?? draft()).trim();
-    if (!q || sending()) return;
+    const rawQ = (explicitPrompt ?? draft()).trim();
+    if (!rawQ || sending() || aiImageBusy() || bookVideoGen.busy()) return;
+    const q = expandSlashQuickPrompt(rawQ, "book") ?? rawQ;
+    const vidIntent = detectVideoIntent(q);
+    if (aiChatMode() === "video" || vidIntent.mode === "direct") {
+      draft.set("");
+      morePromptsOpen.set(false);
+      const promptText = vidIntent.mode === "direct" ? vidIntent.prompt : q;
+      await runBookVideoGen(promptText, q);
+      return;
+    }
+    const intent = detectImageIntent(q);
+    if (aiChatMode() === "draw" || intent.mode === "direct") {
+      draft.set("");
+      morePromptsOpen.set(false);
+      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(q) || q);
+      await runBookImageGen(promptText, q);
+      return;
+    }
     const reqBookId = props.book().id;
     if (!explicitPrompt) {
       draft.set("");
@@ -321,6 +480,19 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       if (props.book().id === reqBookId) {
         props.onChatsChanged(res.sessions);
         activeSessionId.set(res.session.id);
+      }
+      if (intent.mode === "with_answer" && props.book().id === reqBookId) {
+        const last = [...(res.session.turns ?? [])]
+          .reverse()
+          .find((m) => m.role === "assistant" && m.content.trim());
+        if (last) {
+          sending.set(false);
+          streamText.set("");
+          await runBookImageGen(
+            buildDiagramPromptFromAnswer(last.content, props.book().title),
+            "自动配图"
+          );
+        }
       }
     } catch (e) {
       if (props.book().id === reqBookId) {
@@ -559,16 +731,47 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             </Scroll>
           </View>
 
+          {/* Multi-turn Question Nav Rail */}
+          <AiQuestionNavRail
+            items={() =>
+              (activeSession()?.turns ?? [])
+                .map((t, i) => ({ index: i, role: t.role, label: t.content }))
+                .filter((t) => t.role === "user")
+                .map(({ index, label }) => ({ index, label }))
+            }
+            activeIndex={() => jumpedTurnIdx()}
+            onJump={(turnIdx) => {
+              jumpedTurnIdx.set(turnIdx);
+              bookTurnRefs.get(turnIdx)?.reveal({ vertical: "start", animated: true });
+              if (jumpHighlightTimer) clearTimeout(jumpHighlightTimer);
+              jumpHighlightTimer = setTimeout(() => jumpedTurnIdx.set(null), 1600);
+            }}
+          />
+
           {/* Chat Feed */}
           <Scroll class="flex-1" contentStyle={{ padding: 12, gap: 12 }}>
             <If when={!activeSession() || activeSession()!.turns.length === 0}>
-              <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-4 gap-2">
+              <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-4 gap-2.5">
                 <Text class="text-[13px] font-semibold text-foreground">
                   《{props.book().title}》AI 伴读
                 </Text>
                 <Text class="text-[12px] leading-[19px] text-muted-foreground">
                   自动附带当前页或文本 PDF 全文；在书中划选文字会自动替换待提问上下文，选中本身不会自动发送。
                 </Text>
+                <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
+                  <SipButton
+                    label="生成思维导图"
+                    size="xs"
+                    variant="secondary"
+                    onPress={() => void sendQuestion(buildMindMapPrompt("book"))}
+                  />
+                  <SipButton
+                    label="生成交互图解"
+                    size="xs"
+                    variant="secondary"
+                    onPress={() => void sendQuestion(buildVisualArtifactPrompt("book"))}
+                  />
+                </View>
               </View>
             </If>
 
@@ -580,11 +783,18 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                   return idx() > 0 && list[idx() - 1]?.role === "user" ? list[idx() - 1] : null;
                 };
                 const saveKey = () => `${activeSession()?.id}:${idx()}`;
+                const isJumped = () => jumpedTurnIdx() === idx();
                 return (
                   <View
+                    ref={(r) => {
+                      if (r) bookTurnRefs.set(idx(), r);
+                      else bookTurnRefs.delete(idx());
+                    }}
                     class={
                       isUser()
-                        ? "rounded-xl bg-muted border border-[#E6E1D7] dark:border-[#32302B] p-3 gap-1.5"
+                        ? isJumped()
+                          ? "rounded-xl bg-sip-dot/10 border border-sip-dot/50 p-3 gap-1.5"
+                          : "rounded-xl bg-muted border border-[#E6E1D7] dark:border-[#32302B] p-3 gap-1.5"
                         : "rounded-xl bg-white dark:bg-[#181716] border border-border p-3.5 gap-2"
                     }
                   >
@@ -617,10 +827,14 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     <If
                       when={isUser()}
                       else={
-                        <TextView
-                          markdown={turn().content}
-                          selectable
-                          links="open"
+                        <AiArtifactMessage
+                          markdown={() => turn().content}
+                          onRegenerateVideo={(p) =>
+                            void runBookVideoGen(p, "换一种全新创意重做讲解视频")
+                          }
+                          onImagePress={({ image }) =>
+                            openMarkdownImageLightbox(turn().content, image.src)
+                          }
                           styles={chatMarkdownStyles()}
                           class="text-foreground"
                         />
@@ -632,60 +846,120 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     </If>
 
                     <If when={!isUser()}>
-                      <View class="flex-row items-center justify-between pt-1.5 border-t border-[#F2EFEA] dark:border-[#23221F]">
-                        <Text class="text-[10.5px] text-muted-foreground">
-                          {turn().interrupted ? "已中断 · " : ""}
-                          {turn().model || "AI"}
-                        </Text>
-                        <View class="flex-row items-center gap-2">
-                          <View
-                            onPress={() => {
-                              void Clipboard.write({ text: turn().content });
-                              notify("已复制回答");
-                            }}
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded px-2 py-1 hover:bg-accent"
-                          >
-                            <Ico icon={Copy} size={11} class="text-muted-foreground" />
-                            <Text class="text-[11px] text-muted-foreground">复制</Text>
-                          </View>
-                          <View
-                            onPress={() =>
-                              startSaveAiReply(
-                                idx(),
-                                turn().content,
-                                prevUser()?.sourceQuote,
-                                prevUser()?.sourceCfi,
-                                prevUser()?.sourcePage
-                              )
-                            }
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded px-2 py-1 hover:bg-accent"
-                          >
-                            <Ico icon={savedKeys()[saveKey()] ? Check : Bookmark} size={11} class={SIP_ACCENT.icon} />
-                            <Text class="text-[11px] text-muted-foreground">
-                              {savedKeys()[saveKey()] ? "已存笔记" : "存为笔记"}
-                            </Text>
-                          </View>
-                        </View>
-                      </View>
+                      <AiSourceStack
+                        sources={() => extractAnswerSources(turn().content)}
+                      />
+                      <AiAnswerActionBar
+                        modelLabel={() =>
+                          `${turn().interrupted ? "已中断 · " : ""}${turn().model || "AI"}`
+                        }
+                        content={() => turn().content}
+                        drawing={() => aiDrawingTurnIdx() === idx()}
+                        onDrawDiagram={() =>
+                          void runBookImageGen(
+                            buildDiagramPromptFromAnswer(turn().content, props.book().title),
+                            "将上面的回答画成知识图解",
+                            idx()
+                          )
+                        }
+                        videoGenerating={() => bookVideoGen.busy()}
+                        suggestVideo={() => shouldSuggestVideoForAnswer(turn().content)}
+                        onGenerateVideo={() =>
+                          void runBookVideoGen(
+                            `请基于以下读书问答与书中内容制作一条有洞见的讲解视频：\n${turn().content.slice(0, 1800)}`,
+                            "将上面的回答生成讲解视频"
+                          )
+                        }
+                        onSaveNote={() =>
+                          startSaveAiReply(
+                            idx(),
+                            turn().content,
+                            prevUser()?.sourceQuote,
+                            prevUser()?.sourceCfi,
+                            prevUser()?.sourcePage
+                          )
+                        }
+                      />
                     </If>
                   </View>
                 );
               }}
             </Each>
 
-            <If when={sending()}>
-              <View class="rounded-xl bg-white dark:bg-[#181716] border border-border p-3.5 gap-1.5">
-                <TextView
-                  markdown={streamText() || "正在思考书中语境…"}
-                  streamingCaret={<AiStreamCaret />}
-                  styles={chatMarkdownStyles()}
-                  class="text-foreground"
-                />
-              </View>
+            {/* Local Book Generated Image Turns */}
+            <Each of={localBookImageTurns().filter((t) => t.bookId === props.book().id)}>
+              {(imgTurn) => (
+                <View
+                  class={
+                    imgTurn().role === "user"
+                      ? "rounded-xl bg-[#FFF6EE] dark:bg-[#261E18] border border-[#F3DEC8] dark:border-[#3A2B1F] p-3 self-end max-w-[88%]"
+                      : "rounded-xl bg-white dark:bg-[#181716] border border-border p-3.5 gap-1.5"
+                  }
+                >
+                  <If
+                    when={imgTurn().role === "user"}
+                    else={
+                      <View class="gap-1.5">
+                        <TextView
+                          markdown={imgTurn().content}
+                          selectable
+                          links="open"
+                          onImagePress={({ image }) =>
+                            openMarkdownImageLightbox(imgTurn().content, image.src)
+                          }
+                          styles={chatMarkdownStyles()}
+                          class="text-foreground"
+                        />
+                        <AiAnswerActionBar
+                          modelLabel={() => imgTurn().model || "ImageGen"}
+                          content={() => imgTurn().content}
+                        />
+                      </View>
+                    }
+                  >
+                    <Text class="text-[13px] leading-[21px] text-foreground">
+                      {imgTurn().content}
+                    </Text>
+                  </If>
+                </View>
+              )}
+            </Each>
+
+            <If when={sending() || aiImageBusy()}>
+              <If
+                when={!aiImageBusy() && streamText().length > 0}
+                else={
+                  <AiThinkingPill
+                    label={() =>
+                      aiImageBusy()
+                        ? "正在调用生图模型绘制图解…"
+                        : "AI 正在结合书中语境思考…"
+                    }
+                    steps={() =>
+                      aiImageBusy()
+                        ? ["解析画图指令与比例", "调用已配置的生图模型渲染", "保存到本地并嵌入对话"]
+                        : ["读取当前章节与选中段落", "流式生成伴读回答"]
+                    }
+                  />
+                }
+              >
+                <View class="rounded-xl bg-white dark:bg-[#181716] border border-border p-3.5 gap-1.5">
+                  <AiArtifactMessage
+                    markdown={() => streamText()}
+                    streaming={() => true}
+                    streamingCaret={<AiStreamCaret />}
+                    styles={chatMarkdownStyles()}
+                    class="text-foreground"
+                  />
+                </View>
+              </If>
+            </If>
+
+            <If when={!sending() && !aiImageBusy() && (activeSession()?.turns?.length ?? 0) > 0}>
+              <AiFollowUpChips
+                suggestions={() => ["用现实案例类比解释", "本章有哪些反直觉观点？", "/画图 把这一章核心概念画成结构图解"]}
+                onPick={(p) => void sendQuestion(p)}
+              />
             </If>
           </Scroll>
 
@@ -788,31 +1062,48 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             </View>
           </If>
 
-          {/* Composer Footer */}
-          <View class="p-3 pt-1.5 border-t border-border bg-white dark:bg-[#161514] gap-2">
-            <View class="flex-row items-center justify-between">
-              <ChatModelPicker />
-            </View>
-            <View class="flex-row items-end gap-2">
-              <View class="flex-1">
-                <Input
-                  value={draft()}
-                  onChange={(e) => onDraftChange(e.value)}
-                  onSubmit={() => void sendQuestion()}
-                  placeholder="围绕本书提问，或输入 / 呼出快捷提示词…"
-                  class="min-h-[36px] rounded-xl border border-border bg-muted px-3 py-2 text-[12.5px] text-foreground"
-                />
-              </View>
-              <SipButton
-                label="发送"
-                loadingLabel="…"
-                loading={() => sending()}
-                icon={Send}
-                variant="primary"
-                onPress={() => void sendQuestion()}
+          <If when={bookVideoGen.busy()}>
+            <View class="px-3">
+              <VideoGenProgressBar
+                message={() => bookVideoGen.stageMessage()}
+                progress={() => bookVideoGen.progress()}
+                onCancel={() => void bookVideoGen.cancel()}
               />
             </View>
-          </View>
+          </If>
+
+          <If when={bookVideoGen.popoverOpen()}>
+            <VideoGenPopover
+              options={() => bookVideoGen.options()}
+              onChange={(patch) => bookVideoGen.updateOptions(patch)}
+              busy={() => bookVideoGen.busy()}
+              onClose={() => bookVideoGen.popoverOpen.set(false)}
+              onGenerate={() =>
+                void runBookVideoGen(
+                  draft().trim() || `请将《${props.book().title}》核心洞见做成一条有创意的讲解短视频`
+                )
+              }
+            />
+          </If>
+
+          {/* Unified ChatGPT / Qiaomu-agent Style Composer */}
+          <AiUnifiedComposer
+            value={() => draft()}
+            onChange={(v) => onDraftChange(v)}
+            onSubmit={() => void sendQuestion()}
+            placeholder={() => "围绕本书提问，或输入 /画图、/视频 描述…"}
+            busy={() => sending() || aiImageBusy() || bookVideoGen.busy()}
+            mode={() => aiChatMode()}
+            onModeChange={(m) => aiChatMode.set(m)}
+            ratio={() => aiImageRatio()}
+            onRatioChange={(r) => aiImageRatio.set(r)}
+            onToggleVideoConfig={() => bookVideoGen.popoverOpen.update((v) => !v)}
+            videoConfigOpen={() => bookVideoGen.popoverOpen()}
+            quickPrompts={() =>
+              bookQuickPrompts().map((qp) => ({ id: qp.id, title: qp.name, prompt: qp.prompt }))
+            }
+            onPickPrompt={(p) => void sendQuestion(p)}
+          />
         </View>
       </If>
 

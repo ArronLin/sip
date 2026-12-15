@@ -752,7 +752,8 @@ pub async fn synthesize_book_tts(state: &SipState, payload: &Value) -> Result<Va
     if engine == "macos" {
         let tmp = state.data_dir.join("tts_cache");
         std::fs::create_dir_all(&tmp)?;
-        let hash = sha256_bytes(format!("mac|{voice}|{text}").as_bytes());
+        let wpm = (185.0 * rate.clamp(0.5, 2.0)).round() as i32;
+        let hash = sha256_bytes(format!("mac|{voice}|{wpm}|{text}").as_bytes());
         let aiff = tmp.join(format!("{}.aiff", &hash[..16]));
         let m4a = tmp.join(format!("{}.m4a", &hash[..16]));
         if !m4a.is_file() {
@@ -760,7 +761,6 @@ pub async fn synthesize_book_tts(state: &SipState, payload: &Value) -> Result<Va
             if !voice.is_empty() {
                 cmd.args(["-v", voice]);
             }
-            let wpm = (185.0 * rate.clamp(0.5, 2.0)).round() as i32;
             cmd.args(["-r", &wpm.to_string(), "-o", &aiff.to_string_lossy(), text]);
             let out = cmd.output()?;
             if !out.status.success() {

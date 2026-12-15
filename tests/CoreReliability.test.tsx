@@ -36,6 +36,7 @@ import {
   trackBookProgressSave,
 } from "../src/store/bookStore";
 import type { BookItem, HighlightItem, PersonalFeed, RssArticle } from "../src/types";
+import { buildUnifiedBilingualDocument } from "../src/components/BilingualArticleBody";
 import {
   extractTranslatableBlocks,
   isPredominantlyForeignArticle,
@@ -596,4 +597,69 @@ test("CLI Agent 路由自愈：当旧 chatProvider 指向未配置 Key 的云服
     activeChatProviderId.set(prevChatP);
     activeChatModel.set(prevChatM);
   }
+});
+
+test("双语对照统一文档：原文与中文译文合并到单一 TextViewDocument，支持译文选中、跨段拖选与双语划线", () => {
+  const html = `
+    <p>Protect your mornings, your sleep, your marriage, and your word.</p>
+    <p>You can get almost everything else wrong and still end up with a great life.</p>
+  `;
+  const extracted = extractTranslatableBlocks(html);
+  const items = extracted.blocks.map((blk) => ({
+    blk,
+    preparedDoc: TextView.parseHtml(blk.rawHtml),
+  }));
+  const translations: Record<string, string> = {
+    "Protect your mornings, your sleep, your marriage, and your word.": "守护好你的清晨、睡眠、婚姻与诺言。",
+    "You can get almost everything else wrong and still end up with a great life.": "哪怕其他事情几乎全都做错，你依然能拥有精彩的人生。",
+  };
+
+  const doc = buildUnifiedBilingualDocument(items, {
+    translations,
+    mode: "bilingual",
+    order: "orig-first",
+    style: "subtle",
+    mutedColor: "#666666",
+    accentColor: "#B44508",
+    inkColor: "#14161A",
+  });
+  // All 4 blocks (2 original + 2 Chinese translations) live inside ONE TextViewDocument for cross-paragraph selection
+  expect(doc.blocks.length).toBe(4);
+  const json = JSON.stringify(doc);
+  expect(json).toContain("Protect your mornings");
+  expect(json).toContain("守护好你的清晨、睡眠、婚姻与诺言。");
+  expect(json).toContain("哪怕其他事情几乎全都做错，你依然能拥有精彩的人生。");
+
+  // Highlighting works on both English original and Chinese translation text inside the unified document
+  const hlZh: HighlightItem = {
+    id: "hl-zh-1",
+    sourceKind: "article",
+    sourceId: "a1",
+    sourceTitle: "T",
+    sourceAuthor: "A",
+    sourceUrl: "",
+    quoteOrig: "守护好你的清晨",
+    quoteZh: "",
+    note: "",
+    color: "amber",
+    timeLabel: "",
+    createdAt: 1,
+    tags: [],
+    anchorJson: "{}",
+    positionOrder: 1,
+  };
+  const decorated = applyHighlightsToDocument(doc, [hlZh], "light");
+  expect(JSON.stringify(decorated.blocks[1])).toContain('"type":"highlight"');
+
+  // Paper style uses borderless blockquote wrapper for Chinese blocks
+  const paperDoc = buildUnifiedBilingualDocument(items, {
+    translations,
+    mode: "bilingual",
+    order: "zh-first",
+    style: "paper",
+    mutedColor: "#666666",
+    accentColor: "#B44508",
+    inkColor: "#14161A",
+  });
+  expect(paperDoc.blocks[0]?.type).toBe("blockquote");
 });

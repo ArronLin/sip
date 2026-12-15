@@ -20,9 +20,20 @@ import {
   Text,
   untracked,
   View,
+  type ViewRef,
 } from "nsh";
 import { colorScheme } from "nsh";
 import { SelectionBar,selectionAction } from "./SelectionTools";
+import { TtsTransportBar } from "./TtsTransportBar";
+import { resolveActiveTtsProfile } from "../utils/ttsCatalog";
+import { sipTts } from "../utils/ttsController";
+import {
+  extractArticleSpeechSentences,
+  getSavedTtsIndex,
+  speechFingerprint,
+  splitSpeechSentences,
+  chunkingForEngine,
+} from "../utils/ttsText";
 import {articlePassage,prefs,tools,names,type Tool} from "../store/selection";
 import { sentenceFor } from "./WordCard";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
@@ -55,6 +66,7 @@ import {
   inspectorVisible,
   inspectorWidth,
   notify,
+  notifyFileSaved,
   openImageLightbox,
   openPosterForQuote,
   openSettingsPage,
@@ -113,8 +125,28 @@ import {
   parseHighlightColor,
   stripHighlightColorTag,
 } from "../utils/textHighlights";
-import { AiChatEmptyIntro, AiQuickPromptMenu, AiStreamCaret } from "./AiChatEmptyIntro";
-import { ChatModelPicker } from "./ChatModelPicker";
+import { ARTICLE_PROMPTS, AiChatEmptyIntro, AiStreamCaret } from "./AiChatEmptyIntro";
+import { AiArtifactMessage } from "./AiArtifactCard";
+import {
+  AiAnswerActionBar,
+  AiFollowUpChips,
+  AiQuestionNavRail,
+  AiSourceStack,
+  AiThinkingPill,
+  AiUnifiedComposer,
+  buildDiagramPromptFromAnswer,
+  extractAnswerSources,
+  detectImageIntent,
+  enrichImagePromptWithContext,
+  parseImageCommand,
+  type AiComposerMode,
+  type ImageAspectRatio,
+} from "./AiChatPrimitives";
+import { expandSlashQuickPrompt } from "../utils/quickPrompts";
+import { useChatVideoGen } from "../utils/useChatVideoGen";
+import { detectVideoIntent, shouldSuggestVideoForAnswer } from "../utils/videoArtifacts";
+import { VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
+import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
 import {
   Archive,
   Bookmark,
@@ -279,14 +311,14 @@ export function ArticleReader() {
   const audioTime = signal(0);
   const audioDur = signal(0);
   const readProgress = signal(0);
-  const ttsLoading = signal(false);
-  const ttsPlaying = signal(false);
+  const ARTICLE_TTS_OWNER = "article-reader";
+  const ttsOpen = signal(false);
+  const ttsLoading = computed(() => ttsOpen() && sipTts.isOwner(ARTICLE_TTS_OWNER) && sipTts.state() === "loading");
+  const ttsPlaying = computed(() => ttsOpen() && sipTts.isOwner(ARTICLE_TTS_OWNER) && sipTts.state() === "playing");
   let player: AudioPlayer | null = null;
-  let ttsPlayer: AudioPlayer | null = null;
   let loadedAudioUrl = "";
   let audioAnchorSec = 0;
   let audioReqId = 0;
-  let ttsReqId = 0;
   let readerMounted = true;
   let lastReadAloudTick = articleReadAloudTick();
 
@@ -339,18 +371,8 @@ export function ArticleReader() {
   });
 
   function stopTts() {
-    ttsReqId++;
-    if (ttsPlayer) {
-      try {
-        ttsPlayer.pause();
-        ttsPlayer.dispose();
-      } catch {
-        // ignore
-      }
-      ttsPlayer = null;
-    }
-    ttsPlaying.set(false);
-    ttsLoading.set(false);
+    sipTts.stop(ARTICLE_TTS_OWNER);
+    ttsOpen.set(false);
   }
 
   let lastResetArticleId: string | null = null;
@@ -418,84 +440,77 @@ export function ArticleReader() {
     }
   });
 
-  async function toggleReadAloud() {
-    if (ttsPlaying()) {
-      stopTts();
-      return;
-    }
+  function startArticleReadAloud(opts: { selectionText?: string; fromStart?: boolean } = {}) {
     const art = activeArticle();
-    if (!art || ttsLoading()) return;
-    const raw =
-      articleVersion() === "rewrite" && art.rewriteBody
-        ? art.rewriteBody
-        : articleVersion() === "translation" && art.translationMd
-          ? art.translationMd
+    if (!art) return;
+    const prof = resolveActiveTtsProfile();
+    let sentences: string[];
+    let selectionOnly = false;
+    let progressKey: string | undefined;
+    let fingerprint: string | undefined;
+    let startIdx = 0;
+
+    if (opts.selectionText && opts.selectionText.trim()) {
+      const { maxLength, clauses } = chunkingForEngine(prof.engine);
+      sentences = splitSpeechSentences(opts.selectionText.trim(), { maxLength, clauses });
+      selectionOnly = true;
+    } else {
+      const isRewrite = articleVersion() === "rewrite" && Boolean(art.rewriteBody);
+      const isTranslation = articleVersion() === "translation" && Boolean(art.translationMd);
+      const isHtml = !isRewrite && !isTranslation && !isSocialArticle() && Boolean(art.contentHtml);
+      const raw = isRewrite
+        ? art.rewriteBody!
+        : isTranslation
+          ? art.translationMd!
           : isSocialArticle()
             ? socialPrepared()?.plainBody || art.summary
             : art.contentHtml || art.summary;
-    const prefix = isSocialArticle()
-      ? (socialPrepared()?.hasDistinctHeadline ? `${displayTitle()}。` : "")
-      : `${displayTitle()}。`;
-    const plain = `${prefix}${raw.replace(/<[^>]+>/g, " ").replace(/[#*_>`]/g, " ").replace(/\s+/g, " ").trim()}`.slice(
-      0,
-      900
-    );
-    if (!plain) return;
-    const reqId = ++ttsReqId;
-    const targetId = art.id;
-    ttsLoading.set(true);
-    try {
-      const u = unifiedSettings();
-      const sub = (u?.subcast ?? {}) as Record<string, unknown>;
-      const engine =
-        (typeof sub.ttsEngine === "string" && sub.ttsEngine && sub.ttsEngine !== "system"
-          ? sub.ttsEngine
-          : "edge");
-      const preset = u?.ttsPresets?.find((p) => p.id === engine);
-      const svcMap = (sub.ttsServices as Record<string, { voice?: string }> | undefined) ?? {};
-      const svcVoice = typeof svcMap[engine]?.voice === "string" ? svcMap[engine]!.voice!.trim() : "";
-      const globalVoice = typeof sub.ttsVoice === "string" ? sub.ttsVoice.trim() : "";
-      const voice = svcVoice || preset?.voice || globalVoice || undefined;
-      const rate = typeof sub.ttsRate === "number" ? sub.ttsRate : 1.0;
-      const res = await sipApi.ttsPreview({
-        engine,
-        protocol: preset?.protocol,
-        voice,
-        model: preset?.model,
-        baseUrl: preset?.baseUrl,
-        resource: preset?.resource ?? undefined,
-        rate,
-        text: plain,
+      const title = isSocialArticle()
+        ? socialPrepared()?.hasDistinctHeadline
+          ? displayTitle()
+          : ""
+        : displayTitle();
+      sentences = extractArticleSpeechSentences(raw || "", {
+        isHtml,
+        title,
+        engine: prof.engine,
       });
-      if (!readerMounted || reqId !== ttsReqId || activeArticle()?.id !== targetId) return;
-      if (ttsPlayer) {
-        try {
-          ttsPlayer.pause();
-          ttsPlayer.dispose();
-        } catch {
-          // ignore
-        }
-        ttsPlayer = null;
-      }
-      const fileUrl = res.path.startsWith("file://") ? res.path : `file://${res.path}`;
-      ttsPlayer = new AudioPlayer(fileUrl, { rate: 1 });
-      ttsPlayer.on("end", () => ttsPlaying.set(false));
-      ttsPlayer.on("error", () => ttsPlaying.set(false));
-      await ttsPlayer.play();
-      if (!readerMounted || reqId !== ttsReqId || activeArticle()?.id !== targetId) {
-        stopTts();
-        return;
-      }
-      ttsPlaying.set(true);
-    } catch (e) {
-      if (readerMounted && reqId === ttsReqId) {
-        notify(`朗读启动失败：${String(e)}`, "error");
-      }
-    } finally {
-      if (reqId === ttsReqId) {
-        ttsLoading.set(false);
+      progressKey = `article:${art.id}:${articleVersion()}`;
+      fingerprint = speechFingerprint(sentences.join("\n"));
+      if (!opts.fromStart) {
+        startIdx = getSavedTtsIndex(progressKey, fingerprint, sentences.length);
       }
     }
+
+    if (!sentences.length) {
+      notify("当前文章没有可朗读的文字内容");
+      return;
+    }
+
+    ttsOpen.set(true);
+    sipTts.start({
+      ownerId: ARTICLE_TTS_OWNER,
+      items: sentences.map((text) => ({ text })),
+      index: startIdx,
+      profile: prof,
+      progressKey,
+      fingerprint,
+      selectionOnly,
+    });
+  }
+
+  function toggleReadAloud() {
+    if (ttsOpen() && sipTts.isOwner(ARTICLE_TTS_OWNER)) {
+      stopTts();
+      return;
+    }
+    const sel = selectedText().trim();
+    if (sel) {
+      dismissSelection();
+      startArticleReadAloud({ selectionText: sel });
+      return;
+    }
+    startArticleReadAloud();
   }
 
   function toggleInlineAudio(url: string) {
@@ -688,6 +703,7 @@ export function ArticleReader() {
         }
         if (translatedCount === 0) {
           const msg = "未能获取双语译文，请检查网络代理或 AI 模型配置";
+          auxiliaryModelHealth.reportFailure("bilingualArticle", msg);
           bilingualError.set(msg);
           if (force) {
             notify(msg, "error", {
@@ -696,6 +712,7 @@ export function ArticleReader() {
             });
           }
         } else {
+          auxiliaryModelHealth.reportSuccess("bilingualArticle");
           bilingualError.set(null);
           if (force) {
             notify("已更新全文双语对照");
@@ -705,6 +722,7 @@ export function ArticleReader() {
       .catch((err) => {
         if (req !== bilingualReqId || activeArticle()?.id !== targetId) return;
         const msg = String(err).replace(/^Error:\s*/i, "") || "双语翻译请求失败";
+        auxiliaryModelHealth.reportFailure("bilingualArticle", msg);
         bilingualError.set(msg);
         if (force) {
           notify(`重新翻译失败：${msg}`, "error", {
@@ -774,11 +792,127 @@ export function ArticleReader() {
     notify("已复制文章 Markdown 到剪贴板");
   }
 
+  const aiChatMode = signal<AiComposerMode>("ask");
+  const aiImageRatio = signal<ImageAspectRatio>("1:1");
+  const aiImageBusy = signal(false);
+  const jumpedArticleTurnIdx = signal<number | null>(null);
+  const articleTurnRefs = new Map<number, ViewRef>();
+  let articleJumpTimer: ReturnType<typeof setTimeout> | null = null;
+  cleanup(() => {
+    if (articleJumpTimer) clearTimeout(articleJumpTimer);
+  });
+  const aiDrawingTurnIdx = signal<number | null>(null);
+  const articleVideoGen = useChatVideoGen();
+
+  async function runArticleVideoGen(promptText: string, displayUserLabel?: string) {
+    const cleanPrompt = promptText.trim() || `请将《${displayTitle()}》做成一条通俗有洞见的知识讲解短视频`;
+    if (articleVideoGen.busy() || aiImageBusy() || articleChatBusy()) return;
+    const art = activeArticle();
+    articleChat.update((list) => [
+      ...list,
+      { role: "user", content: displayUserLabel || `/视频 ${cleanPrompt}`, createdAt: Date.now() },
+    ]);
+    const images: Array<{ url: string; caption?: string }> = [];
+    if (art?.image) images.push({ url: art.image, caption: displayTitle() });
+    await articleVideoGen.start({
+      prompt: cleanPrompt,
+      title: displayTitle(),
+      sourceText: (art?.rewriteBody || art?.summary || "").slice(0, 12000),
+      sourceHtml: art?.contentHtml || "",
+      contentKind: "article",
+      images,
+      onSuccess: (markdown, modelLabel) => {
+        articleChat.update((list) => [
+          ...list,
+          { role: "assistant", content: markdown, model: modelLabel, createdAt: Date.now() },
+        ]);
+      },
+      onError: (errMd) => {
+        articleChat.update((list) => [
+          ...list,
+          { role: "assistant", content: errMd, model: "VideoGen", createdAt: Date.now() },
+        ]);
+      },
+    });
+  }
+
+  async function runArticleImageGen(promptText: string, displayUserLabel?: string, turnIdx?: number) {
+    if (!promptText.trim() || aiImageBusy() || articleChatBusy()) return;
+    aiImageBusy.set(true);
+    if (turnIdx !== undefined) aiDrawingTurnIdx.set(turnIdx);
+    const now = Date.now();
+    articleChat.update((list) => [
+      ...list,
+      { role: "user", content: displayUserLabel || `/画图 ${promptText}`, createdAt: now },
+    ]);
+    try {
+      const art = activeArticle();
+      const enrichedPrompt = enrichImagePromptWithContext(promptText, {
+        title: displayTitle() || art?.title || "",
+        body: art?.contentHtml || art?.summary || "",
+        kindLabel: "文章",
+      });
+      const res = await sipApi.generateChatImage({
+        prompt: enrichedPrompt,
+        aspectRatio: aiImageRatio(),
+      });
+      const caption = res.revisedPrompt ? `\n\n${res.revisedPrompt}` : "";
+      articleChat.update((list) => [
+        ...list,
+        {
+          role: "assistant",
+          content: `${res.markdown}${caption}`,
+          model: `${res.provider} · ${res.model} (${(res.elapsedMs / 1000).toFixed(1)}s)`,
+          createdAt: Date.now(),
+        },
+      ]);
+      notify("图解已生成，点击图片可放大查看");
+    } catch (e) {
+      const msg = String(e).replace(/^Error:\s*/, "");
+      articleChat.update((list) => [
+        ...list,
+        {
+          role: "assistant",
+          content: `生图失败：${msg}\n\n你可以在「设置 → AI 模型 → 按场景分配 → 对话生图与视觉图解」中切换或配置生图模型。`,
+          model: "ImageGen",
+          createdAt: Date.now(),
+        },
+      ]);
+      notify(`生图失败：${msg}`, "error");
+    } finally {
+      aiImageBusy.set(false);
+      aiDrawingTurnIdx.set(null);
+    }
+  }
+
   async function submitAiQuestion(preset?: string) {
-    const q = (preset ?? aiQuestion()).trim();
-    if (!q || articleChatBusy()) return;
+    const rawQ = (preset ?? aiQuestion()).trim();
+    if (!rawQ || articleChatBusy() || aiImageBusy() || articleVideoGen.busy()) return;
     if (!preset) aiQuestion.set("");
+    const q = expandSlashQuickPrompt(rawQ, "article") ?? rawQ;
+    const vidIntent = detectVideoIntent(q);
+    if (aiChatMode() === "video" || vidIntent.mode === "direct") {
+      const promptText = vidIntent.mode === "direct" ? vidIntent.prompt : q;
+      await runArticleVideoGen(promptText, q);
+      return;
+    }
+    const intent = detectImageIntent(q);
+    if (aiChatMode() === "draw" || intent.mode === "direct") {
+      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(q) || q);
+      await runArticleImageGen(promptText, q);
+      return;
+    }
     await askActiveArticle(q);
+    if (intent.mode === "with_answer") {
+      const msgs = articleChat();
+      const last = [...msgs].reverse().find((m) => m.role === "assistant" && m.content.trim());
+      if (last) {
+        await runArticleImageGen(
+          buildDiagramPromptFromAnswer(last.content, displayTitle()),
+          "自动配图"
+        );
+      }
+    }
   }
 
   async function handleSaveArticleHighlight() {
@@ -1002,6 +1136,8 @@ export function ArticleReader() {
         marginBottom: 16,
       },
       image: {
+        maxWidth: "100%" as const,
+        objectFit: "contain" as const,
         borderRadius: 10,
         marginTop: 14,
         marginBottom: 14,
@@ -1342,7 +1478,7 @@ export function ArticleReader() {
                         : null;
                   const html = buildArticlePdfHtml(art, { zhMarkdown: zhMd });
                   const res = await sipApi.exportPdf(displayTitle(), html);
-                  notify(`已导出 PDF：${res.path}`);
+                  notifyFileSaved(`已导出 PDF：${res.path.split("/").pop() || res.path}`, res.path);
                 } catch (e) {
                   notify(`导出 PDF 失败：${String(e)}`, "error");
                 }
@@ -1523,6 +1659,14 @@ export function ArticleReader() {
         </View>
       </If>
 
+      {/* Unified Zero-Jitter Article Read-Aloud Bar */}
+      <If when={ttsOpen() && Boolean(activeArticle())}>
+        <TtsTransportBar
+          onClose={stopTts}
+          onRestart={() => startArticleReadAloud({ fromStart: true })}
+        />
+      </If>
+
       {/* Main Article Scroll Canvas */}
       <Scroll
         class={
@@ -1673,13 +1817,13 @@ export function ArticleReader() {
                             <View class="flex-row flex-wrap items-center gap-3 pt-0.5">
                               <View class="flex-row items-center gap-1">
                                 <Ico icon={ChevronUp} size={13.5} class={SIP_ACCENT.icon} />
-                                <Text class="text-[12px] font-mono tabular-nums font-medium text-foreground/85">
+                                <Text class="text-[12px] tabular-nums font-medium text-foreground/85">
                                   {`${hm?.likes ?? 0}`}
                                 </Text>
                               </View>
                               <View class="flex-row items-center gap-1">
                                 <Ico icon={MessageSquare} size={12} class="text-muted-foreground" />
-                                <Text class="text-[12px] font-mono tabular-nums text-muted-foreground">
+                                <Text class="text-[12px] tabular-nums text-muted-foreground">
                                   {`${hm?.replies ?? 0}`}
                                 </Text>
                               </View>
@@ -2489,6 +2633,7 @@ export function ArticleReader() {
             onPressOutside={dismissSelection} onCancel={dismissSelection}>
             <View onMouseEnter={()=>{pillHovered=true;cancelDismissTimer();}} onMouseLeave={()=>{pillHovered=false;}}>
               <SelectionBar prefix="article" passage={passage} close={dismissSelection} ask={askSelectedText}
+                read={()=>{const t=selectedText();dismissSelection();if(t)startArticleReadAloud({selectionText:t});}}
                 noteOpen={selectionNoteOpen} hold={v=>{savingSelection.set(v);if(!v)selectionNoteOpen.set(false);}}
                 afterNote={()=>{inspectorVisible.set(true);inspectorTab.set("notes");}}
                 canLookup={/[a-zA-Z]/.test(selectedText())}/>
@@ -2709,6 +2854,21 @@ export function ArticleReader() {
             {/* Tab 1: AI 对话 (SubCast-style empty intro + real-time streaming replies) */}
             <If when={inspectorTab() === "ai"}>
               <View class="flex-1 flex-col overflow-hidden">
+                <AiQuestionNavRail
+                  items={() =>
+                    articleChat()
+                      .map((t, i) => ({ index: i, role: t.role, label: t.content }))
+                      .filter((t) => t.role === "user")
+                      .map(({ index, label }) => ({ index, label }))
+                  }
+                  activeIndex={() => jumpedArticleTurnIdx()}
+                  onJump={(turnIdx) => {
+                    jumpedArticleTurnIdx.set(turnIdx);
+                    articleTurnRefs.get(turnIdx)?.reveal({ vertical: "start", animated: true });
+                    if (articleJumpTimer) clearTimeout(articleJumpTimer);
+                    articleJumpTimer = setTimeout(() => jumpedArticleTurnIdx.set(null), 1600);
+                  }}
+                />
                 <Scroll class="flex-1" contentClass="p-3.5 gap-3">
                   <If
                     when={
@@ -2748,11 +2908,17 @@ export function ArticleReader() {
                     }
                   >
                     <Each of={articleChat()}>
-                      {(turn) => (
+                      {(turn, idx) => (
                         <View
+                          ref={(r) => {
+                            if (r) articleTurnRefs.set(idx(), r);
+                            else articleTurnRefs.delete(idx());
+                          }}
                           class={
                             turn().role === "user"
-                              ? "rounded-2xl bg-primary px-3.5 py-2.5 self-end max-w-[88%]"
+                              ? jumpedArticleTurnIdx() === idx()
+                                ? "rounded-2xl bg-primary border border-sip-dot px-3.5 py-2.5 self-end max-w-[88%]"
+                                : "rounded-2xl bg-primary border border-transparent px-3.5 py-2.5 self-end max-w-[88%]"
                               : "rounded-2xl border border-border bg-card px-3.5 py-3"
                           }
                         >
@@ -2760,9 +2926,11 @@ export function ArticleReader() {
                             when={turn().role === "user"}
                             else={
                               <View class="gap-1.5">
-                                <TextView
-                                  markdown={turn().content}
-                                  selectable
+                                <AiArtifactMessage
+                                  markdown={() => turn().content}
+                                  onRegenerateVideo={(p) =>
+                                    void runArticleVideoGen(p, "换一种全新创意重做讲解视频")
+                                  }
                                   onImagePress={({ image }) =>
                                     openMarkdownImageLightbox(
                                       turn().content,
@@ -2807,23 +2975,29 @@ export function ArticleReader() {
                                     />
                                   </View>
                                 </If>
-                                <View class="flex-row items-center justify-between pt-1.5 border-t border-border">
-                                  <Text class="text-[10px] font-mono text-muted-foreground">
-                                    {turn().model || "AI"}
-                                  </Text>
-                                  <View
-                                    onPress={() => {
-                                      void Clipboard.write({ text: turn().content });
-                                      notify("已复制回答内容");
-                                    }}
-                                    role="button"
-                                    style={{ cursor: "pointer" }}
-                                    class="flex-row items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent active:opacity-75"
-                                  >
-                                    <Ico icon={Copy} size={10} class="text-muted-foreground" />
-                                    <Text class="text-[10px] text-muted-foreground">复制</Text>
-                                  </View>
-                                </View>
+                                <AiSourceStack
+                                  sources={() => extractAnswerSources(turn().content)}
+                                />
+                                <AiAnswerActionBar
+                                  modelLabel={() => turn().model || "AI"}
+                                  content={() => turn().content}
+                                  drawing={() => aiDrawingTurnIdx() === idx()}
+                                  onDrawDiagram={() =>
+                                    void runArticleImageGen(
+                                      buildDiagramPromptFromAnswer(turn().content, displayTitle()),
+                                      "将上面的回答画成知识图解",
+                                      idx()
+                                    )
+                                  }
+                                  videoGenerating={() => articleVideoGen.busy()}
+                                  suggestVideo={() => shouldSuggestVideoForAnswer(turn().content)}
+                                  onGenerateVideo={() =>
+                                    void runArticleVideoGen(
+                                      `请基于以下回答与原文内容制作一条通俗有洞见的讲解视频：\n${turn().content.slice(0, 1800)}`,
+                                      "将上面的回答生成讲解视频"
+                                    )
+                                  }
+                                />
                               </View>
                             }
                           >
@@ -2836,26 +3010,34 @@ export function ArticleReader() {
                     </Each>
                   </If>
 
-                  {/* Live Streaming Assistant Reply */}
-                  <If when={articleChatBusy()}>
+                  {/* Live Streaming Assistant Reply or Image Generation Progress */}
+                  <If when={articleChatBusy() || aiImageBusy()}>
                     <If
                       when={Boolean(
-                        articleChatStream() &&
+                        !aiImageBusy() &&
+                          articleChatStream() &&
                           articleChatStream()?.articleId === activeArticle()?.id &&
                           (articleChatStream()?.text ?? "").length > 0
                       )}
                       else={
-                        <View class="flex-row items-center gap-2 rounded-2xl border border-border bg-card px-3.5 py-3">
-                          <SipSpinner size={14} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
-                          <Text class="text-[12px] text-muted-foreground">
-                            AI 正在结合全文思考…
-                          </Text>
-                        </View>
+                        <AiThinkingPill
+                          label={() =>
+                            aiImageBusy()
+                              ? "正在调用生图模型绘制图解…"
+                              : "AI 正在结合全文思考…"
+                          }
+                          steps={() =>
+                            aiImageBusy()
+                              ? ["解析画图指令与比例", "调用已配置的生图模型渲染", "保存到本地并嵌入对话"]
+                              : ["读取当前文章上下文", "流式生成精读回答"]
+                          }
+                        />
                       }
                     >
                       <View class="rounded-2xl border border-border bg-card px-3.5 py-3">
-                        <TextView
-                          markdown={articleChatStream()?.text ?? ""}
+                        <AiArtifactMessage
+                          markdown={() => articleChatStream()?.text ?? ""}
+                          streaming={() => true}
                           streamingCaret={<AiStreamCaret />}
                           selectable
                           onImagePress={({ image }) =>
@@ -2885,67 +3067,55 @@ export function ArticleReader() {
                       </View>
                     </If>
                   </If>
+
+                  <If when={articleVideoGen.busy()}>
+                    <VideoGenProgressBar
+                      message={() => articleVideoGen.stageMessage()}
+                      progress={() => articleVideoGen.progress()}
+                      onCancel={() => void articleVideoGen.cancel()}
+                    />
+                  </If>
+
+                  <If when={!articleChatBusy() && !aiImageBusy() && !articleVideoGen.busy() && articleChat().length > 0}>
+                    <AiFollowUpChips
+                      suggestions={() => ["用通俗例子再讲一遍", "列出 3 个反方观点", "/视频 把本文核心洞见做成讲解短视频"]}
+                      onPick={(p) => void submitAiQuestion(p)}
+                    />
+                  </If>
                 </Scroll>
 
-                {/* SubCast-Style Article AI Composer with Live Model Picker + Quiet Prompt Menu */}
-                <View class="p-3 border-t border-border bg-sidebar gap-2">
-                  <View class="rounded-xl border border-border bg-card px-3 py-2">
-                    <Input
-                      value={aiQuestion()}
-                      placeholder="就这篇文章提问…"
-                      onChange={(e) => aiQuestion.set(e.value)}
-                      onSubmit={() => void submitAiQuestion()}
-                      class="text-[13px] text-foreground"
-                    />
-                  </View>
-                  <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-row items-center gap-1 flex-1 min-w-0">
-                      <ChatModelPicker />
-                      <If when={articleChat().length > 0}>
-                        <AiQuickPromptMenu
-                          kind="article"
-                          disabled={() => articleChatBusy()}
-                          onSelect={(prompt) => void submitAiQuestion(prompt)}
-                        />
-                      </If>
-                    </View>
-                    <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-                      <If when={articleChat().length > 0}>
-                        <View
-                          onPress={() => void clearActiveArticleChat()}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="rounded-md border border-border bg-card px-2 py-1 active:opacity-75"
-                        >
-                          <Text class="text-[10.5px] text-muted-foreground">清空</Text>
-                        </View>
-                      </If>
-                      <View
-                        onPress={() => void submitAiQuestion()}
-                        role="button"
-                        style={{ cursor: articleChatBusy() ? "default" : "pointer" }}
-                        class={
-                          articleChatBusy()
-                            ? "rounded-lg bg-primary/60 px-2.5 py-1.5"
-                            : "rounded-lg bg-primary px-2.5 py-1.5 active:opacity-75"
-                        }
-                      >
-                        <If
-                          when={articleChatBusy()}
-                          else={
-                            <Ico icon={Send} size={13} class="text-primary-foreground" />
-                          }
-                        >
-                          <SipSpinner
-                            size={13}
-                            color={activeThemePalette(colorScheme()).btnFg}
-                            trackColor="rgba(128,128,128,0.28)"
-                          />
-                        </If>
-                      </View>
-                    </View>
-                  </View>
-                </View>
+                <If when={articleVideoGen.popoverOpen()}>
+                  <VideoGenPopover
+                    options={() => articleVideoGen.options()}
+                    onChange={(patch) => articleVideoGen.updateOptions(patch)}
+                    busy={() => articleVideoGen.busy()}
+                    onClose={() => articleVideoGen.popoverOpen.set(false)}
+                    onGenerate={() =>
+                      void runArticleVideoGen(
+                        aiQuestion().trim() || `请将《${displayTitle()}》提炼为一条有创意的知识讲解短视频`
+                      )
+                    }
+                  />
+                </If>
+
+                {/* Unified ChatGPT / Qiaomu-agent Style Composer */}
+                <AiUnifiedComposer
+                  value={() => aiQuestion()}
+                  onChange={(v) => aiQuestion.set(v)}
+                  onSubmit={() => void submitAiQuestion()}
+                  placeholder={() => "就这篇文章提问，或输入 /画图、/视频 描述…"}
+                  busy={() => articleChatBusy() || aiImageBusy() || articleVideoGen.busy()}
+                  mode={() => aiChatMode()}
+                  onModeChange={(m) => aiChatMode.set(m)}
+                  ratio={() => aiImageRatio()}
+                  onRatioChange={(r) => aiImageRatio.set(r)}
+                  onToggleVideoConfig={() => articleVideoGen.popoverOpen.update((v) => !v)}
+                  videoConfigOpen={() => articleVideoGen.popoverOpen()}
+                  quickPrompts={() => ARTICLE_PROMPTS}
+                  onPickPrompt={(p) => void submitAiQuestion(p)}
+                  hasTurns={() => articleChat().length > 0}
+                  onClear={() => void clearActiveArticleChat()}
+                />
               </View>
             </If>
 

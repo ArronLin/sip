@@ -11,7 +11,7 @@ import {SelectionBar} from "./SelectionTools";
 import {companionPassage,type Passage} from "../store/selection";
 import {sentenceFor} from "./WordCard";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
-import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { citeTimes,hasCue,playbackTime,showCiteStamps } from "../store/study";
 import { sipApi } from "../api/client";
 import { buildChatPdfHtml, buildEpisodePdfHtml } from "../utils/exportPdfHtml";
@@ -31,6 +31,7 @@ import {
   mediaBusyLabel,
   mediaPanelWidth,
   notify,
+  notifyFileSaved,
   openSettingsPage,
   resetTypographyScope,
   sipSettings,
@@ -59,8 +60,27 @@ import {
   Send,
   Subtitles,
 } from "./Icons";
-import { AiChatEmptyIntro, AiQuickPromptMenu, AiStreamCaret } from "./AiChatEmptyIntro";
-import { ChatModelPicker } from "./ChatModelPicker";
+import { MEDIA_PROMPTS, AiChatEmptyIntro, AiStreamCaret } from "./AiChatEmptyIntro";
+import { AiArtifactMessage } from "./AiArtifactCard";
+import {
+  AiAnswerActionBar,
+  AiFollowUpChips,
+  AiQuestionNavRail,
+  AiSourceStack,
+  AiThinkingPill,
+  AiUnifiedComposer,
+  buildDiagramPromptFromAnswer,
+  extractAnswerSources,
+  detectImageIntent,
+  enrichImagePromptWithContext,
+  parseImageCommand,
+  type AiComposerMode,
+  type ImageAspectRatio,
+} from "./AiChatPrimitives";
+import { expandSlashQuickPrompt } from "../utils/quickPrompts";
+import { useChatVideoGen } from "../utils/useChatVideoGen";
+import { detectVideoIntent, shouldSuggestVideoForAnswer } from "../utils/videoArtifacts";
+import { VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
 import { FontChipStrip } from "./FontPicker";
 import { MediaCardDeckPanel } from "./MediaCardDeckPanel";
 import { SipTooltip } from "./SipTooltip";
@@ -109,6 +129,166 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   const aaOpen = signal(false);
   const questionInput = signal("");
   const resetNextChat = signal(false);
+  const aiChatMode = signal<AiComposerMode>("ask");
+  const aiImageRatio = signal<ImageAspectRatio>("1:1");
+  const aiImageBusy = signal(false);
+  const mediaVideoGen = useChatVideoGen();
+
+  async function runMediaVideoGen(promptText: string, displayUserLabel?: string) {
+    const ep = props.detail().episode;
+    const cleanPrompt =
+      promptText.trim() || `请将这期节目《${ep.title}》做成一条有洞见、有创意的讲解短视频`;
+    if (mediaVideoGen.busy() || aiImageBusy() || Boolean(liveChatStream())) return;
+    localImageTurns.update((list) => [
+      ...list,
+      {
+        episodeId: ep.id,
+        role: "user",
+        content: displayUserLabel || `/视频 ${cleanPrompt}`,
+        createdAt: Date.now(),
+      },
+    ]);
+    const images: Array<{ url: string; caption?: string }> = [];
+    const cover = ep.cover || props.detail().show?.cover;
+    if (cover) images.push({ url: cover, caption: ep.title });
+    const guideText =
+      props.detail().guide ||
+      props.detail().deepArticle ||
+      props.detail().transcript?.segments?.slice(0, 80).map((c) => c.text).join(" ") ||
+      ep.notes ||
+      "";
+    await mediaVideoGen.start({
+      prompt: cleanPrompt,
+      title: ep.title,
+      sourceText: guideText.slice(0, 12000),
+      contentKind: "media",
+      images,
+      onSuccess: (markdown, modelLabel) => {
+        localImageTurns.update((list) => [
+          ...list,
+          {
+            episodeId: ep.id,
+            role: "assistant",
+            content: markdown,
+            model: modelLabel,
+            createdAt: Date.now(),
+          },
+        ]);
+      },
+      onError: (errMd) => {
+        localImageTurns.update((list) => [
+          ...list,
+          {
+            episodeId: ep.id,
+            role: "assistant",
+            content: errMd,
+            model: "VideoGen",
+            createdAt: Date.now(),
+          },
+        ]);
+      },
+    });
+  }
+  const aiDrawingTurnIdx = signal<number | null>(null);
+  const jumpedChatIdx = signal<number | null>(null);
+  const mediaTurnRefs = new Map<number, ViewRef>();
+  let mediaJumpTimer: ReturnType<typeof setTimeout> | null = null;
+  cleanup(() => {
+    if (mediaJumpTimer) clearTimeout(mediaJumpTimer);
+  });
+  const localImageTurns = signal<Array<{ episodeId: string; role: "user" | "assistant"; content: string; model?: string; createdAt?: number }>>([]);
+  const combinedMediaChat = computed(() => {
+    const epId = props.detail().episode.id;
+    const extra = localImageTurns().filter((t) => t.episodeId === epId);
+    return [...props.detail().chat, ...extra];
+  });
+
+  async function runMediaImageGen(promptText: string, displayUserLabel?: string, turnIdx?: number) {
+    if (!promptText.trim() || aiImageBusy() || Boolean(liveChatStream())) return;
+    const epId = props.detail().episode.id;
+    aiImageBusy.set(true);
+    if (turnIdx !== undefined) aiDrawingTurnIdx.set(turnIdx);
+    localImageTurns.update((list) => [
+      ...list,
+      { episodeId: epId, role: "user", content: displayUserLabel || `/画图 ${promptText}`, createdAt: Date.now() },
+    ]);
+    try {
+      const d = props.detail();
+      const transcriptPreview = (d.transcript?.segments ?? [])
+        .slice(0, 40)
+        .map((c) => c.text)
+        .join(" ");
+      const enrichedPrompt = enrichImagePromptWithContext(promptText, {
+        title: d.episode.title,
+        body: d.guide || transcriptPreview,
+        kindLabel: "节目",
+      });
+      const res = await sipApi.generateChatImage({
+        prompt: enrichedPrompt,
+        aspectRatio: aiImageRatio(),
+      });
+      const caption = res.revisedPrompt ? `\n\n${res.revisedPrompt}` : "";
+      localImageTurns.update((list) => [
+        ...list,
+        {
+          episodeId: epId,
+          role: "assistant",
+          content: `${res.markdown}${caption}`,
+          model: `${res.provider} · ${res.model} (${(res.elapsedMs / 1000).toFixed(1)}s)`,
+          createdAt: Date.now(),
+        },
+      ]);
+      notify("图解已生成，点击图片可放大查看");
+    } catch (e) {
+      const msg = String(e).replace(/^Error:\s*/, "");
+      localImageTurns.update((list) => [
+        ...list,
+        {
+          episodeId: epId,
+          role: "assistant",
+          content: `生图失败：${msg}\n\n可在「设置 → AI 模型 → 按场景分配 → 对话生图与视觉图解」中配置生图模型。`,
+          model: "ImageGen",
+          createdAt: Date.now(),
+        },
+      ]);
+      notify(`生图失败：${msg}`, "error");
+    } finally {
+      aiImageBusy.set(false);
+      aiDrawingTurnIdx.set(null);
+    }
+  }
+
+  async function submitMediaQuestion(raw?: string) {
+    const rawQ = (raw ?? questionInput()).trim();
+    if (!rawQ || liveChatStream() || aiImageBusy() || mediaVideoGen.busy()) return;
+    if (!raw) questionInput.set("");
+    const q = expandSlashQuickPrompt(rawQ, "media") ?? rawQ;
+    const vidIntent = detectVideoIntent(q);
+    if (aiChatMode() === "video" || vidIntent.mode === "direct") {
+      const promptText = vidIntent.mode === "direct" ? vidIntent.prompt : q;
+      await runMediaVideoGen(promptText, q);
+      return;
+    }
+    const intent = detectImageIntent(q);
+    if (aiChatMode() === "draw" || intent.mode === "direct") {
+      const promptText = intent.mode === "direct" ? intent.prompt : (parseImageCommand(q) || q);
+      await runMediaImageGen(promptText, q);
+      return;
+    }
+    const shouldReset = resetNextChat();
+    resetNextChat.set(false);
+    await askActiveEpisode(props.detail().episode.id, q, shouldReset);
+    if (intent.mode === "with_answer") {
+      const msgs = props.detail().chat;
+      const last = [...msgs].reverse().find((m) => m.role === "assistant" && m.content.trim());
+      if (last) {
+        await runMediaImageGen(
+          buildDiagramPromptFromAnswer(last.content, props.detail().episode.title),
+          "自动配图"
+        );
+      }
+    }
+  }
   const copiedDeep = signal(false);
   const exportingPdf = signal<"deep" | "guide" | "chat" | null>(null);
   const exportedPdf = signal<"deep" | "guide" | "chat" | null>(null);
@@ -122,7 +302,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     try {
       const res = await sipApi.exportPdf(title, html);
       exportedPdf.set(kind);
-      notify(`已导出 PDF：${res.path}`);
+      notifyFileSaved(`已导出 PDF：${res.path.split("/").pop() || res.path}`, res.path);
       setTimeout(() => {
         if (exportedPdf() === kind) exportedPdf.set(null);
       }, 2200);
@@ -265,6 +445,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
         marginBottom: 16,
       },
       image: {
+        maxWidth: "100%" as const,
+        objectFit: "contain" as const,
         borderRadius: 10,
         marginTop: 12,
         marginBottom: 12,
@@ -380,14 +562,42 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     }
   });
 
+  const panelW = () => (props.width ? props.width() : mediaPanelWidth());
+  const headerW = signal(0);
+  const effectiveHeaderW = () => (headerW() > 0 ? headerW() : panelW());
+
+  const tabDisplayMode = (): "full" | "active-only" | "icons-only" => {
+    const w = effectiveHeaderW();
+    const fiveTabs = isSideLayout();
+    if (fiveTabs) {
+      if (w >= 404) return "full";
+      if (w >= 296) return "active-only";
+      return "icons-only";
+    }
+    if (w >= 340) return "full";
+    if (w >= 260) return "active-only";
+    return "icons-only";
+  };
+
   function UnderlineTab(tabProps: { id: CompanionTab; label: string; icon: string }) {
     const active = () => shownTab() === tabProps.id;
+    const showLabel = () => {
+      const mode = tabDisplayMode();
+      return mode === "full" || (mode === "active-only" && active());
+    };
     return (
       <View
         onPress={() => props.setActiveTab(tabProps.id)}
         role="button"
-        class="h-full flex-row items-center gap-1 px-2"
+        accessibilityLabel={tabProps.label}
+        tooltip={<SipTooltip label={tabProps.label} disabled={showLabel} />}
+        class={
+          showLabel()
+            ? "h-full flex-row items-center gap-1 px-2 hover:bg-muted/50 active:opacity-75"
+            : "h-full w-8 flex-row items-center justify-center hover:bg-muted/50 active:opacity-75"
+        }
         style={{
+          cursor: "pointer",
           flexShrink: 0,
           borderBottomWidth: 2,
           borderBottomColor: active() ? SIP_ACCENT.mark : "transparent",
@@ -395,27 +605,27 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       >
         <Ico
           icon={tabProps.icon}
-          size={12}
+          size={showLabel() ? 12.5 : 14}
           class={
             active()
               ? SIP_ACCENT.text
               : "text-muted-foreground"
           }
         />
-        <Text
-          class={
-            active()
-              ? "text-[12.5px] font-medium text-foreground"
-              : "text-[12.5px] font-medium text-muted-foreground"
-          }
-        >
-          {tabProps.label}
-        </Text>
+        <If when={showLabel()}>
+          <Text
+            class={
+              active()
+                ? "text-[12.5px] font-medium text-foreground"
+                : "text-[12.5px] font-medium text-muted-foreground"
+            }
+          >
+            {tabProps.label}
+          </Text>
+        </If>
       </View>
     );
   }
-
-  const panelW = () => (props.width ? props.width() : mediaPanelWidth());
 
   return (
     <View
@@ -428,9 +638,13 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             canLookup={/[a-zA-Z]/.test(sel().passage.quote.quoteOrig)}/>
         </Overlay>}
       </If>
-      {/* SubCast-Style Right Panel Header: Clean Underline Tabs (字幕 | 精读 | 导读 | 问答) + Aa + Collapse */}
+      {/* SubCast-Style Right Panel Header: Responsive Underline Tabs (字幕 | 精读 | 卡片 | 导读 | 问答) + Aa + Collapse */}
       <View
         desktop={{ windowDrag: true }}
+        onLayout={(e) => {
+          const w = Math.round(e.bounds.size.width);
+          if (w > 0 && w !== headerW()) headerW.set(w);
+        }}
         class="flex-row items-center justify-between px-2.5 border-b border-border overflow-hidden"
         style={{ height: 44 }}
       >
@@ -1447,6 +1661,21 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       {/* Tab 4: AI Q&A (SubCast-style clean intro + real-time streaming answers) */}
       <If when={shownTab() === "chat"}>
         <View class="flex-1 flex-col overflow-hidden">
+          <AiQuestionNavRail
+            items={() =>
+              combinedMediaChat()
+                .map((t, i) => ({ index: i, role: t.role, label: t.content }))
+                .filter((t) => t.role === "user")
+                .map(({ index, label }) => ({ index, label }))
+            }
+            activeIndex={() => jumpedChatIdx()}
+            onJump={(turnIdx) => {
+              jumpedChatIdx.set(turnIdx);
+              mediaTurnRefs.get(turnIdx)?.reveal({ vertical: "start", animated: true });
+              if (mediaJumpTimer) clearTimeout(mediaJumpTimer);
+              mediaJumpTimer = setTimeout(() => jumpedChatIdx.set(null), 1600);
+            }}
+          />
           <Scroll class="flex-1" contentClass="px-4 py-4 gap-3">
             <If
               when={(!resetNextChat() && props.detail().chat.length > 0) || Boolean(liveChatStream())}
@@ -1484,203 +1713,192 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                 </If>
               }
             >
-              <Each of={props.detail().chat}>
-                {(turn) => (
+              <Each of={combinedMediaChat()}>
+                {(turn, idx) => (
                   <View
+                    ref={(r) => {
+                      if (r) mediaTurnRefs.set(idx(), r);
+                      else mediaTurnRefs.delete(idx());
+                    }}
                     class={
                       turn().role === "user"
-                        ? "self-end rounded-2xl bg-primary px-3.5 py-2.5 max-w-[88%]"
+                        ? jumpedChatIdx() === idx()
+                          ? "self-end rounded-2xl bg-primary border border-sip-dot px-3.5 py-2.5 max-w-[88%]"
+                          : "self-end rounded-2xl bg-primary border border-transparent px-3.5 py-2.5 max-w-[88%]"
                         : "self-start rounded-2xl bg-card border border-border px-3.5 py-3 max-w-[96%] gap-1.5"
                     }
                   >
-                    <TextView
-                      onSelectionChange={e=>selectText(turn().role==="user"?"我的提问":"AI 回答",turn().content,e)}
-                      markdown={turn().role==="user"?turn().content:citeTimes(turn().content,props.detail(),showCiteStamps())} onLinkPress={jumpToCue}
-                      onImagePress={({ image }) =>
-                        openMarkdownImageLightbox(turn().content, image.src)
+                    <If
+                      when={turn().role === "user"}
+                      else={
+                        <AiArtifactMessage
+                          markdown={() =>
+                            citeTimes(turn().content, props.detail(), showCiteStamps())
+                          }
+                          onLinkPress={jumpToCue}
+                          onSeekSeconds={props.onSeek}
+                          onRegenerateVideo={(p) =>
+                            void runMediaVideoGen(p, "换一种全新创意重做讲解视频")
+                          }
+                          onImagePress={({ image }) =>
+                            openMarkdownImageLightbox(turn().content, image.src)
+                          }
+                          styles={chatMarkdownStyles()}
+                          class="text-foreground"
+                        />
                       }
-                      selectable
-                      links="open"
-                      styles={chatMarkdownStyles()}
-                      class={
-                        turn().role === "user"
-                          ? "text-primary-foreground"
-                          : "text-foreground"
-                      }
-                    />
+                    >
+                      <TextView
+                        onSelectionChange={e=>selectText("我的提问",turn().content,e)}
+                        markdown={turn().content}
+                        selectable
+                        links="open"
+                        styles={chatMarkdownStyles()}
+                        class="text-primary-foreground"
+                      />
+                    </If>
                     <If when={turn().role === "assistant"}>
-                      <View class="flex-row items-center justify-between pt-1.5 border-t border-border">
-                        <Text class="text-[10px] font-mono text-muted-foreground">
-                          {turn().model || "AI"}
-                        </Text>
-                        <View
-                          onPress={() => {
-                            void Clipboard.write({ text: turn().content });
-                            notify("已复制回答内容");
-                          }}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-1 px-1.5 py-0.5 rounded hover:bg-accent active:opacity-75"
-                        >
-                          <Ico icon={Copy} size={10} class="text-muted-foreground" />
-                          <Text class="text-[10px] text-muted-foreground">复制</Text>
-                        </View>
-                      </View>
+                      <AiSourceStack
+                        sources={() =>
+                          extractAnswerSources(
+                            citeTimes(turn().content, props.detail(), showCiteStamps())
+                          )
+                        }
+                        onOpenSource={(href) => jumpToCue({ url: href })}
+                      />
+                      <AiAnswerActionBar
+                        modelLabel={() => turn().model || "AI"}
+                        content={() => turn().content}
+                        drawing={() => aiDrawingTurnIdx() === idx()}
+                        onDrawDiagram={() =>
+                          void runMediaImageGen(
+                            buildDiagramPromptFromAnswer(
+                              turn().content,
+                              props.detail().episode.title
+                            ),
+                            "将上面的回答画成知识图解",
+                            idx()
+                          )
+                        }
+                        videoGenerating={() => mediaVideoGen.busy()}
+                        suggestVideo={() => shouldSuggestVideoForAnswer(turn().content)}
+                        onGenerateVideo={() =>
+                          void runMediaVideoGen(
+                            `请基于以下播客/视频回答与节目内容制作一条有洞见的讲解视频：\n${turn().content.slice(0, 1800)}`,
+                            "将上面的回答生成讲解视频"
+                          )
+                        }
+                      />
                     </If>
                   </View>
                 )}
               </Each>
             </If>
 
-            {/* Live Streaming Episode Q&A Reply */}
-            <If when={liveChatStream()}>
-              {(stream) => (
-                <If
-                  when={stream().text.length > 0}
-                  else={
-                    <View class="flex-row items-center gap-2 rounded-2xl border border-border bg-card px-3.5 py-3">
-                      <SipSpinner size={14} color={SIP_ACCENT.mark} />
-                      <Text class="text-[12px] text-muted-foreground">
-                        AI 正在结合逐字稿思考…
-                      </Text>
-                    </View>
-                  }
-                >
-                  <View class="self-start rounded-2xl bg-card border border-border px-3.5 py-3 max-w-[96%]">
-                    <TextView
-                      onSelectionChange={e=>selectText("AI 回答",stream().text,e)}
-                      markdown={citeTimes(stream().text,props.detail(),showCiteStamps())} onLinkPress={jumpToCue}
-                      onImagePress={({ image }) =>
-                        openMarkdownImageLightbox(stream().text, image.src)
-                      }
-                      streamingCaret={<AiStreamCaret />}
-                      selectable
-                      links="open"
-                      styles={chatMarkdownStyles()}
-                      class="text-foreground"
-                    />
-                  </View>
-                </If>
-              )}
+            {/* Live Streaming Episode Q&A Reply or Image Generation Progress */}
+            <If when={Boolean(liveChatStream()) || aiImageBusy()}>
+              <If
+                when={Boolean(!aiImageBusy() && (liveChatStream()?.text.length ?? 0) > 0)}
+                else={
+                  <AiThinkingPill
+                    label={() =>
+                      aiImageBusy()
+                        ? "正在调用生图模型绘制图解…"
+                        : "AI 正在结合逐字稿思考…"
+                    }
+                    steps={() =>
+                      aiImageBusy()
+                        ? ["解析画图指令与比例", "调用已配置的生图模型渲染", "保存到本地并嵌入对话"]
+                        : ["检索节目逐字稿与时间戳", "流式生成回答"]
+                    }
+                  />
+                }
+              >
+                <View class="self-start rounded-2xl bg-card border border-border px-3.5 py-3 max-w-[96%]">
+                  <AiArtifactMessage
+                    markdown={() =>
+                      citeTimes(liveChatStream()?.text ?? "", props.detail(), showCiteStamps())
+                    }
+                    streaming={() => true}
+                    streamingCaret={<AiStreamCaret />}
+                    onLinkPress={jumpToCue}
+                    onSeekSeconds={props.onSeek}
+                    onImagePress={({ image }) =>
+                      openMarkdownImageLightbox(liveChatStream()?.text ?? "", image.src)
+                    }
+                    styles={chatMarkdownStyles()}
+                    class="text-foreground"
+                  />
+                </View>
+              </If>
+            </If>
+
+            <If when={mediaVideoGen.busy()}>
+              <VideoGenProgressBar
+                message={() => mediaVideoGen.stageMessage()}
+                progress={() => mediaVideoGen.progress()}
+                onCancel={() => void mediaVideoGen.cancel()}
+              />
+            </If>
+
+            <If when={!liveChatStream() && !aiImageBusy() && !mediaVideoGen.busy() && combinedMediaChat().length > 0}>
+              <AiFollowUpChips
+                suggestions={() => ["提炼 3 条可执行建议", "这段观点有哪些局限？", "/视频 把这期节目核心洞见做成讲解短视频"]}
+                onPick={(p) => submitMediaQuestion(p)}
+              />
             </If>
           </Scroll>
 
-          {/* SubCast-Style Composer: Input + Bottom Toolbar with Model Switcher + Quiet Prompt Menu */}
-          <View class="px-3.5 py-2.5 border-t border-border bg-sidebar gap-2">
-            <View class="rounded-xl border border-border bg-card px-3 py-2">
-              <Input
-                value={questionInput()}
-                placeholder="向这期节目提问…"
-                onChange={(e) => questionInput.set(e.value)}
-                onSubmit={() => {
-                  const q = questionInput().trim();
-                  if (!q || liveChatStream()) return;
-                  const shouldReset = resetNextChat();
-                  resetNextChat.set(false);
-                  questionInput.set("");
-                  void askActiveEpisode(props.detail().episode.id, q, shouldReset);
-                }}
-                class="text-[13px] text-foreground"
-              />
-            </View>
-            <View class="flex-row items-center justify-between gap-2">
-              <View class="flex-row items-center gap-1 flex-1 min-w-0">
-                <ChatModelPicker />
-                <If when={props.detail().chat.length > 0}>
-                  <AiQuickPromptMenu
-                    kind="media"
-                    disabled={() => Boolean(liveChatStream())}
-                    onSelect={(prompt) => void askActiveEpisode(props.detail().episode.id, prompt)}
-                  />
-                </If>
-              </View>
-              <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-                <If when={props.detail().chat.length > 0}>
-                  <SipButton
-                    size="xs"
-                    variant="ghost"
-                    icon={Download}
-                    label="PDF"
-                    loadingLabel="导出中"
-                    doneLabel="已导出"
-                    loading={() => exportingPdf() === "chat"}
-                    done={() => exportedPdf() === "chat"}
-                    onPress={() => {
-                      const d = props.detail();
-                      const html = buildChatPdfHtml(
-                        d.episode.title,
-                        d.show?.title || d.episode.showTitle || "",
-                        d.chat,
-                        d.episode.link
-                      );
-                      void runExportPdf("chat", `${d.episode.title} - 问答`, html);
-                    }}
-                  />
-                  <View
-                    onPress={() => {
-                      if (liveChatStream()) return;
-                      const q = questionInput().trim();
-                      if (q) {
-                        resetNextChat.set(false);
-                        questionInput.set("");
-                        void askActiveEpisode(props.detail().episode.id, q, true);
-                      } else {
-                        resetNextChat.update((v) => !v);
-                      }
-                    }}
-                    role="button"
-                    style={{ cursor: liveChatStream() ? "not-allowed" : "pointer" }}
-                    class={`rounded-lg border border-border px-2 py-1 ${
-                      liveChatStream()
-                        ? "bg-card opacity-50"
-                        : resetNextChat()
-                          ? "bg-accent"
-                          : "bg-card hover:bg-accent active:opacity-75"
-                    }`}
-                  >
-                    <Text class="text-[11px] text-muted-foreground">
-                      {resetNextChat() ? "返回历史" : "新对话"}
-                    </Text>
-                  </View>
-                </If>
-                <View
-                  onPress={() => {
-                    const q = questionInput().trim();
-                    if (!q || liveChatStream()) return;
-                    const shouldReset = resetNextChat();
-                    resetNextChat.set(false);
-                    questionInput.set("");
-                    void askActiveEpisode(props.detail().episode.id, q, shouldReset);
-                  }}
-                  role="button"
-                  style={{
-                    cursor: liveChatStream() || !questionInput().trim() ? "not-allowed" : "pointer",
-                  }}
-                  class={
-                    liveChatStream() || !questionInput().trim()
-                      ? "rounded-lg bg-primary/45 px-3 py-1.5 flex-row items-center gap-1"
-                      : "rounded-lg bg-primary px-3 py-1.5 flex-row items-center gap-1 hover:opacity-90 active:opacity-75"
-                  }
-                >
-                  <If
-                    when={Boolean(liveChatStream())}
-                    else={
-                      <Ico icon={Send} size={12} class="text-primary-foreground" />
-                    }
-                  >
-                    <SipSpinner
-                      size={12}
-                      color="#FFFFFF"
-                      trackColor="rgba(255,255,255,0.28)"
-                    />
-                  </If>
-                  <Text class="text-[11px] font-medium text-primary-foreground">
-                    {liveChatStream() ? "思考中" : "发送"}
-                  </Text>
-                </View>
-              </View>
-            </View>
-          </View>
+          <If when={mediaVideoGen.popoverOpen()}>
+            <VideoGenPopover
+              options={() => mediaVideoGen.options()}
+              onChange={(patch) => mediaVideoGen.updateOptions(patch)}
+              busy={() => mediaVideoGen.busy()}
+              onClose={() => mediaVideoGen.popoverOpen.set(false)}
+              onGenerate={() =>
+                void runMediaVideoGen(
+                  questionInput().trim() ||
+                    `请将这期节目《${props.detail().episode.title}》做成一条有洞见的讲解短视频`
+                )
+              }
+            />
+          </If>
+
+          {/* Unified ChatGPT / Qiaomu-agent Style Composer */}
+          <AiUnifiedComposer
+            value={() => questionInput()}
+            onChange={(v) => questionInput.set(v)}
+            onSubmit={() => submitMediaQuestion()}
+            placeholder={() => "向这期节目提问，或输入 /画图、/视频 描述…"}
+            busy={() => Boolean(liveChatStream()) || aiImageBusy() || mediaVideoGen.busy()}
+            mode={() => aiChatMode()}
+            onModeChange={(m) => aiChatMode.set(m)}
+            ratio={() => aiImageRatio()}
+            onRatioChange={(r) => aiImageRatio.set(r)}
+            onToggleVideoConfig={() => mediaVideoGen.popoverOpen.update((v) => !v)}
+            videoConfigOpen={() => mediaVideoGen.popoverOpen()}
+            quickPrompts={() => MEDIA_PROMPTS}
+            onPickPrompt={(p) => submitMediaQuestion(p)}
+            hasTurns={() => combinedMediaChat().length > 0}
+            exportingPdf={() => exportingPdf() === "chat"}
+            onExportPdf={() => {
+              const d = props.detail();
+              const html = buildChatPdfHtml(
+                d.episode.title,
+                d.show?.title || d.episode.showTitle || "",
+                d.chat,
+                d.episode.link
+              );
+              void runExportPdf("chat", `${d.episode.title} - 问答`, html);
+            }}
+            onClear={() => {
+              resetNextChat.set(true);
+              localImageTurns.update((list) =>
+                list.filter((t) => t.episodeId !== props.detail().episode.id)
+              );
+              notify("下一条消息将开启新对话");
+            }}
+          />
         </View>
       </If>
     </View>

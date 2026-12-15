@@ -10,11 +10,17 @@ import { Animated, AnimatedValue, cleanup, effect, signal, Text, View } from "ns
 import { SipPixelFriend } from "./SipPixelFriend";
 import { escapeDismissTick } from "../store/appStore";
 import {
+  buildMindMapPrompt,
+  buildVisualArtifactPrompt,
+} from "../utils/aiArtifacts";
+import {
   BookOpen,
   ChevronDown,
   ChevronRight,
+  Code2,
   Compass,
   Feather,
+  GitBranch,
   Ico,
   Layers,
   MessageSquare,
@@ -30,7 +36,21 @@ export interface PromptStarter {
   icon: string;
 }
 
-const ARTICLE_PROMPTS: readonly PromptStarter[] = [
+export const ARTICLE_PROMPTS: readonly PromptStarter[] = [
+  {
+    id: "mindmap",
+    title: "生成思维导图",
+    sub: "梳理全文层级脉络，支持点击放大、折叠与导出高清图",
+    prompt: buildMindMapPrompt("article"),
+    icon: GitBranch,
+  },
+  {
+    id: "artifact",
+    title: "生成交互图解（Artifact）",
+    sub: "把核心机制、对比或时间线做成可交互可视化卡片",
+    prompt: buildVisualArtifactPrompt("article"),
+    icon: Code2,
+  },
   {
     id: "core",
     title: "提炼 3 条核心观点",
@@ -75,7 +95,21 @@ const ARTICLE_PROMPTS: readonly PromptStarter[] = [
   },
 ];
 
-const MEDIA_PROMPTS: readonly PromptStarter[] = [
+export const MEDIA_PROMPTS: readonly PromptStarter[] = [
+  {
+    id: "mindmap",
+    title: "生成思维导图",
+    sub: "按议题脉络生成交互导图，带原声时间戳可一键跳转",
+    prompt: buildMindMapPrompt("media"),
+    icon: GitBranch,
+  },
+  {
+    id: "artifact",
+    title: "生成交互图解（Artifact）",
+    sub: "将节目框架、分歧对比或案例做成交互式可视化卡片",
+    prompt: buildVisualArtifactPrompt("media"),
+    icon: Code2,
+  },
   {
     id: "core",
     title: "总结核心观点与金句",
@@ -148,8 +182,8 @@ export function AiStreamCaret() {
 }
 
 /**
- * SubCast-inspired Editorial Empty Q&A Welcome & Unified Prompt List Card.
- * Replaces cluttered top pill tags with a calm, scannable, magazine-grade starter sheet.
+ * Minimal, airy ChatGPT / Qiaomu-agent style empty Q&A state:
+ * compact centered octopus + short title + 4 clean single-line suggestion pills.
  */
 export function AiChatEmptyIntro(props: {
   kind: "article" | "media";
@@ -157,38 +191,34 @@ export function AiChatEmptyIntro(props: {
   waitNote?: () => string | null;
   onSelect: (prompt: string) => void;
 }) {
-  const showAll = signal(false);
-  const all = props.kind === "article" ? ARTICLE_PROMPTS : MEDIA_PROMPTS;
-  const visible = () => (showAll() ? all : all.slice(0, 4));
+  const starters = (props.kind === "article" ? ARTICLE_PROMPTS : MEDIA_PROMPTS).slice(0, 4);
   const title = props.kind === "article" ? "问问这篇文章" : "问问这期节目";
   const desc =
     props.kind === "article"
-      ? "依据全文实时流式回答，可随时追问细节、反例与行动启发。"
-      : "依据完整逐字稿实时流式回答，可随时追问观点与原话细节。";
+      ? "围绕全文直接发问，或点下方快速开始"
+      : "结合逐字稿直接发问，或点下方快速开始";
 
   return (
-    <View class="w-full py-4 px-1 gap-4">
-      {/* Editorial Intro Header */}
-      <View class="flex-row items-center gap-3 px-1">
+    <View class="w-full py-10 px-3 items-center gap-5">
+      {/* Calm Centered Intro Header */}
+      <View class="items-center gap-2">
         <SipPixelFriend kind="chat" compact />
-        <View class="flex-1 min-w-0 gap-0.5">
-          <Text class="text-[14.5px] font-semibold tracking-tight text-foreground">
-            {title}
-          </Text>
-          <Text class="text-[11.5px] leading-[17px] text-muted-foreground">{desc}</Text>
-        </View>
+        <Text class="text-[15px] font-semibold tracking-tight text-foreground">
+          {title}
+        </Text>
+        <Text class="text-[12px] text-muted-foreground text-center">{desc}</Text>
       </View>
 
       <If when={Boolean(props.waitNote?.())}>
-        <View class="rounded-xl bg-secondary border border-border px-3 py-2">
-          <Text class="text-[11.5px] text-muted-foreground">{props.waitNote?.()}</Text>
+        <View class="rounded-xl bg-secondary border border-border px-3 py-2 w-full">
+          <Text class="text-[11.5px] text-muted-foreground text-center">{props.waitNote?.()}</Text>
         </View>
       </If>
 
-      {/* Unified Bordered Prompt List Card (Hairline Dividers, Zero Floating Pill Clutter) */}
-      <View class="rounded-2xl border border-[#E7E4DD] dark:border-[#2A2825] bg-card overflow-hidden shadow-xs">
-        <Each of={visible()}>
-          {(item, idx) => {
+      {/* Clean Single-Line Suggestion Pills (Zero Multi-Line List Bloat) */}
+      <View class="flex-row flex-wrap items-center justify-center gap-2 max-w-[360px]">
+        <Each of={[...starters]}>
+          {(item) => {
             const isDisabled = () => Boolean(props.disabled?.());
             return (
               <View
@@ -196,56 +226,21 @@ export function AiChatEmptyIntro(props: {
                   if (!isDisabled()) props.onSelect(item().prompt);
                 }}
                 role="button"
-                style={{ cursor: isDisabled() ? "default" : "pointer" }}
-                class={
-                  idx() > 0
-                    ? isDisabled()
-                      ? "flex-row items-center gap-3 px-3.5 py-3 border-t border-[#F0EEE9] dark:border-[#242320] opacity-50"
-                      : "flex-row items-center gap-3 px-3.5 py-3 border-t border-[#F0EEE9] dark:border-[#242320] hover:bg-accent active:opacity-75"
-                    : isDisabled()
-                      ? "flex-row items-center gap-3 px-3.5 py-3 opacity-50"
-                      : "flex-row items-center gap-3 px-3.5 py-3 hover:bg-accent active:opacity-75"
-                }
+                style={{ cursor: isDisabled() ? "default" : "pointer", opacity: isDisabled() ? 0.5 : 1 }}
+                class="flex-row items-center gap-1.5 rounded-full border border-border bg-card hover:bg-accent px-3 py-1.5 active:opacity-75"
               >
-                <View
-                  class="w-7 h-7 rounded-lg bg-secondary border border-border items-center justify-center"
-                  style={{ flexShrink: 0 }}
-                >
-                  <Ico icon={item().icon} size={13} class={SIP_ACCENT.icon} />
-                </View>
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-[12.5px] font-medium text-foreground">
-                    {item().title}
-                  </Text>
-                  <Text class="line-clamp-1 text-[11px] text-muted-foreground">{item().sub}</Text>
-                </View>
-                <Ico
-                  icon={ChevronRight}
-                  size={13}
-                  class="text-[#C8C4BC] dark:text-[#4E4C47]"
-                />
+                <Ico icon={item().icon} size={12} class={SIP_ACCENT.icon} />
+                <Text class="text-[12px] text-foreground">{item().title}</Text>
               </View>
             );
           }}
         </Each>
       </View>
 
-      {/* Subtle Expand More Footer */}
-      <If when={all.length > 4}>
-        <View class="flex-row items-center justify-end px-1">
-          <View
-            onPress={() => showAll.update((v) => !v)}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-accent active:opacity-75"
-          >
-            <Text class="text-[11px] text-muted-foreground">
-              {showAll() ? "收起" : `更多 ${all.length - 4} 个提问`}
-            </Text>
-            <Ico icon={ChevronDown} size={11} class="text-muted-foreground" />
-          </View>
-        </View>
-      </If>
+      {/* Quiet One-Line Hint */}
+      <Text class="text-[11px] text-muted-foreground/80">
+        点输入框左下角 + 切换画图或更多提示词 · ↵ 发送
+      </Text>
     </View>
   );
 }

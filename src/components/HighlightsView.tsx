@@ -249,7 +249,7 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
                       {f().label}
                     </Text>
                     <If when={f().id === "all"}>
-                      <Text class="text-[11px] font-mono tabular-nums text-muted-foreground/80">
+                      <Text class="text-[11px] tabular-nums text-muted-foreground/80">
                         {queryMatchedHighlights().length}
                       </Text>
                     </If>

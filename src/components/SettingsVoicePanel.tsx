@@ -1,10 +1,10 @@
 /**
- * [INPUT]: recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。SettingsSegmentedTabs 切换转写与朗读子标签。depends on nsh primitives (AudioPlayer, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, Icons, SipButton
- * [OUTPUT]: exports SettingsVoicePanel (ASR + TTS sub-tabs), SettingsAsrSection, and SettingsTtsSection with proper state hydration and live preview
+ * [INPUT]: recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。SettingsSegmentedTabs 与 SettingsSecretField 提供子标签切换与已保存密钥安全态。depends on nsh primitives (AudioPlayer, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, Icons, SipButton
+ * [OUTPUT]: exports SettingsVoicePanel (ASR + TTS sub-tabs), SettingsAsrSection (local/cloud tabbed switcher), and SettingsTtsSection with proper state hydration, saved-key masking, and live preview
  * [POS]: Mounted as Settings › 语音与朗读 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { AudioPlayer, cleanup, computed, effect, signal, Text, View } from "nsh";
+import { AudioPlayer, cleanup, computed, effect, openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -15,31 +15,11 @@ import {
 } from "../store/appStore";
 import { COHERE_ID, recognition } from "../store/transcription";
 import { SIP_ACCENT } from "../utils/tokens";
-import { Check, Cloud, Cpu, Download, Ico, Mic, Square, Volume2 } from "./Icons";
-import { SettingsSegmentedTabs } from "./SettingsPrimitives";
+import { TTS_VOICE_CATALOG, type TtsVoiceOption } from "../utils/ttsCatalog";
+import { Check, Cloud, Cpu, Download, ExternalLink, Ico, Mic, Square, Volume2 } from "./Icons";
+import { SettingsSecretField, SettingsSegmentedTabs } from "./SettingsPrimitives";
 import { SipButton } from "./SipButton";
-
-const EDGE_VOICES = [
-  { id: "zh-CN-YunxiNeural", label: "云希（男 · 沉稳播客感）" },
-  { id: "zh-CN-XiaoxiaoNeural", label: "晓晓（女 · 自然清晰）" },
-  { id: "zh-CN-YunjianNeural", label: "云健（男 · 纪录片旁白）" },
-  { id: "zh-CN-XiaoyiNeural", label: "晓伊（女 · 温和叙事）" },
-  { id: "en-US-AndrewMultilingualNeural", label: "Andrew（多语 · 英文原声）" },
-];
-
-const DOUBAO_VOICES = [
-  { id: "zh_female_vv_uranus_bigtts", label: "Vivi（自然女声 2.0）" },
-  { id: "zh_male_taocheng_uranus_bigtts", label: "陶诚（沉稳男声 2.0）" },
-  { id: "zh_female_xiaohe_uranus_bigtts", label: "小何（亲切女声 2.0）" },
-];
-
-const OPENAI_VOICES = [
-  { id: "alloy", label: "Alloy" },
-  { id: "ash", label: "Ash" },
-  { id: "coral", label: "Coral" },
-  { id: "nova", label: "Nova" },
-  { id: "sage", label: "Sage" },
-];
+import { SipTooltip } from "./SipTooltip";
 
 export function SettingsAsrSection() {
   const sub = computed(() => (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>);
@@ -49,12 +29,19 @@ export function SettingsAsrSection() {
       : (typeof sub().asrEngine === "string" && sub().asrEngine) || "local"
   );
   const asrModel = computed(() => recognition(unifiedSettings(), "local").model);
+  const viewMode = signal<"local" | "cloud">(asrEngine() === "local" ? "local" : "cloud");
   const selectedCloudAsr = signal(asrEngine() === "local" ? "doubao" : String(asrEngine()));
   const asrKeyInput = signal("");
+  const editingAsrKey = signal(false);
   const saving = signal(false);
+
+  const activeAsrPreset = computed(() =>
+    unifiedSettings()?.asrPresets?.find((a) => a.id === selectedCloudAsr())
+  );
 
   effect(() => {
     const eng = asrEngine();
+    viewMode.set(eng === "local" ? "local" : "cloud");
     if (eng !== "local") {
       selectedCloudAsr.set(String(eng));
     }
@@ -97,7 +84,8 @@ export function SettingsAsrSection() {
       const saved = await sipApi.saveSettings(payload);
       unifiedSettings.set(saved);
       asrKeyInput.set("");
-      notify(`云端语音识别服务（${id}）配置已保存`);
+      editingAsrKey.set(false);
+      notify(`云端语音识别服务（${activeAsrPreset()?.name ?? id}）配置已保存`);
     } catch (e) {
       notify(`保存失败：${String(e)}`, "error");
     } finally {
@@ -116,37 +104,61 @@ export function SettingsAsrSection() {
 
   return (
     <View class="gap-5">
-      {/* Mode Switch Cards */}
+      {/* Mode Switch Cards (Mutually Exclusive Local / Cloud Tabs) */}
       <View class="flex-row gap-3">
         <View
-          onPress={() => void saveAsrMode("local")}
+          testID="asr-mode-local"
+          onPress={() => {
+            viewMode.set("local");
+            void saveAsrMode("local");
+          }}
           role="button"
           style={{ cursor: "pointer" }}
           class={
-            asrEngine() === "local"
-              ? "flex-1 rounded-2xl border-2 border-sip-dot bg-card p-4 gap-1 active:opacity-80"
+            viewMode() === "local"
+              ? "flex-1 rounded-2xl border-2 border-sip-dot bg-sip-dot/5 p-4 gap-1 active:opacity-80"
               : "flex-1 rounded-2xl border-2 border-border bg-card hover:bg-accent p-4 gap-1 active:opacity-80"
           }
         >
-          <View class="flex-row items-center gap-2">
-            <Ico icon={Cpu} size={15} class={SIP_ACCENT.icon} />
-            <Text class="text-[14px] font-semibold text-foreground">本机离线模型</Text>
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-2">
+              <Ico icon={Cpu} size={15} class={SIP_ACCENT.icon} />
+              <Text class="text-[14px] font-semibold text-foreground">本机离线模型</Text>
+            </View>
+            <If when={viewMode() === "local"}>
+              <View class="flex-row items-center gap-1 rounded-full bg-sip-dot/15 px-2 py-0.5">
+                <Ico icon={Check} size={10} class={SIP_ACCENT.icon} />
+                <Text class={`text-[10.5px] font-medium ${SIP_ACCENT.text}`}>当前使用</Text>
+              </View>
+            </If>
           </View>
           <Text class="text-[12px] text-muted-foreground">下载后可离线使用</Text>
         </View>
         <View
-          onPress={() => void saveAsrMode(selectedCloudAsr())}
+          testID="asr-mode-cloud"
+          onPress={() => {
+            viewMode.set("cloud");
+            void saveAsrMode(selectedCloudAsr());
+          }}
           role="button"
           style={{ cursor: "pointer" }}
           class={
-            asrEngine() !== "local"
-              ? "flex-1 rounded-2xl border-2 border-sip-dot bg-card p-4 gap-1 active:opacity-80"
+            viewMode() === "cloud"
+              ? "flex-1 rounded-2xl border-2 border-sip-dot bg-sip-dot/5 p-4 gap-1 active:opacity-80"
               : "flex-1 rounded-2xl border-2 border-border bg-card hover:bg-accent p-4 gap-1 active:opacity-80"
           }
         >
-          <View class="flex-row items-center gap-2">
-            <Ico icon={Cloud} size={15} class={SIP_ACCENT.icon} />
-            <Text class="text-[14px] font-semibold text-foreground">云端加速识别</Text>
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-2">
+              <Ico icon={Cloud} size={15} class={SIP_ACCENT.icon} />
+              <Text class="text-[14px] font-semibold text-foreground">云端加速识别</Text>
+            </View>
+            <If when={viewMode() === "cloud"}>
+              <View class="flex-row items-center gap-1 rounded-full bg-sip-dot/15 px-2 py-0.5">
+                <Ico icon={Check} size={10} class={SIP_ACCENT.icon} />
+                <Text class={`text-[10.5px] font-medium ${SIP_ACCENT.text}`}>当前使用</Text>
+              </View>
+            </If>
           </View>
           <Text class="text-[12px] text-muted-foreground">
             速度更快，支持豆包、DeepSeek、Groq 等
@@ -154,131 +166,167 @@ export function SettingsAsrSection() {
         </View>
       </View>
 
-      {/* Local Models List */}
-      <View class="rounded-2xl border border-border bg-card p-5 gap-3">
-        <View class="flex-row items-center gap-2">
-          <Ico icon={Mic} size={14} class={SIP_ACCENT.icon} />
-          <Text class="text-[14px] font-semibold text-foreground">本机模型库</Text>
-        </View>
-        <Each of={unifiedSettings()?.localModels ?? []}>
-          {(m) => {
-            const active = () => m().installed && asrEngine() === "local" && asrModel() === m().id;
-            const task = () => activeTasks().find((t) => t.id === "model:" + m().id && !t.done);
-            return (
-              <View
-                class={
-                  active()
-                    ? "flex-row items-center justify-between rounded-xl border border-sip-dot/50 bg-sip-dot/10 px-4 py-3 gap-3"
-                    : "flex-row items-center justify-between rounded-xl border border-border px-4 py-3 gap-3"
-                }
-              >
-                <View
-                  onPress={() => {
-                    if (m().installed) void saveAsrMode("local", m().id);
-                  }}
-                  role="button"
-                  style={{ cursor: m().installed ? "pointer" : "default" }}
-                  class="flex-1 gap-0.5"
-                >
-                  <View class="flex-row items-center gap-2">
-                    <Text class="text-[13px] font-semibold text-foreground">{m().name}</Text>
-                    <Text class="text-[11px] font-mono text-muted-foreground">{m().sizeMb} MB</Text>
-                    <If when={active()}>
-                      <Text class="text-[10px] font-semibold text-sip-accent">当前选中</Text>
-                    </If>
-                  </View>
-                  <Text class="text-[12px] text-muted-foreground">{m().note}</Text>
-                </View>
-                <If
-                  when={m().installed}
-                  else={
-                    <SipButton
-                      label="下载"
-                      loading={() => Boolean(task())}
-                      loadingLabel={
-                        task()?.stage === "checking"
-                          ? "校验中"
-                          : `下载 ${Math.floor((task()?.progress || 0) * 100)}%`
-                      }
-                      icon={Download}
-                      size="xs"
-                      variant="secondary"
-                      onPress={() => triggerModelDownload(m().id)}
-                    />
-                  }
-                >
-                  <View class="flex-row items-center gap-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1">
-                    <Ico icon={Check} size={12} class="text-emerald-700 dark:text-emerald-400" />
-                    <Text class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                      已就绪
-                    </Text>
-                  </View>
-                </If>
+      {/* Active Mode Content: Local Models Library OR Cloud ASR Configuration */}
+      <If
+        when={viewMode() === "local"}
+        else={
+          <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="flex-row items-center gap-2">
+                <Ico icon={Cloud} size={14} class={SIP_ACCENT.icon} />
+                <Text class="text-[14px] font-semibold text-foreground">云端语音识别服务配置</Text>
               </View>
-            );
-          }}
-        </Each>
-      </View>
-
-      {/* Cloud ASR Services */}
-      <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
-        <Text class="text-[14px] font-semibold text-foreground">云端语音识别服务配置</Text>
-        <View class="flex-row flex-wrap gap-1.5">
-          <Each of={unifiedSettings()?.asrPresets ?? []}>
-            {(a) => {
-              const active = () => selectedCloudAsr() === a().id;
+              <If when={activeAsrPreset()?.hasKey}>
+                <View class="flex-row items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-0.5">
+                  <Ico icon={Check} size={11} class="text-emerald-600 dark:text-emerald-400" />
+                  <Text class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    已配置密钥
+                  </Text>
+                </View>
+              </If>
+            </View>
+            <View class="flex-row flex-wrap gap-1.5">
+              <Each of={unifiedSettings()?.asrPresets ?? []}>
+                {(a) => {
+                  const active = () => selectedCloudAsr() === a().id;
+                  return (
+                    <View
+                      onPress={() => {
+                        selectedCloudAsr.set(a().id);
+                        asrKeyInput.set("");
+                        editingAsrKey.set(false);
+                      }}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class={
+                        active()
+                          ? "flex-row items-center justify-center gap-1 rounded-lg border border-transparent bg-primary px-3 py-1.5 active:opacity-75"
+                          : "flex-row items-center justify-center gap-1 rounded-lg border border-border bg-sidebar hover:bg-accent px-3 py-1.5 active:opacity-75"
+                      }
+                    >
+                      <Text
+                        class={
+                          active()
+                            ? "text-[12px] font-medium text-primary-foreground"
+                            : "text-[12px] text-muted-foreground"
+                        }
+                      >
+                        {a().name}
+                      </Text>
+                      <If when={a().hasKey || !a().needsKey}>
+                        <Ico
+                          icon={Check}
+                          size={11}
+                          class={active() ? "text-emerald-300" : "text-emerald-600"}
+                        />
+                      </If>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+            <If
+              when={activeAsrPreset()?.needsKey !== false}
+              else={
+                <View class="rounded-lg border border-border bg-sidebar px-3.5 py-2.5">
+                  <Text class="text-[12px] text-muted-foreground">
+                    免密钥服务 · 将直接调用 {activeAsrPreset()?.name ?? selectedCloudAsr()}
+                    {activeAsrPreset()?.baseUrl ? `（${activeAsrPreset()!.baseUrl}）` : ""}
+                  </Text>
+                </View>
+              }
+            >
+              <SettingsSecretField
+                testID="asr-api-key-field"
+                label={`${activeAsrPreset()?.name ?? selectedCloudAsr()} API Key`}
+                hasSavedKey={() => Boolean(activeAsrPreset()?.hasKey)}
+                editing={() => editingAsrKey()}
+                onToggleEdit={(v) => editingAsrKey.set(v)}
+                value={() => asrKeyInput()}
+                onChange={(v) => asrKeyInput.set(v)}
+                placeholder={() =>
+                  `输入 ${activeAsrPreset()?.name ?? selectedCloudAsr()} 识别服务 API Key`
+                }
+              />
+            </If>
+            <View class="flex-row justify-end">
+              <SipButton
+                label="保存并启用"
+                loadingLabel="保存中…"
+                size="md"
+                variant="primary"
+                loading={saving}
+                onPress={saveCloudAsrKey}
+              />
+            </View>
+          </View>
+        }
+      >
+        <View class="rounded-2xl border border-border bg-card p-5 gap-3">
+          <View class="flex-row items-center gap-2">
+            <Ico icon={Mic} size={14} class={SIP_ACCENT.icon} />
+            <Text class="text-[14px] font-semibold text-foreground">本机模型库</Text>
+          </View>
+          <Each of={unifiedSettings()?.localModels ?? []}>
+            {(m) => {
+              const active = () => m().installed && asrEngine() === "local" && asrModel() === m().id;
+              const task = () => activeTasks().find((t) => t.id === "model:" + m().id && !t.done);
               return (
                 <View
-                  onPress={() => selectedCloudAsr.set(a().id)}
-                  role="button"
-                  style={{ cursor: "pointer" }}
                   class={
                     active()
-                      ? "flex-row items-center justify-center gap-1 rounded-lg border border-transparent bg-primary px-3 py-1.5 active:opacity-75"
-                      : "flex-row items-center justify-center gap-1 rounded-lg border border-border bg-sidebar hover:bg-accent px-3 py-1.5 active:opacity-75"
+                      ? "flex-row items-center justify-between rounded-xl border border-sip-dot/50 bg-sip-dot/10 px-4 py-3 gap-3"
+                      : "flex-row items-center justify-between rounded-xl border border-border px-4 py-3 gap-3"
                   }
                 >
-                  <Text
-                    class={
-                      active()
-                        ? "text-[12px] font-medium text-primary-foreground"
-                        : "text-[12px] text-muted-foreground"
+                  <View
+                    onPress={() => {
+                      if (m().installed) void saveAsrMode("local", m().id);
+                    }}
+                    role="button"
+                    style={{ cursor: m().installed ? "pointer" : "default" }}
+                    class="flex-1 gap-0.5"
+                  >
+                    <View class="flex-row items-center gap-2">
+                      <Text class="text-[13px] font-semibold text-foreground">{m().name}</Text>
+                      <Text class="text-[11px] font-mono text-muted-foreground">{m().sizeMb} MB</Text>
+                      <If when={active()}>
+                        <Text class="text-[10px] font-semibold text-sip-accent">当前选中</Text>
+                      </If>
+                    </View>
+                    <Text class="text-[12px] text-muted-foreground">{m().note}</Text>
+                  </View>
+                  <If
+                    when={m().installed}
+                    else={
+                      <SipButton
+                        label="下载"
+                        loading={() => Boolean(task())}
+                        loadingLabel={
+                          task()?.stage === "checking"
+                            ? "校验中"
+                            : `下载 ${Math.floor((task()?.progress || 0) * 100)}%`
+                        }
+                        icon={Download}
+                        size="xs"
+                        variant="secondary"
+                        onPress={() => triggerModelDownload(m().id)}
+                      />
                     }
                   >
-                    {a().name}
-                  </Text>
-                  <If when={a().hasKey}>
-                    <Ico
-                      icon={Check}
-                      size={11}
-                      class={active() ? "text-emerald-300" : "text-emerald-600"}
-                    />
+                    <View class="flex-row items-center gap-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1">
+                      <Ico icon={Check} size={12} class="text-emerald-700 dark:text-emerald-400" />
+                      <Text class="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                        已就绪
+                      </Text>
+                    </View>
                   </If>
                 </View>
               );
             }}
           </Each>
         </View>
-        <View class="flex-row items-center gap-2">
-          <View class="flex-1 rounded-lg border border-border bg-sidebar px-3 py-2">
-            <Input
-              value={asrKeyInput()}
-              masked
-              placeholder={`输入 ${selectedCloudAsr()} 识别服务 API Key（留空则复用已有密钥）`}
-              onChange={(e) => asrKeyInput.set(e.value)}
-              class="text-[12px] text-foreground"
-            />
-          </View>
-          <SipButton
-            label="保存并启用"
-            loadingLabel="保存中…"
-            size="md"
-            variant="primary"
-            loading={saving}
-            onPress={saveCloudAsrKey}
-          />
-        </View>
-      </View>
+      </If>
     </View>
   );
 }
@@ -289,6 +337,7 @@ export function SettingsTtsSection() {
   const selectedVoice = signal<string>("zh-CN-YunxiNeural");
   const ttsRate = signal<number>(1.0);
   const ttsKeyInput = signal("");
+  const editingTtsKey = signal(false);
   const previewBusy = signal(false);
   const playingPreview = signal(false);
   const saving = signal(false);
@@ -333,11 +382,11 @@ export function SettingsTtsSection() {
     unifiedSettings()?.ttsPresets?.find((t) => t.id === selectedEngine())
   );
 
-  const voiceSuggestions = computed(() => {
-    const id = selectedEngine();
-    if (id === "edge") return EDGE_VOICES;
-    if (id === "doubao") return DOUBAO_VOICES;
-    if (id === "openai" || id === "custom") return OPENAI_VOICES;
+  const activeCatalog = computed(() => TTS_VOICE_CATALOG[selectedEngine()]);
+
+  const voiceSuggestions = computed<TtsVoiceOption[]>(() => {
+    const cat = activeCatalog();
+    if (cat && cat.voices.length > 0) return cat.voices;
     const def = activePreset()?.voice;
     return def ? [{ id: def, label: `默认音色 (${def})` }] : [];
   });
@@ -353,6 +402,7 @@ export function SettingsTtsSection() {
       selectedVoice.set(p.voice);
     }
     ttsKeyInput.set("");
+    editingTtsKey.set(false);
   }
 
   async function saveTtsSettings() {
@@ -383,6 +433,7 @@ export function SettingsTtsSection() {
       const saved = await sipApi.saveSettings(payload);
       unifiedSettings.set(saved);
       ttsKeyInput.set("");
+      editingTtsKey.set(false);
       notify(`朗读引擎已保存（${activePreset()?.name ?? id}）`);
     } catch (e) {
       notify(`保存朗读设置失败：${String(e)}`, "error");
@@ -483,9 +534,33 @@ export function SettingsTtsSection() {
 
         {/* Voice Selection */}
         <View class="rounded-xl border border-border bg-sidebar p-4 gap-3">
-          <Text class="text-[12px] font-semibold text-muted-foreground">
-            音色与语速（{activePreset()?.name ?? selectedEngine()}）
-          </Text>
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[12px] font-semibold text-muted-foreground">
+              音色与语速（{activePreset()?.name ?? selectedEngine()}）
+            </Text>
+            <If when={Boolean(activeCatalog()?.docsUrl)}>
+              <View
+                testID="tts-voice-docs-link"
+                onPress={() => {
+                  const url = activeCatalog()?.docsUrl;
+                  if (url) void openUrl(url);
+                }}
+                role="button"
+                tooltip={
+                  <SipTooltip
+                    label={() => `在浏览器打开 ${activeCatalog()?.docsLabel ?? "官方音色表"}`}
+                  />
+                }
+                style={{ cursor: "pointer" }}
+                class="flex-row items-center gap-1 rounded-md px-2 py-0.5 hover:bg-accent active:opacity-75"
+              >
+                <Text class={`text-[11px] font-medium ${SIP_ACCENT.text}`}>
+                  查看全部音色 ID
+                </Text>
+                <Ico icon={ExternalLink} size={11} class={SIP_ACCENT.icon} />
+              </View>
+            </If>
+          </View>
 
           <If when={voiceSuggestions().length > 0}>
             <View class="flex-row flex-wrap gap-1.5">
@@ -494,6 +569,7 @@ export function SettingsTtsSection() {
                   <View
                     onPress={() => selectedVoice.set(v().id)}
                     role="button"
+                    tooltip={<SipTooltip label={() => `音色 ID: ${v().id}`} />}
                     style={{ cursor: "pointer" }}
                     class={
                       selectedVoice() === v().id
@@ -552,18 +628,16 @@ export function SettingsTtsSection() {
           </View>
 
           <If when={Boolean(activePreset()?.needsKey)}>
-            <View class="gap-1">
-              <Text class="text-[11px] text-muted-foreground">朗读密钥</Text>
-              <View class="rounded-lg border border-border bg-card px-3 py-1.5">
-                <Input
-                  value={ttsKeyInput()}
-                  masked
-                  placeholder="留空使用同名模型的密钥"
-                  onChange={(e) => ttsKeyInput.set(e.value)}
-                  class="text-[12px] text-foreground"
-                />
-              </View>
-            </View>
+            <SettingsSecretField
+              testID="tts-api-key-field"
+              label="朗读密钥"
+              hasSavedKey={() => Boolean(activePreset()?.hasKey)}
+              editing={() => editingTtsKey()}
+              onToggleEdit={(v) => editingTtsKey.set(v)}
+              value={() => ttsKeyInput()}
+              onChange={(v) => ttsKeyInput.set(v)}
+              placeholder={() => "留空使用同名模型的密钥"}
+            />
           </If>
 
           <View class="flex-row justify-end">

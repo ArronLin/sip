@@ -40,6 +40,8 @@ import {
 import { PLATFORM_ORDER, platformBadgeMeta } from "../utils/socialMeta";
 import { SIP_THEMES } from "../utils/tokens";
 import { openSubscriptionManager } from "./FeedGroups";
+import { openActivityCenter } from "../store/activity";
+import { openAiMemoryModal } from "../store/aiMemory";
 import {
   ArrowLeftRight,
   BarChart3,
@@ -154,6 +156,21 @@ export function buildCommandCatalog(): CommandAction[] {
       group: "导航",
       icon: BookOpen,
       run: () => openBookshelf("all"),
+    },
+    {
+      id: "act-activity-center",
+      label: "打开后台任务与待处理中心（转写 / 翻译 / 同步）",
+      group: "快捷操作",
+      shortcut: "⌘⇧A",
+      icon: Inbox,
+      run: () => openActivityCenter(),
+    },
+    {
+      id: "act-ai-memory",
+      label: "编辑 AI 阅读记忆（MEMORY.md · 关注领域与伴读风格）",
+      group: "快捷操作",
+      icon: Highlighter,
+      run: () => openAiMemoryModal(),
     },
     {
       id: "act-manage-subscriptions",

@@ -22,6 +22,8 @@ import { ArrowLeft, Ico, PanelLeftClose, PanelLeftOpen, Shuffle } from "./Icons"
 import { SipButton } from "./SipButton";
 import { SipEmptyState } from "./SipEmptyState";
 import { ShelfQuote } from "./ShelfQuote";
+import { FeatureTipBanner } from "./FeatureTipBanner";
+import { openAiMemoryModal } from "../store/aiMemory";
 
 const labels = { all: "混合", quote: "书摘", article: "文章", podcast: "播客", word: "生词" };
 const hints = {
@@ -238,7 +240,15 @@ export function WalkView() {
         </View>
       </View>
       <Scroll class="flex-1" contentClass="grow items-center justify-center px-9 py-10">
-        <View class="w-full" style={{ maxWidth: 600 }}>
+        <View class="w-full gap-5" style={{ maxWidth: 600 }}>
+          <If when={!empty() && Boolean(walk.current())}>
+            <FeatureTipBanner
+              tipId="walk-keyboard-and-memory"
+              text="可用 ← / →、J / K 或空格快速漫步；也可在 MEMORY.md 中定制你的 AI 伴读风格。"
+              actionLabel="编辑 AI 记忆"
+              onAction={() => openAiMemoryModal()}
+            />
+          </If>
           <If when={walk.busy() && !walk.current()}>
             <Text class="text-[14px] text-center text-[#77716B] dark:text-[#ABA69F]">正在挑选内容…</Text>
           </If>

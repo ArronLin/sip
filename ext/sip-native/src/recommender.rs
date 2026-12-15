@@ -216,12 +216,13 @@ pub fn recommend_for_you(
     let limit = limit.clamp(6, 40);
 
     // 1. Gather local data (RSS articles up to 600, highlights, behavior events, SubCast episodes up to 180, Books)
-    let (articles, highlights, events) = {
+    let (articles, highlights, events, memory_markdown) = {
         let db = state.rss_db.lock();
         let arts = db.list_articles(None, None, None, None, false, false, None, 600)?;
         let hls = db.list_highlights(None, None).unwrap_or_default();
         let evs = db.list_recent_behavior_events(90, 1000).unwrap_or_default();
-        (arts, hls, evs)
+        let mem = db.get_sip_settings().ai_memory_markdown;
+        (arts, hls, evs, mem)
     };
     let episodes = {
         let conn = state.subcast.db.lock();
@@ -356,6 +357,15 @@ pub fn recommend_for_you(
             reading_book_titles.push((bk.title.clone(), toks));
             signal_count += 1;
         }
+    }
+
+    // 2d. User-authored Markdown Reading Memory (MEMORY.md) positive & negative topic vectors
+    let (memory_pos_vec, memory_neg_vec) = parse_memory_vectors(&memory_markdown);
+    if !memory_pos_vec.is_empty() {
+        for (tok, tf) in &memory_pos_vec {
+            *profile_vec.entry(tok.clone()).or_insert(0.0) += tf * 3.6;
+        }
+        signal_count += 10;
     }
 
     // Keep top 160 profile terms for crisp cosine similarity
@@ -671,6 +681,19 @@ pub fn recommend_for_you(
 
         let quality_bonus = if c.item.has_rewrite || c.item.has_translation { 1.08 } else { 1.0 };
 
+        let mem_pos_sim = if memory_pos_vec.is_empty() {
+            0.0
+        } else {
+            cosine_sim(&c.tokens, &memory_pos_vec)
+        };
+        let mem_neg_sim = if memory_neg_vec.is_empty() {
+            0.0
+        } else {
+            cosine_sim(&c.tokens, &memory_neg_vec)
+        };
+        let memory_factor = (1.0 + (mem_pos_sim * 0.55).min(0.45))
+            * (1.0 - (mem_neg_sim * 0.85).min(0.75));
+
         let raw = if c.item.is_external {
             let ext_base = 0.52 * c.ext_prior + 0.34 * sim_topic + 0.14 * w_kind;
             ext_base * 0.88
@@ -687,7 +710,7 @@ pub fn recommend_for_you(
             0.0
         };
 
-        c.base_score = raw * penalty * quality_bonus + seed_boost;
+        c.base_score = raw * penalty * quality_bonus * memory_factor + seed_boost;
         c.item.score = (c.base_score * 100.0).round() / 100.0;
 
         if c.item.is_external {
@@ -707,6 +730,9 @@ pub fn recommend_for_you(
         if let Some(bt) = matched_book {
             c.item.reason_tag = format!("与《{bt}》呼应");
             c.item.reason_detail = format!("和你在读的《{bt}》存在主题共鸣");
+        } else if mem_pos_sim >= 0.14 {
+            c.item.reason_tag = "契合阅读记忆".into();
+            c.item.reason_detail = "与你在 MEMORY.md 中定义的关注方向高度契合".into();
         } else if c.item.kind == "book" && c.item.progress > 0.01 {
             c.item.reason_tag = "继续精读".into();
             c.item.reason_detail = "书架中正在阅读的好书".into();
@@ -848,4 +874,80 @@ pub fn recommend_for_you(
         "poolSize": pool_size,
         "cycled": cycled,
     }))
+}
+
+fn is_negative_memory_heading(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower.contains("不想看")
+        || lower.contains("降权")
+        || lower.contains("排除")
+        || lower.contains("屏蔽")
+        || lower.contains("避开")
+        || lower.contains("avoid")
+        || lower.contains("exclude")
+        || lower.contains("mute")
+}
+
+/// Parses user-authored Markdown reading memory into positive interest tokens and negative dampen tokens.
+pub fn parse_memory_vectors(markdown: &str) -> (HashMap<String, f64>, HashMap<String, f64>) {
+    if markdown.trim().is_empty() {
+        return (HashMap::new(), HashMap::new());
+    }
+    let mut pos_buf = String::new();
+    let mut neg_buf = String::new();
+    let mut in_negative = false;
+    let mut in_style_only = false;
+
+    for raw_line in markdown.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("<!--") {
+            continue;
+        }
+        if line.starts_with('#') {
+            in_negative = is_negative_memory_heading(line);
+            let lower = line.to_lowercase();
+            in_style_only = !in_negative
+                && (lower.contains("伴读")
+                    || lower.contains("回答风格")
+                    || lower.contains("翻译")
+                    || lower.contains("生词"));
+            continue;
+        }
+        if in_style_only {
+            continue;
+        }
+        if in_negative {
+            neg_buf.push(' ');
+            neg_buf.push_str(line);
+        } else {
+            pos_buf.push(' ');
+            pos_buf.push_str(line);
+        }
+    }
+
+    (tokenize(&pos_buf), tokenize(&neg_buf))
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn parse_memory_vectors_splits_positive_negative_and_ignores_style_sections() {
+        let md = r#"
+# 我的阅读记忆
+## 关注领域
+- AI Agent 工程实践、Rust 原生开发
+## 不想看 / 降权方向
+- 标题党情绪宣泄、低密度软文
+## 伴读与回答风格
+- 先给结论再给证据
+"#;
+        let (pos, neg) = parse_memory_vectors(md);
+        assert!(pos.contains_key("agent"));
+        assert!(pos.contains_key("rust"));
+        assert!(!pos.contains_key("结论"));
+        assert!(neg.contains_key("软文") || neg.contains_key("宣泄"));
+        assert!(!neg.contains_key("rust"));
+    }
 }

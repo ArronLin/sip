@@ -14,7 +14,9 @@ interface ActiveDialogEntry {
   close: () => void;
 }
 const activeSipDialogs: ActiveDialogEntry[] = [];
+let dialogEpochCounter = 0;
 export const openSipDialogCount = signal(0);
+export const sipDialogEpoch = signal(0);
 
 export function dismissTopSipDialog(): boolean {
   const top = activeSipDialogs[activeSipDialogs.length - 1];
@@ -148,6 +150,8 @@ export function SipDialog(props: SipDialogProps) {
     };
     activeSipDialogs.push(entry);
     openSipDialogCount.set(activeSipDialogs.length);
+    dialogEpochCounter += 1;
+    sipDialogEpoch.set(dialogEpochCounter);
     return () => {
       const idx = activeSipDialogs.lastIndexOf(entry);
       if (idx >= 0) activeSipDialogs.splice(idx, 1);

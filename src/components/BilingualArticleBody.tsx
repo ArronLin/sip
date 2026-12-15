@@ -1,11 +1,17 @@
 /**
- * [INPUT]: depends on colorScheme/computed/signal/Text/View from "nsh", TextView/TextViewProps from "nsh/base", HighlightItem/BilingualDisplayMode/BilingualOrder/BilingualStyle from "../types", extractTranslatableBlocks from "../utils/bilingual", applyHighlightsToDocument from "../utils/textHighlights", and prepareDocumentImages/openDocumentImageLightbox from "../utils/articleImages"
- * [OUTPUT]: exports BilingualArticleBody component rendering publication-grade line-by-line/paragraph-by-paragraph bilingual blocks with 4 selectable styles (subtle/tint/paper/blur), zero left vertical bars, and unified document-wide image Lightbox support
- * [POS]: Replaces box-wall blockquote bilingual rendering inside ArticleReader while preserving TextView selection, lookup, links, inline image Lightbox zoom, and persistent colored highlights
+ * [INPUT]: depends on colorScheme/computed/effect/signal/Text/View from "nsh", TextView/TextViewBlock/TextViewDocument/TextViewInline/TextViewProps from "nsh/base", HighlightItem/BilingualDisplayMode/BilingualOrder/BilingualStyle from "../types", extractTranslatableBlocks from "../utils/bilingual", applyHighlightsToDocument from "../utils/textHighlights", and prepareDocumentImages/openDocumentImageLightbox from "../utils/articleImages"
+ * [OUTPUT]: exports BilingualArticleBody and buildUnifiedBilingualDocument rendering publication-grade line-by-line/paragraph-by-paragraph bilingual content inside a single selectable TextView (so both original text and Chinese translations are freely selectable and support continuous multi-paragraph drag selection across subtle/tint/paper/zh/orig modes, with selectable revealed TextView blocks in blur mode, zero left vertical bars, and unified image Lightbox support)
+ * [POS]: Replaces multi-TextView / non-selectable Text bilingual rendering inside ArticleReader and HnReaderPane while preserving full cross-paragraph selection, lookup, links, inline image Lightbox zoom, and persistent colored highlights
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { colorScheme, computed, effect, signal, Text, View } from "nsh";
-import { TextView, type TextViewProps } from "nsh/base";
+import {
+  TextView,
+  type TextViewBlock,
+  type TextViewDocument,
+  type TextViewInline,
+  type TextViewProps,
+} from "nsh/base";
 import type {
   BilingualDisplayMode,
   BilingualOrder,
@@ -39,6 +45,108 @@ export interface BilingualArticleBodyProps {
   onContextMenuSelect: TextViewProps["onContextMenuSelect"];
 }
 
+export interface PreparedBilingualItem {
+  blk: TranslatableBlock;
+  preparedDoc: TextViewDocument;
+}
+
+function buildChineseAstBlock(
+  zh: string,
+  opts: {
+    primaryZh: boolean;
+    style: BilingualStyle;
+    inkColor: string;
+  }
+): TextViewBlock {
+  const inner: TextViewInline[] = opts.primaryZh
+    ? [{ type: "text", text: zh }]
+    : [{ type: "small", content: [{ type: "text", text: zh }] }];
+  const styled: TextViewInline[] = opts.primaryZh
+    ? inner
+    : [{ type: "textStyle", color: opts.inkColor, content: inner }];
+  const para: TextViewBlock = { type: "paragraph", content: styled };
+  if (opts.style === "paper") {
+    return { type: "blockquote", children: [para] };
+  }
+  return para;
+}
+
+function muteOriginalBlocks(blocks: TextViewBlock[], mutedColor: string): TextViewBlock[] {
+  return blocks.map((b) => {
+    if (b.type === "paragraph") {
+      return {
+        ...b,
+        content: [{ type: "textStyle", color: mutedColor, content: b.content }],
+      };
+    }
+    if (b.type === "heading") {
+      return {
+        ...b,
+        content: [{ type: "textStyle", color: mutedColor, content: b.content }],
+      };
+    }
+    if (b.type === "blockquote") {
+      return { ...b, children: muteOriginalBlocks(b.children, mutedColor) };
+    }
+    return b;
+  });
+}
+
+/**
+ * Merges all original blocks and Chinese translation blocks into a single contiguous `TextViewDocument`
+ * so users can select Chinese translations and drag-select seamlessly across multiple lines and paragraphs.
+ */
+export function buildUnifiedBilingualDocument(
+  items: PreparedBilingualItem[],
+  opts: {
+    translations: Record<string, string>;
+    mode: BilingualDisplayMode;
+    order: BilingualOrder;
+    style: BilingualStyle;
+    mutedColor: string;
+    accentColor: string;
+    inkColor: string;
+  }
+): TextViewDocument {
+  const blocks: TextViewBlock[] = [];
+  const isZhFirst = opts.order === "zh-first";
+  const primaryZh = isZhFirst || opts.mode === "zh";
+  const zhInk = primaryZh
+    ? opts.inkColor
+    : opts.style === "tint"
+      ? opts.accentColor
+      : opts.mutedColor;
+
+  for (const item of items) {
+    const zh = opts.translations[item.blk.plainText]?.trim() ?? "";
+    const showOrig = opts.mode !== "zh" || !item.blk.translatable || !zh;
+    const showZh = opts.mode !== "orig" && item.blk.translatable && Boolean(zh);
+    const quietOrig = opts.mode === "bilingual" && isZhFirst && Boolean(zh);
+    const origBlocks = quietOrig
+      ? muteOriginalBlocks(item.preparedDoc.blocks, opts.mutedColor)
+      : item.preparedDoc.blocks;
+    const zhBlock = showZh
+      ? buildChineseAstBlock(zh, {
+          primaryZh,
+          style: opts.style,
+          inkColor: zhInk,
+        })
+      : null;
+
+    if (zhBlock && isZhFirst && opts.mode === "bilingual") {
+      blocks.push(zhBlock);
+    }
+    if (showOrig) {
+      blocks.push(...origBlocks);
+    }
+    if (zhBlock && (!isZhFirst || opts.mode !== "bilingual")) {
+      blocks.push(zhBlock);
+    }
+  }
+
+  return { blocks };
+}
+
 export function BilingualArticleBody(props: BilingualArticleBodyProps) {
   const revealedMap = signal<Record<number, boolean>>({});
 
@@ -53,7 +161,7 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
     const base = props.baseUrl?.() ?? null;
     const allImages: ArticleImageItem[] = [];
     const seen = new Set<string>();
-    const items = rawBlocks.map((blk) => {
+    const items: PreparedBilingualItem[] = rawBlocks.map((blk) => {
       const parsed = TextView.parseHtml(blk.rawHtml);
       const prepared = prepareDocumentImages(parsed, { baseUrl: base });
       for (const img of prepared.images) {
@@ -76,19 +184,46 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
     return fam && fam !== "System" ? fam : "LXGW WenKai";
   };
 
+  const mergedTextStyles = computed<TextViewProps["styles"]>(() => {
+    const base = props.textStyles() ?? {};
+    const baseSize = props.fontSize();
+    const zhFs = Math.max(13, Math.round(baseSize * 0.94));
+    const zhLh = Math.round(zhFs * Math.min(1.88, Math.max(1.55, props.lineHeight() - 0.1)));
+    return {
+      ...base,
+      small: {
+        fontFamily: zhFont(),
+        fontSize: zhFs,
+        lineHeight: zhLh,
+      },
+    };
+  });
+
+  const useBlurSplitLayout = () =>
+    props.style() === "blur" && props.mode() === "bilingual";
+
+  const unifiedDocument = computed<TextViewDocument>(() => {
+    const scheme = colorScheme();
+    const pal = activeThemePalette(scheme);
+    const doc = buildUnifiedBilingualDocument(blockItems(), {
+      translations: props.translations(),
+      mode: props.mode(),
+      order: props.order(),
+      style: props.style(),
+      mutedColor: pal.muted,
+      accentColor: pal.accentText,
+      inkColor: pal.ink,
+    });
+    const hl = props.highlights();
+    return hl.length > 0 ? applyHighlightsToDocument(doc, hl, scheme) : doc;
+  });
+
   function toggleReveal(idx: number) {
     revealedMap.update((prev) => ({ ...prev, [idx]: !prev[idx] }));
   }
 
-  function renderChineseBlock(blk: TranslatableBlock, zh: string, idx: number) {
-    const style = props.style();
-    const dark = colorScheme() === "dark";
-    const baseSize = props.fontSize();
-    const primaryZh = isZhFirst() || props.mode() === "zh";
-    const zhFs = primaryZh ? baseSize : Math.max(13, Math.round(baseSize * 0.94));
-    const zhLh = Math.round(zhFs * Math.min(1.88, Math.max(1.55, props.lineHeight() - 0.1)));
-
-    if (style === "blur" && props.mode() === "bilingual" && !revealedMap()[idx]) {
+  function renderBlurChineseBlock(zh: string, idx: number) {
+    if (!revealedMap()[idx]) {
       return (
         <View
           testID="bilingual-blur-reveal"
@@ -104,104 +239,102 @@ export function BilingualArticleBody(props: BilingualArticleBodyProps) {
       );
     }
 
-    const pal = activeThemePalette(colorScheme());
-    const inkColor = primaryZh
-      ? pal.ink
-      : style === "tint"
-        ? pal.accentText
-        : pal.muted;
+    const scheme = colorScheme();
+    const pal = activeThemePalette(scheme);
+    const primaryZh = isZhFirst();
+    const zhDocRaw: TextViewDocument = {
+      blocks: [
+        buildChineseAstBlock(zh, {
+          primaryZh,
+          style: "subtle",
+          inkColor: primaryZh ? pal.ink : pal.muted,
+        }),
+      ],
+    };
+    const hl = props.highlights();
+    const zhDoc = hl.length > 0 ? applyHighlightsToDocument(zhDocRaw, hl, scheme) : zhDocRaw;
 
-    const innerText = (
-      <Text
-        class={style === "blur" ? "active:opacity-75" : ""}
-        style={{
-          fontFamily: zhFont(),
-          fontSize: zhFs,
-          lineHeight: zhLh,
-          color: inkColor,
-        }}
-      >
-        {zh}
-      </Text>
+    return (
+      <View class="flex-col gap-1">
+        <TextView
+          document={zhDoc}
+          selectable
+          links="open"
+          contextMenu={props.contextMenu()}
+          onSelectionChange={props.onSelectionChange}
+          onContextMenuSelect={props.onContextMenuSelect}
+          styles={mergedTextStyles()}
+          class="text-foreground"
+        />
+      </View>
     );
-
-    if (style === "paper") {
-      return (
-        <View class="rounded-xl bg-secondary px-3.5 py-2.5">
-          {innerText}
-        </View>
-      );
-    }
-
-    if (style === "blur" && props.mode() === "bilingual") {
-      return (
-        <View
-          onPress={() => toggleReveal(idx)}
-          role="button"
-          style={{ cursor: "pointer" }}
-        >
-          {innerText}
-        </View>
-      );
-    }
-
-    return innerText;
   }
 
   return (
-    <View testID="bilingual-article-body" class="flex-col" style={{ gap: 18 }}>
-      <Each of={blockItems()}>
-        {(item, index) => {
-          const i = typeof index === "function" ? index() : index;
-          const blk = () => item().blk;
-          const zh = () => props.translations()[blk().plainText]?.trim() ?? "";
-          const showOrig = () =>
-            props.mode() !== "zh" || !blk().translatable || !zh();
-          const showZh = () =>
-            props.mode() !== "orig" && blk().translatable && Boolean(zh());
-          const quietOrig = () =>
-            props.mode() === "bilingual" && isZhFirst() && Boolean(zh());
-          const blockDoc = () => {
-            const hl = props.highlights();
-            const doc = item().preparedDoc;
-            return hl.length > 0 ? applyHighlightsToDocument(doc, hl) : doc;
-          };
+    <View testID="bilingual-article-body" class="flex-col">
+      <If
+        when={useBlurSplitLayout()}
+        else={
+          <TextView
+            testID="bilingual-unified-textview"
+            document={unifiedDocument()}
+            selectable
+            links="open"
+            contextMenu={props.contextMenu()}
+            onSelectionChange={props.onSelectionChange}
+            onContextMenuSelect={props.onContextMenuSelect}
+            onImagePress={({ image }) =>
+              openDocumentImageLightbox(allImages(), image.src, props.baseUrl?.())
+            }
+            styles={mergedTextStyles()}
+            class="text-foreground"
+          />
+        }
+      >
+        <View class="flex-col" style={{ gap: 18 }}>
+          <Each of={blockItems()}>
+            {(item, index) => {
+              const i = typeof index === "function" ? index() : index;
+              const blk = () => item().blk;
+              const zh = () => props.translations()[blk().plainText]?.trim() ?? "";
+              const showZh = () => blk().translatable && Boolean(zh());
+              const blockDoc = () => {
+                const hl = props.highlights();
+                const doc = item().preparedDoc;
+                return hl.length > 0 ? applyHighlightsToDocument(doc, hl, colorScheme()) : doc;
+              };
 
-          return (
-            <View class="flex-col" style={{ gap: 5 }}>
-              <If
-                when={showZh() && isZhFirst()}
-              >
-                {renderChineseBlock(blk(), zh(), i)}
-              </If>
+              return (
+                <View class="flex-col" style={{ gap: 5 }}>
+                  <If when={showZh() && isZhFirst()}>
+                    {renderBlurChineseBlock(zh(), i)}
+                  </If>
 
-              <If when={showOrig()}>
-                <View style={quietOrig() ? { opacity: 0.72 } : undefined}>
-                  <TextView
-                    document={blockDoc()}
-                    selectable
-                    links="open"
-                    contextMenu={props.contextMenu()}
-                    onSelectionChange={props.onSelectionChange}
-                    onContextMenuSelect={props.onContextMenuSelect}
-                    onImagePress={({ image }) =>
-                      openDocumentImageLightbox(allImages(), image.src, props.baseUrl?.())
-                    }
-                    styles={props.textStyles()}
-                    class="text-foreground"
-                  />
+                  <View style={isZhFirst() && Boolean(zh()) ? { opacity: 0.72 } : undefined}>
+                    <TextView
+                      document={blockDoc()}
+                      selectable
+                      links="open"
+                      contextMenu={props.contextMenu()}
+                      onSelectionChange={props.onSelectionChange}
+                      onContextMenuSelect={props.onContextMenuSelect}
+                      onImagePress={({ image }) =>
+                        openDocumentImageLightbox(allImages(), image.src, props.baseUrl?.())
+                      }
+                      styles={mergedTextStyles()}
+                      class="text-foreground"
+                    />
+                  </View>
+
+                  <If when={showZh() && !isZhFirst()}>
+                    {renderBlurChineseBlock(zh(), i)}
+                  </If>
                 </View>
-              </If>
-
-              <If
-                when={showZh() && !isZhFirst()}
-              >
-                {renderChineseBlock(blk(), zh(), i)}
-              </If>
-            </View>
-          );
-        }}
-      </Each>
+              );
+            }}
+          </Each>
+        </View>
+      </If>
     </View>
   );
 }

@@ -144,9 +144,15 @@ fn parse_models_payload_into(
                 }
             }
         }
+        if let Some(vis) = item.get("visibility").and_then(Value::as_str) {
+            if vis != "list" {
+                continue;
+            }
+        }
         let raw_id = item
-            .get("id")
+            .get("slug")
             .and_then(Value::as_str)
+            .or_else(|| item.get("id").and_then(Value::as_str))
             .or_else(|| item.get("model").and_then(Value::as_str))
             .or_else(|| item.get("name").and_then(Value::as_str))
             .unwrap_or("")
@@ -323,7 +329,11 @@ pub async fn fetch_provider_models(
         .or_else(|| preset.map(|p| p.protocol))
         .unwrap_or("openai");
 
-    let saved_key = llm::get_key(provider_id);
+    let saved_key = if provider_id == "chatgpt" || protocol == "chatgpt-siwc" {
+        Some(subcast_core::oauth::ensure_chatgpt_access_token().await?)
+    } else {
+        llm::get_key(provider_id)
+    };
     let effective_key = api_key_override
         .map(str::trim)
         .filter(|s| !s.is_empty())

@@ -7,6 +7,9 @@
 import { colorScheme, computed, lifecycle, signal, Storage } from "nsh";
 import { checkForPackage, checkForUpdate } from "nsh/updater";
 import { bumpSettingsWriteEpoch, getSettingsWriteEpoch, sipApi } from "../api/client";
+import { formatAiMemoryPrefix } from "../utils/aiMemoryPrompt";
+import type { AiArtifact } from "../utils/aiArtifacts";
+import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
 import type {
   ChannelSelection,
   ChatTurn,
@@ -27,6 +30,7 @@ import type {
   SipColorMode,
   SipSettings,
   SipThemeId,
+  StreamModality,
   TaskStatus,
   UnifiedSettings,
   VocabBookResponse,
@@ -99,6 +103,7 @@ const DEFAULT_SIP_SETTINGS: SipSettings = {
   hnSourceMode: "hybrid",
   sidebarSortMode: "manual",
   sidebarExpandedFolders: [],
+  sidebarPinnedKeys: [],
 };
 
 // ── Navigation & Readwise Layout State ────────────────────────────────────────
@@ -197,6 +202,26 @@ export function closeImageLightbox() {
     imageLightbox.set(null);
   }
   lightboxActive.set(false);
+}
+
+export interface AiArtifactModalState {
+  artifact: AiArtifact;
+  onSeekSeconds?: (seconds: number) => void;
+}
+
+export const aiArtifactModal = signal<AiArtifactModalState | null>(null);
+
+export function openAiArtifactModal(
+  artifact: AiArtifact,
+  onSeekSeconds?: (seconds: number) => void
+) {
+  aiArtifactModal.set({ artifact, onSeekSeconds });
+}
+
+export function closeAiArtifactModal() {
+  if (aiArtifactModal() !== null) {
+    aiArtifactModal.set(null);
+  }
 }
 
 export interface PendingSocialLoginRequest {
@@ -509,11 +534,27 @@ export const moreEpisodes=signal(false);
 export const pagingEpisodes=signal(false);
 let mediaPage=0;
 
+export function isUnifiedStreamChannel(ch: ChannelSelection): boolean {
+  return ch.mode === "all" || (ch.mode === "personal" && Boolean(ch.groupName));
+}
+
 function buildArticleListParams(
   ch: ChannelSelection,
   offset = 0
 ): Parameters<typeof sipApi.listArticles>[0] | null {
   switch (ch.mode) {
+    case "all": {
+      const mod = streamModality();
+      if (mod === "media") return null;
+      return {
+        origin: mod === "article" ? "article" : mod === "social" ? "social" : "all",
+        onlyUnread: streamFilter() === "unread",
+        onlyBookmarked: streamFilter() === "bookmarked",
+        query: searchQuery(),
+        limit: 120,
+        offset,
+      };
+    }
     case "qiaomu":
       return {
         origin: "qiaomu",
@@ -525,9 +566,17 @@ function buildArticleListParams(
         limit: 120,
         offset,
       };
-    case "personal":
+    case "personal": {
+      const mod = ch.groupName ? streamModality() : "all";
+      if (ch.groupName && mod === "media") return null;
       return {
-        origin: ch.groupName ? undefined : "personal",
+        origin: ch.groupName
+          ? mod === "article"
+            ? "article"
+            : mod === "social"
+              ? "social"
+              : undefined
+          : "personal",
         sourceId: ch.feedId,
         groupName: ch.groupName,
         onlyUnread: streamFilter() === "unread",
@@ -536,6 +585,7 @@ function buildArticleListParams(
         limit: 120,
         offset,
       };
+    }
     case "social":
       if (ch.platform === "hn" && !ch.feedId) return null;
       return {
@@ -609,15 +659,22 @@ export async function loadOlderArticles() {
 
 export async function loadOlderEpisodes(){
   const ch=activeChannel();
-  if(ch.mode!=="media" || !moreEpisodes() || pagingEpisodes())return;
+  if(!isEffectiveMediaView() || !moreEpisodes() || pagingEpisodes())return;
   const generation=mediaPage;
   pagingEpisodes.set(true);
   try{
-    const page=await sipApi.listEpisodes(ch.showId,80,episodes().length);
+    const showId = ch.mode === "media" ? ch.showId : undefined;
+    const page=await sipApi.listEpisodes(showId,80,episodes().length);
     if(generation!==mediaPage || activeChannel()!==ch)return;
+    const allowedShowIds =
+      ch.mode === "personal" && ch.groupName
+        ? new Set((groupIndex().get(ch.groupName)?.shows ?? []).map((s) => s.id))
+        : null;
     const seen=new Set(episodes().map(e=>e.id));
-    const fresh=page.episodes.filter(e=>!seen.has(e.id));
-    moreEpisodes.set(page.hasMore && fresh.length>0);
+    const fresh=page.episodes.filter(
+      (e) => !seen.has(e.id) && (!allowedShowIds || allowedShowIds.has(e.showId))
+    );
+    moreEpisodes.set(page.hasMore && page.episodes.length>0);
     episodes.update(prev=>[...prev,...fresh]);
     ensureBilingualTitles(fresh.map(e=>({id:e.id,text:e.title})));
   }catch(e){notify("加载节目失败："+String(e),"error");}
@@ -627,8 +684,26 @@ export const translatedTitles = signal<Record<string, string>>({});
 export const streamLoading = signal(false);
 export const streamError = signal<string | null>(null);
 export const streamFilter = signal<"all" | "unread" | "bookmarked" | "transcribed" | "highlighted">("all");
+export const streamModality = signal<StreamModality>("all");
+export const isEffectiveMediaView = computed(
+  () =>
+    activeChannel().mode === "media" ||
+    (isUnifiedStreamChannel(activeChannel()) && streamModality() === "media")
+);
 export const socialPlatformFilter = signal<string>("all");
 export const searchQuery = signal("");
+
+export async function setStreamModality(next: StreamModality) {
+  if (streamModality() === next) return;
+  streamModality.set(next);
+  socialPlatformFilter.set("all");
+  if (next === "media" && streamFilter() === "bookmarked") {
+    streamFilter.set("all");
+  } else if (next !== "media" && streamFilter() === "transcribed") {
+    streamFilter.set("all");
+  }
+  await loadCurrentStream(false);
+}
 
 // ── Active Reader / Media Detail State ────────────────────────────────────────
 export const selectedArticleId = signal<string | null>(null);
@@ -764,21 +839,77 @@ export const toastMessage = signal<{
   text: string;
   tone: "info" | "error";
   action?: { label: string; onPress: () => void };
+  dialogEpoch: number;
 } | null>(null);
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let toastHoverPaused = false;
 let taskPollTimer: ReturnType<typeof setInterval> | null = null;
+
+function scheduleToastDismiss(ms: number) {
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    if (!toastHoverPaused) {
+      toastMessage.set(null);
+    }
+  }, ms);
+}
+
+export function dismissToast() {
+  toastHoverPaused = false;
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  toastMessage.set(null);
+}
+
+export function pauseToastTimer() {
+  toastHoverPaused = true;
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+}
+
+export function resumeToastTimer() {
+  toastHoverPaused = false;
+  const cur = toastMessage();
+  if (cur) {
+    scheduleToastDismiss(cur.action ? 3200 : 1800);
+  }
+}
 
 export function notify(
   text: string,
   tone: "info" | "error" = "info",
   action?: { label: string; onPress: () => void }
 ) {
-  toastMessage.set({ text, tone, action });
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastMessage.set(null);
-  }, action ? 6000 : 3600);
+  toastHoverPaused = false;
+  toastMessage.set({ text, tone, action, dialogEpoch: currentDialogEpochGetter() });
+  scheduleToastDismiss(action ? 6000 : 3600);
+}
+
+let currentDialogEpochGetter: () => number = () => 0;
+export function registerDialogEpochReader(reader: () => number) {
+  currentDialogEpochGetter = reader;
+}
+
+export function notifyFileSaved(text: string, fileOrDirPath?: string | null) {
+  const clean = (fileOrDirPath ?? "").trim();
+  if (!clean) {
+    notify(text);
+    return;
+  }
+  notify(text, "info", {
+    label: "在访达中显示",
+    onPress: () => {
+      dismissToast();
+      void sipApi.openSystemPath(clean).catch((e) => {
+        notify(`无法打开访达：${String(e)}`, "error");
+      });
+    },
+  });
 }
 
 function isMissingAiKeyError(err: unknown): boolean {
@@ -1376,6 +1507,7 @@ export async function selectChannel(next: ChannelSelection) {
     lastKnowledgeTab.set(next.mode);
   }
   streamFilter.set("all");
+  streamModality.set("all");
   socialPlatformFilter.set("all");
   searchQuery.set("");
   streamError.set(null);
@@ -1415,6 +1547,7 @@ let titleFlushTimer: ReturnType<typeof setTimeout> | null = null;
 function flushTitleQueue() {
   titleFlushTimer = null;
   if (titleQueue.size === 0) return;
+  if (auxiliaryModelHealth.isCoolingDown("titleTranslate")) return;
 
   const batch: { id: string; text: string }[] = [];
   for (const [id, text] of titleQueue) {
@@ -1433,11 +1566,14 @@ function flushTitleQueue() {
   void sipApi
     .translateTitles(batch)
     .then((res) => {
+      auxiliaryModelHealth.reportSuccess("titleTranslate");
       if (res.titles && Object.keys(res.titles).length > 0) {
         translatedTitles.update((prev) => ({ ...prev, ...res.titles }));
       }
     })
-    .catch(() => {})
+    .catch((err) => {
+      auxiliaryModelHealth.reportFailure("titleTranslate", err);
+    })
     .finally(() => {
       for (const b of batch) pendingTitleIds.delete(b.id);
     });
@@ -1491,9 +1627,13 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
   streamLoading.set(true);
   streamError.set(null);
   try {
-    if (ch.mode === "media") {
+    if (
+      ch.mode === "media" ||
+      (isUnifiedStreamChannel(ch) && streamModality() === "media")
+    ) {
+      const targetShowId = ch.mode === "media" ? ch.showId : undefined;
       if (remoteRefresh) {
-        await sipApi.refreshMedia(ch.showId);
+        await sipApi.refreshMedia(targetShowId);
         const s = await sipApi.listShows();
         mediaShows.set(s.shows);
       }
@@ -1501,15 +1641,61 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const generation=++mediaPage;
       moreEpisodes.set(false);
       pagingEpisodes.set(false);
-      const res = await sipApi.listEpisodes(ch.showId, 80);
+      const res = await sipApi.listEpisodes(targetShowId, 80);
       if(generation!==mediaPage || isStale())return;
+      const allowedShowIds =
+        ch.mode === "personal" && ch.groupName
+          ? new Set((groupIndex().get(ch.groupName)?.shows ?? []).map((s) => s.id))
+          : null;
+      const scopedEpisodes = allowedShowIds
+        ? res.episodes.filter((e) => allowedShowIds.has(e.showId))
+        : res.episodes;
       moreEpisodes.set(res.hasMore);
-      episodes.set(res.episodes);
-      ensureBilingualTitles(res.episodes.map((e) => ({ id: e.id, text: e.title })));
-      if ((!selectedEpisodeId() || (ch.showId && activeEpisodeDetail()?.episode.showId!==ch.showId)) && res.episodes.length > 0) {
-        void openEpisode(res.episodes[0].id);
-      } else if (remoteRefresh && selectedEpisodeId() && !res.episodes.some((e) => e.id === selectedEpisodeId())) {
+      episodes.set(scopedEpisodes);
+      ensureBilingualTitles(scopedEpisodes.map((e) => ({ id: e.id, text: e.title })));
+      if (
+        (!selectedEpisodeId() ||
+          (targetShowId && activeEpisodeDetail()?.episode.showId !== targetShowId) ||
+          (allowedShowIds && !scopedEpisodes.some((e) => e.id === selectedEpisodeId()))) &&
+        scopedEpisodes.length > 0
+      ) {
+        void openEpisode(scopedEpisodes[0].id);
+      } else if (
+        remoteRefresh &&
+        selectedEpisodeId() &&
+        !scopedEpisodes.some((e) => e.id === selectedEpisodeId())
+      ) {
         void openEpisode(selectedEpisodeId()!);
+      }
+    } else if (ch.mode === "all") {
+      if (remoteRefresh) {
+        await Promise.allSettled([
+          sipApi.refreshPersonal().then((refRes) => {
+            if (refRes?.personalFeeds) personalFeeds.set(refRes.personalFeeds);
+          }),
+          sipApi.refreshSocial().then((refRes) => {
+            if (refRes?.personalFeeds) personalFeeds.set(refRes.personalFeeds);
+          }),
+        ]);
+      }
+      if (isStale()) return;
+      const artGen = ++articlePageGen;
+      moreArticles.set(false);
+      pagingArticles.set(false);
+      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      if (artGen !== articlePageGen || isStale()) return;
+      moreArticles.set(Boolean(res.hasMore));
+      articles.set(res.articles);
+      ensureBilingualTitles(
+        res.articles
+          .filter((a) => !a.titleZh)
+          .map((a) => ({ id: a.id, text: a.title }))
+      );
+      if (
+        res.articles.length > 0 &&
+        (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
+      ) {
+        void openArticle(res.articles[0].id);
       }
     } else if (ch.mode === "qiaomu") {
       if (remoteRefresh) {
@@ -2198,19 +2384,29 @@ export async function askActiveArticle(question: string) {
       previewSession() || art.sourceId.startsWith("preview") || art.id.startsWith("clip:")
         ? art
         : undefined;
+    const memoryPrefix =
+      prevHistory.length === 0 ? formatAiMemoryPrefix(sipSettings().aiMemoryMarkdown) : "";
+    const promptToSend = memoryPrefix ? `${memoryPrefix}${q}` : q;
     const res = await sipApi.askArticle(
       art.id,
-      q,
+      promptToSend,
       prevHistory.map((m) => ({ role: m.role, content: m.content })),
       activeChatProviderId() || undefined,
       activeChatModel() || undefined,
       streamKey,
       articleSnap
     );
-    const nextChat: ChatTurn[] =
+    const rawChat: ChatTurn[] =
       Array.isArray(res.chat) && res.chat.length > 0
         ? res.chat
         : [...optimistic, { role: "assistant", content: res.answer, model: res.model }];
+    const nextChat: ChatTurn[] = memoryPrefix
+      ? rawChat.map((turn, i) =>
+          i === prevHistory.length && turn.role === "user" && turn.content.startsWith(memoryPrefix)
+            ? { ...turn, content: q }
+            : turn
+        )
+      : rawChat;
     articleChatMemory.set(art.id, nextChat);
     if (activeArticle()?.id === art.id) {
       articleChat.set(nextChat);
@@ -2980,6 +3176,20 @@ export async function setSidebarExpandedFolders(folders: string[]) {
   await updateSipTypography({ sidebarExpandedFolders: Array.from(new Set(folders)) });
 }
 
+export async function setSidebarPinnedKeys(keys: string[]) {
+  await updateSipTypography({ sidebarPinnedKeys: Array.from(new Set(keys)) });
+}
+
+export async function toggleSidebarPin(key: string, label?: string) {
+  const cur = sipSettings().sidebarPinnedKeys ?? [];
+  const exists = cur.includes(key);
+  const next = exists ? cur.filter((k) => k !== key) : [key, ...cur];
+  await updateSipTypography({ sidebarPinnedKeys: next });
+  if (label) {
+    notify(exists ? `已取消置顶「${label}」` : `已星标置顶「${label}」`);
+  }
+}
+
 export async function moveSubscriptionToFolder(
   target: {
     kind: "qiaomu" | "rss" | "social" | "show" | "obsidian";
@@ -3077,6 +3287,7 @@ export async function translateActiveEpisode(
 ) {
   try {
     const res = await sipApi.translateEpisode(episodeId, mode, force, quality);
+    auxiliaryModelHealth.reportSuccess("subtitleTranslate");
     if (!quiet && !res.alreadyRunning) {
       const label =
         mode === "google"
@@ -3091,6 +3302,7 @@ export async function translateActiveEpisode(
     const { tasks } = await sipApi.tasks();
     activeTasks.set(tasks);
   } catch (e) {
+    auxiliaryModelHealth.reportFailure("subtitleTranslate", e);
     if (!quiet) notify(`启动翻译失败：${String(e)}`, "error");
   }
 }

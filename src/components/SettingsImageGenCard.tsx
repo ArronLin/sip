@@ -1,0 +1,319 @@
+/**
+ * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore (unifiedSettings, notify), Icons, SipButton, SettingsSecretField
+ * [OUTPUT]: exports SettingsImageGenCard for configuring conversational image generation engine (Volcengine Ark Seedream, custom OpenAI-compat/Jimeng API, local Codex CLI, Google Gemini, OpenAI, SiliconFlow), model catalog pull, and default aspect ratio
+ * [POS]: Mounted inside SettingsAiScenarios below text scenario routing
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { SIP_ACCENT } from "../utils/tokens";
+import { computed, effect, signal, Text, View } from "nsh";
+import { Input } from "nsh/base";
+import { sipApi } from "../api/client";
+import { notify, unifiedSettings } from "../store/appStore";
+import { BrandIcon } from "./BrandIcon";
+import { Check, Ico, ImageIcon, RefreshCw } from "./Icons";
+import { SettingsSecretField } from "./SettingsPrimitives";
+import { SipButton } from "./SipButton";
+
+const IMAGE_ENGINES = [
+  { id: "", label: "自动选择", desc: "优先使用已配置的自定义/Seedream/Gemini/OpenAI/Codex" },
+  { id: "doubao", label: "火山方舟 · Seedream", desc: "复用豆包（火山方舟）API Key，支持 Seedream 5.5 / 5.0 / 4.0" },
+  { id: "image-custom", label: "自定义生图 API（即梦等）", desc: "兼容 OpenAI /v1/images/generations，如自建 jimeng-api" },
+  { id: "cli-codex", label: "本机 Codex CLI", desc: "调用本机 Codex 内置生图（复用 ChatGPT 套餐额度）" },
+  { id: "google-gemini", label: "Google Gemini", desc: "原生多模态生图（gemini-2.5-flash-image / Nano Banana）" },
+  { id: "openai", label: "OpenAI", desc: "gpt-image-1 / dall-e-3" },
+  { id: "siliconflow", label: "硅基流动", desc: "Kolors / Flux 等开源生图模型" },
+] as const;
+
+const ASPECT_RATIOS = ["1:1", "16:9", "3:4", "4:3", "9:16"] as const;
+
+export function SettingsImageGenCard() {
+  const sub = computed(() => (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>);
+  const selectedEngine = signal("");
+  const modelInput = signal("");
+  const customBaseUrl = signal("");
+  const customApiKey = signal("");
+  const editingCustomKey = signal(false);
+  const aspectRatio = signal("1:1");
+
+  const saving = signal(false);
+  const savedDone = signal(false);
+  const fetchingModels = signal(false);
+  const remoteModels = signal<Array<{ id: string; name: string }>>([]);
+  const fetchError = signal("");
+
+  let hydrated = false;
+  effect(() => {
+    const s = sub();
+    if (hydrated || !unifiedSettings()) return;
+    hydrated = true;
+    selectedEngine.set(typeof s.imageProvider === "string" ? s.imageProvider : "");
+    modelInput.set(typeof s.imageModel === "string" ? s.imageModel : "");
+    customBaseUrl.set(typeof s.imageCustomBaseUrl === "string" ? s.imageCustomBaseUrl : "");
+    aspectRatio.set(typeof s.imageSize === "string" && s.imageSize ? s.imageSize : "1:1");
+  });
+
+  const activeEngineMeta = computed(
+    () => IMAGE_ENGINES.find((e) => e.id === selectedEngine()) ?? IMAGE_ENGINES[0]
+  );
+
+  async function pullModels() {
+    const pid = selectedEngine() || "doubao";
+    if (fetchingModels()) return;
+    fetchingModels.set(true);
+    fetchError.set("");
+    try {
+      const res = await sipApi.fetchImageModels({
+        providerId: pid,
+        baseUrl: pid === "image-custom" ? customBaseUrl().trim() || undefined : undefined,
+        apiKey: pid === "image-custom" ? customApiKey().trim() || undefined : undefined,
+      });
+      remoteModels.set(res.models ?? []);
+      if (res.models.length > 0 && !modelInput().trim()) {
+        modelInput.set(res.models[0]!.id);
+      }
+      notify(`已拉取 ${res.models.length} 个可用生图模型`);
+    } catch (e) {
+      const msg = String(e).replace(/^Error:\s*/, "");
+      fetchError.set(msg);
+      notify(`拉取生图模型失败：${msg}`, "error");
+    } finally {
+      fetchingModels.set(false);
+    }
+  }
+
+  async function saveImageConfig() {
+    const u = unifiedSettings();
+    if (!u || saving()) return;
+    saving.set(true);
+    try {
+      const patchSub: Record<string, unknown> = {
+        ...u.subcast,
+        imageProvider: selectedEngine(),
+        imageModel: modelInput().trim(),
+        imageSize: aspectRatio(),
+        imageCustomBaseUrl: customBaseUrl().trim(),
+      };
+      const payload: {
+        subcast: Record<string, unknown>;
+        apiKey?: { provider: string; key: string };
+      } = { subcast: patchSub };
+      if (selectedEngine() === "image-custom" && customApiKey().trim()) {
+        payload.apiKey = { provider: "image.custom", key: customApiKey().trim() };
+      }
+      const saved = await sipApi.saveSettings(payload);
+      unifiedSettings.set(saved);
+      customApiKey.set("");
+      editingCustomKey.set(false);
+      savedDone.set(true);
+      setTimeout(() => savedDone.set(false), 2200);
+      notify("对话生图模型配置已保存");
+    } catch (e) {
+      notify(`保存生图配置失败：${String(e)}`, "error");
+    } finally {
+      saving.set(false);
+    }
+  }
+
+  return (
+    <View class="rounded-2xl border border-border bg-card p-5 gap-4">
+      <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-2">
+          <Ico icon={ImageIcon} size={14} class={SIP_ACCENT.icon} />
+          <Text class="text-[14px] font-semibold text-foreground">对话生图与视觉图解</Text>
+          <Text class="text-[12px] text-muted-foreground">
+            · 在文章、播客和电子书问答中直接生成概念图与配图
+          </Text>
+        </View>
+      </View>
+
+      {/* Engine Chips */}
+      <View class="flex-row flex-wrap gap-1.5">
+        <Each of={[...IMAGE_ENGINES]}>
+          {(eng) => {
+            const active = () => selectedEngine() === eng().id;
+            return (
+              <View
+                onPress={() => {
+                  selectedEngine.set(eng().id);
+                  remoteModels.set([]);
+                  fetchError.set("");
+                }}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class={
+                  active()
+                    ? "flex-row items-center gap-1.5 rounded-lg border border-transparent bg-primary px-3 py-1.5 active:opacity-75"
+                    : "flex-row items-center gap-1.5 rounded-lg border border-border bg-sidebar hover:bg-accent px-3 py-1.5 active:opacity-75"
+                }
+              >
+                <If when={Boolean(eng().id) && eng().id !== "image-custom"}>
+                  <BrandIcon providerId={eng().id} preferProvider size={13} />
+                </If>
+                <Text
+                  class={
+                    active()
+                      ? "text-[12px] font-medium text-primary-foreground"
+                      : "text-[12px] text-muted-foreground"
+                  }
+                >
+                  {eng().label}
+                </Text>
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+
+      <View class="rounded-xl border border-border bg-sidebar p-4 gap-3">
+        <Text class="text-[11.5px] text-muted-foreground">{activeEngineMeta().desc}</Text>
+
+        {/* Custom OpenAI-compatible Image API (e.g. Jimeng API) */}
+        <If when={selectedEngine() === "image-custom"}>
+          <View class="gap-2.5">
+            <View class="gap-1">
+              <Text class="text-[11px] font-medium text-muted-foreground">
+                生图接口地址 (Base URL，自动拼接 /images/generations)
+              </Text>
+              <View class="rounded-lg border border-border bg-card px-3 py-1.5">
+                <Input
+                  value={customBaseUrl()}
+                  placeholder="https://example.com/jimeng-api/v1"
+                  onChange={(e) => customBaseUrl.set(e.value)}
+                  class="text-[12px] text-foreground"
+                />
+              </View>
+            </View>
+            <SettingsSecretField
+              testID="image-custom-api-key"
+              label="生图 API Key"
+              hasSavedKey={() => Boolean(unifiedSettings()?.hasImageCustomKey)}
+              editing={() => editingCustomKey()}
+              onToggleEdit={(v) => editingCustomKey.set(v)}
+              value={() => customApiKey()}
+              onChange={(v) => customApiKey.set(v)}
+              placeholder={() => "jm_... 或 sk-..."}
+            />
+          </View>
+        </If>
+
+        {/* Model ID + Fetch Remote Image Models */}
+        <View class="flex-row items-end gap-2">
+          <View class="flex-1 gap-1">
+            <Text class="text-[11px] font-medium text-muted-foreground">
+              生图模型 ID（留空使用该服务商推荐默认模型）
+            </Text>
+            <View class="rounded-lg border border-border bg-card px-3 py-1.5">
+              <Input
+                value={modelInput()}
+                placeholder={
+                  selectedEngine() === "doubao"
+                    ? "doubao-seedream-5-0-flash-260915"
+                    : selectedEngine() === "image-custom"
+                      ? "jimeng-5.0"
+                      : selectedEngine() === "google-gemini"
+                        ? "gemini-2.5-flash-image"
+                        : "留空自动选择"
+                }
+                onChange={(e) => modelInput.set(e.value)}
+                class="text-[12px] text-foreground"
+              />
+            </View>
+          </View>
+          <If when={selectedEngine() !== "" && selectedEngine() !== "cli-codex"}>
+            <SipButton
+              label="拉取模型"
+              loadingLabel="拉取中…"
+              loading={() => fetchingModels()}
+              icon={RefreshCw}
+              size="sm"
+              variant="secondary"
+              onPress={() => void pullModels()}
+            />
+          </If>
+        </View>
+
+        <If when={Boolean(fetchError())}>
+          <Text class="text-[11px] text-red-600 dark:text-red-400">{fetchError()}</Text>
+        </If>
+
+        <If when={remoteModels().length > 0}>
+          <View class="flex-row flex-wrap gap-1.5">
+            <Each of={remoteModels()}>
+              {(m) => {
+                const picked = () => modelInput().trim() === m().id;
+                return (
+                  <View
+                    onPress={() => modelInput.set(m().id)}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      picked()
+                        ? "rounded-md border border-transparent bg-primary px-2.5 py-1 active:opacity-75"
+                        : "rounded-md border border-border bg-card hover:bg-accent px-2.5 py-1 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        picked()
+                          ? "text-[11px] font-medium text-primary-foreground"
+                          : "text-[11px] text-foreground"
+                      }
+                    >
+                      {m().id}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </If>
+
+        {/* Default Aspect Ratio + Save */}
+        <View class="flex-row items-center justify-between gap-3 pt-1">
+          <View class="flex-row items-center gap-1.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">默认比例</Text>
+            <Each of={[...ASPECT_RATIOS]}>
+              {(r) => {
+                const active = () => aspectRatio() === r();
+                return (
+                  <View
+                    onPress={() => aspectRatio.set(r())}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-primary px-2 py-0.5 active:opacity-75"
+                        : "rounded-md border border-border bg-card hover:bg-accent px-2 py-0.5 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11px] font-medium text-primary-foreground"
+                          : "text-[11px] text-muted-foreground"
+                      }
+                    >
+                      {r()}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+
+          <SipButton
+            label="保存生图配置"
+            loadingLabel="保存中…"
+            doneLabel="已保存"
+            loading={() => saving()}
+            done={() => savedDone()}
+            icon={Check}
+            size="sm"
+            variant="primary"
+            onPress={() => void saveImageConfig()}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}

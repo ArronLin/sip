@@ -1,7 +1,7 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供根层下拉菜单。normalizeModelId 归一化模型 ID。depends on nsh primitives, appStore (unifiedSettings, localAgents, activeChatProviderId, activeChatModel, isProviderReadyInSettings, notify), sipApi.saveSettings, Icons
- * [OUTPUT]: exports SettingsAiScenarios per-scenario Provider & Model routing card (Global Default, Chat & Companion Q&A, Deep Read, AI Guide & HN Summary, Knowledge Cards, Bilingual & Selection Translation, Subtitle Translation, Smart Chapters)
- * [POS]: Mounted inside SettingsAiPanel enabling multi-model & multi-tier assignment across Sip AI workflows
+ * [OUTPUT]: exports SettingsAiScenarios per-scenario Provider, Model & conditional native reasoning-effort routing card (Global Default, Chat & Companion Q&A, Deep Read, AI Guide & HN Summary, Knowledge Cards, Bilingual & Selection Translation, Subtitle Translation, Smart Chapters)
+ * [POS]: Mounted inside SettingsAiPanel enabling multi-model, multi-tier & native effort assignment across Sip AI workflows
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
@@ -20,7 +20,11 @@ import {
 import { Check, ChevronsUpDown, Cpu, Ico, Layers, Search, Terminal, X } from "./Icons";
 import { Popup, popupAnchor } from "./Popup";
 import { normalizeModelId } from "./ProviderModelCatalog";
+import { SettingsImageGenCard } from "./SettingsImageGenCard";
+import { SettingsVideoGenCard } from "./SettingsVideoGenCard";
 import { splitModelId } from "./SettingsPrimitives";
+import { SipButton } from "./SipButton";
+import { auxiliaryModelHealth, unhealthyAuxiliaryTasks } from "../utils/auxiliaryModelHealth";
 
 interface PickerOption {
   value: string;
@@ -55,7 +59,7 @@ function ScenarioPicker(props: {
     }
   });
 
-  const searchable = computed(() => props.options().length > 8);
+  const searchable = computed(() => props.options().length >= 8);
   const filtered = computed(() => {
     const all = props.options();
     const q = query().trim().toLowerCase();
@@ -102,7 +106,7 @@ function ScenarioPicker(props: {
       <If when={open()}>
         <Popup anchor={anchor} close={closePopup} align="end">
           <View
-            class="rounded-xl border border-border bg-card overflow-hidden flex-col"
+            class="rounded-xl border border-border bg-card shadow-xl overflow-hidden flex-col"
             style={{ width: Math.max(260, (props.width ?? 176) + 74), maxHeight: 320 }}
           >
             <If when={searchable()}>
@@ -132,7 +136,14 @@ function ScenarioPicker(props: {
                 </Text>
               </View>
             </If>
-            <Scroll class="flex-1" contentClass="p-1.5 gap-0.5">
+            {/* Popup 外层高度为 auto（仅 maxHeight），Scroll 不可用 flex-1，且给 minHeight 避免首帧高度塌陷为 2px */}
+            <Scroll
+              style={{
+                maxHeight: searchable() ? 276 : 316,
+                minHeight: visible().length > 0 ? Math.min(searchable() ? 240 : 280, Math.max(44, visible().length * 32)) : 44,
+              }}
+              contentClass="p-1.5 gap-0.5"
+            >
               <If
                 when={visible().length > 0}
                 else={
@@ -212,6 +223,7 @@ interface ScenarioRowDef {
   desc: string;
   pKey: string;
   mKey: string;
+  eKey: string;
   googleModeKey?: "translateMode" | "bilingualTranslateMode";
 }
 
@@ -222,6 +234,7 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     desc: "未单独指定的 AI 功能均使用此兜底配置",
     pKey: "defaultProvider",
     mKey: "defaultModel",
+    eKey: "defaultEffort",
   },
   {
     id: "chat",
@@ -229,6 +242,7 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     desc: "文章、电子书、音视频伴读对话与知识库提问（也可在问答框随时切换）",
     pKey: "chatProvider",
     mKey: "chatModel",
+    eKey: "chatEffort",
   },
   {
     id: "article",
@@ -236,6 +250,7 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     desc: "音视频整期深度精读长文生成，建议使用中高档推理模型",
     pKey: "articleProvider",
     mKey: "articleModel",
+    eKey: "articleEffort",
   },
   {
     id: "guide",
@@ -243,6 +258,7 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     desc: "音视频核心观点导读、Hacker News 社区讨论速读与跨模态学习画像",
     pKey: "guideProvider",
     mKey: "guideModel",
+    eKey: "guideEffort",
   },
   {
     id: "cards",
@@ -250,6 +266,7 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     desc: "文章、音视频与电子书的小红书多页知识卡片提炼与排版",
     pKey: "cardsProvider",
     mKey: "cardsModel",
+    eKey: "cardsEffort",
   },
   {
     id: "bilingual",
@@ -257,6 +274,7 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     desc: "外文文章/动态逐段双语对照、HN 评论双语翻译、漫步摘要与划词 AI 翻译",
     pKey: "bilingualProvider",
     mKey: "bilingualModel",
+    eKey: "bilingualEffort",
     googleModeKey: "bilingualTranslateMode",
   },
   {
@@ -265,6 +283,7 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     desc: "播客与视频逐句双语字幕批量翻译（推荐轻量快速模型或免费谷歌翻译）",
     pKey: "translateProvider",
     mKey: "translateModel",
+    eKey: "translateEffort",
     googleModeKey: "translateMode",
   },
   {
@@ -273,6 +292,7 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     desc: "长播客与视频按话题自动提炼时间戳章节目录",
     pKey: "chaptersProvider",
     mKey: "chaptersModel",
+    eKey: "chaptersEffort",
   },
 ];
 
@@ -339,6 +359,28 @@ export function SettingsAiScenarios() {
     return out;
   }
 
+  function effortsForProviderModel(pid: string, modelId: string): string[] {
+    const savedRaw = savedProvs()[pid]?.modelEfforts;
+    const presetRaw = unifiedSettings()?.providers?.find((p) => p.id === pid)?.modelEfforts;
+    const merged: Record<string, string[]> = {};
+    for (const src of [presetRaw, savedRaw]) {
+      if (src && typeof src === "object" && !Array.isArray(src)) {
+        for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+          if (Array.isArray(v)) {
+            const clean = v.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+            if (clean.length > 0) merged[k] = clean;
+          }
+        }
+      }
+    }
+    const effModel = normalizeModelId(pid, modelId || providerDefaultModel(pid));
+    if (effModel) {
+      return merged[effModel] ?? [];
+    }
+    const first = Object.values(merged).find((arr) => arr.length > 0);
+    return first ?? [];
+  }
+
   const baseProviderChoices = computed<PickerOption[]>(() => {
     const list: PickerOption[] = [];
     const seen = new Set<string>();
@@ -373,6 +415,7 @@ export function SettingsAiScenarios() {
       const nextSub = { ...u.subcast, ...patch };
       const saved = await sipApi.saveSettings({ subcast: nextSub });
       unifiedSettings.set(saved);
+      auxiliaryModelHealth.resetAll();
 
       const savedSub = (saved.subcast ?? {}) as Record<string, unknown>;
       const rawChatP = typeof savedSub.chatProvider === "string" ? savedSub.chatProvider.trim() : "";
@@ -411,6 +454,37 @@ export function SettingsAiScenarios() {
           </Text>
         </View>
       </View>
+
+      <If when={unhealthyAuxiliaryTasks().length > 0}>
+        <View
+          testID="auxiliary-model-health-notice"
+          class="rounded-xl border border-amber-300/70 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 p-3 gap-2"
+        >
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[12.5px] font-semibold text-amber-900 dark:text-amber-200">
+              后台轻量 AI 任务运行异常（已自动保护冷却）
+            </Text>
+            <SipButton
+              label="恢复重试"
+              size="xs"
+              variant="secondary"
+              onPress={() => {
+                auxiliaryModelHealth.resetAll();
+                notify("已重置后台 AI 健康状态，后续请求将重新尝试");
+              }}
+            />
+          </View>
+          <View class="gap-1">
+            <Each of={unhealthyAuxiliaryTasks()}>
+              {(task) => (
+                <Text class="text-[11.5px] text-amber-800 dark:text-amber-300/90">
+                  · {task().label}（{task().status === "paused" ? "已暂停冷却" : "连续失败提醒"}）：{task().reason}
+                </Text>
+              )}
+            </Each>
+          </View>
+        </View>
+      </If>
 
       <View class="rounded-xl border border-border bg-sidebar overflow-hidden">
         <Each of={[...SCENARIO_ROWS]}>
@@ -518,6 +592,22 @@ export function SettingsAiScenarios() {
               return opts;
             });
 
+            const rawEffortVal = () => {
+              const v = sub()[row().eKey];
+              return typeof v === "string" ? v.trim() : "";
+            };
+
+            const availableEfforts = computed<string[]>(() => {
+              if (isGoogleTranslate()) return [];
+              const effModel = rawModelVal() || (!isDefaultRow() && !rawProvVal() ? defaultModelId() : "");
+              return effortsForProviderModel(effProviderId(), effModel);
+            });
+
+            const effortOptions = computed<PickerOption[]>(() => [
+              { value: "", label: "默认" },
+              ...availableEfforts().map((lvl) => ({ value: lvl, label: lvl })),
+            ]);
+
             return (
               <View
                 class={
@@ -548,12 +638,12 @@ export function SettingsAiScenarios() {
                     value={providerPickerVal}
                     displayLabel={providerDisplay}
                     options={() => providerOptions()}
-                    width={168}
+                    width={156}
                     onSelect={(val) => {
                       const gk = googleKey();
                       if (val === "__google__" && gk) {
                         void updateScenario(
-                          { [gk]: "google", [row().pKey]: "", [row().mKey]: "" },
+                          { [gk]: "google", [row().pKey]: "", [row().mKey]: "", [row().eKey]: "" },
                           row().title
                         );
                         return;
@@ -562,6 +652,7 @@ export function SettingsAiScenarios() {
                       const patch: Record<string, unknown> = {
                         [row().pKey]: nextP,
                         [row().mKey]: "",
+                        [row().eKey]: "",
                       };
                       if (gk) {
                         patch[gk] = "auto";
@@ -577,11 +668,12 @@ export function SettingsAiScenarios() {
                     displayLabel={modelDisplay}
                     options={() => modelOptions()}
                     disabled={isGoogleTranslate}
-                    width={198}
+                    width={184}
                     onSelect={(val) => {
                       const gk = googleKey();
                       const patch: Record<string, unknown> = {
                         [row().mKey]: val,
+                        [row().eKey]: "",
                       };
                       if (gk && isGoogleTranslate()) {
                         patch[gk] = "auto";
@@ -589,12 +681,28 @@ export function SettingsAiScenarios() {
                       void updateScenario(patch, row().title);
                     }}
                   />
+                  <If when={availableEfforts().length > 0}>
+                    <ScenarioPicker
+                      testID={`scenario-effort-${row().id}`}
+                      optTestIDPrefix={`scenario-effort-opt-${row().id}`}
+                      value={rawEffortVal}
+                      displayLabel={() => rawEffortVal() || "推理·默认"}
+                      options={() => effortOptions()}
+                      width={96}
+                      onSelect={(val) => {
+                        void updateScenario({ [row().eKey]: val }, row().title);
+                      }}
+                    />
+                  </If>
                 </View>
               </View>
             );
           }}
         </Each>
       </View>
+
+      <SettingsImageGenCard />
+      <SettingsVideoGenCard />
     </View>
   );
 }

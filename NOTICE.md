@@ -25,4 +25,5 @@ Copyright © 2026 向阳乔木。Sip 自有代码按 [AGPL-3.0-only](LICENSE) �
 - 6 本 EPUB 来自 Project Gutenberg，书内保留原声明。见[版本与校验值](ext/sip-native/assets/starter-books/editions.json)及[封面来源与许可](ext/sip-native/assets/starter-books/covers/catalog.json)。各地版权期限不同，请按所在地规定使用。
 - 独立博客目录由 [Tim Qian 等人的列表](https://github.com/timqian/chinese-independent-blogs/tree/4fbded82114fc10f16770d53f287e3af951678cd) 筛选整理，保留 [MIT 许可](licenses/blogs-MIT.txt)。文章由各站点提供。
 - 示例书目取自 [Hacker Books 中文站](https://github.com/joeseesun/hackerbooks-cn) 的 6 条书目信息和统计值。仓库不包含完整数据快照、相关封面或 Hacker News 书评。
+- 词卡与生词闪卡的单词插画、英美发音、例句朗读及词条辨析数据来自 [词光 · Word Atlas](https://github.com/designfuchen/word-atlas)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权，署名 `Word Atlas contributors — CC BY 4.0`。Sip 通过自有静态镜像按需缓存并用于离线词典的富媒体增强，未修改原始音画内容。
 - README 的工作区与伴读截图来自 [Sip 官网](https://github.com/joeseesun/sip-website)，海报样张取自 [JokaThemes.ts](src/components/JokaThemes.ts)。项目名称和图标不表示对衍生产品的背书。

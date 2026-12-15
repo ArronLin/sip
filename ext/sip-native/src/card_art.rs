@@ -442,7 +442,7 @@ pub(crate) fn fill_radial_glow(pm: &mut Pixmap, cx: f32, cy: f32, radius: f32, i
 }
 
 pub(crate) fn paint_ink_mountains(pm: &mut Pixmap, c1: Rgba, c2: Rgba) {
-    let w = CARD_W as f32;
+    let w = pm.width() as f32;
     let h = pm.height() as f32;
     // Far misty ridge
     let mut pb = PathBuilder::new();
@@ -473,7 +473,7 @@ pub(crate) fn paint_ink_mountains(pm: &mut Pixmap, c1: Rgba, c2: Rgba) {
 }
 
 pub(crate) fn paint_stage_backdrop(pm: &mut Pixmap, theme: &JokaTheme) {
-    let w = CARD_W as f32;
+    let w = pm.width() as f32;
     let h = pm.height() as f32;
     fill_gradient(pm, theme.bg_top, theme.bg_bottom);
 

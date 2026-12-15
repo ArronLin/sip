@@ -146,14 +146,15 @@ test("sidebarOrder 纯排序与拖拽命中计算正确处理同组重排、跨�
   ).toEqual({ action: "ungroup-sub", bucket: branchBucketKey("rss") });
 });
 
-test("侧栏分组默认折叠、四维排序切换生效且本地文件夹支持添加多个目录", async () => {
+test("侧栏统一分组与平铺视图、四维排序切换生效且支持通过更多菜单添加多个本地目录", async () => {
   using app = await open("./SidebarOrder.tsx", { platform: "macos" });
   await app.setViewport(1180, 820);
 
+  await app.waitFor("id:sidebar-all-subs");
   await app.waitFor("id:sidebar-folder-0");
   await app.waitFor("id:sidebar-folder-1");
-  await app.waitFor("id:sidebar-local-branch");
-  await app.waitFor("text:来源");
+  await app.waitFor("id:sidebar-more-btn");
+  expect(app.shows("text:来源")).toBe(false);
 
   // 1. 自定义分组默认折叠，避免侧栏杂乱占地方
   expect(app.shows("text:阮一峰的网络日志")).toBe(false);
@@ -165,29 +166,33 @@ test("侧栏分组默认折叠、四维排序切换生效且本地文件夹支�
   await app.waitFor("text:BestBlogs 精选");
   expect(app.texts().indexOf("阮一峰的网络日志") < app.texts().indexOf("BestBlogs 精选")).toBe(true);
 
-  // 3. 通过侧栏排序菜单切换为「未读数优先」，验证组内和分组顺位均重排
-  await app.press("id:sidebar-sort-btn");
+  // 3. 通过侧栏「···」菜单切换为「未读数优先」，验证组内和分组顺位均重排
+  await app.press("id:sidebar-more-btn");
   await app.wait(120);
   await app.chooseMenuItem("未读数优先");
   await app.waitFor("text:未读");
   expect(app.texts().indexOf("BestBlogs 精选") < app.texts().indexOf("阮一峰的网络日志")).toBe(true);
 
   // 切回手动排序
-  await app.press("id:sidebar-sort-btn");
+  await app.press("id:sidebar-more-btn");
   await app.wait(120);
   await app.chooseMenuItem("手动排序（支持拖拽）");
   await app.wait(150);
   expect(app.texts().indexOf("阮一峰的网络日志") < app.texts().indexOf("BestBlogs 精选")).toBe(true);
 
-  // 4. 在「本地文件夹」直接点击 + 连续添加两个本地 Obsidian 目录
-  await app.press("id:sidebar-add-local-folder-btn");
+  // 4. 通过「···」菜单连续添加两个本地 Obsidian 目录，并直接在一级平铺列表出现
+  await app.press("id:sidebar-more-btn");
+  await app.wait(120);
+  await app.chooseMenuItem("添加本地 / Obsidian 文件夹…");
   await app.waitFor("id:folder-suggestion-0");
   await app.press("id:folder-suggestion-0");
   await app.waitFor("id:folder-confirm");
   await app.press("id:folder-confirm");
   await app.waitFor("text:Clip");
 
-  await app.press("id:sidebar-add-local-folder-btn");
+  await app.press("id:sidebar-more-btn");
+  await app.wait(120);
+  await app.chooseMenuItem("添加本地 / Obsidian 文件夹…");
   await app.waitFor("id:folder-suggestion-0");
   await app.press("id:folder-suggestion-0");
   await app.waitFor("id:folder-confirm");

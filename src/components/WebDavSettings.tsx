@@ -543,7 +543,7 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
                 class={
                   mode() === m
                     ? "flex-1 rounded-xl border-2 border-sip-dot bg-muted px-3.5 py-2.5 gap-0.5 active:opacity-80"
-                    : "flex-1 rounded-xl border border-border bg-[#FAF9F7]/60 dark:bg-[#141311] px-3.5 py-2.5 gap-0.5 hover:bg-accent active:opacity-80"
+                    : "flex-1 rounded-xl border-2 border-border bg-[#FAF9F7]/60 dark:bg-[#141311] px-3.5 py-2.5 gap-0.5 hover:bg-accent active:opacity-80"
                 }
               >
                 <Text class="text-[12.5px] font-semibold text-foreground">

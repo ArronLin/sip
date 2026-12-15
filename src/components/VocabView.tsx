@@ -1,28 +1,32 @@
 /**
- * [INPUT]: WordCard 提供发音、原声与收藏出处。SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供统一导出与同步菜单。depends on nsh primitives (Clipboard), Input from "nsh/base", sipApi, appStore, Icons, SipEmptyState、createReviewBlink
- * [OUTPUT]: exports VocabView integrated with subcast-core::vocab (单行工具栏、可折叠查词面板、统一居中发音声标行、分组列表与搜索分页、Anki/CSV 菜单)
+ * [INPUT]: WordCard 提供发音、原声、收藏出处与 fetchWordAtlasCached 词光富媒体缓存。VocabDetailDialog 提供点击生词行的沉浸式学习卡与上下词浏览。VocabSpellingStage 提供吸收 SubCast 节奏的拼写练习台。SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供统一导出与同步菜单。depends on nsh primitives (Clipboard, Image, effect), Input from "nsh/base", sipApi, appStore, Icons, SipEmptyState、createReviewBlink
+ * [OUTPUT]: exports VocabView integrated with subcast-core::vocab & word-atlas (三段式模式切换：闪卡复习 / 拼写练习 / 全部生词图鉴列表、可折叠查词面板、右侧缩略插画与筛选胶囊、点击弹详情学习卡、Anki/CSV 菜单)
  * [POS]: Dedicated Knowledge Studio view rendered inside KnowledgeHub (or standalone when sole tab) when activeChannel.mode === "vocab"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { PronounceButton, vocabSource } from "./WordCard";
+import { fetchWordAtlasCached, PronounceButton, vocabSource } from "./WordCard";
+import { VocabDetailDialog, vocabMasteryLabel } from "./VocabDetailDialog";
+import { VocabSpellingStage } from "./VocabSpellingStage";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
-import { Clipboard, computed, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, computed, effect, Image, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
   loadVocabBook,
   notify,
+  notifyFileSaved,
   sidebarVisible,
   vocabBook,
   vocabLoading,
 } from "../store/appStore";
-import type { VocabLookupResult } from "../types";
+import type { VocabLookupResult, VocabWord, WordAtlasBrief, WordAtlasEntry } from "../types";
 import {
   ChevronDown,
   Copy,
   Download,
   GraduationCap,
   Ico,
+  Keyboard,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -39,16 +43,18 @@ import { SipTooltip } from "./SipTooltip";
 const WORDS_PAGE_SIZE = 50;
 
 export function VocabView(props: { embedded?: boolean } = {}) {
-  const mode = signal<"review" | "all">("review");
+  const mode = signal<"review" | "spell" | "all">("review");
   const lookupOpen = signal(false);
   const lookupQuery = signal("");
   const lookupResult = signal<VocabLookupResult | null>(null);
+  const lookupAtlas = signal<WordAtlasEntry | null>(null);
   const lookingUp = signal(false);
   const addingWord = signal(false);
   const manualMeaning = signal("");
   const manualSentence = signal("");
 
   const wordFilter = signal("");
+  const statusFilter = signal<"all" | "due" | "mastered" | "illustrated">("all");
   const wordLimit = signal(WORDS_PAGE_SIZE);
   const exportMenuOpen = signal(false);
   const exportAnchor = popupAnchor();
@@ -57,9 +63,17 @@ export function VocabView(props: { embedded?: boolean } = {}) {
   const revealed = signal(false);
   const ratingBusy = signal(false);
   const ankiSyncBusy = signal(false);
+  const cardAtlas = signal<WordAtlasEntry | null>(null);
+  const atlasBriefs = signal<Record<string, WordAtlasBrief>>({});
+  const detailWordId = signal<string | null>(null);
+  const spellFocusId = signal<string | null>(null);
+  let cardAtlasTicket = 0;
+  let lookupAtlasTicket = 0;
+  let batchTicket = 0;
 
   const dueList = computed(() => vocabBook()?.due ?? []);
   const allWords = computed(() => vocabBook()?.words ?? []);
+  const dueIdSet = computed(() => new Set(dueList().map((w) => w.id)));
   const stats = computed(
     () =>
       vocabBook()?.stats ?? {
@@ -70,30 +84,103 @@ export function VocabView(props: { embedded?: boolean } = {}) {
       }
   );
   const currentCard = computed(() => dueList()[0] ?? null);
+  const spellQueue = computed(() => (dueList().length > 0 ? dueList() : allWords()));
+
+  // Batch hydrate lightweight Word Atlas briefs (thumbnails + UK/US flags) for the word list
+  effect(() => {
+    const words = allWords().map((w) => w.word);
+    const ticket = ++batchTicket;
+    if (words.length === 0) {
+      atlasBriefs.set({});
+      return;
+    }
+    void sipApi
+      .lookupWordAtlasBatch(words)
+      .then((res) => {
+        if (ticket === batchTicket && res?.items) {
+          atlasBriefs.set(res.items);
+        }
+      })
+      .catch(() => {});
+  });
+
+  function briefFor(word: string): WordAtlasBrief | undefined {
+    return atlasBriefs()[word.trim().toLowerCase()];
+  }
+
+  effect(() => {
+    const term = currentCard()?.word?.trim() ?? "";
+    const ticket = ++cardAtlasTicket;
+    cardAtlas.set(null);
+    if (!term) return;
+    void fetchWordAtlasCached(term).then((meta) => {
+      if (ticket === cardAtlasTicket && meta.found) {
+        cardAtlas.set(meta);
+      }
+    });
+  });
 
   const filteredWords = computed(() => {
     const q = wordFilter().trim().toLowerCase();
-    const list = allWords();
-    if (!q) return list;
-    return list.filter((w) =>
-      `${w.word} ${w.meaning} ${w.sentence} ${w.sentenceZh} ${w.episodeTitle ?? ""}`
+    const sf = statusFilter();
+    const dueIds = dueIdSet();
+    const briefs = atlasBriefs();
+    return allWords().filter((w) => {
+      if (sf === "due" && !dueIds.has(w.id)) return false;
+      if (sf === "mastered" && vocabMasteryLabel(w).tone !== "mastered") return false;
+      if (sf === "illustrated" && !briefs[w.word.trim().toLowerCase()]?.thumbUrl) return false;
+      if (!q) return true;
+      return `${w.word} ${w.meaning} ${w.sentence} ${w.sentenceZh ?? ""} ${w.episodeTitle ?? ""}`
         .toLowerCase()
-        .includes(q)
-    );
+        .includes(q);
+    });
   });
   const pagedWords = computed(() => filteredWords().slice(0, wordLimit()));
   const remainingWords = computed(() =>
     Math.max(0, filteredWords().length - pagedWords().length)
   );
 
+  const detailIndex = computed(() => {
+    const id = detailWordId();
+    if (!id) return -1;
+    return filteredWords().findIndex((w) => w.id === id);
+  });
+  const detailWord = computed<VocabWord | null>(() => {
+    const idx = detailIndex();
+    if (idx >= 0) return filteredWords()[idx] ?? null;
+    const id = detailWordId();
+    return id ? allWords().find((w) => w.id === id) ?? null : null;
+  });
+
+  function openSpellForWord(w: VocabWord) {
+    spellFocusId.set(w.id);
+    mode.set("spell");
+  }
+
+  async function rateWordById(id: string, grade: 1 | 2 | 3 | 4) {
+    try {
+      const res = await sipApi.rateVocabWord(id, grade);
+      vocabBook.set(res.book);
+    } catch (e) {
+      notify(`复习记录失败：${String(e)}`, "error");
+    }
+  }
+
   async function handleLookup() {
     const w = lookupQuery().trim();
     if (!w || lookingUp()) return;
     lookingUp.set(true);
+    const ticket = ++lookupAtlasTicket;
+    lookupAtlas.set(null);
     try {
       const res = await sipApi.lookupVocab(w);
       lookupResult.set(res);
       manualMeaning.set(res.source === "manual" ? "" : res.meaning);
+      void fetchWordAtlasCached(res.word || w).then((meta) => {
+        if (ticket === lookupAtlasTicket && meta.found) {
+          lookupAtlas.set(meta);
+        }
+      });
     } catch (e) {
       notify(`查词失败：${String(e)}`, "error");
     } finally {
@@ -162,7 +249,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
     exportMenuOpen.set(false);
     try {
       const res = await sipApi.exportVocabAnki();
-      notify(`已导出 ${res.count} 张 Anki 卡片至：${res.path}`);
+      notifyFileSaved(`已导出 ${res.count} 张 Anki 卡片至：${res.path}`, res.path);
     } catch (e) {
       notify(`Anki 导出失败：${String(e)}`, "error");
     }
@@ -250,6 +337,27 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                 }
               >
                 闪卡复习 ({stats().dueCount})
+              </Text>
+            </View>
+            <View
+              testID="vocab-mode-spell"
+              onPress={() => mode.set("spell")}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class={
+                mode() === "spell"
+                  ? "rounded-md bg-card border border-border/75 px-3 py-1 shadow-xs"
+                  : "rounded-md border border-transparent px-3 py-1 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] active:opacity-75"
+              }
+            >
+              <Text
+                class={
+                  mode() === "spell"
+                    ? "text-[12px] font-medium text-foreground"
+                    : "text-[12px] text-muted-foreground"
+                }
+              >
+                拼写练习
               </Text>
             </View>
             <View
@@ -390,28 +498,62 @@ export function VocabView(props: { embedded?: boolean } = {}) {
             <If when={lookupResult()}>
               {(res) => (
                 <View class="rounded-xl border border-border/75 bg-card p-3.5 gap-2.5">
-                  <View class="flex-row items-center justify-between">
-                    <View class="flex-row items-center gap-2">
-                      <Text class="text-[16px] font-bold text-foreground">
-                        {res().word}
-                      </Text>
-                      <If when={res().ipa !== ""}>
-                        <Text class="text-[12px] font-mono text-muted-foreground">/{res().ipa}/</Text>
-                      </If>
-                      <PronounceButton word={res().word} />
-                      <If when={res().tag !== ""}>
-                        <View class="rounded-md bg-muted px-1.5 py-0.5">
-                          <Text class="text-[10px] text-sip-accent">
-                            {res().tag}
-                          </Text>
+                  <View class="flex-row items-start justify-between gap-3">
+                    <View class="flex-row items-start gap-3 flex-1 min-w-0">
+                      <If when={!!lookupAtlas()?.imagePath}>
+                        <View class="rounded-lg overflow-hidden border border-border/60 bg-muted/40 shrink-0" style={{ width: 60, height: 60 }}>
+                          <Image src={lookupAtlas()!.imagePath!} style={{ width: 60, height: 60 }} class="object-cover" />
                         </View>
                       </If>
+                      <View class="flex-1 min-w-0 gap-1">
+                        <View class="flex-row items-center flex-wrap gap-2">
+                          <Text class="text-[16px] font-bold text-foreground">
+                            {res().word}
+                          </Text>
+                          <If when={res().ipa !== ""}>
+                            <Text class="text-[12px] font-mono text-muted-foreground">/{res().ipa}/</Text>
+                          </If>
+                          <If
+                            when={lookupAtlas()?.found && lookupAtlas()?.id && (lookupAtlas()?.hasUs || lookupAtlas()?.hasUk)}
+                            else={<PronounceButton word={res().word} />}
+                          >
+                            <View class="flex-row items-center gap-0.5">
+                              <If when={!!lookupAtlas()?.hasUs}>
+                                <PronounceButton word={res().word} atlasId={lookupAtlas()!.id} audioKind="us" label="美" />
+                              </If>
+                              <If when={!!lookupAtlas()?.hasUk}>
+                                <PronounceButton word={res().word} atlasId={lookupAtlas()!.id} audioKind="uk" label="英" />
+                              </If>
+                            </View>
+                          </If>
+                          <If when={res().tag !== ""}>
+                            <View class="rounded-md bg-muted px-1.5 py-0.5">
+                              <Text class="text-[10px] text-sip-accent">
+                                {res().tag}
+                              </Text>
+                            </View>
+                          </If>
+                          <If when={!!lookupAtlas()?.cefr}>
+                            <View class="rounded-md bg-muted px-1.5 py-0.5">
+                              <Text class="text-[10px] text-muted-foreground">
+                                {lookupAtlas()!.cefr}
+                                {lookupAtlas()?.topicZh ? ` · ${lookupAtlas()!.topicZh}` : ""}
+                              </Text>
+                            </View>
+                          </If>
+                        </View>
+                        <If when={!!lookupAtlas()?.tip}>
+                          <Text class="text-[11.5px] leading-[17px] text-muted-foreground">
+                            提示：{lookupAtlas()!.tip}
+                          </Text>
+                        </If>
+                      </View>
                     </View>
                     <View
                       onPress={() => void handleAddWord()}
                       role="button"
                       style={{ cursor: addingWord() ? "default" : "pointer", opacity: addingWord() ? 0.65 : 1 }}
-                      class="flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1 hover:opacity-90 active:opacity-80"
+                      class="flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1 hover:opacity-90 active:opacity-80 shrink-0"
                     >
                       <Ico icon={Plus} size={12} class="text-primary-foreground" />
                       <Text class="text-[12px] font-medium text-primary-foreground">
@@ -442,11 +584,18 @@ export function VocabView(props: { embedded?: boolean } = {}) {
         </View>
       </If>
 
-      {/* Main Content: Review Flashcard vs All Words */}
+      {/* Main Content: Review Flashcard vs Spelling Trainer vs All Words */}
       <Scroll class="flex-1" contentClass="px-8 py-8 items-center">
-        <If
-          when={mode() === "review"}
-          else={
+        <If when={mode() === "spell"}>
+          <VocabSpellingStage
+            queue={spellQueue}
+            focusWordId={spellFocusId}
+            onRate={rateWordById}
+            onClearFocus={() => spellFocusId.set(null)}
+          />
+        </If>
+
+        <If when={mode() === "all"}>
             <View class="w-full gap-3" style={{ maxWidth: 880 }}>
               <If
                 when={allWords().length > 0}
@@ -458,22 +607,58 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                   />
                 }
               >
-                {/* Inline Word Filter */}
-                <View class="flex-row items-center justify-between gap-3">
-                  <View
-                    class="flex-row items-center gap-1.5 rounded-lg border border-border/60 bg-muted/45 px-2.5 py-1.5"
-                    style={{ width: 260 }}
-                  >
-                    <Ico icon={Search} size={12.5} class="text-muted-foreground" />
-                    <Input
-                      value={wordFilter()}
-                      placeholder="筛选单词、释义或例句…"
-                      onChange={(e) => {
-                        wordFilter.set(e.value);
-                        wordLimit.set(WORDS_PAGE_SIZE);
-                      }}
-                      class="flex-1 text-[12px] text-foreground"
-                    />
+                {/* Inline Word Filter + Status Chips */}
+                <View class="flex-row flex-wrap items-center justify-between gap-2.5">
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    <View
+                      class="flex-row items-center gap-1.5 rounded-lg border border-border/60 bg-muted/45 px-2.5 py-1.5"
+                      style={{ width: 240 }}
+                    >
+                      <Ico icon={Search} size={12.5} class="text-muted-foreground" />
+                      <Input
+                        value={wordFilter()}
+                        placeholder="筛选单词、释义或例句…"
+                        onChange={(e) => {
+                          wordFilter.set(e.value);
+                          wordLimit.set(WORDS_PAGE_SIZE);
+                        }}
+                        class="flex-1 text-[12px] text-foreground"
+                      />
+                    </View>
+                    <View class="flex-row items-center gap-1">
+                      {(
+                        [
+                          { id: "all" as const, label: "全部" },
+                          { id: "due" as const, label: "待复习" },
+                          { id: "mastered" as const, label: "已掌握" },
+                          { id: "illustrated" as const, label: "有配图" },
+                        ]
+                      ).map((chip) => (
+                        <View
+                          onPress={() => {
+                            statusFilter.set(chip.id);
+                            wordLimit.set(WORDS_PAGE_SIZE);
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class={
+                            statusFilter() === chip.id
+                              ? "rounded-md bg-foreground/10 border border-border/80 px-2.5 py-1"
+                              : "rounded-md border border-transparent px-2.5 py-1 hover:bg-muted/65 active:opacity-75"
+                          }
+                        >
+                          <Text
+                            class={
+                              statusFilter() === chip.id
+                                ? "text-[11.5px] font-medium text-foreground"
+                                : "text-[11.5px] text-muted-foreground"
+                            }
+                          >
+                            {chip.label}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
                   </View>
                   <Text class="text-[11.5px] font-mono text-muted-foreground">
                     {filteredWords().length} / {allWords().length} 词
@@ -488,58 +673,109 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                     </View>
                   }
                 >
-                  {/* Grouped Word List Surface (Apple Notes / Table grouping) */}
+                  {/* Grouped Word List Surface (click any row to open full illustrated study card) */}
                   <View class="rounded-xl border border-border/75 bg-card overflow-hidden">
                     <Each of={pagedWords()}>
-                      {(w, idx) => (
-                        <View
-                          class={
-                            idx() > 0
-                              ? "flex-row items-start justify-between px-5 py-3.5 gap-3 border-t border-border/55 hover:bg-muted/35"
-                              : "flex-row items-start justify-between px-5 py-3.5 gap-3 hover:bg-muted/35"
-                          }
-                        >
-                          <View class="flex-1 min-w-0 gap-1">
-                            <View class="flex-row items-center flex-wrap gap-2">
-                              <Text class="text-[15px] font-semibold text-foreground">
-                                {w().word}
-                              </Text>
-                              <If when={w().ipa !== ""}>
-                                <Text class="text-[12px] font-mono text-muted-foreground">/{w().ipa}/</Text>
-                              </If>
-                              <PronounceButton word={w().word} />
-                              <PronounceButton word={w().word} clip={w()} />
-                              <If when={w().tag !== ""}>
-                                <View class="rounded bg-muted/70 px-1.5 py-0.5">
-                                  <Text class="text-[10px] text-sip-accent">
-                                    {w().tag}
-                                  </Text>
-                                </View>
-                              </If>
-                            </View>
-                            <Text class="text-[13px] text-muted-foreground">
-                              {w().meaning}
-                            </Text>
-                            <If when={w().sentence !== ""}>
-                              <Text class="text-[12px] text-muted-foreground/90 italic">{w().sentence}</Text>
-                            </If>
-                            <If when={!!w().sentenceZh}>
-                              <Text class="text-[12px] text-muted-foreground/80">{w().sentenceZh}</Text>
-                            </If>
-                            <If when={!!w().episodeTitle}>
-                              <Text class="text-[11px] text-sip-accent line-clamp-1">{vocabSource(w())}</Text>
-                            </If>
-                          </View>
+                      {(w, idx) => {
+                        const brief = () => briefFor(w().word);
+                        const mastery = () => vocabMasteryLabel(w());
+                        return (
                           <View
-                            onPress={() => void handleDelete(w().id)}
+                            testID={`vocab-row-${w().id}`}
+                            onPress={() => detailWordId.set(w().id)}
                             role="button"
                             style={{ cursor: "pointer" }}
-                            class="p-1.5 rounded-md opacity-55 hover:opacity-100 hover:bg-destructive/10 active:opacity-75"
+                            class={
+                              idx() > 0
+                                ? "flex-row items-center justify-between px-5 py-3.5 gap-3.5 border-t border-border/55 hover:bg-muted/35 active:opacity-90"
+                                : "flex-row items-center justify-between px-5 py-3.5 gap-3.5 hover:bg-muted/35 active:opacity-90"
+                            }
                           >
-                            <Ico icon={Trash2} size={13} class="text-muted-foreground" />
+                            <View class="flex-1 min-w-0 gap-1">
+                              <View class="flex-row items-center flex-wrap gap-2">
+                                <Text class="text-[15.5px] font-semibold text-foreground">
+                                  {w().word}
+                                </Text>
+                                <If when={w().ipa !== ""}>
+                                  <Text class="text-[12px] font-mono text-muted-foreground">/{w().ipa}/</Text>
+                                </If>
+                                <If
+                                  when={!!brief()?.id && (brief()?.hasUs || brief()?.hasUk)}
+                                  else={<PronounceButton word={w().word} />}
+                                >
+                                  <View class="flex-row items-center gap-0.5">
+                                    <If when={!!brief()?.hasUs}>
+                                      <PronounceButton word={w().word} atlasId={brief()!.id} audioKind="us" label="美" />
+                                    </If>
+                                    <If when={!!brief()?.hasUk}>
+                                      <PronounceButton word={w().word} atlasId={brief()!.id} audioKind="uk" label="英" />
+                                    </If>
+                                  </View>
+                                </If>
+                                <PronounceButton word={w().word} clip={w()} />
+                                <If when={w().tag !== ""}>
+                                  <View class="rounded bg-muted/70 px-1.5 py-0.5">
+                                    <Text class="text-[10px] text-sip-accent">
+                                      {w().tag}
+                                    </Text>
+                                  </View>
+                                </If>
+                                <If when={!!brief()?.cefr}>
+                                  <View class="rounded bg-muted/70 px-1.5 py-0.5">
+                                    <Text class="text-[10px] text-muted-foreground">
+                                      {brief()!.cefr}
+                                      {brief()?.topicZh ? ` · ${brief()!.topicZh}` : ""}
+                                    </Text>
+                                  </View>
+                                </If>
+                                <If when={mastery().tone === "mastered"}>
+                                  <View class="rounded bg-emerald-500/12 px-1.5 py-0.5">
+                                    <Text class="text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                                      已掌握
+                                    </Text>
+                                  </View>
+                                </If>
+                              </View>
+                              <Text class="text-[13px] text-muted-foreground line-clamp-2">
+                                {w().meaning}
+                              </Text>
+                              <If when={w().sentence !== ""}>
+                                <Text class="text-[12px] text-muted-foreground/90 italic line-clamp-2">{w().sentence}</Text>
+                              </If>
+                              <If when={!!w().sentenceZh}>
+                                <Text class="text-[12px] text-muted-foreground/80 line-clamp-2">{w().sentenceZh}</Text>
+                              </If>
+                              <If when={!!w().episodeTitle}>
+                                <Text class="text-[11px] text-sip-accent line-clamp-1">{vocabSource(w())}</Text>
+                              </If>
+                            </View>
+
+                            {/* Right Side: Optional 56px Thumbnail (keeps left text edge perfectly aligned) + Delete */}
+                            <View class="flex-row items-center gap-2.5 shrink-0">
+                              <If when={!!brief()?.thumbUrl}>
+                                <View
+                                  class="rounded-xl overflow-hidden border border-border/60 bg-muted/40"
+                                  style={{ width: 56, height: 56 }}
+                                >
+                                  <Image
+                                    src={brief()!.thumbUrl!}
+                                    style={{ width: 56, height: 56 }}
+                                    class="object-cover"
+                                  />
+                                </View>
+                              </If>
+                              <View
+                                onPress={() => void handleDelete(w().id)}
+                                role="button"
+                                style={{ cursor: "pointer" }}
+                                class="p-1.5 rounded-md opacity-55 hover:opacity-100 hover:bg-destructive/10 active:opacity-75"
+                              >
+                                <Ico icon={Trash2} size={13} class="text-muted-foreground" />
+                              </View>
+                            </View>
                           </View>
-                        </View>
-                      )}
+                        );
+                      }}
                     </Each>
                   </View>
 
@@ -560,18 +796,28 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                 </If>
               </If>
             </View>
-          }
-        >
+        </If>
+
+        <If when={mode() === "review"}>
           {/* Spaced Repetition Flashcard Stage */}
           <View class="w-full items-center gap-3" style={{ maxWidth: 560 }}>
             <If when={stats().total > 0 && currentCard() !== null}>
               <View class="w-full flex-row items-center justify-between px-1">
                 <Text class="text-[11.5px] font-medium text-muted-foreground">
-                  待复习 {stats().dueCount} 词
+                  待复习 {stats().dueCount} 词 · 共 {stats().total} 词
                 </Text>
-                <Text class="text-[11.5px] text-muted-foreground/80">
-                  共 {stats().total} 词
-                </Text>
+                <View
+                  onPress={() => {
+                    const c = currentCard();
+                    if (c) openSpellForWord(c);
+                  }}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="flex-row items-center gap-1 rounded-md px-2 py-0.5 hover:bg-muted/70 active:opacity-75"
+                >
+                  <Ico icon={Keyboard} size={12} class="text-muted-foreground" />
+                  <Text class="text-[11.5px] text-muted-foreground">切换拼写这个词</Text>
+                </View>
               </View>
             </If>
 
@@ -602,19 +848,52 @@ export function VocabView(props: { embedded?: boolean } = {}) {
             >
               {(card) => (
                 <View class="w-full rounded-2xl border border-border/75 bg-card p-7 gap-5 items-center">
+                  {/* Illustrated Visual Anchor (Word Atlas) */}
+                  <If when={!!cardAtlas()?.imagePath}>
+                    <View
+                      class="rounded-2xl overflow-hidden border border-border/60 bg-muted/40"
+                      style={{ width: 152, height: 152 }}
+                    >
+                      <Image
+                        src={cardAtlas()!.imagePath!}
+                        style={{ width: 152, height: 152 }}
+                        class="object-cover"
+                      />
+                    </View>
+                  </If>
+
                   {/* Word + Inline IPA / Pronounce Controls Row */}
                   <View class="items-center gap-2">
                     <Text class="text-[32px] font-bold tracking-tight text-foreground text-center">
                       {card().word}
                     </Text>
-                    <View class="flex-row items-center justify-center gap-2">
+                    <View class="flex-row items-center justify-center flex-wrap gap-2">
                       <If when={card().ipa !== ""}>
                         <Text class="text-[13px] font-mono text-muted-foreground">
                           /{card().ipa}/
                         </Text>
                       </If>
-                      <PronounceButton word={card().word} />
+                      <If
+                        when={cardAtlas()?.found && cardAtlas()?.id && (cardAtlas()?.hasUs || cardAtlas()?.hasUk)}
+                        else={<PronounceButton word={card().word} />}
+                      >
+                        <View class="flex-row items-center gap-1">
+                          <If when={!!cardAtlas()?.hasUs}>
+                            <PronounceButton word={card().word} atlasId={cardAtlas()!.id} audioKind="us" label="美音" />
+                          </If>
+                          <If when={!!cardAtlas()?.hasUk}>
+                            <PronounceButton word={card().word} atlasId={cardAtlas()!.id} audioKind="uk" label="英音" />
+                          </If>
+                        </View>
+                      </If>
                       <PronounceButton word={card().word} clip={card()} />
+                      <If when={!!cardAtlas()?.cefr || !!cardAtlas()?.topicZh}>
+                        <View class="rounded-md bg-muted/75 px-2 py-0.5">
+                          <Text class="text-[10.5px] text-muted-foreground">
+                            {[cardAtlas()?.cefr, cardAtlas()?.topicZh].filter(Boolean).join(" · ")}
+                          </Text>
+                        </View>
+                      </If>
                     </View>
                   </View>
 
@@ -657,6 +936,42 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                           </Text>
                         </If>
                       </View>
+
+                      <If when={!!cardAtlas()?.tip || (cardAtlas()?.collocations?.length ?? 0) > 0 || (cardAtlas()?.examples?.length ?? 0) > 0}>
+                        <View class="w-full rounded-xl bg-muted/40 px-4 py-3 gap-2">
+                          <If when={(cardAtlas()?.collocations?.length ?? 0) > 0}>
+                            <View class="flex-row flex-wrap gap-1.5 justify-center">
+                              <Each of={(cardAtlas()?.collocations ?? []).slice(0, 4)}>
+                                {(col) => (
+                                  <View class="rounded-md bg-card/85 border border-border/60 px-2 py-0.5">
+                                    <Text class="text-[11px] text-foreground/85">{col()}</Text>
+                                  </View>
+                                )}
+                              </Each>
+                            </View>
+                          </If>
+                          <If when={!!cardAtlas()?.examples?.[0]}>
+                            <View class="gap-0.5">
+                              <View class="flex-row items-center justify-between gap-2">
+                                <Text class="flex-1 text-[12.5px] leading-[19px] text-foreground/90">
+                                  {cardAtlas()!.examples![0].en}
+                                </Text>
+                                <If when={!!cardAtlas()?.hasEx && !!cardAtlas()?.id}>
+                                  <PronounceButton word={card().word} atlasId={cardAtlas()!.id} audioKind="ex" label="例句" />
+                                </If>
+                              </View>
+                              <Text class="text-[11.5px] leading-[17px] text-muted-foreground">
+                                {cardAtlas()!.examples![0].zh}
+                              </Text>
+                            </View>
+                          </If>
+                          <If when={!!cardAtlas()?.tip}>
+                            <Text class="text-[11.5px] leading-[18px] text-muted-foreground">
+                              提示：{cardAtlas()!.tip}
+                            </Text>
+                          </If>
+                        </View>
+                      </If>
 
                       {/* 4-Level SM-2/FSRS Grading Row */}
                       <View
@@ -712,6 +1027,26 @@ export function VocabView(props: { embedded?: boolean } = {}) {
           </View>
         </If>
       </Scroll>
+
+      {/* Immersive Word Detail Study Dialog */}
+      <VocabDetailDialog
+        word={detailWord}
+        index={detailIndex}
+        total={() => filteredWords().length}
+        onClose={() => detailWordId.set(null)}
+        onPrev={() => {
+          const idx = detailIndex();
+          if (idx > 0) detailWordId.set(filteredWords()[idx - 1]?.id ?? null);
+        }}
+        onNext={() => {
+          const idx = detailIndex();
+          if (idx >= 0 && idx < filteredWords().length - 1) {
+            detailWordId.set(filteredWords()[idx + 1]?.id ?? null);
+          }
+        }}
+        onPracticeSpell={openSpellForWord}
+        onDelete={(id) => void handleDelete(id)}
+      />
     </View>
   );
 }

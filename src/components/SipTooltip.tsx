@@ -1,16 +1,51 @@
 /**
  * [INPUT]: depends on nsh primitives (Text, View) and Tooltip / TooltipProps from "nsh/base"
- * [OUTPUT]: exports SipTooltip (with SipTooltipProps), a custom theme-aware floating tooltip pill supporting optional monospaced keyboard shortcut keycaps and zero hover jitter
+ * [OUTPUT]: exports SipTooltip (with SipTooltipProps) and formatPlatformShortcut, a custom theme-aware floating tooltip pill supporting cross-platform monospaced keyboard shortcut keycaps and zero hover jitter
  * [POS]: Shared custom tooltip primitive replacing native OS/browser tooltips across all icon-only toolbar controls, collapsed navigation rails, and compact icon buttons
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Text, View } from "nsh";
 import { Tooltip, type TooltipProps } from "nsh/base";
 
+export function isMacPlatform(): boolean {
+  const nav = (globalThis as { navigator?: { userAgent?: string; platform?: string } }).navigator;
+  const ua = `${nav?.platform ?? ""} ${nav?.userAgent ?? ""}`;
+  if (!ua.trim()) return true;
+  return /Mac|iPhone|iPad|iPod/i.test(ua);
+}
+
+/**
+ * Formats platform-aware shortcut tokens into clean keycap strings.
+ * Examples: "Mod+Shift+K" -> ["⌘", "⇧", "K"] on macOS, ["Ctrl", "Shift", "K"] elsewhere.
+ */
+export function formatPlatformShortcut(shortcut: string, mac = isMacPlatform()): string[] {
+  const raw = shortcut.trim();
+  if (!raw) return [];
+  if (!raw.includes("+")) {
+    return [raw];
+  }
+  const mapToken = (tok: string): string => {
+    const lower = tok.trim().toLowerCase();
+    if (lower === "mod" || lower === "cmdorctrl" || lower === "cmd" || lower === "meta") {
+      return mac ? "⌘" : "Ctrl";
+    }
+    if (lower === "ctrl" || lower === "control") return mac ? "⌃" : "Ctrl";
+    if (lower === "shift") return mac ? "⇧" : "Shift";
+    if (lower === "alt" || lower === "option") return mac ? "⌥" : "Alt";
+    if (lower === "enter" || lower === "return") return mac ? "↵" : "Enter";
+    if (lower === "esc" || lower === "escape") return "Esc";
+    return tok.trim();
+  };
+  return raw
+    .split("+")
+    .map(mapToken)
+    .filter(Boolean);
+}
+
 export interface SipTooltipProps {
   /** Primary tooltip text (string or reactive getter). */
   label: string | (() => string);
-  /** Optional keyboard shortcut badge (e.g. "S", "R", "⌘K"). */
+  /** Optional keyboard shortcut badge (e.g. "S", "R", "⌘K", "Mod+Shift+K"). */
   shortcut?: string | (() => string | undefined);
   /** Preferred side relative to the trigger (default "bottom"). */
   placement?: TooltipProps["placement"];
@@ -35,6 +70,13 @@ export function SipTooltip(props: SipTooltipProps) {
     typeof props.shortcut === "function" ? props.shortcut() : props.shortcut;
   const resolvedDisabled = () =>
     typeof props.disabled === "function" ? props.disabled() : Boolean(props.disabled);
+  const shortcutDisplay = () => {
+    const s = resolvedShortcut();
+    if (!s) return "";
+    const mac = isMacPlatform();
+    const keys = formatPlatformShortcut(s, mac);
+    return mac ? keys.join("") : keys.join("+");
+  };
 
   return (
     <Tooltip
@@ -49,10 +91,10 @@ export function SipTooltip(props: SipTooltipProps) {
       <Text class="text-[11.5px] leading-[16px] font-medium text-[#FAF9F6]">
         {resolvedLabel()}
       </Text>
-      <If when={Boolean(resolvedShortcut())}>
+      <If when={Boolean(shortcutDisplay())}>
         <View class="rounded bg-white/15 px-1.5 py-0.5">
           <Text class="text-[10px] leading-[12px] font-mono text-[#E7E5DF]">
-            {resolvedShortcut()}
+            {shortcutDisplay()}
           </Text>
         </View>
       </If>

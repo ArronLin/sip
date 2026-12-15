@@ -2973,17 +2973,22 @@ pub async fn llm_chat_with_thinking(
         cancel: cancel.clone(),
     };
     let rid = request_id.to_string();
-    let mode = match thinking_mode {
-        Some(m) => m,
-        None => {
-            if quick.unwrap_or(false) { "off" } else { "auto" }
-        }
-    };
+    let explicit_mode = thinking_mode
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !matches!(*m, "auto" | "default"));
+    let provider_effort = provider
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && !matches!(*e, "auto" | "default"));
     if provider.protocol == "cli" {
         let kind = agents::Kind::parse(provider.id.trim_start_matches("cli-")).ok_or_else(|| anyhow!("未知的本机 AI"))?;
         let path = agents::path_of(kind)
             .ok_or_else(|| anyhow!("没有找到 {}，请在设置里点「重新检测」", agents::display(kind)))?;
         let user = flatten(messages);
+        let cli_effort = explicit_mode
+            .or(provider_effort)
+            .or_else(|| if quick.unwrap_or(false) { Some("low") } else { None });
         agents::complete_with_status(
             kind,
             &path,
@@ -2991,6 +2996,7 @@ pub async fn llm_chat_with_thinking(
                 system,
                 user: &user,
                 model: Some(provider.model.as_str()).filter(|m| !m.is_empty() && *m != "default"),
+                effort: cli_effort,
                 json: json_mode.unwrap_or(false),
             },
             cancel.clone(),
@@ -3010,6 +3016,9 @@ pub async fn llm_chat_with_thinking(
         )
         .await
     } else {
+        let mode = explicit_mode
+            .or(provider_effort)
+            .unwrap_or_else(|| if quick.unwrap_or(false) { "off" } else { "auto" });
         llm::chat_with_thinking(
             provider,
             system,

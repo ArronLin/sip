@@ -4,11 +4,12 @@
  * [POS]: Shared transcript view mounted inside MediaCompanionPanel (side mode) or directly below player (below mode)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { EngineDialog, TranscriptionProgress } from "./TranscriptionControls";
+import { EngineDialog, TranscriptionCraftStage, TranscriptionProgress } from "./TranscriptionControls";
 import { recognition } from "../store/transcription";
 import { SelectionBar } from "./SelectionTools";
 import { mediaPassage,translateTool } from "../store/selection";
 import { parseHighlightColor } from "../utils/textHighlights";
+import { createProgrammaticScrollGuard, isVerticalWheelIntent } from "../utils/scrollFollowIntent";
 import { isUpcomingOrLiveError } from "../utils/subtitlePieces";
 import { ShadowingBar } from "./ShadowingBar";
 import { LookupSentence, wordCardsEnabled } from "./WordCard";
@@ -175,6 +176,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
 
   let list:ListRef|undefined;
   let lastFollowedKey = "";
+  const scrollGuard = createProgrammaticScrollGuard();
   const query=signal(""),hit=signal(0),follow=signal(true);
   const results=computed(()=>matches(props.detail().transcript?.segments??[],props.detail().zh,query()));
   const lacks=computed(()=>
@@ -185,7 +187,10 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   const timeAt=(v:number)=>playbackTime(v,props.detail().study);
   const target=()=>finding()&&query().trim()?results()[hit()]:-1;
   function focusLine(i:number, animated = false){
-    if(i>=0 && i<(props.detail().transcript?.segments.length??0))list?.scrollToIndex({index:i,animated,viewPosition:0.38});
+    if(i>=0 && i<(props.detail().transcript?.segments.length??0)){
+      scrollGuard.markProgrammatic();
+      list?.scrollToIndex({index:i,animated,viewPosition:0.38});
+    }
   }
   function step(dir:number){
     const count=results().length;
@@ -225,7 +230,14 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
     return (
       <List class="flex-1" testID="subtitle-list" contentClass="px-2 py-2 gap-1" ref={r=>{list=r;}}
         each={det().transcript?.segments??[]} estimatedItemSize={86} keyExtractor={(_,i)=>String(i)}
-        onScrollDragStart={()=>{follow.set(false);lastFollowedKey="";anchor.set(null);}} onWheel={()=>{follow.set(false);lastFollowedKey="";anchor.set(null);}}>
+        onScrollDragStart={()=>{scrollGuard.clear();follow.set(false);lastFollowedKey="";anchor.set(null);}}
+        onWheel={(e: any)=>{
+          if(scrollGuard.isProgrammatic())return;
+          const dx = typeof e?.deltaX === "number" ? e.deltaX : 0;
+          const dy = typeof e?.deltaY === "number" ? e.deltaY : 1;
+          if(!isVerticalWheelIntent({deltaX: dx, deltaY: dy}))return;
+          follow.set(false);lastFollowedKey="";anchor.set(null);
+        }}>
           {(seg, idx) => {
             const zhLine = () => det().zh?.[idx()] ?? null;
             const isPlayingLine = () => props.activeSegmentIndex() === idx();
@@ -477,7 +489,20 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                 }}
               </If>
             </If>
-            <If when={transcribeTask()}>{task=><View class="w-full" style={{maxWidth:460}}><TranscriptionProgress task={task}/></View>}</If>
+            <If when={transcribeTask()}>
+              {(task) => (
+                <TranscriptionCraftStage
+                  task={task}
+                  engineLabel={current().label}
+                  durationLabel={
+                    props.detail().episode.duration
+                      ? formatClock(props.detail().episode.duration!)
+                      : undefined
+                  }
+                  compact={props.embedded}
+                />
+              )}
+            </If>
           </View>
         }
       >

@@ -114,7 +114,11 @@ export function SettingsBooksSection() {
                     onPress={async () => {
                       try {
                         const { path } = await sipApi.pickLocalFolder("选择书库位置");
-                        if (path) customDir.set(path);
+                        if (path) {
+                          customDir.set(path);
+                          await updateBookAppearance({ customLibraryDir: path.trim() });
+                          notify("已更新书库目录");
+                        }
                       } catch (e) {
                         notify(String(e), "error");
                       }

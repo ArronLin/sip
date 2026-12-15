@@ -1,7 +1,7 @@
 /**
- * [INPUT]: appStore 提供订阅源、跨模态分组索引、手动排序映射与侧栏排序/展开状态。sidebarOrder 提供纯排序、重排计算与拖拽命中解析。FeedGroups 与 SettingsObsidianPanel 提供弹窗与整理台直达。
- * [OUTPUT]: exports SidebarSubscriptions（自定义分组区 + 来源分支区、四维排序菜单、PanResponder + Overlay 拖拽重排与跨组移入、多本地 Obsidian 文件夹分支）
- * [POS]: Sidebar 的「订阅」核心区块，与 Sidebar 书房/底栏解耦并严格保持零左竖线与零悬停抖动
+ * [INPUT]: appStore 提供订阅源、跨模态分组索引、星标置顶列表（sidebarPinnedKeys）、手动排序映射与侧栏排序/展开状态。sidebarOrder 提供纯排序、重排计算与拖拽命中解析。FeedGroups 与 SettingsObsidianPanel 提供弹窗与整理台直达。SipTooltip 提供自定义悬停提示。
+ * [OUTPUT]: exports SidebarSubscriptions（极简 2 按钮顶栏 + 「全部订阅」跨形态入口 + 任意源/精选栏目星标置顶一级区 + 可选自定义分组 + 「乔木精选」折叠合集 + 所有未分组多模态订阅源统一平铺与跨组拖拽）
+ * [POS]: Sidebar 的「订阅」核心区块，按“主题与人”统一组织所有订阅源（形态筛选交由中间栏 StreamList），严格保持零左竖线与零悬停抖动
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import {
@@ -51,8 +51,8 @@ import {
   subscribedShows,
   subscriptionOrder,
   toggleMuteSocialFeed,
+  toggleSidebarPin,
   updateQiaomuSourceMeta,
-  updateSipTypography,
 } from "../store/appStore";
 import type { SidebarSortMode } from "../types";
 import {
@@ -68,36 +68,41 @@ import {
   type SidebarDragItem,
   type SidebarMember,
 } from "../utils/sidebarOrder";
-import { PLATFORM_ORDER, platformBadgeMeta, resolveSocialMediaUrl } from "../utils/socialMeta";
+import { resolveSocialMediaUrl } from "../utils/socialMeta";
 import { SIP_ACCENT } from "../utils/tokens";
 import {
   openSubscriptionManager,
+  resolveSiteFaviconUrl,
   subscriptionActionState,
   SubscriptionMark,
   type SubscriptionActionTarget,
 } from "./FeedGroups";
 import {
-  ArrowUpDown,
   ChevronDown,
   ChevronRight,
+  Ellipsis,
   Folder,
   FolderOpen,
-  FolderPlus,
   FolderSync,
   Globe,
   Headphones,
   Ico,
+  Layers,
   Mail,
   MessageCircle,
   Plus,
   Rss,
-  SlidersHorizontal,
+  Star,
   Tv,
 } from "./Icons";
 import { PlatformIcon } from "./PlatformIcon";
 import { showFolderDialog } from "./SettingsObsidianPanel";
+import { SipTooltip } from "./SipTooltip";
 
 const QIAOMU_DIVIDERS = ["微信公众号", "播客", "Newsletter", "博客与资讯"] as const;
+const FLAT_BUCKET = "branch:flat";
+const PIN_QIAOMU_DIV_PREFIX = "qiaomu-div:";
+const PIN_HN_KEY = "hn:frontpage";
 
 const SORT_LABELS: Record<SidebarSortMode, string> = {
   manual: "手动",
@@ -120,16 +125,16 @@ function dividerIcon(div: string): string {
 }
 
 export interface SidebarSubscriptionsProps {
-  personalTreeOpen: { (): boolean; set: (v: boolean) => void; update: (fn: (v: boolean) => boolean) => void };
+  personalTreeOpen: {
+    (): boolean;
+    set: (v: boolean) => void;
+    update: (fn: (v: boolean) => boolean) => void;
+  };
 }
 
-export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
-  const qiaomuTreeOpen = signal(false);
-  const socialTreeOpen = signal(false);
-  const mediaTreeOpen = signal(false);
-  const localTreeOverride = signal<boolean | null>(null);
+export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
+  const qiaomuCollectionOpen = signal(false);
   const expandedDivider = signal<string | null>(null);
-  const expandedSocialBuckets = signal<Record<string, boolean>>({});
 
   const renamingFolder = signal<string | null>(null);
   const renameFolderInput = signal("");
@@ -158,10 +163,8 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
   const sortMode = computed<SidebarSortMode>(() => sipSettings().sidebarSortMode ?? "manual");
   const expandedSet = computed(() => new Set(sipSettings().sidebarExpandedFolders ?? []));
   const mutedSocialSet = computed(() => new Set(sipSettings().mutedSocialFeedIds ?? []));
-  const socialSidebarView = computed<"people" | "platform" | "group">(
-    () => sipSettings().socialSidebarView ?? "people"
-  );
-  const isLocalTreeOpen = computed(() => localTreeOverride() ?? obsidianSources().length > 0);
+  const pinnedKeys = computed(() => sipSettings().sidebarPinnedKeys ?? []);
+  const pinnedSet = computed(() => new Set(pinnedKeys()));
 
   function isFolderExpanded(name: string): boolean {
     return expandedSet().has(name);
@@ -181,20 +184,6 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
 
   function expandOrCollapseAllFolders(expand: boolean) {
     void setSidebarExpandedFolders(expand ? [...feedFolders()] : []);
-  }
-
-  function isSocialBucketExpanded(key: string): boolean {
-    return expandedSocialBuckets()[key] === true;
-  }
-
-  function toggleSocialBucket(key: string) {
-    expandedSocialBuckets.update((m) => ({ ...m, [key]: !(m[key] === true) }));
-  }
-
-  function cycleSocialSidebarView() {
-    const cur = socialSidebarView();
-    const next = cur === "people" ? "platform" : cur === "platform" ? "group" : "people";
-    void updateSipTypography({ socialSidebarView: next });
   }
 
   // Build unified cross-modal members per custom folder
@@ -224,16 +213,18 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
         rawFeed: f,
       });
     }
-    for (const f of m.socials) {
-      list.push({
-        subKey: makeSubKey("social", f.id),
-        kind: "social",
-        id: f.id,
-        title: f.title,
-        unread: mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0),
-        updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
-        rawFeed: f,
-      });
+    if (sipSettings().showSocial !== false) {
+      for (const f of m.socials) {
+        list.push({
+          subKey: makeSubKey("social", f.id),
+          kind: "social",
+          id: f.id,
+          title: f.title,
+          unread: mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0),
+          updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
+          rawFeed: f,
+        });
+      }
     }
     for (const sh of m.shows) {
       list.push({
@@ -261,6 +252,96 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     return sortSidebarItems(list, sortMode(), subscriptionOrder()[bucket]);
   }
 
+  // Lookup map of every subscribed member (for resolving pinned single sources)
+  const allMembersByKey = computed(() => {
+    const map = new Map<string, { member: SidebarMember; currentGroup: string }>();
+    for (const s of subscribedQiaomuSources()) {
+      const subKey = makeSubKey("qiaomu", s.id);
+      map.set(subKey, {
+        currentGroup: (s.groupName || "").trim(),
+        member: {
+          subKey,
+          kind: "qiaomu",
+          id: s.id,
+          title: s.name,
+          unread: 0,
+          updatedAt: 0,
+          rawQiaomu: s,
+        },
+      });
+    }
+    for (const f of rssPersonalFeeds()) {
+      const subKey = makeSubKey("rss", f.id);
+      map.set(subKey, {
+        currentGroup: (f.groupName || "").trim(),
+        member: {
+          subKey,
+          kind: "rss",
+          id: f.id,
+          title: f.title,
+          unread: Math.max(0, f.unreadCount || 0),
+          updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
+          rawFeed: f,
+        },
+      });
+    }
+    if (sipSettings().showSocial !== false) {
+      for (const f of socialFeeds()) {
+        const subKey = makeSubKey("social", f.id);
+        map.set(subKey, {
+          currentGroup: (f.groupName || "").trim(),
+          member: {
+            subKey,
+            kind: "social",
+            id: f.id,
+            title: f.title,
+            unread: mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0),
+            updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
+            rawFeed: f,
+          },
+        });
+      }
+    }
+    for (const sh of subscribedShows()) {
+      const subKey = makeSubKey("show", sh.id);
+      let curGroup = "";
+      for (const f of feedFolders()) {
+        if (groupIndex().get(f)?.shows.some((s) => s.id === sh.id)) {
+          curGroup = f;
+          break;
+        }
+      }
+      map.set(subKey, {
+        currentGroup: curGroup,
+        member: {
+          subKey,
+          kind: "show",
+          id: sh.id,
+          title: sh.title,
+          unread: Math.max(0, sh.unplayed || 0),
+          updatedAt: sh.updatedAt || 0,
+          rawShow: sh,
+        },
+      });
+    }
+    for (const obs of obsidianSources()) {
+      const subKey = makeSubKey("obsidian", obs.id);
+      map.set(subKey, {
+        currentGroup: (obs.groupName || "").trim(),
+        member: {
+          subKey,
+          kind: "obsidian",
+          id: obs.id,
+          title: obs.name,
+          unread: Math.max(0, obs.unreadCount || 0),
+          updatedAt: obs.lastScanAt || obs.createdAt || 0,
+          rawObsidian: obs,
+        },
+      });
+    }
+    return map;
+  });
+
   const folderStatsMap = computed(() => {
     const stats = new Map<string, { unread: number; latestTs: number }>();
     for (const folder of feedFolders()) {
@@ -280,56 +361,75 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     sortSidebarFolders(feedFolders(), folderStatsMap(), sortMode())
   );
 
-  const orderedUngroupedRss = computed(() => {
-    const list: SidebarMember[] = (groupIndex().get("")?.feeds ?? []).map((f) => ({
-      subKey: makeSubKey("rss", f.id),
-      kind: "rss",
-      id: f.id,
-      title: f.title,
-      unread: Math.max(0, f.unreadCount || 0),
-      updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
-      rawFeed: f,
-    }));
-    return sortSidebarItems(list, sortMode(), subscriptionOrder()[branchBucketKey("rss")]);
+  // Total unread across all active subscriptions
+  const totalUnreadCount = computed(() => {
+    let total = 0;
+    for (const { member } of allMembersByKey().values()) {
+      total += member.unread;
+    }
+    return total;
   });
 
-  const orderedSocialMembers = computed(() => {
-    const list: SidebarMember[] = socialFeeds().map((f) => ({
-      subKey: makeSubKey("social", f.id),
-      kind: "social",
-      id: f.id,
-      title: f.title,
-      unread: mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0),
-      updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
-      rawFeed: f,
-    }));
-    return sortSidebarItems(list, sortMode(), subscriptionOrder()[branchBucketKey("social")]);
-  });
-
-  const orderedShows = computed(() => {
-    const list: SidebarMember[] = subscribedShows().map((sh) => ({
-      subKey: makeSubKey("show", sh.id),
-      kind: "show",
-      id: sh.id,
-      title: sh.title,
-      unread: Math.max(0, sh.unplayed || 0),
-      updatedAt: sh.updatedAt || 0,
-      rawShow: sh,
-    }));
-    return sortSidebarItems(list, sortMode(), subscriptionOrder()[branchBucketKey("show")]);
-  });
-
-  const orderedObsidian = computed(() => {
-    const list: SidebarMember[] = obsidianSources().map((obs) => ({
-      subKey: makeSubKey("obsidian", obs.id),
-      kind: "obsidian",
-      id: obs.id,
-      title: obs.name,
-      unread: Math.max(0, obs.unreadCount || 0),
-      updatedAt: obs.lastScanAt || obs.createdAt || 0,
-      rawObsidian: obs,
-    }));
-    return sortSidebarItems(list, sortMode(), subscriptionOrder()[branchBucketKey("obsidian")]);
+  // Flat level-1 list of all ungrouped & unpinned individual subscriptions across all modalities
+  const orderedFlatMembers = computed(() => {
+    const pinned = pinnedSet();
+    const ungrouped = groupIndex().get("");
+    const list: SidebarMember[] = [];
+    for (const f of ungrouped?.feeds ?? []) {
+      const subKey = makeSubKey("rss", f.id);
+      if (pinned.has(subKey)) continue;
+      list.push({
+        subKey,
+        kind: "rss",
+        id: f.id,
+        title: f.title,
+        unread: Math.max(0, f.unreadCount || 0),
+        updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
+        rawFeed: f,
+      });
+    }
+    if (sipSettings().showSocial !== false) {
+      for (const f of ungrouped?.socials ?? []) {
+        const subKey = makeSubKey("social", f.id);
+        if (pinned.has(subKey)) continue;
+        list.push({
+          subKey,
+          kind: "social",
+          id: f.id,
+          title: f.title,
+          unread: mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0),
+          updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
+          rawFeed: f,
+        });
+      }
+    }
+    for (const sh of ungrouped?.shows ?? []) {
+      const subKey = makeSubKey("show", sh.id);
+      if (pinned.has(subKey)) continue;
+      list.push({
+        subKey,
+        kind: "show",
+        id: sh.id,
+        title: sh.title,
+        unread: Math.max(0, sh.unplayed || 0),
+        updatedAt: sh.updatedAt || 0,
+        rawShow: sh,
+      });
+    }
+    for (const obs of ungrouped?.obsidian ?? []) {
+      const subKey = makeSubKey("obsidian", obs.id);
+      if (pinned.has(subKey)) continue;
+      list.push({
+        subKey,
+        kind: "obsidian",
+        id: obs.id,
+        title: obs.name,
+        unread: Math.max(0, obs.unreadCount || 0),
+        updatedAt: obs.lastScanAt || obs.createdAt || 0,
+        rawObsidian: obs,
+      });
+    }
+    return sortSidebarItems(list, sortMode(), subscriptionOrder()[FLAT_BUCKET]);
   });
 
   function orderedQiaomuByDivider(div: string): SidebarMember[] {
@@ -351,45 +451,43 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     );
   }
 
-  const socialPlatformBuckets = computed(() => {
-    const map = new Map<string, ReturnType<typeof socialFeeds>>();
-    for (const f of socialFeeds()) {
-      const pid = (f.platform || "rsshub").toLowerCase();
-      const arr = map.get(pid) ?? [];
-      arr.push(f);
-      map.set(pid, arr);
+  type ResolvedPinnedItem =
+    | { type: "member"; key: string; member: SidebarMember; currentGroup: string }
+    | { type: "qiaomu-div"; key: string; divider: string; count: number }
+    | { type: "hn"; key: string };
+
+  const resolvedPinnedItems = computed<ResolvedPinnedItem[]>(() => {
+    const out: ResolvedPinnedItem[] = [];
+    const byKey = allMembersByKey();
+    for (const key of pinnedKeys()) {
+      if (key === PIN_HN_KEY) {
+        if (sipSettings().showSocial !== false) {
+          out.push({ type: "hn", key });
+        }
+        continue;
+      }
+      if (key.startsWith(PIN_QIAOMU_DIV_PREFIX)) {
+        const divider = key.slice(PIN_QIAOMU_DIV_PREFIX.length);
+        if ((QIAOMU_DIVIDERS as readonly string[]).includes(divider)) {
+          const count = subscribedQiaomuSources().filter((s) => s.divider === divider).length;
+          out.push({ type: "qiaomu-div", key, divider, count });
+        }
+        continue;
+      }
+      const hit = byKey.get(key);
+      if (hit) {
+        out.push({
+          type: "member",
+          key,
+          member: hit.member,
+          currentGroup: hit.currentGroup,
+        });
+      }
     }
-    const order = [...PLATFORM_ORDER] as string[];
-    const extra = [...map.keys()].filter((k) => !order.includes(k)).sort();
-    return [...order, ...extra]
-      .filter((pid) => (map.get(pid)?.length ?? 0) > 0)
-      .map((pid) => {
-        const feeds = map.get(pid)!;
-        const unread = feeds.reduce(
-          (acc, f) => acc + (mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0)),
-          0
-        );
-        return { pid, badge: platformBadgeMeta(pid), feeds, unread };
-      });
+    return out;
   });
 
-  const socialTopicBuckets = computed(() => {
-    const map = new Map<string, ReturnType<typeof socialFeeds>>();
-    for (const f of socialFeeds()) {
-      const g = (f.groupName || "").trim() || "未分组";
-      const arr = map.get(g) ?? [];
-      arr.push(f);
-      map.set(g, arr);
-    }
-    return [...map.entries()].map(([name, feeds]) => ({
-      name,
-      feeds,
-      unread: feeds.reduce(
-        (acc, f) => acc + (mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0)),
-        0
-      ),
-    }));
-  });
+  const isAllSubsActive = () => activeChannel().mode === "all";
 
   const isHnChannelActive = () => {
     const ch = activeChannel();
@@ -401,17 +499,8 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
       const name = bucket.slice("folder:".length);
       return buildFolderMembers(name).map((m) => m.subKey);
     }
-    if (bucket === branchBucketKey("rss")) {
-      return orderedUngroupedRss().map((m) => m.subKey);
-    }
-    if (bucket === branchBucketKey("social")) {
-      return orderedSocialMembers().map((m) => m.subKey);
-    }
-    if (bucket === branchBucketKey("show")) {
-      return orderedShows().map((m) => m.subKey);
-    }
-    if (bucket === branchBucketKey("obsidian")) {
-      return orderedObsidian().map((m) => m.subKey);
+    if (bucket === FLAT_BUCKET) {
+      return orderedFlatMembers().map((m) => m.subKey);
     }
     if (bucket.startsWith(`${branchBucketKey("qiaomu")}:`)) {
       const div = bucket.slice(`${branchBucketKey("qiaomu")}:`.length);
@@ -539,7 +628,6 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
         return;
       }
 
-      // Cross-folder move + exact slot placement
       const srcKeys = getBucketKeys(drag.sourceBucket).filter((k) => k !== drag.subKey);
       const destKeys = getBucketKeys(destBucket);
       const nextDestKeys = computeReorderedKeys(
@@ -640,21 +728,6 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     };
   }
 
-  function registerTarget(
-    id: string,
-    meta: Omit<MeasuredDropTarget, "id" | "top" | "bottom">
-  ) {
-    return useDropTarget(
-      () => id,
-      () => meta
-    );
-  }
-
-  function isUngroupDropTarget(bucket: string): boolean {
-    const drop = activeDrop();
-    return drop?.action === "ungroup-sub" && drop.bucket === bucket;
-  }
-
   async function commitRenameFolder() {
     const oldName = renamingFolder();
     const nextName = renameFolderInput().trim();
@@ -664,7 +737,7 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     await renameFeedFolder(oldName, nextName);
   }
 
-  function openSortMenu(pos: { x: number; y: number }) {
+  function openMoreMenu(pos: { x: number; y: number }) {
     const cur = sortMode();
     const allExpanded =
       feedFolders().length > 0 && feedFolders().every((f) => isFolderExpanded(f));
@@ -689,6 +762,27 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
         checked: cur === "recent",
         onSelect: () => void setSidebarSortMode("recent"),
       },
+      { type: "separator" },
+      {
+        label: "批量管理订阅…",
+        onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "all" }),
+      },
+      {
+        label: "新建或管理分组…",
+        onSelect: () => openSubscriptionManager({ tab: "groups" }),
+      },
+      {
+        label: "添加本地 / Obsidian 文件夹…",
+        onSelect: () => showFolderDialog(),
+      },
+      ...(obsidianSources().length > 0
+        ? [
+            {
+              label: "刷新全部本地文件夹",
+              onSelect: () => void rescanObsidianSource(),
+            },
+          ]
+        : []),
       ...(feedFolders().length > 0
         ? [
             { type: "separator" as const },
@@ -698,11 +792,6 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
             },
           ]
         : []),
-      { type: "separator" },
-      {
-        label: "添加本地 / Obsidian 文件夹…",
-        onSelect: () => showFolderDialog(),
-      },
     ];
     void Menu.popup(items, pos);
   }
@@ -825,6 +914,7 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
 
     const bucketKeys = getBucketKeys(bucket);
     const idx = bucketKeys.indexOf(member.subKey);
+    const isPinned = pinnedSet().has(member.subKey);
 
     const moveItems: MenuItem[] = folders.map((folder) => ({
       label: `移至「${folder}」`,
@@ -839,6 +929,11 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     }
 
     const items: (MenuItem | false)[] = [
+      {
+        label: isPinned ? "取消星标置顶" : "星标置顶到顶部",
+        onSelect: () => void toggleSidebarPin(member.subKey, member.title),
+      },
+      { type: "separator" },
       {
         label: "立即刷新",
         onSelect: () => void refreshSingleSource(target.kind, target.id, target.title),
@@ -883,10 +978,6 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
       {
         label: "新建分组并移入…",
         onSelect: () => subscriptionActionState.set({ mode: "new-folder", target }),
-      },
-      {
-        label: "管理分组…",
-        onSelect: () => openSubscriptionManager({ tab: "groups" }),
       },
       {
         label: "批量管理订阅…",
@@ -936,6 +1027,38 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     void Menu.popup(items, pos);
   }
 
+  function openQiaomuDividerMenu(divName: string, pos: { x: number; y: number }) {
+    const pinKey = `${PIN_QIAOMU_DIV_PREFIX}${divName}`;
+    const isPinned = pinnedSet().has(pinKey);
+    void Menu.popup(
+      [
+        {
+          label: isPinned ? "取消星标置顶" : "星标置顶到一级",
+          onSelect: () => void toggleSidebarPin(pinKey, divName),
+        },
+        { type: "separator" },
+        {
+          label: `立即刷新「${divName}」`,
+          onSelect: () => {
+            void sipApi
+              .syncQiaomu({ divider: divName, limit: 80 })
+              .then((res) => {
+                if (res.sources.length > 0) qiaomuSources.set(res.sources);
+                if (activeChannel().mode === "qiaomu") void loadCurrentStream(false);
+                notify(`已同步「${divName}」${res.sync.count} 篇内容`);
+              })
+              .catch((err) => notify(`同步失败：${String(err)}`, "error"));
+          },
+        },
+        {
+          label: `管理「${divName}」精选源…`,
+          onSelect: () => openDiscoverPage("qiaomu", divName),
+        },
+      ],
+      pos
+    );
+  }
+
   function openMemberChannel(m: SidebarMember) {
     if (m.kind === "qiaomu") {
       void selectChannel({ mode: "qiaomu", sourceId: m.id, label: m.title });
@@ -968,9 +1091,18 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
   }
 
   function memberAvatar(m: SidebarMember): string | null {
+    if (m.kind === "qiaomu") {
+      return resolveSiteFaviconUrl(m.rawQiaomu?.siteUrl);
+    }
     let raw: string | null = null;
     if (m.kind === "rss" || m.kind === "social") {
       raw = m.rawFeed?.avatarUrl ?? null;
+      if (!raw) {
+        return resolveSiteFaviconUrl(
+          m.rawFeed?.siteUrl,
+          m.kind === "rss" ? m.rawFeed?.url : null
+        );
+      }
     } else if (m.kind === "show") {
       raw = m.rawShow?.cover ?? null;
     }
@@ -983,6 +1115,8 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     currentGroup: string;
     paddingLeft: number;
     draggable?: boolean;
+    pinned?: boolean;
+    testID?: string;
   }) {
     const m = () => p.member;
     const isDragged = () => {
@@ -1033,6 +1167,7 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
           <DropLine />
         </If>
         <View
+          testID={p.testID}
           ref={rowRef}
           {...dragHandlers}
           onPress={() => {
@@ -1042,7 +1177,7 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
           onContextMenu={(e) => openSubscriptionContextMenu(m(), p.bucket, e.pagePosition)}
           role="button"
           style={{
-            minHeight: 25.5,
+            minHeight: 26,
             paddingLeft: p.paddingLeft,
             cursor: "pointer",
             opacity: isDragged() ? 0.32 : 1,
@@ -1055,7 +1190,7 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
         >
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
             <If
-              when={m().kind === "rss" || m().kind === "social" || m().kind === "show"}
+              when={m().kind === "qiaomu" || m().kind === "rss" || m().kind === "social" || m().kind === "show"}
               else={
                 <View style={{ flexShrink: 0, width: 15 }} class="items-center justify-center">
                   <Ico
@@ -1078,11 +1213,16 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
               {m().title}
             </Text>
           </View>
-          <If when={m().unread > 0}>
-            <Text class="text-[10.5px] text-muted-foreground/80 px-0.5" style={{ flexShrink: 0 }}>
-              {String(m().unread)}
-            </Text>
-          </If>
+          <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
+            <If when={m().unread > 0}>
+              <Text class="text-[10.5px] text-muted-foreground/80 px-0.5">
+                {String(m().unread)}
+              </Text>
+            </If>
+            <If when={p.pinned}>
+              <Ico icon={Star} size={10} class={SIP_ACCENT.text} />
+            </If>
+          </View>
         </View>
         <If when={dropPos() === "after"}>
           <DropLine bottom />
@@ -1125,21 +1265,76 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
     const drop = activeDrop();
     if (drop?.action === "move-into-folder") return `${d.label} → 移入「${drop.folderName}」`;
     if (drop?.action === "ungroup-sub") return `${d.label} → 移出分组`;
-    if (drop?.action === "insert-sub" && drop.folderName && d.dragKind === "sub" && d.currentGroup !== drop.folderName) {
+    if (
+      drop?.action === "insert-sub" &&
+      drop.folderName &&
+      d.dragKind === "sub" &&
+      d.currentGroup !== drop.folderName
+    ) {
       return `${d.label} → 移入「${drop.folderName}」`;
     }
     return d.label;
   });
 
+  function HnQuickRow(p: { pinned?: boolean; testID?: string }) {
+    return (
+      <View
+        testID={p.testID}
+        role="button"
+        style={{ minHeight: 26, paddingLeft: 10, cursor: "pointer" }}
+        onPress={() =>
+          void selectChannel({
+            mode: "social",
+            platform: "hn",
+            label: "Hacker News 速读",
+          })
+        }
+        onContextMenu={(e) => {
+          const isPinned = pinnedSet().has(PIN_HN_KEY);
+          void Menu.popup(
+            [
+              {
+                label: isPinned ? "取消星标置顶" : "星标置顶到顶部",
+                onSelect: () => void toggleSidebarPin(PIN_HN_KEY, "Hacker News 速读"),
+              },
+            ],
+            e.pagePosition
+          );
+        }}
+        class={
+          isHnChannelActive()
+            ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2 py-[2.5px]"
+            : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2 py-[2.5px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
+        }
+      >
+        <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+          <PlatformIcon platform="hn" size={14} variant="badge" />
+          <Text
+            class={
+              isHnChannelActive()
+                ? "line-clamp-1 text-[12px] leading-[17px] font-medium text-foreground flex-1 min-w-0"
+                : "line-clamp-1 text-[12px] leading-[17px] text-muted-foreground flex-1 min-w-0"
+            }
+          >
+            Hacker News 速读
+          </Text>
+        </View>
+        <If when={p.pinned}>
+          <Ico icon={Star} size={10} class={SIP_ACCENT.text} />
+        </If>
+      </View>
+    );
+  }
+
   return (
     <View class="gap-0.5">
-      {/* Section Header */}
+      {/* Minimal 2-Action Section Header: + (Add) & ··· (More: Sort / Manage / Folders / Local) */}
       <View class="flex-row items-center justify-between px-2 pb-1">
         <View class="flex-row items-center gap-1.5 min-w-0">
           <Text class="text-[10.5px] font-semibold tracking-wider text-muted-foreground">订阅</Text>
           <If when={sortMode() !== "manual"}>
             <View
-              onPress={(e) => openSortMenu(e.pagePosition)}
+              onPress={(e) => openMoreMenu(e.pagePosition)}
               role="button"
               style={{ cursor: "pointer" }}
               class="rounded px-1.5 py-[1px] bg-black/[0.05] dark:bg-white/[0.08] hover:bg-accent active:opacity-75"
@@ -1152,42 +1347,9 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
         </View>
         <View class="flex-row items-center gap-0.5">
           <View
-            testID="sidebar-sort-btn"
-            accessibilityLabel="排序与展开选项"
-            onPress={(e) => openSortMenu(e.pagePosition)}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
-          >
-            <Ico
-              icon={ArrowUpDown}
-              size={11.5}
-              class={sortMode() !== "manual" ? SIP_ACCENT.text : "text-muted-foreground"}
-            />
-          </View>
-          <View
-            testID="sidebar-manage-subs-btn"
-            accessibilityLabel="批量管理订阅"
-            onPress={() => openSubscriptionManager({ tab: "subscriptions", kind: "all" })}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
-          >
-            <Ico icon={SlidersHorizontal} size={11.5} class="text-muted-foreground" />
-          </View>
-          <View
-            testID="sidebar-new-folder-btn"
-            accessibilityLabel="管理分组"
-            onPress={() => openSubscriptionManager({ tab: "groups" })}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
-          >
-            <Ico icon={FolderPlus} size={11.5} class="text-muted-foreground" />
-          </View>
-          <View
             testID="sidebar-add-btn"
             accessibilityLabel="添加订阅"
+            tooltip={<SipTooltip label="添加订阅" />}
             onPress={() => openDiscoverPage()}
             onContextMenu={(e) => {
               void Menu.popup(
@@ -1205,291 +1367,116 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
           >
             <Ico icon={Plus} size={12} class="text-muted-foreground" />
           </View>
+          <View
+            testID="sidebar-more-btn"
+            accessibilityLabel="排序与订阅管理"
+            tooltip={<SipTooltip label="排序、分组与管理" />}
+            onPress={(e) => openMoreMenu(e.pagePosition)}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
+          >
+            <Ico
+              icon={Ellipsis}
+              size={12.5}
+              class={sortMode() !== "manual" ? SIP_ACCENT.text : "text-muted-foreground"}
+            />
+          </View>
         </View>
       </View>
 
-      {/* Zone A: Cross-Modal Custom Folders (Collapsed by default, distinct folder identity) */}
-      <Each of={orderedFolders()}>
-        {(folder, index) => {
-          const members = computed(() => buildFolderMembers(folder()));
-          const folderUnread = computed(() => folderStatsMap().get(folder())?.unread ?? 0);
-          const expanded = () => isFolderExpanded(folder());
-          const isFolderActive = () => {
-            const ch = activeChannel();
-            return ch.mode === "personal" && ch.groupName === folder();
-          };
-          const isDraggedFolder = () => {
-            const d = activeDrag();
-            return d?.dragKind === "folder" && d.folderName === folder();
-          };
-          const folderReorderPos = () => {
-            const drop = activeDrop();
-            if (drop?.action === "reorder-folder" && drop.targetFolder === folder()) {
-              return drop.position;
-            }
-            return null;
-          };
-          const isDropReceiver = () => {
-            const drop = activeDrop();
-            return drop?.action === "move-into-folder" && drop.folderName === folder();
-          };
-          const folderDragHandlers = makeDragHandlers(() => ({
-            dragKind: "folder",
-            folderName: folder(),
-            label: folder(),
-          }));
-
-          const folderRef = useDropTarget(
-            () => `folder:${folder()}`,
-            () => ({
-              targetKind: "folder",
-              folderName: folder(),
-              bucket: folderBucketKey(folder()),
-            })
-          );
-
-          return (
-            <View class="gap-0.5 relative">
-              <If when={folderReorderPos() === "before"}>
-                <DropLine />
-              </If>
-              <If
-                when={renamingFolder() === folder()}
-                else={
-                  <View
-                    testID={`sidebar-folder-${index()}`}
-                    ref={folderRef}
-                    {...folderDragHandlers}
-                    onContextMenu={(e) => openFolderContextMenu(folder(), e.pagePosition)}
-                    style={{
-                      minHeight: 27,
-                      paddingLeft: 6,
-                      cursor: "pointer",
-                      opacity: isDraggedFolder() ? 0.32 : 1,
-                    }}
-                    class={
-                      isDropReceiver()
-                        ? "flex-row items-center justify-between gap-1 rounded-lg bg-sip-dot/12 border border-sip-dot/50 pr-2 py-[3px]"
-                        : isFolderActive()
-                          ? "flex-row items-center justify-between gap-1 rounded-lg bg-muted border border-transparent pr-2 py-[3px]"
-                          : "flex-row items-center justify-between gap-1 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-                    }
-                  >
-                    <View class="flex-row items-center gap-1 flex-1 min-w-0">
-                      <View
-                        testID={`sidebar-folder-toggle-${index()}`}
-                        onPress={() => {
-                          if (Date.now() < suppressPressUntil) return;
-                          toggleFolderExpanded(folder());
-                        }}
-                        role="button"
-                        style={{ cursor: "pointer", flexShrink: 0 }}
-                        class="w-4 h-4 items-center justify-center rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-                      >
-                        <Ico
-                          icon={expanded() ? ChevronDown : ChevronRight}
-                          size={10}
-                          class="text-muted-foreground/80"
-                        />
-                      </View>
-                      <View
-                        onPress={() => {
-                          if (Date.now() < suppressPressUntil) return;
-                          void selectChannel({
-                            mode: "personal",
-                            groupName: folder(),
-                            label: folder(),
-                          });
-                        }}
-                        role="button"
-                        class="flex-row items-center gap-1.5 flex-1 min-w-0"
-                      >
-                        <Ico
-                          icon={expanded() ? FolderOpen : Folder}
-                          size={13.5}
-                          class={
-                            isFolderActive()
-                              ? SIP_ACCENT.text
-                              : expanded()
-                                ? "text-foreground/75"
-                                : "text-muted-foreground"
-                          }
-                        />
-                        <Text
-                          class={
-                            isFolderActive()
-                              ? "line-clamp-1 text-[12.5px] leading-[18px] font-semibold text-foreground flex-1 min-w-0"
-                              : "line-clamp-1 text-[12.5px] leading-[18px] font-semibold text-foreground/85 flex-1 min-w-0"
-                          }
-                        >
-                          {folder()}
-                        </Text>
-                      </View>
-                    </View>
-                    <If
-                      when={folderUnread() > 0}
-                      else={
-                        <If when={!expanded() && members().length > 0}>
-                          <Text class="text-[10.5px] text-muted-foreground/55 px-0.5" style={{ flexShrink: 0 }}>
-                            {String(members().length)}
-                          </Text>
-                        </If>
-                      }
-                    >
-                      <View
-                        class="rounded-full bg-black/[0.055] dark:bg-white/[0.09] px-1.5 py-[0.5px]"
-                        style={{ flexShrink: 0 }}
-                      >
-                        <Text class="text-[10px] font-semibold text-foreground/75">
-                          {String(folderUnread())}
-                        </Text>
-                      </View>
-                    </If>
-                  </View>
-                }
-              >
-                <View class="mx-1.5 my-0.5 flex-row items-center gap-1 rounded-lg border border-sip-dot bg-card px-2 py-1">
-                  <Input
-                    value={renameFolderInput()}
-                    autoFocus
-                    onChange={(e) => renameFolderInput.set(e.value)}
-                    onSubmit={() => void commitRenameFolder()}
-                    onBlur={() => void commitRenameFolder()}
-                    class="flex-1 text-[12px] text-foreground"
-                  />
-                </View>
-              </If>
-
-              <If when={folderReorderPos() === "after"}>
-                <DropLine bottom />
-              </If>
-
-              <If when={expanded()}>
-                <View class="gap-[1px] pb-1">
-                  <Each of={members()}>
-                    {(m) => (
-                      <SubMemberRow
-                        member={m()}
-                        bucket={folderBucketKey(folder())}
-                        currentGroup={folder()}
-                        paddingLeft={26}
-                      />
-                    )}
-                  </Each>
-                  <If when={members().length === 0}>
-                    <Text class="pl-[26px] py-1 text-[11px] text-muted-foreground/65">
-                      拖拽或右键任意订阅移入
-                    </Text>
-                  </If>
-                </View>
-              </If>
-            </View>
-          );
-        }}
-      </Each>
-
-      {/* Subtle Zone Divider between Custom Folders and Built-in Source Directories */}
-      <If when={orderedFolders().length > 0}>
-        <View class="mt-2 mb-0.5 pt-1.5 border-t border-border/60 px-2">
-          <Text class="text-[10px] font-medium tracking-wider text-muted-foreground/70">来源</Text>
-        </View>
-      </If>
-
-      {/* Branch 1: 乔木精选 */}
+      {/* Primary Entry: 全部订阅 (Cross-modal unified feed; modality filters live in StreamList) */}
       <View
-        onPress={() => qiaomuTreeOpen.update((v) => !v)}
+        testID="sidebar-all-subs"
+        onPress={() => void selectChannel({ mode: "all", label: "全部订阅" })}
         onContextMenu={(e) =>
           void Menu.popup(
             [
               {
-                label: "批量管理「乔木精选」订阅…",
-                onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "qiaomu" }),
+                label: "批量管理全部订阅…",
+                onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "all" }),
               },
             ],
             e.pagePosition
           )
         }
         role="button"
-        style={{ minHeight: 27, paddingLeft: 6, cursor: "pointer" }}
-        class="flex-row items-center justify-between gap-1 rounded-lg pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+        style={{ minHeight: 28, paddingLeft: 10, cursor: "pointer" }}
+        class={
+          isAllSubsActive()
+            ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2 py-[3px]"
+            : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
+        }
       >
-        <View class="flex-row items-center gap-1.5 min-w-0">
-          <View class="w-4 h-4 items-center justify-center">
-            <Ico
-              icon={qiaomuTreeOpen() ? ChevronDown : ChevronRight}
-              size={10}
-              class="text-muted-foreground/80"
-            />
-          </View>
-          <Ico icon={Globe} size={13} class="text-muted-foreground" />
-          <Text class="text-[12.5px] leading-[18px] font-medium text-muted-foreground">
-            乔木精选
+        <View class="flex-row items-center gap-2 flex-1 min-w-0">
+          <Ico
+            icon={Layers}
+            size={13.5}
+            class={isAllSubsActive() ? SIP_ACCENT.text : "text-muted-foreground"}
+          />
+          <Text
+            class={
+              isAllSubsActive()
+                ? "line-clamp-1 text-[12.5px] leading-[18px] font-semibold text-foreground flex-1 min-w-0"
+                : "line-clamp-1 text-[12.5px] leading-[18px] font-medium text-foreground/85 flex-1 min-w-0"
+            }
+          >
+            全部订阅
           </Text>
         </View>
-        <Text class="text-[10.5px] text-muted-foreground/65">
-          {subscribedQiaomuSources().length || ""}
-        </Text>
+        <If when={totalUnreadCount() > 0}>
+          <View
+            class="rounded-full bg-black/[0.055] dark:bg-white/[0.09] px-1.5 py-[0.5px]"
+            style={{ flexShrink: 0 }}
+          >
+            <Text class="text-[10px] font-semibold text-foreground/75">
+              {String(totalUnreadCount())}
+            </Text>
+          </View>
+        </If>
       </View>
-      <If when={qiaomuTreeOpen()}>
-        <View class="gap-[1px] pb-0.5">
-          <Each of={QIAOMU_DIVIDERS}>
-            {(div) => {
-              const isExpanded = () => expandedDivider() === div();
-              const subMembers = computed(() => orderedQiaomuByDivider(div()));
-              const totalCatalogCount = computed(
-                () => qiaomuSources().filter((s) => s.divider === div()).length
-              );
-              const isDivActive = () => {
-                const ch = activeChannel();
-                return ch.mode === "qiaomu" && ch.divider === div() && !ch.sourceId;
-              };
-              return (
-                <View class="gap-[1px]">
+
+      {/* Pinned Level-1 Items (Any source, Qiaomu curated column, or HN) */}
+      <If when={resolvedPinnedItems().length > 0}>
+        <View class="gap-[1px] pt-0.5">
+          <Each of={resolvedPinnedItems()}>
+            {(item) => {
+              const cur = item();
+              if (cur.type === "hn") {
+                return <HnQuickRow pinned testID="sidebar-pinned-hn" />;
+              }
+              if (cur.type === "qiaomu-div") {
+                const isDivActive = () => {
+                  const ch = activeChannel();
+                  return ch.mode === "qiaomu" && ch.divider === cur.divider && !ch.sourceId;
+                };
+                return (
                   <View
-                    onContextMenu={(e) => {
-                      const divName = div();
-                      void Menu.popup(
-                        [
-                          {
-                            label: `立即刷新「${divName}」`,
-                            onSelect: () => {
-                              void sipApi
-                                .syncQiaomu({ divider: divName, limit: 80 })
-                                .then((res) => {
-                                  if (res.sources.length > 0) qiaomuSources.set(res.sources);
-                                  if (activeChannel().mode === "qiaomu") void loadCurrentStream(false);
-                                  notify(`已同步「${divName}」${res.sync.count} 篇内容`);
-                                })
-                                .catch((err) => notify(`同步失败：${String(err)}`, "error"));
-                            },
-                          },
-                          {
-                            label: `管理「${divName}」精选源…`,
-                            onSelect: () => openDiscoverPage("qiaomu", divName),
-                          },
-                        ],
-                        e.pagePosition
-                      );
-                    }}
-                    style={{ minHeight: 25.5, paddingLeft: 20, cursor: "pointer" }}
+                    testID={`sidebar-pinned-div-${cur.divider}`}
+                    onPress={() =>
+                      void selectChannel({
+                        mode: "qiaomu",
+                        divider: cur.divider,
+                        label: cur.divider,
+                      })
+                    }
+                    onContextMenu={(e) => openQiaomuDividerMenu(cur.divider, e.pagePosition)}
+                    role="button"
+                    style={{ minHeight: 26, paddingLeft: 10, cursor: "pointer" }}
                     class={
                       isDivActive()
-                        ? "flex-row items-center justify-between gap-1 rounded-lg bg-muted border border-transparent pr-2 py-[2.5px]"
-                        : "flex-row items-center justify-between gap-1 rounded-lg border border-transparent pr-2 py-[2.5px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                        ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2 py-[2.5px]"
+                        : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2 py-[2.5px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
                     }
                   >
-                    <View
-                      onPress={() =>
-                        void selectChannel({ mode: "qiaomu", divider: div(), label: div() })
-                      }
-                      role="button"
-                      class="flex-row items-center gap-1.5 flex-1 min-w-0"
-                    >
-                      <Ico
-                        icon={dividerIcon(div())}
-                        size={12.5}
-                        class={isDivActive() ? SIP_ACCENT.text : "text-muted-foreground/85"}
-                      />
+                    <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                      <View style={{ flexShrink: 0, width: 15 }} class="items-center justify-center">
+                        <Ico
+                          icon={dividerIcon(cur.divider)}
+                          size={13}
+                          class={isDivActive() ? SIP_ACCENT.text : "text-muted-foreground"}
+                        />
+                      </View>
                       <Text
                         class={
                           isDivActive()
@@ -1497,52 +1484,213 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
                             : "line-clamp-1 text-[12px] leading-[17px] text-muted-foreground flex-1 min-w-0"
                         }
                       >
-                        {div()}
+                        {cur.divider}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
-                      <If when={subMembers().length > 0}>
-                        <Text class="text-[10.5px] text-muted-foreground/75">
-                          {String(subMembers().length)}
+                      <If when={cur.count > 0}>
+                        <Text class="text-[10.5px] text-muted-foreground/75 px-0.5">
+                          {String(cur.count)}
                         </Text>
-                        <View
-                          onPress={() => expandedDivider.set(isExpanded() ? null : div())}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="w-4 h-4 items-center justify-center rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-                        >
-                          <Ico
-                            icon={isExpanded() ? ChevronDown : ChevronRight}
-                            size={10}
-                            class="text-muted-foreground"
-                          />
-                        </View>
                       </If>
+                      <Ico icon={Star} size={10} class={SIP_ACCENT.text} />
                     </View>
                   </View>
-                  <If when={isExpanded()}>
-                    <View class="gap-[1px]">
-                      <Each of={subMembers()}>
+                );
+              }
+              return (
+                <SubMemberRow
+                  testID={`sidebar-pinned-${cur.member.id}`}
+                  member={cur.member}
+                  bucket={cur.currentGroup ? folderBucketKey(cur.currentGroup) : FLAT_BUCKET}
+                  currentGroup={cur.currentGroup}
+                  paddingLeft={10}
+                  draggable={false}
+                  pinned
+                />
+              );
+            }}
+          </Each>
+        </View>
+      </If>
+
+      {/* Optional Custom Folders (Only shown if user created folders; collapsed by default) */}
+      <If when={orderedFolders().length > 0}>
+        <View class="gap-0.5 pt-1">
+          <Each of={orderedFolders()}>
+            {(folder, index) => {
+              const members = computed(() => buildFolderMembers(folder()));
+              const folderUnread = computed(() => folderStatsMap().get(folder())?.unread ?? 0);
+              const expanded = () => isFolderExpanded(folder());
+              const isFolderActive = () => {
+                const ch = activeChannel();
+                return ch.mode === "personal" && ch.groupName === folder();
+              };
+              const isDraggedFolder = () => {
+                const d = activeDrag();
+                return d?.dragKind === "folder" && d.folderName === folder();
+              };
+              const folderReorderPos = () => {
+                const drop = activeDrop();
+                if (drop?.action === "reorder-folder" && drop.targetFolder === folder()) {
+                  return drop.position;
+                }
+                return null;
+              };
+              const isDropReceiver = () => {
+                const drop = activeDrop();
+                return drop?.action === "move-into-folder" && drop.folderName === folder();
+              };
+              const folderDragHandlers = makeDragHandlers(() => ({
+                dragKind: "folder",
+                folderName: folder(),
+                label: folder(),
+              }));
+
+              const folderRef = useDropTarget(
+                () => `folder:${folder()}`,
+                () => ({
+                  targetKind: "folder",
+                  folderName: folder(),
+                  bucket: folderBucketKey(folder()),
+                })
+              );
+
+              return (
+                <View class="gap-0.5 relative">
+                  <If when={folderReorderPos() === "before"}>
+                    <DropLine />
+                  </If>
+                  <If
+                    when={renamingFolder() === folder()}
+                    else={
+                      <View
+                        testID={`sidebar-folder-${index()}`}
+                        ref={folderRef}
+                        {...folderDragHandlers}
+                        onContextMenu={(e) => openFolderContextMenu(folder(), e.pagePosition)}
+                        style={{
+                          minHeight: 27,
+                          paddingLeft: 6,
+                          cursor: "pointer",
+                          opacity: isDraggedFolder() ? 0.32 : 1,
+                        }}
+                        class={
+                          isDropReceiver()
+                            ? "flex-row items-center justify-between gap-1 rounded-lg bg-sip-dot/12 border border-sip-dot/50 pr-2 py-[3px]"
+                            : isFolderActive()
+                              ? "flex-row items-center justify-between gap-1 rounded-lg bg-muted border border-transparent pr-2 py-[3px]"
+                              : "flex-row items-center justify-between gap-1 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                        }
+                      >
+                        <View class="flex-row items-center gap-1 flex-1 min-w-0">
+                          <View
+                            testID={`sidebar-folder-toggle-${index()}`}
+                            onPress={() => {
+                              if (Date.now() < suppressPressUntil) return;
+                              toggleFolderExpanded(folder());
+                            }}
+                            role="button"
+                            style={{ cursor: "pointer", flexShrink: 0 }}
+                            class="w-4 h-4 items-center justify-center rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                          >
+                            <Ico
+                              icon={expanded() ? ChevronDown : ChevronRight}
+                              size={10}
+                              class="text-muted-foreground/80"
+                            />
+                          </View>
+                          <View
+                            onPress={() => {
+                              if (Date.now() < suppressPressUntil) return;
+                              void selectChannel({
+                                mode: "personal",
+                                groupName: folder(),
+                                label: folder(),
+                              });
+                            }}
+                            role="button"
+                            class="flex-row items-center gap-1.5 flex-1 min-w-0"
+                          >
+                            <Ico
+                              icon={expanded() ? FolderOpen : Folder}
+                              size={13}
+                              class={
+                                isFolderActive()
+                                  ? SIP_ACCENT.text
+                                  : expanded()
+                                    ? "text-foreground/75"
+                                    : "text-muted-foreground"
+                              }
+                            />
+                            <Text
+                              class={
+                                isFolderActive()
+                                  ? "line-clamp-1 text-[12.5px] leading-[18px] font-semibold text-foreground flex-1 min-w-0"
+                                  : "line-clamp-1 text-[12.5px] leading-[18px] font-medium text-foreground/85 flex-1 min-w-0"
+                              }
+                            >
+                              {folder()}
+                            </Text>
+                          </View>
+                        </View>
+                        <If
+                          when={folderUnread() > 0}
+                          else={
+                            <If when={!expanded() && members().length > 0}>
+                              <Text
+                                class="text-[10.5px] text-muted-foreground/55 px-0.5"
+                                style={{ flexShrink: 0 }}
+                              >
+                                {String(members().length)}
+                              </Text>
+                            </If>
+                          }
+                        >
+                          <View
+                            class="rounded-full bg-black/[0.055] dark:bg-white/[0.09] px-1.5 py-[0.5px]"
+                            style={{ flexShrink: 0 }}
+                          >
+                            <Text class="text-[10px] font-semibold text-foreground/75">
+                              {String(folderUnread())}
+                            </Text>
+                          </View>
+                        </If>
+                      </View>
+                    }
+                  >
+                    <View class="mx-1.5 my-0.5 flex-row items-center gap-1 rounded-lg border border-sip-dot bg-card px-2 py-1">
+                      <Input
+                        value={renameFolderInput()}
+                        autoFocus
+                        onChange={(e) => renameFolderInput.set(e.value)}
+                        onSubmit={() => void commitRenameFolder()}
+                        onBlur={() => void commitRenameFolder()}
+                        class="flex-1 text-[12px] text-foreground"
+                      />
+                    </View>
+                  </If>
+
+                  <If when={folderReorderPos() === "after"}>
+                    <DropLine bottom />
+                  </If>
+
+                  <If when={expanded()}>
+                    <View class="gap-[1px] pb-1">
+                      <Each of={members()}>
                         {(m) => (
                           <SubMemberRow
                             member={m()}
-                            bucket={`${branchBucketKey("qiaomu")}:${div()}`}
-                            currentGroup={m().rawQiaomu?.groupName?.trim() || ""}
-                            paddingLeft={34}
+                            bucket={folderBucketKey(folder())}
+                            currentGroup={folder()}
+                            paddingLeft={24}
                           />
                         )}
                       </Each>
-                      <If when={totalCatalogCount() > subMembers().length}>
-                        <View
-                          onPress={() => openDiscoverPage("qiaomu", div())}
-                          role="button"
-                          style={{ cursor: "pointer", paddingLeft: 34 }}
-                          class="pr-2 py-1 rounded-lg hover:bg-accent"
-                        >
-                          <Text class="text-[11px] text-muted-foreground">
-                            + 更多（目录共 {totalCatalogCount()} 个）
-                          </Text>
-                        </View>
+                      <If when={members().length === 0}>
+                        <Text class="pl-[24px] py-1 text-[11px] text-muted-foreground/65">
+                          拖拽或右键任意订阅移入
+                        </Text>
                       </If>
                     </View>
                   </If>
@@ -1550,600 +1698,198 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
               );
             }}
           </Each>
-          {/* Built-in zero-subscription Hacker News entry */}
-          <View
-            testID="sidebar-qiaomu-hn"
-            role="button"
-            style={{ minHeight: 25.5, paddingLeft: 20, cursor: "pointer" }}
-            onPress={() =>
-              void selectChannel({
-                mode: "social",
-                platform: "hn",
-                label: "Hacker News 速读",
-              })
-            }
-            class={
-              isHnChannelActive()
-                ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2 py-[2.5px]"
-                : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2 py-[2.5px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-            }
-          >
-            <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-              <PlatformIcon platform="hn" size={13.5} variant="badge" />
-              <Text
-                class={
-                  isHnChannelActive()
-                    ? "line-clamp-1 text-[12px] font-medium text-foreground"
-                    : "line-clamp-1 text-[12px] text-muted-foreground"
-                }
-              >
-                Hacker News 速读
-              </Text>
-            </View>
-          </View>
         </View>
       </If>
 
-      {/* Branch 2: 我的 RSS */}
-      <View
-        ref={registerTarget("branch:rss", {
-          targetKind: "branch",
-          subKind: "rss",
-          bucket: branchBucketKey("rss"),
-        })}
-        onPress={() => props.personalTreeOpen.update((v) => !v)}
-        onContextMenu={(e) =>
-          void Menu.popup(
-            [
-              {
-                label: "批量管理「我的 RSS」订阅…",
-                onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "rss" }),
-              },
-            ],
-            e.pagePosition
-          )
-        }
-        role="button"
-        style={{ minHeight: 27, paddingLeft: 6, cursor: "pointer" }}
-        class={
-          isUngroupDropTarget(branchBucketKey("rss"))
-            ? "flex-row items-center justify-between gap-1 rounded-lg bg-sip-dot/12 border border-sip-dot/50 pr-2 py-[3px]"
-            : "flex-row items-center justify-between gap-1 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-        }
-      >
-        <View class="flex-row items-center gap-1.5 min-w-0">
-          <View class="w-4 h-4 items-center justify-center">
-            <Ico
-              icon={props.personalTreeOpen() ? ChevronDown : ChevronRight}
-              size={10}
-              class="text-muted-foreground/80"
-            />
-          </View>
-          <Ico icon={Rss} size={13} class="text-muted-foreground" />
-          <Text class="text-[12.5px] leading-[18px] font-medium text-muted-foreground">
-            我的 RSS
-          </Text>
-        </View>
-        <Text class="text-[10.5px] text-muted-foreground/65">
-          {rssPersonalFeeds().length || ""}
-        </Text>
-      </View>
-      <If when={props.personalTreeOpen()}>
-        <View class="gap-[1px] pb-0.5">
-          <BranchRow
-            label="全部个人订阅"
-            icon={Rss}
-            active={() => {
-              const ch = activeChannel();
-              return ch.mode === "personal" && !ch.feedId && !ch.groupName;
-            }}
-            onPress={() => void selectChannel({ mode: "personal", label: "全部个人订阅" })}
-          />
-          <If
-            when={rssPersonalFeeds().length > 0}
-            else={
-              <View
-                onPress={() => openDiscoverPage()}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="ml-5 mr-2 my-1 rounded-md border border-dashed border-border px-2.5 py-1.5 hover:bg-accent"
-              >
-                <Text class="text-[11px] text-muted-foreground">+ 添加 RSS 或导入 OPML</Text>
-              </View>
-            }
-          >
-            <Each of={orderedUngroupedRss()}>
-              {(m) => (
-                <SubMemberRow
-                  member={m()}
-                  bucket={branchBucketKey("rss")}
-                  currentGroup=""
-                  paddingLeft={22}
-                />
-              )}
-            </Each>
-          </If>
-        </View>
-      </If>
-
-      {/* Branch 3: 动态 (Clean header row; grouping toggle moved inside expanded view) */}
-      <If when={sipSettings().showSocial !== false}>
+      {/* Built-in Curated Collection: 乔木精选 (Collapsed by default; right-click any column to pin to Level 1) */}
+      <View class="pt-1 gap-[1px]">
         <View
-          ref={registerTarget("branch:social", {
-            targetKind: "branch",
-            subKind: "social",
-            bucket: branchBucketKey("social"),
-          })}
+          testID="sidebar-qiaomu-collection"
+          onPress={() => qiaomuCollectionOpen.update((v) => !v)}
           onContextMenu={(e) =>
             void Menu.popup(
               [
                 {
-                  label: "批量管理「动态」订阅…",
-                  onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "social" }),
+                  label: "浏览「乔木精选」全部内容",
+                  onSelect: () => void selectChannel({ mode: "qiaomu", label: "乔木精选" }),
+                },
+                {
+                  label: "批量管理「乔木精选」订阅…",
+                  onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "qiaomu" }),
                 },
               ],
               e.pagePosition
             )
           }
-          style={{ minHeight: 27, paddingLeft: 6 }}
-          class={
-            isUngroupDropTarget(branchBucketKey("social"))
-              ? "flex-row items-center justify-between gap-1 rounded-lg bg-sip-dot/12 border border-sip-dot/50 pr-2 py-[3px]"
-              : "flex-row items-center justify-between gap-1 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-          }
+          role="button"
+          style={{ minHeight: 27, paddingLeft: 6, cursor: "pointer" }}
+          class="flex-row items-center justify-between gap-1 rounded-lg pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
         >
-          <View
-            testID="sidebar-social-branch"
-            onPress={() => socialTreeOpen.update((v) => !v)}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="flex-1 flex-row items-center gap-1.5 min-w-0"
-          >
+          <View class="flex-row items-center gap-1.5 min-w-0">
             <View class="w-4 h-4 items-center justify-center">
               <Ico
-                icon={socialTreeOpen() ? ChevronDown : ChevronRight}
+                icon={qiaomuCollectionOpen() ? ChevronDown : ChevronRight}
                 size={10}
                 class="text-muted-foreground/80"
               />
             </View>
-            <Ico icon={MessageCircle} size={13} class="text-muted-foreground" />
+            <Ico icon={Globe} size={13} class="text-muted-foreground" />
             <Text class="text-[12.5px] leading-[18px] font-medium text-muted-foreground">
-              动态
+              乔木精选
             </Text>
           </View>
-          <View class="flex-row items-center gap-0.5" style={{ flexShrink: 0 }}>
-            <View
-              testID="sidebar-social-manage-btn"
-              accessibilityLabel="批量管理动态订阅"
-              onPress={() => openSubscriptionManager({ tab: "subscriptions", kind: "social" })}
-              role="button"
-              style={{ cursor: "pointer" }}
-              class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
-            >
-              <Ico icon={SlidersHorizontal} size={11} class="text-muted-foreground/70" />
-            </View>
-            <If when={socialFeeds().length > 0}>
-              <Text class="text-[10.5px] text-muted-foreground/65 px-0.5">
-                {String(socialFeeds().length)}
-              </Text>
-            </If>
-          </View>
+          <Text class="text-[10.5px] text-muted-foreground/65">
+            {subscribedQiaomuSources().length || ""}
+          </Text>
         </View>
-        <If when={socialTreeOpen()}>
-          <View class="gap-[1px] pb-0.5">
-            <View
-              style={{ paddingLeft: 22 }}
-              class="flex-row items-center justify-between pr-2 py-0.5"
-            >
-              <Text class="text-[10px] text-muted-foreground/70">视图</Text>
-              <View
-                testID="sidebar-social-groupby-btn"
-                onPress={cycleSocialSidebarView}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="rounded px-1.5 py-[1px] bg-black/[0.045] dark:bg-white/[0.08] hover:bg-accent active:opacity-75"
-              >
-                <Text class="text-[10px] font-medium text-muted-foreground">
-                  {socialSidebarView() === "platform"
-                    ? "按平台"
-                    : socialSidebarView() === "group"
-                      ? "按主题"
-                      : "按人物"}
-                </Text>
-              </View>
-            </View>
-            <BranchRow
-              testID="sidebar-social-all"
-              label="全部动态"
-              icon={MessageCircle}
-              active={() => {
-                const ch = activeChannel();
-                return ch.mode === "social" && !ch.feedId && !ch.platform;
-              }}
-              onPress={() => void selectChannel({ mode: "social", label: "全部动态" })}
-            />
-            <If
-              when={
-                !(
-                  socialSidebarView() === "platform" &&
-                  socialPlatformBuckets().some((b) => b.pid === "hn")
-                )
-              }
-            >
-              <View
-                testID="sidebar-social-hn"
-                role="button"
-                style={{ minHeight: 25.5, paddingLeft: 22, cursor: "pointer" }}
-                onPress={() =>
-                  void selectChannel({ mode: "social", platform: "hn", label: "Hacker News" })
-                }
-                class={
-                  isHnChannelActive()
-                    ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2 py-[2.5px]"
-                    : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2 py-[2.5px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-                }
-              >
-                <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                  <PlatformIcon platform="hn" size={13.5} variant="badge" />
-                  <Text
-                    class={
-                      isHnChannelActive()
-                        ? "line-clamp-1 text-[12px] font-medium text-foreground"
-                        : "line-clamp-1 text-[12px] text-muted-foreground"
-                    }
-                  >
-                    Hacker News
-                  </Text>
-                </View>
-              </View>
-            </If>
 
-            <If when={socialSidebarView() === "platform"}>
-              <Each of={socialPlatformBuckets()}>
-                {(bucket) => {
-                  const key = () => `plat:${bucket().pid}`;
-                  const activePlat = () => {
-                    const ch = activeChannel();
-                    return ch.mode === "social" && ch.platform === bucket().pid && !ch.feedId;
-                  };
-                  const bucketMembers = computed<SidebarMember[]>(() =>
-                    sortSidebarItems(
-                      bucket().feeds.map((f) => ({
-                        subKey: makeSubKey("social", f.id),
-                        kind: "social" as const,
-                        id: f.id,
-                        title: f.title,
-                        unread: mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0),
-                        updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
-                        rawFeed: f,
-                      })),
-                      sortMode(),
-                      subscriptionOrder()[branchBucketKey("social")]
-                    )
-                  );
-                  return (
-                    <View class="gap-[1px]">
-                      <View class="flex-row items-center gap-1 pl-4 pr-2 py-[2.5px] rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.06]">
+        <If when={qiaomuCollectionOpen()}>
+          <View class="gap-[1px] pb-0.5">
+            <Each of={QIAOMU_DIVIDERS}>
+              {(div) => {
+                const isExpanded = () => expandedDivider() === div();
+                const subMembers = computed(() => orderedQiaomuByDivider(div()));
+                const totalCatalogCount = computed(
+                  () => qiaomuSources().filter((s) => s.divider === div()).length
+                );
+                const isDivActive = () => {
+                  const ch = activeChannel();
+                  return ch.mode === "qiaomu" && ch.divider === div() && !ch.sourceId;
+                };
+                const isDivPinned = () => pinnedSet().has(`${PIN_QIAOMU_DIV_PREFIX}${div()}`);
+                return (
+                  <View class="gap-[1px]">
+                    <View
+                      onContextMenu={(e) => openQiaomuDividerMenu(div(), e.pagePosition)}
+                      style={{ minHeight: 25.5, paddingLeft: 16, cursor: "pointer" }}
+                      class={
+                        isDivActive()
+                          ? "flex-row items-center justify-between gap-1 rounded-lg bg-muted border border-transparent pr-2 py-[2.5px]"
+                          : "flex-row items-center justify-between gap-1 rounded-lg border border-transparent pr-2 py-[2.5px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                      }
+                    >
+                      <View class="flex-row items-center gap-1 flex-1 min-w-0">
+                        <If
+                          when={subMembers().length > 0}
+                          else={<View class="w-4 h-4" style={{ flexShrink: 0 }} />}
+                        >
+                          <View
+                            onPress={() => expandedDivider.set(isExpanded() ? null : div())}
+                            role="button"
+                            style={{ cursor: "pointer", flexShrink: 0 }}
+                            class="w-4 h-4 items-center justify-center rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                          >
+                            <Ico
+                              icon={isExpanded() ? ChevronDown : ChevronRight}
+                              size={10}
+                              class="text-muted-foreground/80"
+                            />
+                          </View>
+                        </If>
                         <View
-                          onPress={() => toggleSocialBucket(key())}
+                          onPress={() =>
+                            void selectChannel({ mode: "qiaomu", divider: div(), label: div() })
+                          }
                           role="button"
-                          style={{ cursor: "pointer" }}
-                          class="w-4 h-4 items-center justify-center rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                          class="flex-row items-center gap-1.5 flex-1 min-w-0"
                         >
                           <Ico
-                            icon={isSocialBucketExpanded(key()) ? ChevronDown : ChevronRight}
-                            size={10}
-                            class="text-muted-foreground"
+                            icon={dividerIcon(div())}
+                            size={12.5}
+                            class={isDivActive() ? SIP_ACCENT.text : "text-muted-foreground/85"}
                           />
+                          <Text
+                            class={
+                              isDivActive()
+                                ? "line-clamp-1 text-[12px] leading-[17px] font-medium text-foreground flex-1 min-w-0"
+                                : "line-clamp-1 text-[12px] leading-[17px] text-muted-foreground flex-1 min-w-0"
+                            }
+                          >
+                            {div()}
+                          </Text>
                         </View>
-                        <View
-                          testID={`sidebar-social-platform-${bucket().pid}`}
-                          onPress={() =>
-                            void selectChannel({
-                              mode: "social",
-                              platform: bucket().pid,
-                              label: bucket().badge.label,
-                            })
-                          }
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class={
-                            activePlat()
-                              ? "flex-1 flex-row items-center justify-between gap-2 rounded-md bg-accent px-1.5 py-0.5"
-                              : "flex-1 flex-row items-center justify-between gap-2 rounded-md px-1.5 py-0.5"
-                          }
-                        >
-                          <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
-                            <PlatformIcon platform={bucket().pid} size={13.5} variant="badge" />
-                            <Text
-                              class={
-                                activePlat()
-                                  ? "text-[12px] font-medium text-foreground line-clamp-1"
-                                  : "text-[12px] text-muted-foreground line-clamp-1"
-                              }
-                            >
-                              {bucket().badge.label}
+                      </View>
+                      <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
+                        <If when={subMembers().length > 0}>
+                          <Text class="text-[10.5px] text-muted-foreground/75">
+                            {String(subMembers().length)}
+                          </Text>
+                        </If>
+                        <If when={isDivPinned()}>
+                          <Ico icon={Star} size={9.5} class={SIP_ACCENT.text} />
+                        </If>
+                      </View>
+                    </View>
+                    <If when={isExpanded()}>
+                      <View class="gap-[1px]">
+                        <Each of={subMembers()}>
+                          {(m) => (
+                            <SubMemberRow
+                              member={m()}
+                              bucket={`${branchBucketKey("qiaomu")}:${div()}`}
+                              currentGroup={m().rawQiaomu?.groupName?.trim() || ""}
+                              paddingLeft={34}
+                            />
+                          )}
+                        </Each>
+                        <If when={totalCatalogCount() > subMembers().length}>
+                          <View
+                            onPress={() => openDiscoverPage("qiaomu", div())}
+                            role="button"
+                            style={{ cursor: "pointer", paddingLeft: 34 }}
+                            class="pr-2 py-1 rounded-lg hover:bg-accent"
+                          >
+                            <Text class="text-[11px] text-muted-foreground">
+                              + 更多（目录共 {totalCatalogCount()} 个）
                             </Text>
                           </View>
-                          <Text class="text-[10.5px] text-muted-foreground/75">
-                            {bucket().unread > 0
-                              ? String(bucket().unread)
-                              : String(bucket().feeds.length)}
-                          </Text>
-                        </View>
+                        </If>
                       </View>
-                      <If when={isSocialBucketExpanded(key())}>
-                        <Each of={bucketMembers()}>
-                          {(m) => (
-                            <SubMemberRow
-                              member={m()}
-                              bucket={branchBucketKey("social")}
-                              currentGroup={m().rawFeed?.groupName?.trim() || ""}
-                              paddingLeft={34}
-                              draggable={false}
-                            />
-                          )}
-                        </Each>
-                      </If>
-                    </View>
-                  );
-                }}
-              </Each>
-            </If>
-
-            <If when={socialSidebarView() === "group"}>
-              <Each of={socialTopicBuckets()}>
-                {(bucket) => {
-                  const key = () => `grp:${bucket().name}`;
-                  const bucketMembers = computed<SidebarMember[]>(() =>
-                    sortSidebarItems(
-                      bucket().feeds.map((f) => ({
-                        subKey: makeSubKey("social", f.id),
-                        kind: "social" as const,
-                        id: f.id,
-                        title: f.title,
-                        unread: mutedSocialSet().has(f.id) ? 0 : Math.max(0, f.unreadCount || 0),
-                        updatedAt: f.latestPublishedTs ?? f.updatedAt ?? 0,
-                        rawFeed: f,
-                      })),
-                      sortMode(),
-                      subscriptionOrder()[branchBucketKey("social")]
-                    )
-                  );
-                  return (
-                    <View class="gap-[1px]">
-                      <View
-                        onPress={() => toggleSocialBucket(key())}
-                        role="button"
-                        style={{ cursor: "pointer" }}
-                        class="flex-row items-center justify-between gap-2 pl-5 pr-2 py-1 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-                      >
-                        <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
-                          <Ico
-                            icon={isSocialBucketExpanded(key()) ? ChevronDown : ChevronRight}
-                            size={10}
-                            class="text-muted-foreground"
-                          />
-                          <Ico icon={Folder} size={12.5} class="text-muted-foreground" />
-                          <Text class="text-[12px] text-muted-foreground line-clamp-1">
-                            {bucket().name}
-                          </Text>
-                        </View>
-                        <Text class="text-[10.5px] text-muted-foreground/75">
-                          {bucket().unread > 0
-                            ? String(bucket().unread)
-                            : String(bucket().feeds.length)}
-                        </Text>
-                      </View>
-                      <If when={isSocialBucketExpanded(key())}>
-                        <Each of={bucketMembers()}>
-                          {(m) => (
-                            <SubMemberRow
-                              member={m()}
-                              bucket={branchBucketKey("social")}
-                              currentGroup={m().rawFeed?.groupName?.trim() || ""}
-                              paddingLeft={34}
-                              draggable={false}
-                            />
-                          )}
-                        </Each>
-                      </If>
-                    </View>
-                  );
-                }}
-              </Each>
-            </If>
-
-            <If when={socialSidebarView() === "people"}>
-              <Each of={orderedSocialMembers()}>
-                {(m) => (
-                  <SubMemberRow
-                    member={m()}
-                    bucket={branchBucketKey("social")}
-                    currentGroup={m().rawFeed?.groupName?.trim() || ""}
-                    paddingLeft={22}
-                  />
-                )}
-              </Each>
-            </If>
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
           </View>
         </If>
-      </If>
-
-      {/* Branch 4: 频道与播客 */}
-      <View
-        ref={registerTarget("branch:show", {
-          targetKind: "branch",
-          subKind: "show",
-          bucket: branchBucketKey("show"),
-        })}
-        onPress={() => mediaTreeOpen.update((v) => !v)}
-        onContextMenu={(e) =>
-          void Menu.popup(
-            [
-              {
-                label: "批量管理「频道与播客」订阅…",
-                onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "show" }),
-              },
-            ],
-            e.pagePosition
-          )
-        }
-        role="button"
-        style={{ minHeight: 27, paddingLeft: 6, cursor: "pointer" }}
-        class={
-          isUngroupDropTarget(branchBucketKey("show"))
-            ? "flex-row items-center justify-between gap-1 rounded-lg bg-sip-dot/12 border border-sip-dot/50 pr-2 py-[3px]"
-            : "flex-row items-center justify-between gap-1 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-        }
-      >
-        <View class="flex-row items-center gap-1.5 min-w-0">
-          <View class="w-4 h-4 items-center justify-center">
-            <Ico
-              icon={mediaTreeOpen() ? ChevronDown : ChevronRight}
-              size={10}
-              class="text-muted-foreground/80"
-            />
-          </View>
-          <Ico icon={Headphones} size={13} class="text-muted-foreground" />
-          <Text class="text-[12.5px] leading-[18px] font-medium text-muted-foreground">
-            频道与播客
-          </Text>
-        </View>
-        <Text class="text-[10.5px] text-muted-foreground/65">
-          {subscribedShows().length || ""}
-        </Text>
       </View>
-      <If when={mediaTreeOpen()}>
-        <View class="gap-[1px] pb-0.5">
-          <BranchRow
-            label="全部音视频"
-            icon={Tv}
-            active={() => {
-              const ch = activeChannel();
-              return ch.mode === "media" && !ch.showId;
-            }}
-            onPress={() => void selectChannel({ mode: "media", label: "全部音视频" })}
-          />
-          <Each of={orderedShows()}>
-            {(m) => {
-              let curGroup = "";
-              for (const f of feedFolders()) {
-                if (groupIndex().get(f)?.shows.some((s) => s.id === m().id)) {
-                  curGroup = f;
-                  break;
-                }
-              }
-              return (
-                <SubMemberRow
-                  member={m()}
-                  bucket={branchBucketKey("show")}
-                  currentGroup={curGroup}
-                  paddingLeft={22}
-                />
-              );
-            }}
-          </Each>
-        </View>
-      </If>
 
-      {/* Branch 5: 本地文件夹 (Multi-folder Obsidian / Markdown vaults) */}
-      <View
-        ref={registerTarget("branch:obsidian", {
-          targetKind: "branch",
-          subKind: "obsidian",
-          bucket: branchBucketKey("obsidian"),
-        })}
-        onContextMenu={(e) =>
-          void Menu.popup(
-            [
-              { label: "添加本地 / Obsidian 文件夹…", onSelect: () => showFolderDialog() },
-              {
-                label: "刷新全部本地文件夹",
-                onSelect: () => void rescanObsidianSource(),
-              },
-              {
-                label: "管理本地文件夹…",
-                onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "obsidian" }),
-              },
-            ],
-            e.pagePosition
-          )
-        }
-        style={{ minHeight: 27, paddingLeft: 6 }}
-        class={
-          isUngroupDropTarget(branchBucketKey("obsidian"))
-            ? "flex-row items-center justify-between gap-1 rounded-lg bg-sip-dot/12 border border-sip-dot/50 pr-2 py-[3px]"
-            : "flex-row items-center justify-between gap-1 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-        }
-      >
-        <View
-          testID="sidebar-local-branch"
-          onPress={() => localTreeOverride.set(!isLocalTreeOpen())}
-          role="button"
-          style={{ cursor: "pointer" }}
-          class="flex-1 flex-row items-center gap-1.5 min-w-0"
-        >
-          <View class="w-4 h-4 items-center justify-center">
-            <Ico
-              icon={isLocalTreeOpen() ? ChevronDown : ChevronRight}
-              size={10}
-              class="text-muted-foreground/80"
+      {/* Unified Level-1 Subscriptions (Ungrouped & Unpinned RSS / Social / Shows / Local Folders + HN) */}
+      <View class="gap-[1px] pt-0.5">
+        <If when={sipSettings().showSocial !== false && !pinnedSet().has(PIN_HN_KEY)}>
+          <HnQuickRow testID="sidebar-hn-entry" />
+        </If>
+
+        <Each of={orderedFlatMembers()}>
+          {(m) => (
+            <SubMemberRow
+              member={m()}
+              bucket={FLAT_BUCKET}
+              currentGroup=""
+              paddingLeft={10}
             />
-          </View>
-          <Ico icon={FolderSync} size={13} class="text-muted-foreground" />
-          <Text class="text-[12.5px] leading-[18px] font-medium text-muted-foreground">
-            本地文件夹
-          </Text>
-        </View>
-        <View class="flex-row items-center gap-0.5" style={{ flexShrink: 0 }}>
+          )}
+        </Each>
+
+        <If
+          when={
+            orderedFlatMembers().length === 0 &&
+            orderedFolders().length === 0 &&
+            resolvedPinnedItems().length === 0
+          }
+        >
           <View
-            testID="sidebar-add-local-folder-btn"
-            accessibilityLabel="添加本地文件夹"
-            onPress={() => showFolderDialog()}
+            onPress={() => openDiscoverPage()}
             role="button"
             style={{ cursor: "pointer" }}
-            class="w-5 h-5 items-center justify-center rounded hover:bg-accent active:opacity-75"
+            class="mx-2 my-1 rounded-md border border-dashed border-border px-2.5 py-1.5 hover:bg-accent"
           >
-            <Ico icon={Plus} size={11.5} class="text-muted-foreground/70" />
-          </View>
-          <If when={obsidianSources().length > 0}>
-            <Text class="text-[10.5px] text-muted-foreground/65 px-0.5">
-              {String(obsidianSources().length)}
+            <Text class="text-[11px] text-muted-foreground">
+              + 添加 RSS、博主、播客或本地文件夹
             </Text>
-          </If>
-        </View>
+          </View>
+        </If>
       </View>
-      <If when={isLocalTreeOpen()}>
-        <View class="gap-[1px] pb-0.5">
-          <If
-            when={orderedObsidian().length > 0}
-            else={
-              <View
-                onPress={() => showFolderDialog()}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="ml-5 mr-2 my-1 rounded-md border border-dashed border-border px-2.5 py-1.5 hover:bg-accent"
-              >
-                <Text class="text-[11px] text-muted-foreground">
-                  + 添加 Obsidian / Markdown 文件夹
-                </Text>
-              </View>
-            }
-          >
-            <Each of={orderedObsidian()}>
-              {(m) => (
-                <SubMemberRow
-                  member={m()}
-                  bucket={branchBucketKey("obsidian")}
-                  currentGroup={m().rawObsidian?.groupName?.trim() || ""}
-                  paddingLeft={22}
-                />
-              )}
-            </Each>
-          </If>
-        </View>
-      </If>
 
       {/* Floating Drag Ghost */}
       <If when={activeDrag()}>
@@ -2160,45 +1906,6 @@ export function SidebarSubscriptions(props: SidebarSubscriptionsProps) {
           </View>
         </Overlay>
       </If>
-    </View>
-  );
-}
-
-function BranchRow(p: {
-  testID?: string;
-  label: string;
-  icon: string;
-  active: () => boolean;
-  onPress: () => void;
-}) {
-  return (
-    <View
-      testID={p.testID}
-      onPress={p.onPress}
-      role="button"
-      style={{ minHeight: 25.5, paddingLeft: 22, cursor: "pointer" }}
-      class={
-        p.active()
-          ? "flex-row items-center gap-1.5 rounded-lg bg-muted border border-transparent pr-2 py-[2.5px]"
-          : "flex-row items-center gap-1.5 rounded-lg border border-transparent pr-2 py-[2.5px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-      }
-    >
-      <View style={{ flexShrink: 0, width: 15 }} class="items-center justify-center">
-        <Ico
-          icon={p.icon}
-          size={12.5}
-          class={p.active() ? SIP_ACCENT.text : "text-muted-foreground/85"}
-        />
-      </View>
-      <Text
-        class={
-          p.active()
-            ? "line-clamp-1 text-[12px] leading-[17px] font-medium text-foreground flex-1 min-w-0"
-            : "line-clamp-1 text-[12px] leading-[17px] text-muted-foreground flex-1 min-w-0"
-        }
-      >
-        {p.label}
-      </Text>
     </View>
   );
 }

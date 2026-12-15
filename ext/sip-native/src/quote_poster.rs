@@ -499,6 +499,44 @@ pub fn save(state: &SipState, p: &Value) -> Result<Value> {
     Ok(json!({"filePath":path}))
 }
 
+pub fn save_artifact_html(state: &SipState, p: &Value) -> Result<Value> {
+    let html = p["html"].as_str().unwrap_or("");
+    ensure!(!html.trim().is_empty(), "缺少 HTML 内容");
+    let to_open_artifacts = p["toOpenArtifacts"].as_bool().unwrap_or(false);
+    let raw_title = p["title"].as_str().unwrap_or("artifact").trim();
+    let slug: String = raw_title
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .take(36)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let safe_slug = if slug.is_empty() { "artifact" } else { slug.as_str() };
+    let folder = if to_open_artifacts {
+        dirs::home_dir()
+            .ok_or_else(|| anyhow!("未找到用户目录"))?
+            .join("OpenArtifacts")
+    } else {
+        let dir = state.rss_db.lock().get_sip_settings().poster_directory;
+        match dir.trim() {
+            "" => dirs::download_dir().ok_or_else(|| anyhow!("未找到下载目录"))?,
+            s if s.starts_with("~/") => dirs::home_dir()
+                .ok_or_else(|| anyhow!("未找到用户目录"))?
+                .join(&s[2..]),
+            s => PathBuf::from(s),
+        }
+    };
+    ensure!(folder.is_absolute(), "请设置绝对路径或以 ~/ 开头的目录");
+    fs::create_dir_all(&folder)?;
+    let file = folder.join(format!(
+        "Sip-{}-{}.html",
+        safe_slug,
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    fs::write(&file, html.as_bytes())?;
+    Ok(json!({"filePath": file}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

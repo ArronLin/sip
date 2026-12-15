@@ -6,7 +6,7 @@
  */
 import { Clipboard, effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
 import { sipApi } from "../api/client";
-import { notify, posterDraft, sipSettings } from "../store/appStore";
+import { notify, notifyFileSaved, posterDraft, sipSettings } from "../store/appStore";
 import type { PosterResult } from "../types";
 import { Copy, Download } from "./Icons";
 import { createJokaCanvas } from "./JokaCanvas";
@@ -50,7 +50,7 @@ export function PosterModal(props: PosterOptions) {
     try{
       const saved=await op;
       if(image===result()) path.set(saved.filePath);
-      notify("海报已保存至 "+saved.filePath);
+      notifyFileSaved("海报已保存至 "+saved.filePath, saved.filePath);
     }catch(e){
       writes.delete(image);
       notify("保存海报失败 "+String(e),"error");

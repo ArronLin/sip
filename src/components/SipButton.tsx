@@ -5,10 +5,37 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
-import { colorScheme, Text, View } from "nsh";
+import { cleanup, colorScheme, effect, signal, Text, View } from "nsh";
 import { Check, Ico } from "./Icons";
 import { SipSpinner } from "./SipArt";
 import { SipTooltip, type SipTooltipProps } from "./SipTooltip";
+
+export const SIP_BUTTON_DEFER_SPINNER_MS = 200;
+export const SIP_BUTTON_SLOW_MS = 4_000;
+export const SIP_BUTTON_STALL_TIMEOUT_MS = 45_000;
+
+export type SipButtonLoadingPhase = "idle" | "pending" | "slow" | "stalled";
+
+export function classifyLoadingPhase(
+  elapsedMs: number,
+  slowMs = SIP_BUTTON_SLOW_MS,
+  timeoutMs = SIP_BUTTON_STALL_TIMEOUT_MS,
+): SipButtonLoadingPhase {
+  if (elapsedMs < 0) return "idle";
+  if (timeoutMs > 0 && elapsedMs >= timeoutMs) return "stalled";
+  if (slowMs > 0 && elapsedMs >= slowMs) return "slow";
+  return "pending";
+}
+
+export function shouldShowButtonSpinner(
+  isLoading: boolean,
+  elapsedMs: number,
+  deferSpinnerMs = SIP_BUTTON_DEFER_SPINNER_MS,
+): boolean {
+  if (!isLoading) return false;
+  if (deferSpinnerMs <= 0) return true;
+  return elapsedMs >= deferSpinnerMs;
+}
 
 export type SipButtonVariant = "primary" | "secondary" | "accent" | "ghost" | "success" | "danger";
 export type SipButtonSize = "xs" | "sm" | "md";
@@ -24,6 +51,17 @@ export interface SipButtonProps {
   done?: () => boolean;
   doneLabel?: string;
   disabled?: () => boolean;
+  /** Optional spinner reveal delay in ms (default 200; 0 shows immediately). Button still disables immediately. */
+  deferSpinnerMs?: number;
+  /** Optional slow-network threshold in ms (default 4000; 0 disables elapsed counter). */
+  slowThresholdMs?: number;
+  /** Optional safety-timeout unlock threshold in ms (default 45000; 0 disables auto-unlock). */
+  safetyTimeoutMs?: number;
+  stalledLabel?: string;
+  /** Optional fixed width in pt to prevent layout jitter when label swaps during loading. */
+  fixedWidth?: number;
+  /** Optional minimum width in pt for buttons with dynamic labels. */
+  minWidth?: number;
   tooltip?: string | (() => string);
   tooltipShortcut?: string;
   tooltipPlacement?: SipTooltipProps["placement"];
@@ -101,15 +139,79 @@ function variantClasses(v: SipButtonVariant, inactive: boolean): {
 
 export function SipButton(props: SipButtonProps) {
   const sz = SIZE_CLASS[props.size ?? "sm"];
-  const isLoading = () => Boolean(props.loading?.());
-  const isDone = () => !isLoading() && Boolean(props.done?.());
+  const deferMs = props.deferSpinnerMs ?? SIP_BUTTON_DEFER_SPINNER_MS;
+  const slowMs = props.slowThresholdMs ?? SIP_BUTTON_SLOW_MS;
+  const timeoutMs = props.safetyTimeoutMs ?? SIP_BUTTON_STALL_TIMEOUT_MS;
+
+  const loadingElapsedMs = signal(-1);
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let deferTimer: ReturnType<typeof setTimeout> | null = null;
+  let startedAt = 0;
+
+  function stopTimer() {
+    if (deferTimer) {
+      clearTimeout(deferTimer);
+      deferTimer = null;
+    }
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  effect(() => {
+    const busy = Boolean(props.loading?.());
+    if (busy) {
+      if (!timer && !deferTimer && (deferMs > 0 || slowMs > 0 || timeoutMs > 0)) {
+        startedAt = Date.now();
+        loadingElapsedMs.set(0);
+        if (deferMs > 0) {
+          deferTimer = setTimeout(() => {
+            deferTimer = null;
+            if (props.loading?.()) {
+              loadingElapsedMs.set(Math.max(deferMs, Date.now() - startedAt));
+            }
+          }, deferMs);
+        }
+        if (slowMs > 0 || timeoutMs > 0) {
+          timer = setInterval(() => {
+            loadingElapsedMs.set(Date.now() - startedAt);
+          }, 1000);
+        }
+      }
+    } else {
+      stopTimer();
+      loadingElapsedMs.set(-1);
+    }
+  });
+  cleanup(stopTimer);
+
+  const loadingPhase = (): SipButtonLoadingPhase => {
+    if (!props.loading?.()) return "idle";
+    return classifyLoadingPhase(Math.max(0, loadingElapsedMs()), slowMs, timeoutMs);
+  };
+  const isStalled = () => loadingPhase() === "stalled";
+  const isLoading = () => Boolean(props.loading?.()) && !isStalled();
+  const showSpinner = () =>
+    shouldShowButtonSpinner(isLoading(), Math.max(0, loadingElapsedMs()), deferMs);
+  const isDone = () => !isLoading() && !isStalled() && Boolean(props.done?.());
   const isDisabled = () => isLoading() || Boolean(props.disabled?.());
   const resolvedVariant = (): SipButtonVariant => {
     if (isDone()) return "success";
     return typeof props.variant === "function" ? props.variant() : (props.variant ?? "secondary");
   };
   const resolvedLabel = () => {
-    if (isLoading() && props.loadingLabel) return props.loadingLabel;
+    if (isStalled()) return props.stalledLabel || "未确认，可重试";
+    if (isLoading()) {
+      const idleLabel = typeof props.label === "function" ? props.label() : props.label;
+      if (!showSpinner()) return idleLabel;
+      const base = props.loadingLabel || idleLabel;
+      if (loadingPhase() === "slow") {
+        const sec = Math.max(1, Math.floor(loadingElapsedMs() / 1000));
+        return `${base} ${sec}s`;
+      }
+      return base;
+    }
     if (isDone() && props.doneLabel) return props.doneLabel;
     return typeof props.label === "function" ? props.label() : props.label;
   };
@@ -140,16 +242,22 @@ export function SipButton(props: SipButtonProps) {
       }
       onPress={() => {
         if (isDisabled()) return;
+        if (isStalled()) {
+          startedAt = Date.now();
+          loadingElapsedMs.set(0);
+        }
         void props.onPress();
       }}
       class={`flex-row items-center justify-center ${sz.box} ${styleSet().box}`}
       style={{
         flexShrink: 0,
+        ...(props.fixedWidth ? { width: props.fixedWidth } : {}),
+        ...(props.minWidth ? { minWidth: props.minWidth } : {}),
         cursor: isDisabled() ? "not-allowed" : "pointer",
       }}
     >
       <If
-        when={isLoading()}
+        when={showSpinner()}
         else={
           <If
             when={isDone()}
@@ -169,7 +277,12 @@ export function SipButton(props: SipButtonProps) {
           trackColor={styleSet().spinnerTrack}
         />
       </If>
-      <Text class={`${sz.text} ${styleSet().text}`}>{resolvedLabel()}</Text>
+      <Text
+        class={`${sz.text} ${styleSet().text}`}
+        style={loadingPhase() === "slow" ? { fontVariant: ["tabular-nums"] } : undefined}
+      >
+        {resolvedLabel()}
+      </Text>
     </View>
   );
 }

@@ -32,6 +32,8 @@ pub struct Provider {
     pub protocol: String,
     pub base_url: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -271,35 +273,56 @@ fn api_error(status: u16, body: &str) -> anyhow::Error {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum ThinkingCtrl {
     None,
     ThinkingDisabled,
+    ThinkingEnabled,
     EnableThinkingFalse,
-    EffortNone,
-    EffortLow,
+    EnableThinkingTrue,
+    Effort(String),
 }
 
 fn initial_thinking_ctrl(base_url: &str, model: &str, mode: &str) -> ThinkingCtrl {
-    if mode != "off" {
+    let norm = mode.trim().to_ascii_lowercase();
+    if norm.is_empty() || matches!(norm.as_str(), "auto" | "default") {
         return ThinkingCtrl::None;
     }
     let b = base_url.to_lowercase();
     let m = model.to_lowercase();
-    if b.contains("volces.com")
+    let uses_thinking_obj = b.contains("volces.com")
         || b.contains("ark.")
         || b.contains("bigmodel.cn")
         || m.contains("doubao")
         || m.contains("seed")
-        || m.contains("glm")
-    {
-        ThinkingCtrl::ThinkingDisabled
-    } else if b.contains("dashscope") || b.contains("siliconflow") || m.contains("qwen") || m.contains("hunyuan") || b.contains("hunyuan") {
-        ThinkingCtrl::EnableThinkingFalse
-    } else if b.contains("deepseek.com") && m == "deepseek-chat" {
-        ThinkingCtrl::None
-    } else {
-        ThinkingCtrl::EffortNone
+        || m.contains("glm");
+    let uses_enable_thinking = b.contains("dashscope")
+        || b.contains("siliconflow")
+        || m.contains("qwen")
+        || m.contains("hunyuan")
+        || b.contains("hunyuan");
+    match norm.as_str() {
+        "off" | "none" => {
+            if uses_thinking_obj {
+                ThinkingCtrl::ThinkingDisabled
+            } else if uses_enable_thinking {
+                ThinkingCtrl::EnableThinkingFalse
+            } else if b.contains("deepseek.com") && m == "deepseek-chat" {
+                ThinkingCtrl::None
+            } else {
+                ThinkingCtrl::Effort("none".into())
+            }
+        }
+        "on" | "enabled" => {
+            if uses_thinking_obj {
+                ThinkingCtrl::ThinkingEnabled
+            } else if uses_enable_thinking || b.contains("deepseek.com") || m.contains("deepseek") {
+                ThinkingCtrl::EnableThinkingTrue
+            } else {
+                ThinkingCtrl::Effort("medium".into())
+            }
+        }
+        _ => ThinkingCtrl::Effort(norm),
     }
 }
 
@@ -339,6 +362,107 @@ pub async fn chat(
 /// Streams one reply with reasoning/thinking control (`thinking_mode`: `"off" | "auto" | "high"`),
 /// raising output budgets for reasoning models, stepping down caps on HTTP 400/422, and retrying if hidden
 /// thinking still consumes all output tokens.
+async fn chat_chatgpt_siwc(
+    p: &Provider,
+    system: &str,
+    messages: &[Message],
+    thinking_mode: &str,
+    cancel: &AtomicBool,
+    mut on_delta: impl FnMut(&str),
+) -> Result<String> {
+    let token = crate::oauth::ensure_chatgpt_access_token().await?;
+    let effort = p
+        .effort
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let t = thinking_mode.trim();
+            if t.is_empty() || matches!(t, "auto" | "default" | "off" | "none") {
+                None
+            } else {
+                Some(t)
+            }
+        });
+    let model = if p.model.trim().is_empty() {
+        "gpt-5.4"
+    } else {
+        p.model.trim()
+    };
+    let body = crate::oauth::build_chatgpt_responses_body(model, system, messages, effort);
+    let url = format!("{}/responses", p.base_url.trim_end_matches('/'));
+    let res = net::client()
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| anyhow!("连不上 ChatGPT 服务：{e}"))?;
+    if !res.status().is_success() {
+        let code = res.status().as_u16();
+        let err_body = res.text().await.unwrap_or_default();
+        if code == 401 {
+            return Err(anyhow!("ChatGPT 授权已过期，请在「设置 → AI 模型」重新登录"));
+        }
+        return Err(api_error(code, &err_body));
+    }
+
+    let mut stream = res.bytes_stream();
+    let mut lines = LineBuf::default();
+    let mut full = String::new();
+    let mut completed = false;
+    while let Some(chunk) = stream.next().await {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("已停止"));
+        }
+        lines.push(&chunk.map_err(|e| anyhow!("连接中断：{e}"))?);
+        while let Some(line) = lines.next_line() {
+            let trimmed = line.trim();
+            let Some(data) = trimmed.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data == "[DONE]" {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            match v["type"].as_str() {
+                Some("response.output_text.delta") => {
+                    if let Some(d) = v["delta"].as_str() {
+                        if !d.is_empty() {
+                            full.push_str(d);
+                            on_delta(d);
+                        }
+                    }
+                }
+                Some("response.completed") => {
+                    completed = true;
+                }
+                Some("response.failed") => {
+                    let msg = v["response"]["error"]["message"]
+                        .as_str()
+                        .or_else(|| v["error"]["message"].as_str())
+                        .unwrap_or("ChatGPT 响应失败");
+                    return Err(anyhow!("ChatGPT 出错：{msg}"));
+                }
+                Some("error") => {
+                    let msg = v["error"]["message"]
+                        .as_str()
+                        .or_else(|| v["message"].as_str())
+                        .unwrap_or("ChatGPT 流式出错");
+                    return Err(anyhow!("ChatGPT 出错：{msg}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    if !completed && full.is_empty() {
+        return Err(anyhow!("ChatGPT 流未完整结束，请重试"));
+    }
+    Ok(full)
+}
+
 pub async fn chat_with_thinking(
     p: &Provider,
     system: &str,
@@ -349,6 +473,9 @@ pub async fn chat_with_thinking(
     cancel: &AtomicBool,
     mut on_delta: impl FnMut(&str),
 ) -> Result<String> {
+    if p.protocol == "chatgpt-siwc" || p.id == "chatgpt" {
+        return chat_chatgpt_siwc(p, system, messages, thinking_mode, cancel, on_delta).await;
+    }
     let key = get_key(&p.id);
     let anthropic = p.protocol == "anthropic";
     if anthropic && key.is_none() {
@@ -361,9 +488,21 @@ pub async fn chat_with_thinking(
     } else {
         initial_thinking_ctrl(&p.base_url, &p.model, thinking_mode)
     };
-    let mut budget = match thinking_mode {
-        "high" => max_tokens.max(65_536),
-        "off" => max_tokens,
+    let norm_mode = thinking_mode.trim().to_ascii_lowercase();
+    let mut anthropic_thinking_budget: Option<u32> = if anthropic {
+        match norm_mode.as_str() {
+            "xhigh" | "max" => Some(32_768),
+            "high" | "on" | "enabled" => Some(16_384),
+            "medium" => Some(8_192),
+            "low" | "minimal" => Some(4_096),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let mut budget = match norm_mode.as_str() {
+        "high" | "xhigh" | "max" | "on" | "enabled" => max_tokens.max(65_536),
+        "off" | "none" => max_tokens,
         _ => max_tokens.max(32_768),
     };
     let mut omit_max_tokens = false;
@@ -385,8 +524,8 @@ pub async fn chat_with_thinking(
                     "messages": msgs,
                     "stream": true
                 });
-                if thinking_mode == "high" {
-                    body["thinking"] = json!({ "type": "enabled", "budget_tokens": 16_384 });
+                if let Some(tb) = anthropic_thinking_budget {
+                    body["thinking"] = json!({ "type": "enabled", "budget_tokens": tb });
                 }
                 net::client()
                     .post(anthropic_url(&p.base_url))
@@ -415,19 +554,22 @@ pub async fn chat_with_thinking(
                 if json {
                     body["response_format"] = json!({"type": "json_object"});
                 }
-                match thinking_ctrl {
+                match &thinking_ctrl {
                     ThinkingCtrl::None => {}
                     ThinkingCtrl::ThinkingDisabled => {
                         body["thinking"] = json!({"type": "disabled"});
                     }
+                    ThinkingCtrl::ThinkingEnabled => {
+                        body["thinking"] = json!({"type": "enabled"});
+                    }
                     ThinkingCtrl::EnableThinkingFalse => {
                         body["enable_thinking"] = json!(false);
                     }
-                    ThinkingCtrl::EffortNone => {
-                        body["reasoning_effort"] = json!("none");
+                    ThinkingCtrl::EnableThinkingTrue => {
+                        body["enable_thinking"] = json!(true);
                     }
-                    ThinkingCtrl::EffortLow => {
-                        body["reasoning_effort"] = json!("low");
+                    ThinkingCtrl::Effort(lvl) => {
+                        body["reasoning_effort"] = json!(lvl);
                     }
                 }
                 let mut r = net::client().post(openai_url(&p.base_url)).json(&body);
@@ -464,6 +606,13 @@ pub async fn chat_with_thinking(
                     json = false;
                     continue;
                 }
+                if anthropic
+                    && anthropic_thinking_budget.is_some()
+                    && (l.contains("thinking") || l.contains("budget_tokens") || l.contains("unsupported") || l.contains("invalid"))
+                {
+                    anthropic_thinking_budget = None;
+                    continue;
+                }
                 if !anthropic
                     && thinking_ctrl != ThinkingCtrl::None
                     && (l.contains("thinking")
@@ -475,12 +624,12 @@ pub async fn chat_with_thinking(
                         || l.contains("unrecognized")
                         || l.contains("supported values"))
                 {
-                    thinking_ctrl = if thinking_ctrl == ThinkingCtrl::EffortNone
+                    thinking_ctrl = if thinking_ctrl == ThinkingCtrl::Effort("none".into())
                         && (l.contains("none")
                             || l.contains("reasoning_effort")
                             || l.contains("supported values"))
                     {
-                        ThinkingCtrl::EffortLow
+                        ThinkingCtrl::Effort("low".into())
                     } else {
                         ThinkingCtrl::None
                     };
@@ -634,12 +783,12 @@ pub async fn chat_with_thinking(
                 if !anthropic && !omit_max_tokens {
                     omit_max_tokens = true;
                     if thinking_mode != "high" && thinking_ctrl == ThinkingCtrl::None {
-                        thinking_ctrl = ThinkingCtrl::EffortLow;
+                        thinking_ctrl = ThinkingCtrl::Effort("low".into());
                     }
                     continue;
                 }
-                if !anthropic && thinking_mode != "high" && thinking_ctrl != ThinkingCtrl::EffortLow {
-                    thinking_ctrl = ThinkingCtrl::EffortLow;
+                if !anthropic && thinking_mode != "high" && thinking_ctrl != ThinkingCtrl::Effort("low".into()) {
+                    thinking_ctrl = ThinkingCtrl::Effort("low".into());
                     continue;
                 }
                 return Err(err);
@@ -796,10 +945,14 @@ mod think_off_tests {
     #[test]
     fn thinking_ctrl_and_budget_step_down() {
         assert_eq!(initial_thinking_ctrl("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-1-6", "off"), ThinkingCtrl::ThinkingDisabled);
+        assert_eq!(initial_thinking_ctrl("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-1-6", "on"), ThinkingCtrl::ThinkingEnabled);
         assert_eq!(initial_thinking_ctrl("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-max", "off"), ThinkingCtrl::EnableThinkingFalse);
+        assert_eq!(initial_thinking_ctrl("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-max", "on"), ThinkingCtrl::EnableThinkingTrue);
         assert_eq!(initial_thinking_ctrl("http://127.0.0.1:3425/v1", "hunyuan-4", "off"), ThinkingCtrl::EnableThinkingFalse);
-        assert_eq!(initial_thinking_ctrl("https://api.openai.com/v1", "gpt-5", "off"), ThinkingCtrl::EffortNone);
-        assert_eq!(initial_thinking_ctrl("https://api.openai.com/v1", "gpt-5", "high"), ThinkingCtrl::None);
+        assert_eq!(initial_thinking_ctrl("https://api.openai.com/v1", "gpt-5", "off"), ThinkingCtrl::Effort("none".into()));
+        assert_eq!(initial_thinking_ctrl("https://api.openai.com/v1", "gpt-5", "high"), ThinkingCtrl::Effort("high".into()));
+        assert_eq!(initial_thinking_ctrl("https://api.openai.com/v1", "gpt-5", "xhigh"), ThinkingCtrl::Effort("xhigh".into()));
+        assert_eq!(initial_thinking_ctrl("https://api.openai.com/v1", "gpt-5", "auto"), ThinkingCtrl::None);
         assert!(is_reasoning_exhausted_error("混元: an empty reply (the model answered nothing; try again) — cut at its length, the whole output spent on reasoning (the request's limit was 8000 tokens)"));
         assert!(!is_reasoning_exhausted_error("API Key invalid"));
 

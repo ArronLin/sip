@@ -103,7 +103,7 @@ pub(crate) fn build_xhs_system_prompt(kind: CardContentKind) -> String {
            \"quote\": \"一句值得划线转发的犀利金句（≤40字，可空）\",\n\
            \"timestamp\": \"对应时间戳如 14:25（文章/书籍留空字符串）\"\n\
          }}\n\
-         4. 第 1 张为 kind=\"cover\"，最后 1 张为 kind=\"summary\"，中间均为 kind=\"point\"。全程自然流畅简体中文。"
+         4. 第 1 张为 kind=\"cover\"，最后 1 张为 kind=\"summary\"，中间均为 kind=\"point\"。全程自然流畅简体中文，遵循中文排版规范（中英文、中文与数字之间留 1 个半角空格，如「提速 26 倍」「OpenAI 颠覆」；全角标点旁不加空格）。"
     )
 }
 

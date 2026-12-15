@@ -24,6 +24,7 @@ import type {
 } from "../types";
 import { formatRelativeTime } from "../utils/format";
 import { openDocumentImageLightbox, prepareDocumentImages } from "../utils/articleImages";
+import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
 import { resolveEnglishFontFamily, resolveEnglishFontSize } from "../utils/fonts";
 import { SIP_ACCENT } from "../utils/tokens";
 import { BilingualArticleBody } from "./BilingualArticleBody";
@@ -213,9 +214,11 @@ export function HnReaderPane(props: HnReaderPaneProps) {
     summaryGenerating.set(true);
     try {
       const bundle = await sipApi.generateHnDiscussion(id, force);
+      auxiliaryModelHealth.reportSuccess("hnSummary");
       discussion.set(bundle);
       notify("已生成中文讨论速读");
     } catch (e) {
+      auxiliaryModelHealth.reportFailure("hnSummary", e);
       notify(String(e), "error");
     } finally {
       summaryGenerating.set(false);
@@ -228,6 +231,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
     commentsTranslating.set(true);
     try {
       const bundle = await sipApi.translateHnComments(id, force);
+      auxiliaryModelHealth.reportSuccess("hnSummary");
       if (hnId() === id) {
         discussion.set(bundle);
       }
@@ -235,6 +239,7 @@ export function HnReaderPane(props: HnReaderPaneProps) {
         notify("已完成评论中文翻译");
       }
     } catch (e) {
+      auxiliaryModelHealth.reportFailure("hnSummary", e);
       if (!silent) {
         notify(`翻译失败：${String(e)}`, "error");
       }

@@ -209,9 +209,17 @@ pub async fn probe(kind: Kind, path: &Path) -> Result<&'static str> {
     }
 }
 
-/// A model the agent offers (its id, as passed back when asking, and a display name).
-#[derive(serde::Serialize, Debug, PartialEq)]
-pub struct AgentModel { pub id: String, pub name: String }
+/// A model the agent offers (its id, as passed back when asking, a display name, and optional native reasoning efforts).
+#[derive(serde::Serialize, Debug, PartialEq, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModel {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
 
 /// The models the agent itself says it can use. Claude Code has no listing (its aliases are fixed in the app).
 pub async fn models(kind: Kind, path: &Path) -> Result<Vec<AgentModel>> {
@@ -237,34 +245,72 @@ fn parse_codex_models(v: &Value) -> Vec<AgentModel> {
     list.iter().filter(|m| m["hidden"].as_bool() != Some(true)).filter_map(|m| {
         let id = m["model"].as_str().or(m["id"].as_str())?.to_string();
         let name = m["displayName"].as_str().or(m["name"].as_str()).unwrap_or(&id).to_string();
-        Some(AgentModel { id, name })
+        let mut efforts = Vec::new();
+        if let Some(arr) = m["supportedReasoningEfforts"].as_array() {
+            for item in arr {
+                let raw = item["reasoningEffort"]
+                    .as_str()
+                    .or_else(|| item.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(lvl) = raw {
+                    if !efforts.iter().any(|e| e == lvl) {
+                        efforts.push(lvl.to_string());
+                    }
+                }
+            }
+        }
+        let default_effort = m["defaultReasoningEffort"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Some(AgentModel { id, name, efforts, default_effort })
     }).collect()
 }
 
 /// session/new answers with models.availableModels (older agents) or a configOptions entry for "model".
+/// Keeps base models deduplicated and attaches native `thought_level` options as `efforts` instead of
+/// multiplying model × level into flat strings.
 fn parse_acp_models(v: &Value) -> Vec<AgentModel> {
     let mut out: Vec<AgentModel> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for m in v["models"]["availableModels"].as_array().into_iter().flatten() {
         if let Some(id) = m["modelId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
             if seen.insert(id.to_string()) {
-                out.push(AgentModel { id: id.into(), name: m["name"].as_str().unwrap_or(id).into() });
+                out.push(AgentModel {
+                    id: id.into(),
+                    name: m["name"].as_str().unwrap_or(id).into(),
+                    efforts: Vec::new(),
+                    default_effort: None,
+                });
             }
         }
     }
     if out.is_empty() {
         let cfg_opts = v["configOptions"].as_array().cloned().unwrap_or_default();
-        let levels: Vec<String> = cfg_opts.iter()
-            .find(|o| o["id"].as_str() == Some("thought_level") || o["category"].as_str() == Some("thought_level"))
+        let thought_opt = cfg_opts
+            .iter()
+            .find(|o| o["id"].as_str() == Some("thought_level") || o["category"].as_str() == Some("thought_level"));
+        let levels: Vec<String> = thought_opt
             .and_then(|o| o["options"].as_array())
             .map(|arr| {
-                arr.iter()
-                    .flat_map(|x| x["options"].as_array().cloned().unwrap_or_else(|| vec![x.clone()]))
-                    .filter_map(|x| x["value"].as_str().map(|s| s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
-                    .collect()
+                let mut lvls = Vec::new();
+                for x in arr.iter().flat_map(|x| x["options"].as_array().cloned().unwrap_or_else(|| vec![x.clone()])) {
+                    if let Some(s) = x["value"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !lvls.iter().any(|e| e == s) {
+                            lvls.push(s.to_string());
+                        }
+                    }
+                }
+                lvls
             })
             .unwrap_or_default();
+        let default_level = thought_opt
+            .and_then(|o| o["currentValue"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         for o in cfg_opts.iter().filter(|o| o["id"].as_str() == Some("model") || o["category"].as_str() == Some("model")) {
             let opts = o["options"].as_array().cloned().unwrap_or_default();
             // Options may be grouped: [{ group, options: [...] }].
@@ -272,15 +318,13 @@ fn parse_acp_models(v: &Value) -> Vec<AgentModel> {
                 if let Some(id) = x["value"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     let name = x["name"].as_str().unwrap_or(id).to_string();
                     if seen.insert(id.to_string()) {
-                        out.push(AgentModel { id: id.into(), name: name.clone() });
-                    }
-                    for lvl in &levels {
-                        if !EFFORTS.iter().any(|e| id.ends_with(&format!("-{e}"))) {
-                            let leveled_id = format!("{id}-{lvl}");
-                            if seen.insert(leveled_id.clone()) {
-                                out.push(AgentModel { id: leveled_id, name: format!("{name} ({lvl})") });
-                            }
-                        }
+                        let has_baked_level = EFFORTS.iter().any(|e| id.ends_with(&format!("-{e}")));
+                        out.push(AgentModel {
+                            id: id.into(),
+                            name,
+                            efforts: if has_baked_level { Vec::new() } else { levels.clone() },
+                            default_effort: if has_baked_level || levels.is_empty() { None } else { default_level.clone() },
+                        });
                     }
                 }
             }
@@ -296,6 +340,8 @@ pub struct Request<'a> {
     pub system: &'a str,
     pub user: &'a str,
     pub model: Option<&'a str>,
+    /// Native reasoning effort / thought level (e.g. "low", "medium", "high", "xhigh"). None = agent default.
+    pub effort: Option<&'a str>,
     /// The answer must be JSON (translation). The prompt asks for it; agents have no JSON mode, so it is only
     /// used to remind them once more.
     pub json: bool,
@@ -969,7 +1015,9 @@ struct Codex { rpc: Rpc }
 
 impl Codex {
     async fn start(path: &Path) -> Result<Codex> {
-        let rpc = Rpc::spawn(path, &["app-server"]).await?;
+        // Disable user MCP servers for Sip's pure-text app-server sessions: empirically cuts model/list
+        // from 2.65s → 0.07s (38×) and thread/start from 3.00s → 0.28s (10×).
+        let rpc = Rpc::spawn(path, &["app-server", "-c", "mcp_servers={}"]).await?;
         rpc.request("initialize", json!({ "clientInfo": { "name": "subcast", "title": "SubCast", "version": env!("CARGO_PKG_VERSION") } }), 30).await?;
         rpc.notify("initialized", json!({})).await?;
         Ok(Codex { rpc })
@@ -981,10 +1029,14 @@ impl Codex {
         if let Some(m) = req.model.filter(|m| !m.is_empty()) { thread["model"] = json!(m); }
         let t = self.rpc.request("thread/start", thread, 60).await?;
         let thread_id = t["thread"]["id"].as_str().or(t["threadId"].as_str()).ok_or_else(|| anyhow!("Codex 没有返回会话"))?.to_string();
-        // Low reasoning effort: translating and answering about a transcript doesn't need long deliberation, and
-        // the default made a one-line answer take half a minute. JSON is asked for in the prompt (an output schema
-        // would need every translation field spelled out).
-        let turn = json!({ "threadId": thread_id, "input": [{ "type": "text", "text": req.user }], "effort": "low" });
+        // Default to low reasoning effort when unset so short translations/answers stay responsive,
+        // while honoring any explicit native effort selected by the user (e.g. medium/high/xhigh).
+        let effort = req
+            .effort
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !matches!(*e, "auto" | "default"))
+            .unwrap_or("low");
+        let turn = json!({ "threadId": thread_id, "input": [{ "type": "text", "text": req.user }], "effort": effort });
         self.rpc.request("turn/start", turn, 60).await?;
         let started = Instant::now();
         let mut text = String::new();
@@ -1051,7 +1103,8 @@ fn agy_flags(help: &str) -> Result<Vec<&'static str>> {
     let mut v = Vec::new();
     if help.contains("--include-default-customizations") { v.push("--include-default-customizations=false"); }
     if help.contains("--disable-telemetry") || help.contains("--disable_telemetry") { v.push("--disable-telemetry"); }
-    if help.contains("--process-per-session") { v.push("--process-per-session"); }
+    // Intentionally omit `--process-per-session`: keeping one warm agy process cuts session/new from
+    // ~2.52s to ~0.01s and warm total latency from ~5.45s to ~2.67s while session/new still isolates context.
     Ok(v)
 }
 
@@ -1197,12 +1250,18 @@ impl Acp {
     async fn ask(&self, req: &Request<'_>, cancel: Arc<AtomicBool>, on_delta: &(impl Fn(&str) + Send)) -> Result<String> {
         // A session per request (cheap in a running agent), so one answer never sees another's text.
         let session = self.session().await?;
+        let explicit_effort = req
+            .effort
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !matches!(*e, "auto" | "default"));
         if let Some(m) = req.model.filter(|m| !m.is_empty()) {
             // A model the agent doesn't take answers with its own default; agy's is a slow high-thinking one, and its
             // choice is the listener's, so it says so rather than answering on another model.
-            if !self.select_model(&session, m).await && self.kind == Kind::Antigravity {
-                return Err(anyhow!("Antigravity CLI 现在不提供所选的模型「{m}」，请在 SubCast 的设置里重新选一个模型"));
+            if !self.select_model(&session, m, explicit_effort).await && self.kind == Kind::Antigravity {
+                return Err(anyhow!("Antigravity CLI 现在不提供所选的模型「{m}」，请在设置里重新选一个模型"));
             }
+        } else if let Some(lvl) = explicit_effort {
+            let _ = self.rpc.request("session/set_config_option", json!({ "sessionId": session, "configId": "thought_level", "value": lvl }), 15).await;
         }
         // ACP has no system prompt: it goes first in the message.
         let prompt = if req.system.is_empty() { req.user.to_string() } else { format!("{}\n\n---\n\n{}", req.system, req.user) };
@@ -1254,18 +1313,28 @@ impl Acp {
         }
     }
 
-    /// Sets the session's model: as a config option (newer agents), else with set_model (older ones; agy also takes
-    /// its listed ids there, level and all), else as agy's config values, the family and then its thinking level.
-    /// Whether it took.
-    async fn select_model(&self, session: &str, m: &str) -> bool {
+    /// Sets the session's model and optional native thought_level: first as a config option (newer agents),
+    /// else with set_model (older ones), else legacy leveled ID fallback (`model-level` split into family + level).
+    async fn select_model(&self, session: &str, m: &str, effort: Option<&str>) -> bool {
         let set = |id: &str, value: &str| self.rpc.request("session/set_config_option", json!({ "sessionId": session, "configId": id, "value": value }), 15);
         let first = set("model", m).await;
-        if first.as_ref().is_ok_and(|r| config_applied(r, "model", m)) { return true; }
-        if self.rpc.request("session/set_model", json!({ "sessionId": session, "modelId": m }), 15).await.is_ok() { return true; }
-        let Some((family, level)) = first.ok().and_then(|r| split_leveled(&r["configOptions"], m)) else { return false };
+        if first.as_ref().is_ok_and(|r| config_applied(r, "model", m)) {
+            if let Some(lvl) = effort {
+                let _ = set("thought_level", lvl).await;
+            }
+            return true;
+        }
+        if self.rpc.request("session/set_model", json!({ "sessionId": session, "modelId": m }), 15).await.is_ok() {
+            if let Some(lvl) = effort {
+                let _ = set("thought_level", lvl).await;
+            }
+            return true;
+        }
+        let Some((family, legacy_level)) = first.ok().and_then(|r| split_leveled(&r["configOptions"], m)) else { return false };
+        let target_level = effort.unwrap_or(&legacy_level);
         // The family first: a model change can replace the thinking levels on offer.
         set("model", &family).await.is_ok_and(|r| config_applied(&r, "model", &family))
-            && set("thought_level", &level).await.is_ok_and(|r| config_applied(&r, "thought_level", &level))
+            && set("thought_level", target_level).await.is_ok_and(|r| config_applied(&r, "thought_level", target_level))
     }
 
     async fn on_update(&self, v: &Value, session: &str, text: &mut String, on_delta: &(impl Fn(&str) + Send)) {
@@ -1303,7 +1372,7 @@ mod live {
                 let t0 = Instant::now();
                 let (model, ask) = (std::env::var("MODEL").ok(), std::env::var("ASK").ok());
                 let user = ask.as_deref().unwrap_or(r#"Reply exactly {"ok":true}"#);
-                let r = complete(f.kind, Path::new(&f.path), Request { system: if ask.is_some() { "" } else { "Answer with JSON only." }, user, model: model.as_deref(), json: ask.is_none() }, Arc::new(AtomicBool::new(false)), |_| {}).await;
+                let r = complete(f.kind, Path::new(&f.path), Request { system: if ask.is_some() { "" } else { "Answer with JSON only." }, user, model: model.as_deref(), effort: None, json: ask.is_none() }, Arc::new(AtomicBool::new(false)), |_| {}).await;
                 println!("  {round}: {:.1}s -> {:?}", t0.elapsed().as_secs_f64(), r.map(|s| s.chars().take(80).collect::<String>()));
             }
         }
@@ -1315,12 +1384,57 @@ mod model_list_tests {
     use super::*;
     #[test]
     fn reads_codex_and_acp_listings() {
-        let codex = json!({ "data": [{ "id": "a", "model": "gpt-x", "displayName": "GPT X" }, { "model": "old", "hidden": true }] });
-        assert_eq!(parse_codex_models(&codex), vec![AgentModel { id: "gpt-x".into(), name: "GPT X".into() }]);
+        let codex = json!({
+            "data": [
+                {
+                    "id": "a",
+                    "model": "gpt-x",
+                    "displayName": "GPT X",
+                    "defaultReasoningEffort": "medium",
+                    "supportedReasoningEfforts": [
+                        { "reasoningEffort": "low", "description": "Fast" },
+                        { "reasoningEffort": "medium" },
+                        { "reasoningEffort": "high" }
+                    ]
+                },
+                { "model": "old", "hidden": true }
+            ]
+        });
+        assert_eq!(
+            parse_codex_models(&codex),
+            vec![AgentModel {
+                id: "gpt-x".into(),
+                name: "GPT X".into(),
+                efforts: vec!["low".into(), "medium".into(), "high".into()],
+                default_effort: Some("medium".into()),
+            }]
+        );
         let acp = json!({ "sessionId": "s", "models": { "currentModelId": "k3", "availableModels": [{ "modelId": "k3", "name": "Kimi K3" }] } });
         assert_eq!(parse_acp_models(&acp)[0].id, "k3");
-        let cfg = json!({ "configOptions": [{ "id": "model", "options": [{ "group": "x", "options": [{ "value": "m1", "name": "M1" }] }, { "value": "m2" }] }] });
-        assert_eq!(parse_acp_models(&cfg).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
+        assert!(parse_acp_models(&acp)[0].efforts.is_empty());
+        let cfg = json!({
+            "configOptions": [
+                {
+                    "id": "model",
+                    "options": [
+                        { "group": "x", "options": [{ "value": "m1", "name": "M1" }] },
+                        { "value": "m2" },
+                        { "value": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)" }
+                    ]
+                },
+                {
+                    "id": "thought_level",
+                    "currentValue": "high",
+                    "options": [{ "value": "low" }, { "value": "medium" }, { "value": "high" }]
+                }
+            ]
+        });
+        let parsed = parse_acp_models(&cfg);
+        // Deduplicated base models only (no m1-low / m1-high Cartesian explosion).
+        assert_eq!(parsed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1", "m2", "gpt-oss-120b-medium"]);
+        assert_eq!(parsed[0].efforts, vec!["low", "medium", "high"]);
+        assert_eq!(parsed[0].default_effort.as_deref(), Some("high"));
+        assert!(parsed[2].efforts.is_empty());
     }
 }
 
@@ -1363,7 +1477,7 @@ mod agy_tests {
     #[test]
     fn optional_flags_follow_the_help() {
         let new = "Usage: agy acp [flags]\n\nStart the Agent Client Protocol (ACP) stdio server\n  --agent  Agent\n  --disable-telemetry  If true\n  --include-default-customizations  Include default customizations (default true)\n  --process-per-session  Serve each session from an isolated worker process\n";
-        assert_eq!(agy_flags(new).unwrap(), ["--include-default-customizations=false", "--disable-telemetry", "--process-per-session"]);
+        assert_eq!(agy_flags(new).unwrap(), ["--include-default-customizations=false", "--disable-telemetry"]);
         let older = "Usage: agy acp [flags]\n\nStart the Agent Client Protocol (ACP) stdio server\n  --agent  Agent\n";
         assert!(agy_flags(older).unwrap().is_empty());
         // No answer: not known to be old.

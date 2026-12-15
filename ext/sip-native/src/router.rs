@@ -1365,6 +1365,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/knowledge/highlights/export" => knowledge::export_highlights_markdown(&state)?,
         "/knowledge/poster" => crate::quote_poster::preview(&payload)?,
         "/knowledge/poster/save" => crate::quote_poster::save(&state, &payload)?,
+        "/knowledge/artifact/save-html" => crate::quote_poster::save_artifact_html(&state, &payload)?,
         "/vocab/book" => knowledge::get_vocab_book(&state)?,
         "/vocab/lookup" => {
             let word = payload
@@ -1375,6 +1376,51 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state
                 .rt
                 .block_on(knowledge::lookup_vocab_word(&state, word, ctx_text))?
+        }
+        "/vocab/atlas/lookup" => {
+            let word = payload
+                .get("word")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            state
+                .rt
+                .block_on(crate::word_atlas::lookup_word(&state, word))?
+        }
+        "/vocab/atlas/batch" => {
+            let words: Vec<String> = payload
+                .get("words")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            state
+                .rt
+                .block_on(crate::word_atlas::lookup_batch(&state, &words))?
+        }
+        "/vocab/atlas/audio" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少词条 id"))?;
+            let kind = payload
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("us");
+            state
+                .rt
+                .block_on(crate::word_atlas::fetch_audio(&state, id, kind))?
+        }
+        "/vocab/atlas/sfx" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("key");
+            state
+                .rt
+                .block_on(crate::word_atlas::fetch_sfx(&state, name))?
         }
         "/vocab/add" => knowledge::add_vocab_word(&state, &payload)?,
         "/vocab/rate" => {
@@ -1437,6 +1483,86 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         }
         "/settings/tts-preview" => state.rt.block_on(media::tts_preview(&state, &payload))?,
         "/settings/network-check" => state.rt.block_on(media::run_network_check(&state))?,
+
+        // ── OAuth One-Click Login (ChatGPT SIWC / TokenDance / OpenRouter) ───
+        "/oauth/start" => {
+            let provider = payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 provider"))?;
+            let outcome = state
+                .rt
+                .block_on(subcast_core::oauth::start_oauth_login(provider))?;
+            if !outcome.secret.is_empty() {
+                let _ = state.set_local_api_key(&outcome.provider, &outcome.secret);
+            }
+            json!({
+                "ok": true,
+                "provider": outcome.provider,
+                "label": outcome.label,
+                "email": outcome.email,
+            })
+        }
+        "/oauth/cancel" => {
+            subcast_core::oauth::cancel_oauth_login();
+            json!({ "ok": true })
+        }
+        "/oauth/status" => {
+            let provider = payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("chatgpt");
+            serde_json::to_value(subcast_core::oauth::oauth_status(provider))?
+        }
+        "/oauth/logout" => {
+            let provider = payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 provider"))?;
+            let _ = state.set_local_api_key(provider, "");
+            let revoked = state
+                .rt
+                .block_on(subcast_core::oauth::sign_out_oauth(provider))?;
+            json!({ "ok": true, "provider": provider, "revoked": revoked })
+        }
+
+        // ── Conversational Image Generation (Seedream / Jimeng / Codex / Gemini / OpenAI)
+        "/ai/image-gen" => state
+            .rt
+            .block_on(crate::image_gen::generate_chat_image(&state, &payload))?,
+        "/ai/image-models" => {
+            let provider_id = payload
+                .get("providerId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 providerId"))?;
+            let base_url = payload.get("baseUrl").and_then(Value::as_str);
+            let api_key = payload.get("apiKey").and_then(Value::as_str);
+            state.rt.block_on(crate::image_gen::fetch_image_models(
+                &state,
+                provider_id,
+                base_url,
+                api_key,
+            ))?
+        }
+
+        // ── Conversational AI Explainer Video Generation (HTML/SVG + TTS + WKWebView -> MP4)
+        "/ai/video-start" => crate::video_gen::start_video_job(&state, payload)?,
+        "/ai/video-status" => {
+            let job_id = payload
+                .get("jobId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 jobId"))?;
+            crate::video_gen::get_video_job_status(job_id)?
+        }
+        "/ai/video-cancel" => {
+            let job_id = payload
+                .get("jobId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 jobId"))?;
+            crate::video_gen::cancel_video_job(&state, job_id)?
+        }
+        "/ai/video-export" => crate::video_gen::export_video_to_downloads(&payload)?,
+        "/ai/video-reveal" => crate::video_gen::reveal_video_in_finder(&payload)?,
 
         // ── Ebook Library, Reader, Bookmarks, AI Companion, Lookup, Anki ─────
         "/books/list" => {

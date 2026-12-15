@@ -1,12 +1,38 @@
 /**
  * [INPUT]: Pure word-comparison and shadowing timing math; zero runtime dependencies.
- * [OUTPUT]: exports SHADOW_PAUSE_MIN, SHADOW_PAUSE_MAX, SHADOW_PAUSE_PRESETS, normalizeShadowPauseSec, computeShadowWaitMs, compareShadowWords, passesShadow, shadowWordStats, computeSessionDisplay.
+ * [OUTPUT]: exports SHADOW_PAUSE_MIN, SHADOW_PAUSE_MAX, SHADOW_PAUSE_PRESETS, SHADOW_ACOUSTIC_RELEASE_MS, SHADOW_CONSERVATIVE_PAUSE_MS, SHADOW_TEXT_STABLE_MS, shouldCommitShadowUtterance, normalizeShadowPauseSec, computeShadowWaitMs, compareShadowWords, passesShadow, shadowWordStats, computeSessionDisplay.
  * [POS]: Pure scoring and pause-timing engine powering ShadowingBar in MediaTranscriptBody and MediaWorkspace.
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 export const SHADOW_PAUSE_MIN = 2;
 export const SHADOW_PAUSE_MAX = 60;
 export const SHADOW_PAUSE_PRESETS = [0, 6, 10, 15] as const;
+
+/** Cindy-inspired dual-clock voice release thresholds (ms). */
+export const SHADOW_ACOUSTIC_RELEASE_MS = 900;
+export const SHADOW_CONSERVATIVE_PAUSE_MS = 1250;
+export const SHADOW_TEXT_STABLE_MS = 350;
+export const SHADOW_CLEAR_SPEECH_FRAMES = 4;
+
+/**
+ * Dual-clock utterance commit heuristic:
+ * - Sustained clear speech (>= 4 voiced frames) commits at 900ms acoustic release for snappy turnaround.
+ * - Brief/soft speech falls back to conservative 1250ms pause so weak endings are never clipped.
+ */
+export function shouldCommitShadowUtterance(args: {
+  isListening: boolean;
+  isHearing: boolean;
+  heardSinceClear: boolean;
+  speechFrames: number;
+  silentMs: number;
+}): boolean {
+  if (!args.isListening || args.isHearing || !args.heardSinceClear) return false;
+  const threshold =
+    args.speechFrames >= SHADOW_CLEAR_SPEECH_FRAMES
+      ? SHADOW_ACOUSTIC_RELEASE_MS
+      : SHADOW_CONSERVATIVE_PAUSE_MS;
+  return args.silentMs >= threshold;
+}
 
 export interface ShadowWordHit {
   word: string;

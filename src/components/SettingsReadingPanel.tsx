@@ -4,7 +4,7 @@
  * [POS]: Mounted as Settings › 阅读、双语与输出 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { effect, signal, Text, View } from "nsh";
+import { computed, effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -24,6 +24,7 @@ import { ArtRatio, ArtToggle } from "./ArtControls";
 import {
   Check,
   Columns2,
+  FolderOpen,
   Ico,
   ImageIcon,
   Languages,
@@ -40,6 +41,13 @@ export function SettingsReadingSection() {
   const logo = signal(cfg?.posterShowLogo !== false);
   const auto = signal(cfg?.posterAutoSave === true);
   const ratio = signal(cfg?.posterRatio || "3:4");
+  const cardAspectRatio = computed<"3:4" | "4:5" | "1:1" | "16:9" | "9:16">(
+    () => sipSettings().cardAspectRatio ?? "3:4"
+  );
+  const cardBrandMode = computed<"auto" | "custom" | "hidden">(
+    () => sipSettings().cardBrandMode ?? "auto"
+  );
+  const cardBrandText = signal(cfg?.cardBrandText ?? sipSettings().cardBrandText ?? "");
   const folder = signal(cfg?.posterDirectory || "");
   const cardDirInput = signal(
     typeof unifiedSettings()?.subcast?.sipCardExportDir === "string"
@@ -57,6 +65,7 @@ export function SettingsReadingSection() {
     logo.set(u.sip.posterShowLogo !== false);
     auto.set(u.sip.posterAutoSave === true);
     ratio.set(u.sip.posterRatio || "3:4");
+    if (!cardBrandText() && u.sip.cardBrandText) cardBrandText.set(u.sip.cardBrandText);
     if (!folder()) folder.set(u.sip.posterDirectory || "");
     if (!cardDirInput() && typeof u.subcast?.sipCardExportDir === "string") {
       cardDirInput.set(String(u.subcast.sipCardExportDir));
@@ -428,6 +437,107 @@ export function SettingsReadingSection() {
           />
         </View>
 
+        <View class="flex-row flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
+          <Text class="text-[12.5px] text-muted-foreground">知识卡片默认比例</Text>
+          <View class="flex-row flex-wrap items-center gap-1">
+            {(
+              [
+                { id: "3:4", label: "3:4 小红书" },
+                { id: "4:5", label: "4:5 竖图" },
+                { id: "1:1", label: "1:1 方图" },
+                { id: "16:9", label: "16:9 横版" },
+                { id: "9:16", label: "9:16 长图" },
+              ] as const
+            ).map((opt) => {
+              const active = () => cardAspectRatio() === opt.id;
+              return (
+                <View
+                  testID={`settings-card-ratio-${opt.id}`}
+                  onPress={() => void updateSipTypography({ cardAspectRatio: opt.id })}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class={
+                    active()
+                      ? "rounded-md bg-primary border border-transparent px-2.5 py-1 active:opacity-75"
+                      : "rounded-md border border-border bg-sidebar hover:bg-accent px-2.5 py-1 active:opacity-75"
+                  }
+                >
+                  <Text
+                    class={
+                      active()
+                        ? "text-[11px] font-medium text-primary-foreground"
+                        : "text-[11px] text-muted-foreground"
+                    }
+                  >
+                    {opt.label}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        </View>
+
+        <View class="gap-2">
+          <View class="flex-row flex-wrap items-center justify-between gap-3">
+            <Text class="text-[12.5px] text-muted-foreground">卡片底部来源品牌</Text>
+            <View class="flex-row items-center gap-1">
+              {(
+                [
+                  { id: "auto", label: "自动来源" },
+                  { id: "custom", label: "自定义文本" },
+                  { id: "hidden", label: "隐藏不显示" },
+                ] as const
+              ).map((opt) => {
+                const active = () => cardBrandMode() === opt.id;
+                return (
+                  <View
+                    testID={`settings-card-brand-${opt.id}`}
+                    onPress={() => void updateSipTypography({ cardBrandMode: opt.id })}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-primary border border-transparent px-2.5 py-1 active:opacity-75"
+                        : "rounded-md border border-border bg-sidebar hover:bg-accent px-2.5 py-1 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11px] font-medium text-primary-foreground"
+                          : "text-[11px] text-muted-foreground"
+                      }
+                    >
+                      {opt.label}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+          <If when={cardBrandMode() === "custom"}>
+            <View class="flex-row items-center gap-2">
+              <View class="flex-1 rounded-xl border border-border bg-sidebar px-3 py-1.5">
+                <Input
+                  testID="settings-card-brand-input"
+                  value={cardBrandText()}
+                  placeholder="输入自定义底部品牌名（如 @向阳乔木 或 细品 · Sip）"
+                  onChange={(e) => cardBrandText.set(e.value)}
+                  class="text-[12px] text-foreground"
+                />
+              </View>
+              <SipButton
+                label="应用"
+                size="xs"
+                variant="secondary"
+                onPress={() =>
+                  void updateSipTypography({ cardBrandText: cardBrandText().trim() })
+                }
+              />
+            </View>
+          </If>
+        </View>
+
         <ArtToggle
           id="settings-logo"
           label="默认显示 Sip 标志"
@@ -460,12 +570,33 @@ export function SettingsReadingSection() {
                 <Text class="text-[11px] font-medium text-sip-accent">在访达中打开</Text>
               </View>
             </View>
-            <View class="rounded-xl border border-border bg-sidebar px-3 py-1.5">
-              <Input
-                value={folder()}
-                placeholder="~/Downloads"
-                onChange={(e) => folder.set(e.value)}
-                class="text-[12.5px] text-foreground"
+            <View class="flex-row items-center gap-1.5">
+              <View class="flex-1 min-w-0 rounded-xl border border-border bg-sidebar px-3 py-1.5">
+                <Input
+                  testID="reading-poster-dir-input"
+                  value={folder()}
+                  placeholder="~/Downloads"
+                  onChange={(e) => folder.set(e.value)}
+                  class="text-[12.5px] text-foreground"
+                />
+              </View>
+              <SipButton
+                testID="reading-poster-dir-browse"
+                label="浏览…"
+                icon={FolderOpen}
+                size="sm"
+                variant="secondary"
+                onPress={async () => {
+                  try {
+                    const { path } = await sipApi.pickLocalFolder("选择金句海报保存目录");
+                    if (path) {
+                      folder.set(path);
+                      await saveExportDirs();
+                    }
+                  } catch (e) {
+                    notify(String(e), "error");
+                  }
+                }}
               />
             </View>
           </View>
@@ -484,12 +615,33 @@ export function SettingsReadingSection() {
                 <Text class="text-[11px] font-medium text-sip-accent">在访达中打开</Text>
               </View>
             </View>
-            <View class="rounded-xl border border-border bg-sidebar px-3 py-1.5">
-              <Input
-                value={cardDirInput()}
-                placeholder="~/Downloads/Sip卡片"
-                onChange={(e) => cardDirInput.set(e.value)}
-                class="text-[12.5px] text-foreground"
+            <View class="flex-row items-center gap-1.5">
+              <View class="flex-1 min-w-0 rounded-xl border border-border bg-sidebar px-3 py-1.5">
+                <Input
+                  testID="reading-card-dir-input"
+                  value={cardDirInput()}
+                  placeholder="~/Downloads/Sip卡片"
+                  onChange={(e) => cardDirInput.set(e.value)}
+                  class="text-[12.5px] text-foreground"
+                />
+              </View>
+              <SipButton
+                testID="reading-card-dir-browse"
+                label="浏览…"
+                icon={FolderOpen}
+                size="sm"
+                variant="secondary"
+                onPress={async () => {
+                  try {
+                    const { path } = await sipApi.pickLocalFolder("选择知识卡片导出目录");
+                    if (path) {
+                      cardDirInput.set(path);
+                      await saveExportDirs();
+                    }
+                  } catch (e) {
+                    notify(String(e), "error");
+                  }
+                }}
               />
             </View>
           </View>

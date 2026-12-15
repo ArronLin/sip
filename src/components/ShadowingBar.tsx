@@ -16,6 +16,7 @@ import {
   passesShadow,
   SHADOW_PAUSE_PRESETS,
   shadowWordStats,
+  shouldCommitShadowUtterance,
   type ShadowWordHit,
 } from "../utils/shadowing";
 import { Check, Clock, Ico, Mic, RotateCcw, SkipForward, Volume2 } from "./Icons";
@@ -51,6 +52,7 @@ export function ShadowingBar(props: {
   let waitTimer: ReturnType<typeof setInterval> | null = null;
   let lastVoiceAt = 0;
   let heardSinceClear = false;
+  let speechFrames = 0;
   let lastTriggerNonce = 0;
 
   const stopTimers = () => {
@@ -117,6 +119,7 @@ export function ShadowingBar(props: {
       }
       void sipApi.shadowClear().catch(() => {});
       heardSinceClear = false;
+      speechFrames = 0;
     } catch (e) {
       micError.set(String(e).replace(/^Error:\s*/, ""));
       notify(`跟读识别失败：${String(e)}`, "error");
@@ -134,6 +137,7 @@ export function ShadowingBar(props: {
       silentFrames.set(0);
       lastVoiceAt = 0;
       heardSinceClear = false;
+      speechFrames = 0;
       stopTimers();
       levelTimer = setInterval(() => {
         if (!shadowMode() || shadowSubMode() !== "score") return;
@@ -146,13 +150,17 @@ export function ShadowingBar(props: {
               silentFrames.set(0);
               lastVoiceAt = Date.now();
               heardSinceClear = true;
+              speechFrames += 1;
             } else {
               silentFrames.update((n) => n + 1);
               if (
-                phase() === "listening" &&
-                heardSinceClear &&
-                !hearing() &&
-                Date.now() - lastVoiceAt > 1250
+                shouldCommitShadowUtterance({
+                  isListening: phase() === "listening",
+                  isHearing: hearing(),
+                  heardSinceClear,
+                  speechFrames,
+                  silentMs: Date.now() - lastVoiceAt,
+                })
               ) {
                 void runHear();
               }

@@ -47,9 +47,79 @@ pub struct XhsSlide {
     pub image_url: String,
 }
 
-// Cached pre-painted 1080×1440 stage + card frame per theme (eliminates 95% of tiny_skia radial gradient work!)
-static STAGE_CACHE: Lazy<Mutex<HashMap<&'static str, Pixmap>>> =
+// Cached pre-painted stage + card frame per (theme_id, aspect_ratio) (eliminates 95% of tiny_skia radial gradient work!)
+static STAGE_CACHE: Lazy<Mutex<HashMap<(&'static str, &'static str), Pixmap>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn card_dimensions(ratio: &str) -> (&'static str, u32, u32) {
+    match ratio.trim() {
+        "4:5" => ("4:5", 1080, 1350),
+        "1:1" => ("1:1", 1080, 1080),
+        "16:9" => ("16:9", 1600, 900),
+        "9:16" => ("9:16", 1080, 1920),
+        _ => ("3:4", CARD_W, CARD_H),
+    }
+}
+
+fn is_cjk_ideograph(c: char) -> bool {
+    matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
+}
+
+fn is_fullwidth_cjk_punct(c: char) -> bool {
+    matches!(
+        c,
+        '，' | '。' | '！' | '？' | '；' | '：' | '、' | '（' | '）' | '《' | '》' | '「' | '」' | '『' | '』' | '“' | '”' | '【' | '】' | '—' | '…'
+    )
+}
+
+/// Applies W3C CLReq / 盘古之白 spacing rules for crisp CJK-English mixed card typography:
+/// - Inserts a single space between CJK ideographs and ASCII letters/digits (e.g. `提速26倍` -> `提速 26 倍`, `OpenAI颠覆` -> `OpenAI 颠覆`).
+/// - Preserves tight number+unit forms (`100%`, `26x`, `GPT-6.3`) and removes redundant spaces next to full-width CJK punctuation.
+pub(crate) fn format_cjk_typography(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut out = String::with_capacity(trimmed.len() + 16);
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = out.chars().last();
+        if c == ' ' || c == '\t' {
+            let next = chars.get(i + 1).copied();
+            if prev.is_some_and(|p| p == ' ' || is_fullwidth_cjk_punct(p))
+                || next.is_some_and(is_fullwidth_cjk_punct)
+            {
+                continue;
+            }
+            out.push(' ');
+            continue;
+        }
+        if is_fullwidth_cjk_punct(c) {
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            out.push(c);
+            continue;
+        }
+        if let Some(p) = prev {
+            let need_space = (is_cjk_ideograph(p) && (c.is_ascii_alphanumeric() || c == '@' || c == '#'))
+                || ((p.is_ascii_alphanumeric() || p == '%') && is_cjk_ideograph(c));
+            if need_space {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+    }
+    out.trim().to_string()
+}
+
+fn resolve_footer_brand(show_title: &str, brand_mode: &str, brand_text: &str) -> String {
+    match brand_mode.trim() {
+        "hidden" => String::new(),
+        "custom" => format_cjk_typography(brand_text),
+        _ => format_cjk_typography(show_title),
+    }
+}
 
 // Decoded article photos cached in memory for instant theme/font switching
 static PHOTO_CACHE: Lazy<Mutex<HashMap<String, Option<Arc<Pixmap>>>>> =
@@ -1075,20 +1145,23 @@ fn draw_rounded_photo(
     frame_h
 }
 
-fn stage_pixmap_for(theme: &JokaTheme) -> Result<Pixmap> {
-    if let Some(cached) = STAGE_CACHE.lock().get(theme.id) {
+fn stage_pixmap_for(theme: &JokaTheme, aspect_ratio: &str) -> Result<Pixmap> {
+    let (ratio_key, card_w, card_h) = card_dimensions(aspect_ratio);
+    if let Some(cached) = STAGE_CACHE.lock().get(&(theme.id, ratio_key)) {
         return Ok(cached.clone());
     }
-    let mut pm = Pixmap::new(CARD_W, CARD_H).ok_or_else(|| anyhow!("创建画布失败"))?;
+    let mut pm = Pixmap::new(card_w, card_h).ok_or_else(|| anyhow!("创建画布失败"))?;
     paint_stage_backdrop(&mut pm, theme);
 
-    let inset = match theme.stage {
+    let v_scale = (card_h as f32 / 1440.0).clamp(0.72, 1.05);
+    let base_inset = match theme.stage {
         StageKind::MuseumGold => 62.0,
         StageKind::SwissGrid => 50.0,
         _ => 56.0,
     };
-    let cw = CARD_W as f32 - inset * 2.0;
-    let ch = CARD_H as f32 - inset * 2.0;
+    let inset = (base_inset * v_scale).round();
+    let cw = card_w as f32 - inset * 2.0;
+    let ch = card_h as f32 - inset * 2.0;
     let radius = match theme.stage {
         StageKind::SwissGrid => 10.0,
         StageKind::MuseumGold => 14.0,
@@ -1160,7 +1233,7 @@ fn stage_pixmap_for(theme: &JokaTheme) -> Result<Pixmap> {
         _ => {}
     }
 
-    STAGE_CACHE.lock().insert(theme.id, pm.clone());
+    STAGE_CACHE.lock().insert((theme.id, ratio_key), pm.clone());
     Ok(pm)
 }
 
@@ -1171,18 +1244,26 @@ fn render_single_slide_pixmap(
     theme: &JokaTheme,
     font_override: Option<&str>,
     show_title: &str,
+    aspect_ratio: &str,
+    brand_mode: &str,
+    brand_text: &str,
 ) -> Result<Pixmap> {
-    let mut pm = stage_pixmap_for(theme)?;
+    let (_ratio_key, card_w, card_h) = card_dimensions(aspect_ratio);
+    let mut pm = stage_pixmap_for(theme, aspect_ratio)?;
 
     let title_fam = resolve_font_override(font_override, theme.title_font);
     let body_fam = resolve_font_override(font_override, theme.body_font);
 
-    let inset = match theme.stage {
+    let v_scale = (card_h as f32 / 1440.0).clamp(0.72, 1.05);
+    let font_scale = (card_h as f32 / 1440.0).clamp(0.78, 1.04);
+    let base_inset = match theme.stage {
         StageKind::MuseumGold => 62.0,
         StageKind::SwissGrid => 50.0,
         _ => 56.0,
     };
-    let cw = CARD_W as f32 - inset * 2.0;
+    let inset = (base_inset * v_scale).round();
+    let cw = card_w as f32 - inset * 2.0;
+    let card_h_f = card_h as f32;
 
     let photo: Option<Arc<Pixmap>> = if !slide.image_url.trim().is_empty() {
         PHOTO_CACHE
@@ -1193,15 +1274,21 @@ fn render_single_slide_pixmap(
         None
     };
 
-    let pad_x = inset + 68.0;
-    let inner_w = cw - 136.0;
-    let top_y = inset + 62.0;
+    let side_pad = if card_w > 1200 { 88.0 } else { 68.0 };
+    let pad_x = inset + side_pad;
+    let inner_w = cw - side_pad * 2.0;
+    let top_y = inset + (62.0 * v_scale).round();
+
+    let clean_title = format_cjk_typography(&slide.title);
+    let clean_subtitle = format_cjk_typography(&slide.subtitle);
+    let clean_quote = format_cjk_typography(&slide.quote);
+    let footer_brand = resolve_footer_brand(show_title, brand_mode, brand_text);
 
     // Masthead row: Kicker / Edition + Page counter
     let kicker = if !slide.kicker.trim().is_empty() {
-        slide.kicker.clone()
+        format_cjk_typography(&slide.kicker)
     } else if slide.kind == "cover" {
-        show_title.chars().take(18).collect()
+        footer_brand.chars().take(18).collect()
     } else if slide.kind == "summary" {
         "核心收束".to_string()
     } else {
@@ -1244,7 +1331,7 @@ fn render_single_slide_pixmap(
         fill_rect(&mut pm, pad_x, top_y + 46.0, inner_w, 1.5, theme.rule);
     }
 
-    let mut cur_y = top_y + 98.0;
+    let mut cur_y = top_y + (98.0 * v_scale).round();
 
     if slide.kind == "cover" {
         // Oversized decorative ambient quote glyph in top-right of card
@@ -1255,8 +1342,8 @@ fn render_single_slide_pixmap(
             pad_x + inner_w - 140.0,
             cur_y - 26.0,
             140.0,
-            180.0,
-            180.0,
+            (180.0 * font_scale).round(),
+            (180.0 * font_scale).round(),
             theme.accent.with_alpha(if theme.dark { 46 } else { 32 }),
             true,
             Align::Right,
@@ -1266,52 +1353,53 @@ fn render_single_slide_pixmap(
         // Editorial category pill
         let badge_text = format!("深度图文 · 共 {} 页", total);
         let badge_w = 248.0;
-        fill_rrect(&mut pm, pad_x, cur_y, badge_w, 48.0, 24.0, theme.surface_soft);
-        stroke_rrect(&mut pm, pad_x, cur_y, badge_w, 48.0, 24.0, theme.accent.with_alpha(75), 1.5);
+        let badge_h = (48.0 * v_scale).clamp(38.0, 48.0);
+        fill_rrect(&mut pm, pad_x, cur_y, badge_w, badge_h, badge_h * 0.5, theme.surface_soft);
+        stroke_rrect(&mut pm, pad_x, cur_y, badge_w, badge_h, badge_h * 0.5, theme.accent.with_alpha(75), 1.5);
         draw_text(
             &mut pm,
             &badge_text,
             body_fam,
             pad_x,
-            cur_y + 10.0,
+            cur_y + (badge_h - 28.0) * 0.5,
             badge_w,
-            23.0,
-            28.0,
+            23.0 * font_scale,
+            28.0 * font_scale,
             theme.accent,
             true,
             Align::Center,
             1,
         );
-        cur_y += 108.0;
+        cur_y += (108.0 * v_scale).round();
 
-        // Expressive oversized cover headline (72px!)
+        // Expressive oversized cover headline (scaled smoothly for compact/widescreen ratios)
         let th = draw_text(
             &mut pm,
-            &slide.title,
+            &clean_title,
             title_fam,
             pad_x,
             cur_y,
             inner_w,
-            72.0,
-            98.0,
+            (72.0 * font_scale).round(),
+            (98.0 * font_scale).round(),
             theme.ink,
             true,
             Align::Left,
-            4,
+            if card_h <= 960 { 2 } else { 4 },
         );
-        cur_y += th + 42.0;
+        cur_y += th + (42.0 * v_scale).round();
 
         // Signature two-tone accent bar
         fill_rrect(&mut pm, pad_x, cur_y, 88.0, 8.0, 4.0, theme.accent);
         fill_rrect(&mut pm, pad_x + 98.0, cur_y, 24.0, 8.0, 4.0, theme.accent2);
-        cur_y += 40.0;
+        cur_y += (40.0 * v_scale).round();
 
         // Embedded editorial hero photo from article (width-adaptive, uncropped; tall photos get generous visual stage!)
         if let Some(ref pic) = photo {
             let aspect = (pic.height() as f32) / (pic.width().max(1) as f32);
-            let target_cap = if aspect >= 0.72 { 500.0 } else { 420.0 };
-            let max_photo_h = (CARD_H as f32 - inset - 250.0 - cur_y).clamp(180.0, target_cap);
-            if max_photo_h >= 180.0 {
+            let target_cap = (if aspect >= 0.72 { 500.0 } else { 420.0 }) * v_scale;
+            let max_photo_h = (card_h_f - inset - 220.0 * v_scale - cur_y).clamp(150.0, target_cap);
+            if max_photo_h >= 150.0 {
                 let drawn_h = draw_rounded_photo(
                     &mut pm,
                     pic,
@@ -1324,49 +1412,53 @@ fn render_single_slide_pixmap(
                     theme.rule,
                 );
                 if drawn_h > 0.0 {
-                    cur_y += drawn_h + 30.0;
+                    cur_y += drawn_h + (30.0 * v_scale).round();
                 }
             }
         }
 
-        if !slide.subtitle.trim().is_empty() && cur_y < CARD_H as f32 - 220.0 {
+        if !clean_subtitle.is_empty() && cur_y < card_h_f - 190.0 * v_scale {
             let sh = draw_text(
                 &mut pm,
-                &slide.subtitle,
+                &clean_subtitle,
                 body_fam,
                 pad_x,
                 cur_y,
                 inner_w,
-                if photo.is_some() { 32.0 } else { 36.0 },
-                if photo.is_some() { 50.0 } else { 58.0 },
+                (if photo.is_some() { 32.0 } else { 36.0 } * font_scale).round(),
+                (if photo.is_some() { 50.0 } else { 58.0 } * font_scale).round(),
                 theme.muted,
                 false,
                 Align::Left,
-                if photo.is_some() { 3 } else { 5 },
+                if photo.is_some() || card_h <= 960 { 2 } else { 5 },
             );
-            cur_y += sh + 36.0;
+            cur_y += sh + (36.0 * v_scale).round();
         }
 
-        if !slide.quote.trim().is_empty() && cur_y < CARD_H as f32 - 220.0 {
-            let qtext = format!("“{}”", slide.quote.trim());
-            let q_lines = ((qtext.chars().count() as f32) / 24.0).ceil().clamp(1.0, 3.0);
-            let qh = q_lines * 48.0 + 52.0;
-            fill_rrect(&mut pm, pad_x, cur_y, inner_w, qh, 24.0, theme.surface_soft);
-            stroke_rrect(&mut pm, pad_x, cur_y, inner_w, qh, 24.0, theme.rule, 1.5);
-            draw_text(
-                &mut pm,
-                &qtext,
-                body_fam,
-                pad_x + 36.0,
-                cur_y + 26.0,
-                inner_w - 72.0,
-                30.0,
-                48.0,
-                theme.ink,
-                false,
-                Align::Left,
-                3,
-            );
+        if !clean_quote.is_empty() && cur_y < card_h_f - 190.0 * v_scale {
+            let qtext = format!("“{}”", clean_quote);
+            let chars_per_line = if card_w > 1200 { 38.0 } else { 24.0 };
+            let q_lines = ((qtext.chars().count() as f32) / chars_per_line).ceil().clamp(1.0, if card_h <= 960 { 2.0 } else { 3.0 });
+            let q_lh = (48.0 * font_scale).round();
+            let qh = q_lines * q_lh + (52.0 * v_scale).round();
+            if cur_y + qh <= card_h_f - inset - 96.0 * v_scale {
+                fill_rrect(&mut pm, pad_x, cur_y, inner_w, qh, 24.0, theme.surface_soft);
+                stroke_rrect(&mut pm, pad_x, cur_y, inner_w, qh, 24.0, theme.rule, 1.5);
+                draw_text(
+                    &mut pm,
+                    &qtext,
+                    body_fam,
+                    pad_x + 36.0,
+                    cur_y + (26.0 * v_scale).round(),
+                    inner_w - 72.0,
+                    (30.0 * font_scale).round(),
+                    q_lh,
+                    theme.ink,
+                    false,
+                    Align::Left,
+                    if card_h <= 960 { 2 } else { 3 },
+                );
+            }
         }
     } else {
         // Subtle giant watermark numeral on top-right for editorial hierarchy
@@ -1380,10 +1472,10 @@ fn render_single_slide_pixmap(
             &wm,
             FAM_SMILEY,
             pad_x + inner_w - 220.0,
-            cur_y - 34.0,
+            cur_y - 34.0 * v_scale,
             220.0,
-            150.0,
-            150.0,
+            (150.0 * font_scale).round(),
+            (150.0 * font_scale).round(),
             theme.accent.with_alpha(if theme.dark { 36 } else { 22 }),
             true,
             Align::Right,
@@ -1408,58 +1500,58 @@ fn render_single_slide_pixmap(
                 Align::Center,
                 1,
             );
-            cur_y += 58.0;
+            cur_y += (58.0 * v_scale).round();
         }
 
-        // Bold section headline (54px!)
+        // Bold section headline
         let th = draw_text(
             &mut pm,
-            &slide.title,
+            &clean_title,
             title_fam,
             pad_x,
             cur_y,
             inner_w - 40.0,
-            54.0,
-            74.0,
+            (54.0 * font_scale).round(),
+            (74.0 * font_scale).round(),
             theme.ink,
             true,
             Align::Left,
-            3,
+            if card_h <= 960 { 2 } else { 3 },
         );
-        cur_y += th + 32.0;
+        cur_y += th + (32.0 * v_scale).round();
 
-        if !slide.subtitle.trim().is_empty() {
+        if !clean_subtitle.is_empty() {
             let sh = draw_text(
                 &mut pm,
-                &slide.subtitle,
+                &clean_subtitle,
                 body_fam,
                 pad_x,
                 cur_y,
                 inner_w,
-                30.0,
-                46.0,
+                (30.0 * font_scale).round(),
+                (46.0 * font_scale).round(),
                 theme.muted,
                 false,
                 Align::Left,
                 2,
             );
-            cur_y += sh + 24.0;
+            cur_y += sh + (24.0 * v_scale).round();
         }
 
-        // Embedded article photo frame inside point card (width-adaptive, uncropped; tall/portrait diagrams get full visual-focus stage!)
+        // Embedded article photo frame inside point card
         let mut bullet_limit = 4usize;
         if let Some(ref pic) = photo {
             let aspect = (pic.height() as f32) / (pic.width().max(1) as f32);
             let (reserve_below, target_cap, max_b) = if aspect >= 1.15 {
-                (210.0, 680.0, 1)
+                (210.0 * v_scale, 680.0 * v_scale, 1)
             } else if aspect >= 0.72 {
-                (270.0, 560.0, 2)
+                (270.0 * v_scale, 560.0 * v_scale, 2)
             } else {
-                (400.0, 390.0, 4)
+                (400.0 * v_scale, 390.0 * v_scale, 4)
             };
             bullet_limit = max_b;
-            let max_photo_h = (CARD_H as f32 - inset - reserve_below - cur_y).clamp(180.0, target_cap);
-            if max_photo_h >= 180.0 {
+            let max_photo_h = (card_h_f - inset - reserve_below - cur_y).clamp(140.0, target_cap);
+            if max_photo_h >= 140.0 {
                 let drawn_h = draw_rounded_photo(
                     &mut pm,
                     pic,
@@ -1472,24 +1564,24 @@ fn render_single_slide_pixmap(
                     theme.rule,
                 );
                 if drawn_h > 0.0 {
-                    cur_y += drawn_h + 26.0;
+                    cur_y += drawn_h + (26.0 * v_scale).round();
                 }
             }
         }
 
         // Airy numbered editorial points (zero left vertical accent bars!)
         for (bi, bullet) in slide.bullets.iter().take(bullet_limit).enumerate() {
-            if cur_y > CARD_H as f32 - inset - 190.0 {
+            if cur_y > card_h_f - inset - 165.0 * v_scale {
                 break;
             }
-            let badge_sz = 40.0;
+            let badge_sz = (40.0 * font_scale).round();
             fill_rrect(
                 &mut pm,
                 pad_x,
-                cur_y + 7.0,
+                cur_y + 7.0 * v_scale,
                 badge_sz,
                 badge_sz,
-                20.0,
+                badge_sz * 0.5,
                 theme.accent.with_alpha(if theme.dark { 48 } else { 28 }),
             );
             draw_text(
@@ -1497,71 +1589,75 @@ fn render_single_slide_pixmap(
                 &format!("{}", bi + 1),
                 FAM_SANS,
                 pad_x,
-                cur_y + 13.0,
+                cur_y + (13.0 * v_scale).round(),
                 badge_sz,
-                22.0,
-                26.0,
+                (22.0 * font_scale).round(),
+                (26.0 * font_scale).round(),
                 theme.accent,
                 true,
                 Align::Center,
                 1,
             );
+            let clean_bullet = format_cjk_typography(bullet);
             let bh = draw_text(
                 &mut pm,
-                bullet.trim(),
+                &clean_bullet,
                 body_fam,
-                pad_x + 58.0,
+                pad_x + badge_sz + 18.0,
                 cur_y,
-                inner_w - 58.0,
-                34.0,
-                56.0,
+                inner_w - badge_sz - 18.0,
+                (34.0 * font_scale).round(),
+                (56.0 * font_scale).round(),
                 theme.ink,
                 false,
                 Align::Left,
-                4,
+                if card_h <= 960 { 2 } else { 4 },
             );
-            cur_y += bh + 30.0;
+            cur_y += bh + (30.0 * v_scale).round();
         }
 
         // Soft rounded pull-quote card (ZERO left vertical bar, content-fitted height!)
-        if !slide.quote.trim().is_empty() && cur_y < CARD_H as f32 - 220.0 {
-            let qtext = format!("“{}”", slide.quote.trim());
-            let q_lines = ((qtext.chars().count() as f32) / 25.0).ceil().clamp(1.0, 3.0);
-            let box_h = q_lines * 46.0 + 52.0;
-            let box_y = (cur_y + 14.0).min(CARD_H as f32 - inset - 118.0 - box_h);
-            fill_rrect(&mut pm, pad_x, box_y, inner_w, box_h, 22.0, theme.surface_soft);
-            stroke_rrect(&mut pm, pad_x, box_y, inner_w, box_h, 22.0, theme.rule, 1.5);
-            draw_text(
-                &mut pm,
-                &qtext,
-                body_fam,
-                pad_x + 34.0,
-                box_y + 26.0,
-                inner_w - 68.0,
-                29.0,
-                46.0,
-                theme.ink,
-                false,
-                Align::Left,
-                3,
-            );
+        if !clean_quote.is_empty() && cur_y < card_h_f - 190.0 * v_scale {
+            let qtext = format!("“{}”", clean_quote);
+            let chars_per_line = if card_w > 1200 { 38.0 } else { 25.0 };
+            let q_lines = ((qtext.chars().count() as f32) / chars_per_line).ceil().clamp(1.0, if card_h <= 960 { 2.0 } else { 3.0 });
+            let q_lh = (46.0 * font_scale).round();
+            let box_h = q_lines * q_lh + (52.0 * v_scale).round();
+            let box_y = (cur_y + 14.0 * v_scale).min(card_h_f - inset - 110.0 * v_scale - box_h);
+            if box_y >= cur_y - 4.0 {
+                fill_rrect(&mut pm, pad_x, box_y, inner_w, box_h, 22.0, theme.surface_soft);
+                stroke_rrect(&mut pm, pad_x, box_y, inner_w, box_h, 22.0, theme.rule, 1.5);
+                draw_text(
+                    &mut pm,
+                    &qtext,
+                    body_fam,
+                    pad_x + 34.0,
+                    box_y + (26.0 * v_scale).round(),
+                    inner_w - 68.0,
+                    (29.0 * font_scale).round(),
+                    q_lh,
+                    theme.ink,
+                    false,
+                    Align::Left,
+                    if card_h <= 960 { 2 } else { 3 },
+                );
+            }
         }
     }
 
-    // Minimal editorial footer: source attribution only (no product name, no template name)
-    let clean_source = show_title.trim();
-    if !clean_source.is_empty() {
-        let foot_y = CARD_H as f32 - inset - 80.0;
-        fill_rect(&mut pm, pad_x, foot_y - 24.0, inner_w, 1.5, theme.rule);
+    // Minimal editorial footer: honors brandMode ("auto" | "custom" | "hidden")
+    if !footer_brand.is_empty() {
+        let foot_y = card_h_f - inset - (80.0 * v_scale).round();
+        fill_rect(&mut pm, pad_x, foot_y - (24.0 * v_scale).round(), inner_w, 1.5, theme.rule);
         draw_text(
             &mut pm,
-            &clean_source.chars().take(36).collect::<String>(),
+            &footer_brand.chars().take(36).collect::<String>(),
             body_fam,
             pad_x,
             foot_y,
             inner_w,
-            23.0,
-            30.0,
+            (23.0 * font_scale).round(),
+            (30.0 * font_scale).round(),
             theme.muted,
             false,
             Align::Left,
@@ -1605,6 +1701,18 @@ pub async fn render_xhs_slides(payload: &Value) -> Result<Value> {
         .get("showTitle")
         .and_then(Value::as_str)
         .unwrap_or("");
+    let aspect_ratio = payload
+        .get("aspectRatio")
+        .and_then(Value::as_str)
+        .unwrap_or("3:4");
+    let brand_mode = payload
+        .get("brandMode")
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+    let brand_text = payload
+        .get("brandText")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let theme = theme_by_id(theme_id);
     let total = slides.len();
 
@@ -1612,7 +1720,15 @@ pub async fn render_xhs_slides(payload: &Value) -> Result<Value> {
     let mut pixmaps = Vec::with_capacity(total);
     for (i, slide) in slides.iter().enumerate() {
         pixmaps.push(render_single_slide_pixmap(
-            slide, i, total, theme, font_id, show_title,
+            slide,
+            i,
+            total,
+            theme,
+            font_id,
+            show_title,
+            aspect_ratio,
+            brand_mode,
+            brand_text,
         )?);
     }
 
@@ -1673,6 +1789,18 @@ pub async fn export_xhs_slides(state: &SipState, payload: &Value) -> Result<Valu
         .get("showTitle")
         .and_then(Value::as_str)
         .unwrap_or("");
+    let aspect_ratio = payload
+        .get("aspectRatio")
+        .and_then(Value::as_str)
+        .unwrap_or("3:4");
+    let brand_mode = payload
+        .get("brandMode")
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+    let brand_text = payload
+        .get("brandText")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let episode_title = payload
         .get("episodeTitle")
         .and_then(Value::as_str)
@@ -1717,7 +1845,17 @@ pub async fn export_xhs_slides(state: &SipState, payload: &Value) -> Result<Valu
     let total = slides.len();
     let mut rendered = Vec::with_capacity(total);
     for (i, slide) in slides.iter().enumerate() {
-        let pm = render_single_slide_pixmap(slide, i, total, theme, font_id, show_title)?;
+        let pm = render_single_slide_pixmap(
+            slide,
+            i,
+            total,
+            theme,
+            font_id,
+            show_title,
+            aspect_ratio,
+            brand_mode,
+            brand_text,
+        )?;
         let suffix = sanitize_folder_name(&slide.title);
         let fname = format!("{:02}-{}.png", i + 1, suffix.chars().take(20).collect::<String>());
         let fpath = folder.join(&fname);
@@ -1763,12 +1901,23 @@ pub fn open_system_path(path: &str) -> Result<Value> {
     } else {
         PathBuf::from(p)
     };
-    if !expanded.exists() {
+    let reveal_file = expanded.is_file();
+    let target = if reveal_file || expanded.is_dir() {
+        expanded
+    } else if let Some(parent) = expanded.parent().filter(|d| d.exists()) {
+        parent.to_path_buf()
+    } else {
         let _ = std::fs::create_dir_all(&expanded);
-    }
+        expanded
+    };
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open").arg(&expanded).spawn()?;
+        if reveal_file {
+            // Reveal and highlight the exact exported file in Finder (macOS HIG).
+            std::process::Command::new("open").arg("-R").arg(&target).spawn()?;
+        } else {
+            std::process::Command::new("open").arg(&target).spawn()?;
+        }
     }
     Ok(json!({ "ok": true }))
 }
@@ -1777,6 +1926,28 @@ pub fn open_system_path(path: &str) -> Result<Value> {
 mod tests {
     use super::*;
     use crate::social::{SocialLinkCard, SocialPostMeta, SocialQuotedPost, SocialVideoMeta};
+
+    #[test]
+    fn formats_cjk_latin_spacing_per_clreq_and_resolves_ratio_and_brand() {
+        assert_eq!(
+            format_cjk_typography("提速26倍！OpenAI颠覆电脑操作方式"),
+            "提速 26 倍！OpenAI 颠覆电脑操作方式"
+        );
+        assert_eq!(
+            format_cjk_typography("从截图轮询到实时视频流，深度拆解Skydive、GPT-6.3与DeepSeek新模型"),
+            "从截图轮询到实时视频流，深度拆解 Skydive、GPT-6.3 与 DeepSeek 新模型"
+        );
+        assert_eq!(
+            format_cjk_typography("100%还原 ， 你好 ！ 欢迎来到这里 。"),
+            "100% 还原，你好！欢迎来到这里。"
+        );
+        assert_eq!(card_dimensions("16:9"), ("16:9", 1600, 900));
+        assert_eq!(card_dimensions("1:1"), ("1:1", 1080, 1080));
+        assert_eq!(card_dimensions("unknown"), ("3:4", 1080, 1440));
+        assert_eq!(resolve_footer_brand("Latent Space", "auto", ""), "Latent Space");
+        assert_eq!(resolve_footer_brand("Latent Space", "custom", "@向阳乔木"), "@向阳乔木");
+        assert_eq!(resolve_footer_brand("Latent Space", "hidden", "@向阳乔木"), "");
+    }
 
     #[test]
     fn extract_article_images_reads_social_meta_and_quoted_images() {

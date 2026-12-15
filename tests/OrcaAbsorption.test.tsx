@@ -1,0 +1,135 @@
+/**
+ * [INPUT]: depends on expect, test from "nsh/test", SipButton helpers, SipTooltip shortcut formatter, aiMemoryPrompt, storeSelectors, and activity store
+ * [OUTPUT]: verifies deferred button spinner, cross-platform shortcut formatting, transparent AI memory prefixing, per-ID keyed store isolation, and unified ActivityCenter aggregation
+ * [POS]: Automated regression suite for Orca-inspired UX primitives and state architecture
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { effect } from "nsh";
+import { expect, test } from "nsh/test";
+import {
+  classifyLoadingPhase,
+  shouldShowButtonSpinner,
+  SIP_BUTTON_DEFER_SPINNER_MS,
+} from "../src/components/SipButton";
+import { resolveTranscribeStepIndex } from "../src/components/TranscriptionControls";
+import { formatPlatformShortcut } from "../src/components/SipTooltip";
+import {
+  dismissCompletedActivities,
+  failedActivityCount,
+  mergedActivities,
+  runningActivityCount,
+  upsertClientActivity,
+} from "../src/store/activity";
+import { DEFAULT_AI_MEMORY_TEMPLATE, formatAiMemoryPrefix, scoreTextByMemory } from "../src/utils/aiMemoryPrompt";
+import { createKeyedRecordStore, replaceRecordEntries } from "../src/utils/storeSelectors";
+
+test("SipButton 遵循按耗时分层反馈：默认 200ms 内隐藏 spinner，超时自动进入慢速与安全解锁态", () => {
+  expect(SIP_BUTTON_DEFER_SPINNER_MS).toBe(200);
+  expect(shouldShowButtonSpinner(false, 500)).toBe(false);
+  expect(shouldShowButtonSpinner(true, 0)).toBe(false);
+  expect(shouldShowButtonSpinner(true, 199)).toBe(false);
+  expect(shouldShowButtonSpinner(true, 200)).toBe(true);
+  expect(shouldShowButtonSpinner(true, 0, 0)).toBe(true);
+
+  expect(classifyLoadingPhase(-1)).toBe("idle");
+  expect(classifyLoadingPhase(500)).toBe("pending");
+  expect(classifyLoadingPhase(4000)).toBe("slow");
+  expect(classifyLoadingPhase(45000)).toBe("stalled");
+});
+
+test("SipTooltip 跨平台快捷键格式化在 macOS 与非 macOS 间输出准确键帽", () => {
+  expect(formatPlatformShortcut("Mod+Shift+A", true)).toEqual(["⌘", "⇧", "A"]);
+  expect(formatPlatformShortcut("Mod+Shift+A", false)).toEqual(["Ctrl", "Shift", "A"]);
+  expect(formatPlatformShortcut("Alt+Enter", true)).toEqual(["⌥", "↵"]);
+  expect(formatPlatformShortcut("⌘K", true)).toEqual(["⌘K"]);
+});
+
+test("透明 AI 阅读记忆 MEMORY.md 为空时不注入，非空时输出规范前缀并支持正负偏好打分", () => {
+  expect(formatAiMemoryPrefix("")).toBe("");
+  expect(formatAiMemoryPrefix("   \n  ")).toBe("");
+  const prefix = formatAiMemoryPrefix(DEFAULT_AI_MEMORY_TEMPLATE);
+  expect(prefix).toContain("[用户阅读记忆 MEMORY.md]");
+  expect(prefix).toContain("关注领域");
+
+  const mem = `
+## 关注领域
+- AI Agent 工程实践、独立开发
+## 不想看 / 降权方向
+- 营销软文、标题党
+`;
+  expect(scoreTextByMemory("深度拆解 AI Agent 工程实践与独立开发", mem)).toBeGreaterThan(0);
+  expect(scoreTextByMemory("这是一篇纯营销软文和标题党", mem)).toBeLessThan(0);
+});
+
+test("细粒度按 ID 订阅存储（createKeyedRecordStore）修改单项不触发兄弟项重算", () => {
+  const store = createKeyedRecordStore<string>();
+  store.set("a", "v1");
+  store.set("b", "v1");
+
+  let aRuns = 0;
+  let bRuns = 0;
+  const entryA = store.useEntry(() => "a");
+  const entryB = store.useEntry(() => "b");
+  effect(() => {
+    void entryA();
+    aRuns++;
+  });
+  effect(() => {
+    void entryB();
+    bRuns++;
+  });
+
+  const beforeB = bRuns;
+  store.set("a", "v2");
+  expect(entryA()).toBe("v2");
+  expect(aRuns).toBeGreaterThan(1);
+  expect(bRuns).toBe(beforeB);
+
+  const { next, changedKeys } = replaceRecordEntries({ x: 1, y: 2 }, { x: 1, y: 3 });
+  expect(changedKeys).toEqual(["y"]);
+  expect(next).toEqual({ x: 1, y: 3 });
+});
+
+test("统一后台任务中心按 进行中 -> 需要处理 -> 已完成 排序并支持清理已结束任务", () => {
+  upsertClientActivity({
+    id: "t-done",
+    kind: "sync",
+    title: "同步订阅",
+    message: "已同步 8 篇",
+    status: "done",
+  });
+  upsertClientActivity({
+    id: "t-err",
+    kind: "webdav",
+    title: "WebDAV 同步",
+    message: "认证失败",
+    status: "error",
+  });
+  upsertClientActivity({
+    id: "t-run",
+    kind: "transcribe",
+    title: "转写单集",
+    message: "处理中",
+    status: "running",
+    progress: 0.4,
+  });
+
+  const ids = mergedActivities().map((it) => it.id);
+  expect(ids.indexOf("t-run")).toBeLessThan(ids.indexOf("t-err"));
+  expect(ids.indexOf("t-err")).toBeLessThan(ids.indexOf("t-done"));
+  expect(runningActivityCount()).toBeGreaterThanOrEqual(1);
+  expect(failedActivityCount()).toBeGreaterThanOrEqual(1);
+
+  dismissCompletedActivities();
+  const afterIds = mergedActivities().map((it) => it.id);
+  expect(afterIds).toContain("t-run");
+  expect(afterIds).not.toContain("t-done");
+  expect(afterIds).not.toContain("t-err");
+});
+
+test("TranscriptionCraftStage 4 步流水线阶段映射准确", () => {
+  expect(resolveTranscribeStepIndex("download", 0.02)).toBe(0);
+  expect(resolveTranscribeStepIndex("cohere", 0.32)).toBe(1);
+  expect(resolveTranscribeStepIndex("aligning", 0.9)).toBe(2);
+  expect(resolveTranscribeStepIndex("saving", 0.98)).toBe(3);
+});

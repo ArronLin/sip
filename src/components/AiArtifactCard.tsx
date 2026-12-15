@@ -1,0 +1,403 @@
+/**
+ * [INPUT]: depends on Clipboard/signal/Text/View from "nsh", TextView from "nsh/base", aiArtifacts (AiArtifact, MindMapNode, splitAiArtifactSegments), appStore (notify, openAiArtifactModal), tokens (SIP_ACCENT), Icons, SipTooltip, AiChatEmptyIntro (AiStreamCaret)
+ * [OUTPUT]: exports AiArtifactCard (inline interactive preview card for mindmap/svg/html artifacts inside AI chat bubbles) and AiArtifactMessage (drop-in Markdown + Artifact renderer for Article, Media, and Book AI Q&A)
+ * [POS]: Shared AI Artifact presentation layer mounted inside all 3 AI chat panels; clicking expand opens global AiArtifactModal
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { Clipboard, signal, Text, View } from "nsh";
+import { TextView } from "nsh/base";
+import { notify, openAiArtifactModal } from "../store/appStore";
+import {
+  splitAiArtifactSegments,
+  type AiArtifact,
+  type MindMapNode,
+} from "../utils/aiArtifacts";
+import { repairStreamingMarkdown } from "../utils/streamingMarkdown";
+import { SIP_ACCENT } from "../utils/tokens";
+import { AiStreamCaret } from "./AiChatEmptyIntro";
+import { AiVideoArtifactCard } from "./AiVideoArtifactCard";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  GitBranch,
+  Ico,
+  Layers,
+  Maximize2,
+  Play,
+} from "./Icons";
+import { SipTooltip } from "./SipTooltip";
+
+const BRANCH_DOT_COLORS = [
+  "#D4631E",
+  "#2D7A56",
+  "#2E67A0",
+  "#B07518",
+  "#7E4B8E",
+  "#237882",
+] as const;
+
+export interface AiArtifactCardProps {
+  artifact: () => AiArtifact;
+  onSeekSeconds?: (seconds: number) => void;
+  onRegenerateVideo?: (prompt: string) => void;
+}
+
+export function AiArtifactCard(props: AiArtifactCardProps) {
+  if (props.artifact().kind === "video" && props.artifact().video) {
+    return (
+      <AiVideoArtifactCard
+        video={() => props.artifact().video!}
+        onRegenerate={props.onRegenerateVideo}
+      />
+    );
+  }
+  const copied = signal(false);
+  const collapsedIds = signal<Record<string, boolean>>({});
+
+  function toggleBranch(id: string) {
+    collapsedIds.set({
+      ...collapsedIds(),
+      [id]: !collapsedIds()[id],
+    });
+  }
+
+  async function copySource() {
+    const code = props.artifact().code;
+    if (!code) return;
+    try {
+      await Clipboard.writeText(code);
+      copied.set(true);
+      setTimeout(() => copied.set(false), 1600);
+    } catch {
+      notify("复制失败", "error");
+    }
+  }
+
+  function openFullscreen() {
+    const art = props.artifact();
+    if (art.streaming) return;
+    openAiArtifactModal(art, props.onSeekSeconds);
+  }
+
+  const kindLabel = () => {
+    const k = props.artifact().kind;
+    if (k === "mindmap") return "思维导图";
+    if (k === "svg") return "矢量图解";
+    return "交互图解";
+  };
+
+  const kindIcon = () => {
+    const k = props.artifact().kind;
+    if (k === "mindmap") return GitBranch;
+    if (k === "svg") return Layers;
+    return Code2;
+  };
+
+  const metaLine = () => {
+    const art = props.artifact();
+    if (art.kind === "mindmap" && art.mindmap) {
+      if (art.streaming) {
+        return `正在梳理结构… 已生成 ${art.mindmap.nodeCount} 个节点`;
+      }
+      return `${art.mindmap.branchCount} 个分支 · ${art.mindmap.nodeCount} 个节点`;
+    }
+    if (art.streaming) {
+      return `正在构建${kindLabel()}…`;
+    }
+    return "可点击放大交互、缩放与导出";
+  };
+
+  const branches = (): MindMapNode[] =>
+    props.artifact().mindmap?.root.children ?? [];
+
+  return (
+    <View
+      testID={`ai-artifact-card-${props.artifact().kind}`}
+      class="rounded-xl border border-border bg-muted/25 overflow-hidden my-1"
+    >
+      {/* Header bar */}
+      <View class="flex-row items-center justify-between gap-2 px-3 py-2.5 border-b border-border/70 bg-card/70">
+        <View class="flex-row items-center gap-2 min-w-0 flex-1">
+          <View
+            class="w-6 h-6 rounded-lg items-center justify-center shrink-0"
+            style={{ backgroundColor: "rgba(212, 99, 30, 0.12)" }}
+          >
+            <Ico icon={kindIcon()} size={13} class="text-[#D4631E] dark:text-[#F08C4B]" />
+          </View>
+          <View class="min-w-0 flex-1 gap-0.5">
+            <View class="flex-row items-center gap-1.5 min-w-0">
+              <Text class="text-[12.5px] font-semibold text-foreground shrink line-clamp-1">
+                {props.artifact().title}
+              </Text>
+              <View class="rounded-md bg-muted px-1.5 py-0.5 shrink-0">
+                <Text class="text-[10px] font-medium text-muted-foreground">
+                  {kindLabel()}
+                </Text>
+              </View>
+            </View>
+            <Text class="text-[11px] text-muted-foreground line-clamp-1">
+              {metaLine()}
+            </Text>
+          </View>
+        </View>
+
+        <View class="flex-row items-center gap-1 shrink-0">
+          <View
+            role="button"
+            onPress={() => void copySource()}
+            style={{ cursor: "pointer" }}
+            class="h-7 px-2 rounded-lg border border-border bg-card flex-row items-center gap-1 hover:bg-accent active:opacity-75"
+          >
+            <SipTooltip
+              label={() =>
+                copied()
+                  ? "已复制"
+                  : props.artifact().kind === "mindmap"
+                    ? "复制 Markdown 大纲"
+                    : "复制源码"
+              }
+            />
+            <Ico
+              icon={copied() ? Check : Copy}
+              size={12}
+              class={copied() ? "text-[#2D7A56]" : "text-muted-foreground"}
+            />
+            <Text class="text-[11px] font-medium text-muted-foreground">
+              {copied() ? "已复制" : "复制"}
+            </Text>
+          </View>
+
+          <If when={!props.artifact().streaming}>
+            <View
+              testID="ai-artifact-expand-btn"
+              role="button"
+              onPress={openFullscreen}
+              style={{ cursor: "pointer", backgroundColor: SIP_ACCENT.mark }}
+              class="h-7 px-2.5 rounded-lg flex-row items-center gap-1 hover:opacity-90 active:opacity-75"
+            >
+              <SipTooltip label="在全屏画布中交互查看与导出" />
+              <Ico icon={Maximize2} size={11.5} class="text-white" />
+              <Text class="text-[11px] font-semibold text-white">放大查看</Text>
+            </View>
+          </If>
+        </View>
+      </View>
+
+      {/* Body preview */}
+      <If
+        when={!props.artifact().streaming}
+        else={
+          <View class="px-3.5 py-3 flex-row items-center gap-2">
+            <AiStreamCaret />
+            <Text class="text-[12px] text-muted-foreground">
+              {props.artifact().kind === "mindmap"
+                ? "正在生成交互式思维导图，完成后可直接缩放与导出…"
+                : "正在生成交互图解，完成后可直接点击打开画布…"}
+            </Text>
+          </View>
+        }
+      >
+        <If
+          when={props.artifact().kind === "mindmap"}
+          else={
+            <View
+              role="button"
+              onPress={openFullscreen}
+              style={{ cursor: "pointer" }}
+              class="px-3.5 py-3 gap-2 hover:bg-accent/40 active:opacity-80"
+            >
+              <Text class="text-[12px] text-foreground/85 leading-[19px]">
+                {props.artifact().kind === "svg"
+                  ? "已生成矢量图解，支持无损缩放、拖拽与高清 PNG 导出。"
+                  : "已生成交互式 HTML 图解（Artifact），支持在画布中直接交互并导出独立网页。"}
+              </Text>
+              <View class="flex-row items-center gap-1.5">
+                <Text
+                  class="text-[11.5px] font-medium"
+                  style={{ color: SIP_ACCENT.mark }}
+                >
+                  点击打开全屏交互画布 →
+                </Text>
+              </View>
+            </View>
+          }
+        >
+          {/* Compact interactive 2-level outline tree inside narrow inspector */}
+          <View class="px-3 py-2.5 gap-1.5">
+            <Each of={branches()}>
+              {(branch, bIdx) => {
+                const dotColor = () =>
+                  BRANCH_DOT_COLORS[bIdx() % BRANCH_DOT_COLORS.length];
+                const hasKids = () => branch().children.length > 0;
+                const isCollapsed = () => Boolean(collapsedIds()[branch().id]);
+
+                return (
+                  <View class="rounded-lg bg-card/75 border border-border/60 px-2.5 py-2 gap-1.5">
+                    <View
+                      role="button"
+                      onPress={() => {
+                        if (hasKids()) toggleBranch(branch().id);
+                        else openFullscreen();
+                      }}
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5"
+                    >
+                      <If
+                        when={hasKids()}
+                        else={
+                          <View
+                            class="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: dotColor() }}
+                          />
+                        }
+                      >
+                        <Ico
+                          icon={isCollapsed() ? ChevronRight : ChevronDown}
+                          size={12}
+                          class="text-muted-foreground shrink-0"
+                        />
+                        <View
+                          class="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: dotColor() }}
+                        />
+                      </If>
+                      <Text class="text-[12px] font-semibold text-foreground flex-1 leading-[18px]">
+                        {branch().text}
+                      </Text>
+                      <If when={Boolean(branch().timeLabel && props.onSeekSeconds)}>
+                        <View
+                          role="button"
+                          onPress={() => {
+                            const sec = branch().timeSec;
+                            if (typeof sec === "number") props.onSeekSeconds?.(sec);
+                          }}
+                          style={{ cursor: "pointer" }}
+                          class="rounded-full bg-muted px-1.5 py-0.5 flex-row items-center gap-0.5 hover:bg-accent active:opacity-75"
+                        >
+                          <Ico icon={Play} size={9} class="text-muted-foreground" />
+                          <Text class="text-[10px] font-mono text-muted-foreground">
+                            {branch().timeLabel}
+                          </Text>
+                        </View>
+                      </If>
+                    </View>
+
+                    <If when={hasKids() && !isCollapsed()}>
+                      <View class="pl-4 gap-1">
+                        <Each of={branch().children}>
+                          {(leaf) => (
+                            <View class="flex-row items-start gap-1.5">
+                              <Text
+                                class="text-[11px] leading-[17px] shrink-0"
+                                style={{ color: dotColor() }}
+                              >
+                                •
+                              </Text>
+                              <Text class="text-[11.5px] text-foreground/85 flex-1 leading-[17px]">
+                                {leaf().text}
+                              </Text>
+                              <If when={Boolean(leaf().timeLabel && props.onSeekSeconds)}>
+                                <View
+                                  role="button"
+                                  onPress={() => {
+                                    const sec = leaf().timeSec;
+                                    if (typeof sec === "number") props.onSeekSeconds?.(sec);
+                                  }}
+                                  style={{ cursor: "pointer" }}
+                                  class="rounded-full bg-muted px-1.5 py-0.5 flex-row items-center gap-0.5 shrink-0 hover:bg-accent active:opacity-75"
+                                >
+                                  <Ico icon={Play} size={9} class="text-muted-foreground" />
+                                  <Text class="text-[10px] font-mono text-muted-foreground">
+                                    {leaf().timeLabel}
+                                  </Text>
+                                </View>
+                              </If>
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
+
+            <View
+              role="button"
+              onPress={openFullscreen}
+              style={{ cursor: "pointer" }}
+              class="pt-1 flex-row items-center justify-center gap-1 hover:opacity-80 active:opacity-65"
+            >
+              <Text class="text-[11px] text-muted-foreground">
+                点击「放大查看」在全屏画布中缩放、折叠与导出高清 PNG
+              </Text>
+            </View>
+          </View>
+        </If>
+      </If>
+    </View>
+  );
+}
+
+export interface AiArtifactMessageProps {
+  markdown: () => string;
+  streaming?: () => boolean;
+  streamingCaret?: any;
+  selectable?: boolean;
+  styles?: Record<string, any>;
+  class?: string;
+  onImagePress?: (event: { image: { src: string } }) => void;
+  onLinkPress?: (event: { url: string }) => void;
+  onSeekSeconds?: (seconds: number) => void;
+  onRegenerateVideo?: (prompt: string) => void;
+}
+
+/**
+ * Drop-in replacement for <TextView markdown={...} /> in AI chat bubbles:
+ * renders standard Markdown via TextView and upgrades mindmap/svg/html blocks into AiArtifactCard.
+ */
+export function AiArtifactMessage(props: AiArtifactMessageProps) {
+  const segments = () =>
+    splitAiArtifactSegments(props.markdown(), Boolean(props.streaming?.()));
+
+  return (
+    <View class="gap-1.5">
+      <Each of={segments()}>
+        {(seg, idx) => {
+          const isLast = () => idx() === segments().length - 1;
+          const textContent = () => {
+            const raw = (seg() as { kind: "text"; content: string }).content;
+            return props.streaming?.() && isLast() ? repairStreamingMarkdown(raw) : raw;
+          };
+          return (
+            <If
+              when={seg().kind === "artifact"}
+              else={
+                <TextView
+                  markdown={textContent()}
+                  selectable
+                  onImagePress={props.onImagePress}
+                  onLinkPress={props.onLinkPress}
+                  streamingCaret={
+                    props.streaming?.() && isLast() ? props.streamingCaret : undefined
+                  }
+                  styles={props.styles}
+                  class={props.class ?? "text-foreground"}
+                />
+              }
+            >
+              <AiArtifactCard
+                artifact={() => (seg() as { kind: "artifact"; artifact: AiArtifact }).artifact}
+                onSeekSeconds={props.onSeekSeconds}
+                onRegenerateVideo={props.onRegenerateVideo}
+              />
+            </If>
+          );
+        }}
+      </Each>
+    </View>
+  );
+}

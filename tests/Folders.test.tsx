@@ -53,11 +53,11 @@ test("书房导航与分组弹窗保留当前页面，设置共用分组顺序",
   expect(app.shows("text:视频与播客")).toBe(false);
   await app.waitFor("text:收藏");
   await app.waitFor("text:知识本");
-  await app.press("text:频道与播客");
-  await app.waitFor("text:全部音视频");
-  await app.press("text:频道与播客");
+  await app.waitFor("id:sidebar-all-subs");
   await app.press("text:随机漫步");
-  await app.press("id:sidebar-new-folder-btn");
+  await app.press("id:sidebar-more-btn");
+  await app.wait(120);
+  await app.chooseMenuItem("新建或管理分组…");
   await app.waitFor("id:feed-groups-dialog");
   for(const name of ["长文","新知"]){
     await app.type("id:group-name",name);

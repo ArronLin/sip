@@ -18,6 +18,7 @@ import {
   sidebarVisible,
 } from "../store/appStore";
 import { openBookReader } from "../store/bookStore";
+import { getAiMemoryMarkdown, openAiMemoryModal } from "../store/aiMemory";
 import type { DiscoverPreviewTarget, RecommendFeedPayload, RecommendedItem } from "../types";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import { SIP_LAYOUT } from "../utils/tokens";
@@ -26,6 +27,7 @@ import {
   Clock,
   Compass,
   EyeOff,
+  Feather,
   Heart,
   Ico,
   PanelLeftClose,
@@ -264,6 +266,15 @@ export function ForYouView() {
         </View>
 
         <View class="flex-row items-center gap-2">
+          <SipButton
+            testID="for-you-memory-btn"
+            label={() => (getAiMemoryMarkdown() ? "阅读记忆 · 已启用" : "阅读记忆")}
+            size="sm"
+            icon={Feather}
+            variant="ghost"
+            tooltip="编辑 MEMORY.md，定制推荐、漫步与 AI 伴读偏好"
+            onPress={() => openAiMemoryModal()}
+          />
           <SipButton
             label="换一批"
             loadingLabel="计算中…"

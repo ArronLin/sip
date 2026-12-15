@@ -1,14 +1,14 @@
 /**
- * [INPUT]: 文章、书籍、字幕和漫步选词。selection 控制可用性。sipApi 共用 SubCast 的词典与生词本。SipDialog 提供统一弹窗壳。
- * [OUTPUT]: 选词时保留原句和可选词范围。LookupSentence 复用原文排版并反馈拖选。PronounceButton 朗读英文或回放节目原声。LookupSentence 提供逐词点查。WordCard、openWordCard、closeWordCard 与选词偏好。
- * [POS]: SipShell 挂载一个词卡。按用户请求查询，确认收藏时才写入。书籍支持直送 Anki。
+ * [INPUT]: 文章、书籍、字幕和漫步选词。selection 控制可用性。sipApi 共用 SubCast 的词典、生词本与 word-atlas 富媒体缓存。SipDialog 提供统一弹窗壳。
+ * [OUTPUT]: 选词时保留原句和可选词范围。LookupSentence 复用原文排版并反馈拖选。PronounceButton 支持词光英美/例句真人音频、macOS TTS 兜底与节目原声回放。fetchWordAtlasCached 提供会话级词光查询缓存。WordCard、openWordCard、closeWordCard 与选词偏好。
+ * [POS]: SipShell 挂载一个词卡。按用户请求查询并异步水合词光插画、英美发音、搭配与辨析，确认收藏时才写入。书籍支持直送 Anki。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { type Bounds, AudioPlayer, cleanup, colorScheme, computed, Scroll, signal, Text, View } from "nsh";
+import { type Bounds, AudioPlayer, cleanup, colorScheme, computed, Image, Scroll, signal, Text, View } from "nsh";
 import { Input, TextView, type TextViewInline } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify, vocabBook } from "../store/appStore";
-import type { VocabLookupResult, VocabWord } from "../types";
+import type { VocabLookupResult, VocabWord, WordAtlasEntry } from "../types";
 import { formatDuration } from "../utils/format";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import { Volume2, Square } from "./Icons";
@@ -51,16 +51,32 @@ const source=signal<Source|null>(null);
 const word=signal("");
 const meaning=signal("");
 const result=signal<VocabLookupResult|null>(null);
+const atlas=signal<WordAtlasEntry|null>(null);
 const loading=signal(false);
 const saving=signal(false);
 const failed=signal(false);
 let version=0;
+
+const atlasCache = new Map<string, Promise<WordAtlasEntry>>();
+export function fetchWordAtlasCached(term: string): Promise<WordAtlasEntry> {
+  const key = term.trim().toLowerCase();
+  if (!key) return Promise.resolve({ found: false });
+  const existing = atlasCache.get(key);
+  if (existing) return existing;
+  const req = sipApi.lookupWordAtlas(key).catch(() => {
+    atlasCache.delete(key);
+    return { found: false } as WordAtlasEntry;
+  });
+  atlasCache.set(key, req);
+  return req;
+}
 
 export function closeWordCard() {
   if (!source()) return false;
   if (!saving()) {
     version++;
     source.set(null);
+    atlas.set(null);
     loading.set(false);
   }
   return true;
@@ -73,6 +89,7 @@ async function lookup(value:string) {
   word.set(value);
   meaning.set("");
   result.set(null);
+  atlas.set(null);
   failed.set(false);
   if(!value){loading.set(false);return;}
   loading.set(true);
@@ -82,6 +99,9 @@ async function lookup(value:string) {
     result.set(entry);
     if(entry.source!=="manual")meaning.set(entry.meaning);
     else failed.set(true);
+    void fetchWordAtlasCached(entry.word || value).then((meta) => {
+      if (ticket === version && meta.found) atlas.set(meta);
+    });
   }catch{
     if(ticket===version)failed.set(true);
   }finally{
@@ -129,29 +149,38 @@ export function LookupSentence(p:{text:string; source:Source; focus?:string; fon
 const hint="text-[12px] leading-[19px] text-muted-foreground";
 // 所有词条共享一次播放。关闭词卡或切换词条后，丢弃迟到的音频。
 let stopCurrent: (()=>void) | undefined;
-export function PronounceButton(p:{word:string; testID?:string;clip?:Pick<Source,"episodeId"|"start"|"end">}){
-  const playing=signal(false),repeat=signal(false);
+export function PronounceButton(p:{
+  word:string;
+  testID?:string;
+  clip?:Pick<Source,"episodeId"|"start"|"end">;
+  atlasId?:string;
+  audioKind?:"uk"|"us"|"ex"|"ex2";
+  label?:string;
+}){
+  const fetching=signal(false),playing=signal(false),repeat=signal(false);
   const failed=signal(false);
   let player:AudioPlayer|undefined;
   let cancel:(()=>void)|undefined;
   function stop(){
     if(stopCurrent===cancel)stopCurrent=undefined;
-    playing.set(false);repeat.set(false);
+    fetching.set(false);playing.set(false);repeat.set(false);
     const audio=player;
     player=undefined;
     if(audio){audio.pause();audio.dispose();}
   }
   cleanup(stop);
   async function speak(){
-    if(playing())return stop();
+    if(playing()||fetching())return stop();
     const text=englishTerm(p.word);
     const clip=p.clip;
-    if(!text&&!clip)return;
+    const atlasId=p.atlasId?.trim();
+    const kind=p.audioKind ?? "us";
+    if(!text&&!clip&&!atlasId)return;
     stopCurrent?.();
     const request=()=>stop();
     cancel=request;
     stopCurrent=request;
-    playing.set(true);
+    fetching.set(true);
     failed.set(false);
     function finish(error=false){
       if(stopCurrent!==request)return;
@@ -160,24 +189,39 @@ export function PronounceButton(p:{word:string; testID?:string;clip?:Pick<Source
     }
     try{
       const synth=(voice:string)=>sipApi.synthesizeBookTts({engine:"macos",voice,text,rate:0.9});
-      const audio=clip ? {filePath:"",...await sipApi.study<{path:string}>(clip.episodeId,"clip",{start:clip.start,end:clip.end})} : await synth("Samantha").catch(err=>{
+      const fallbackTts=()=>synth("Samantha").catch(err=>{
         if(stopCurrent!==request)throw err;
         return synth("");
       });
+      let audio:{filePath?:string;path?:string};
+      if(clip){
+        audio={filePath:"",...await sipApi.study<{path:string}>(clip.episodeId,"clip",{start:clip.start,end:clip.end})};
+      }else if(atlasId){
+        audio=await sipApi.getWordAtlasAudio(atlasId,kind).catch(err=>{
+          if(stopCurrent!==request)throw err;
+          if(kind==="uk"||kind==="us")return fallbackTts();
+          throw err;
+        });
+      }else{
+        audio=await fallbackTts();
+      }
       if(stopCurrent!==request)return;
       if(text!==englishTerm(p.word)||clip?.episodeId!==p.clip?.episodeId||clip?.start!==p.clip?.start)return finish();
       const path=audio.filePath||audio.path;
       if(!path)throw new Error("没有音频");
+      fetching.set(false);
+      playing.set(true);
       player=new AudioPlayer(path.startsWith("file://")?path:"file://"+path,{rate:1,loop:repeat()});
       player.on("end",()=>finish());
       player.on("error",()=>finish(true));
       await player.play();
     }catch{finish(true);}
   }
-  return <If when={p.clip?!!p.clip.episodeId && !p.clip.episodeId.startsWith("article:") && p.clip.end>p.clip.start && p.clip.end-p.clip.start<=40:!!englishTerm(p.word)}>
+  const baseLabel=()=>p.label ?? (p.clip?"原声":"发音");
+  return <If when={p.clip?!!p.clip.episodeId && !p.clip.episodeId.startsWith("article:") && p.clip.end>p.clip.start && p.clip.end-p.clip.start<=40:!!englishTerm(p.word)||!!p.atlasId}>
     <View class="flex-row items-center">
     <SipButton size="xs" variant="ghost" testID={p.testID} icon={playing()?Square:Volume2}
-      label={()=>playing()?"停止":p.clip?(failed()?"重试原声":"原声"):failed()?"重试发音":"发音"} onPress={speak}/>
+      label={()=>fetching()?"加载中…":playing()?"停止":failed()?`重试${baseLabel()}`:baseLabel()} onPress={speak}/>
     <If when={!!p.clip && playing()}>
       <SipButton size="xs" variant={()=>repeat()?"accent":"ghost"} label={()=>repeat()?"取消循环":"循环"}
         onPress={()=>{repeat.set(!repeat());if(player)player.loop=repeat();}}/>
@@ -221,7 +265,7 @@ export function WordCard(){
   }
   return <If when={source()}>
     {src=><SipDialog
-      width={464}
+      width={496}
       testID="word-card"
       backdropTestID="word-dismiss"
       closeTestID="word-close"
@@ -230,8 +274,24 @@ export function WordCard(){
       closeDisabled={saving}
       onClose={closeWordCard}
       title={()=>lemma()||"选一个词"}
-      subtitle={()=>result()?.ipa||""}
-      headerExtra={<If when={!!word()}><PronounceButton testID="word-speak" word={lemma()}/></If>}
+      subtitle={()=>result()?.ipa || atlas()?.us || atlas()?.uk || ""}
+      headerExtra={
+        <If when={!!word()}>
+          <If
+            when={atlas()?.found && atlas()?.id && (atlas()?.hasUs || atlas()?.hasUk)}
+            else={<PronounceButton testID="word-speak" word={lemma()}/>}
+          >
+            <View class="flex-row items-center gap-1">
+              <If when={!!atlas()?.hasUs}>
+                <PronounceButton testID="word-speak" word={lemma()} atlasId={atlas()!.id} audioKind="us" label="美"/>
+              </If>
+              <If when={!!atlas()?.hasUk}>
+                <PronounceButton testID={atlas()?.hasUs ? "word-speak-uk" : "word-speak"} word={lemma()} atlasId={atlas()!.id} audioKind="uk" label="英"/>
+              </If>
+            </View>
+          </If>
+        </If>
+      }
       footerLeft={
         <If when={!!word() && options().length>1}>
           <SipButton variant="ghost" size="sm" label="换个词" onPress={()=>void lookup("")} disabled={saving}/>
@@ -262,12 +322,65 @@ export function WordCard(){
       <If when={!!word()}>
         <If when={loading()}><Text class={hint}>正在查词…</Text></If>
         <If when={!loading()}>
-          <If when={failed()}><Text class={hint}>暂时查不到这个词，可以自己填写释义。</Text></If>
-          <If when={!!meaning() && !failed()} else={
-            <Input testID="word-meaning" value={meaning()} onChange={e=>meaning.set(e.value)} placeholder="填写释义"
-              class="rounded-lg border border-black/15 dark:border-white/20 px-3 py-2 text-[14px] text-foreground"/>
-          }>
-            <Text class="text-[16px] leading-[24px] text-[#24211E] dark:text-[#F5F4F0] line-clamp-4">{meaning()}</Text>
+          <View class="flex-row items-start gap-3.5">
+            <If when={!!atlas()?.imagePath}>
+              <View class="rounded-xl overflow-hidden border border-border/60 bg-muted/40 shrink-0" style={{ width: 88, height: 88 }}>
+                <Image src={atlas()!.imagePath!} style={{ width: 88, height: 88 }} class="object-cover" />
+              </View>
+            </If>
+            <View class="flex-1 min-w-0 gap-1.5">
+              <If when={!!atlas()?.cefr || !!atlas()?.topicZh}>
+                <View class="flex-row items-center flex-wrap gap-1.5">
+                  <If when={!!atlas()?.cefr}>
+                    <View class="rounded-md bg-muted px-1.5 py-0.5">
+                      <Text class="text-[10.5px] font-medium text-sip-accent">{atlas()!.cefr}</Text>
+                    </View>
+                  </If>
+                  <If when={!!atlas()?.topicZh}>
+                    <View class="rounded-md bg-muted/70 px-1.5 py-0.5">
+                      <Text class="text-[10.5px] text-muted-foreground">{atlas()!.topicZh}</Text>
+                    </View>
+                  </If>
+                </View>
+              </If>
+              <If when={failed()}><Text class={hint}>暂时查不到这个词，可以自己填写释义。</Text></If>
+              <If when={!!meaning() && !failed()} else={
+                <Input testID="word-meaning" value={meaning()} onChange={e=>meaning.set(e.value)} placeholder="填写释义"
+                  class="rounded-lg border border-black/15 dark:border-white/20 px-3 py-2 text-[14px] text-foreground"/>
+              }>
+                <Text class="text-[15.5px] leading-[23px] text-[#24211E] dark:text-[#F5F4F0] line-clamp-4">{meaning()}</Text>
+              </If>
+            </View>
+          </View>
+
+          <If when={!!atlas()?.tip || (atlas()?.collocations?.length ?? 0) > 0 || (atlas()?.examples?.length ?? 0) > 0}>
+            <View class="rounded-xl bg-muted/45 px-3.5 py-2.5 gap-2">
+              <If when={(atlas()?.collocations?.length ?? 0) > 0}>
+                <View class="flex-row flex-wrap gap-1.5">
+                  <Each of={(atlas()?.collocations ?? []).slice(0, 3)}>
+                    {(col) => (
+                      <View class="rounded-md bg-card/85 border border-border/60 px-2 py-0.5">
+                        <Text class="text-[11px] text-foreground/85">{col()}</Text>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </If>
+              <If when={!!atlas()?.examples?.[0]}>
+                <View class="gap-0.5">
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="flex-1 text-[12.5px] leading-[19px] text-foreground/90">{atlas()!.examples![0].en}</Text>
+                    <If when={!!atlas()?.hasEx && !!atlas()?.id}>
+                      <PronounceButton word={lemma()} atlasId={atlas()!.id} audioKind="ex" label="例句"/>
+                    </If>
+                  </View>
+                  <Text class="text-[11.5px] leading-[17px] text-muted-foreground">{atlas()!.examples![0].zh}</Text>
+                </View>
+              </If>
+              <If when={!!atlas()?.tip}>
+                <Text class="text-[11.5px] leading-[18px] text-muted-foreground">提示：{atlas()!.tip}</Text>
+              </If>
+            </View>
           </If>
         </If>
       </If>

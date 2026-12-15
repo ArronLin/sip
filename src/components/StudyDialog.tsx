@@ -8,7 +8,7 @@ import {Clipboard,computed,signal,Scroll,Text,View,cleanup} from "nsh";
 import {Input} from "nsh/base";
 import {SipButton as Button} from "./SipButton";
 import {SipDialog} from "./SipDialog";
-import {activeEpisodeDetail,episodes,selectedEpisodeId,notify,getMediaAiJob} from "../store/appStore";
+import {activeEpisodeDetail,episodes,selectedEpisodeId,notify,notifyFileSaved,getMediaAiJob} from "../store/appStore";
 import {sipApi} from "../api/client";
 import {pane,editLine,playhead,playbackTime,upNext,enqueue,sleepUntil,stamps,missing,serialize,type Chapter,type OutputFormat,type Display} from "../store/study";
 import { buildTranscriptPdfHtml } from "../utils/exportPdfHtml";
@@ -114,7 +114,7 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
             })}/></If>
           <Each of={chapters()}>{ch=>
             <View role="button" style={{ cursor: "pointer" }} class="flex-row gap-3 py-2 px-2 hover:bg-accent active:opacity-75 rounded-lg" onPress={()=>{close();p.jump(playbackTime(ch().start,d().study));}}>
-              <Text class="text-[12px] font-mono tabular-nums text-sip-accent">{formatClock(ch().start)}</Text>
+              <Text class="text-[12px] tabular-nums text-sip-accent">{formatClock(ch().start)}</Text>
               <Text class={"flex-1 "+title}>{ch().title||"跳到这里"}</Text>
             </View>}
           </Each>
@@ -177,8 +177,11 @@ export function StudyDialog(p:{detail:()=>EpisodeDetail;index:()=>number;jump:(s
                 const html=buildTranscriptPdfHtml(d(),language());
                 const result=await sipApi.exportPdf(`${d().episode.title} - 字幕`,html);
                 message("已导出 PDF 到 "+result.path);
+                notifyFileSaved(`已导出 PDF：${result.path.split("/").pop() || result.path}`, result.path);
               }else{
-                const result=await sipApi.study<{path:string}>(id(),"export",{format:format(),text:files()});message("已保存到 "+result.path);
+                const result=await sipApi.study<{path:string}>(id(),"export",{format:format(),text:files()});
+                message("已保存到 "+result.path);
+                notifyFileSaved("已导出字幕文件", result.path);
               }
             })}/>
           </View>

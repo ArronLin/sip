@@ -40,6 +40,12 @@ import {
 } from "../store/bookStore";
 import { xBookmarkCount } from "../store/xBookmarks";
 import {
+  failedActivityCount,
+  openActivityCenter,
+  runningActivityCount,
+} from "../store/activity";
+import { SipSpinner } from "./SipArt";
+import {
   BookMarked,
   BookOpen,
   Bookmark,
@@ -273,11 +279,11 @@ export function Sidebar() {
             <View class="w-6 my-1 border-t border-border" />
             <RailIconBtn
               icon={Folder}
-              label="我的订阅"
-              active={() => activeChannel().mode === "personal"}
+              label="全部订阅"
+              active={() => activeChannel().mode === "all" || activeChannel().mode === "personal"}
               onPress={() => {
                 sidebarCollapsed.set(false);
-                personalTreeOpen.set(true);
+                void selectChannel({ mode: "all", label: "全部订阅" });
               }}
             />
             <If when={sipSettings().showSocial !== false}>
@@ -548,7 +554,12 @@ export function Sidebar() {
         {/* Global Model Download Indicator */}
         <If when={runningGlobalTask()}>
           {(task) => (
-            <View class="mx-2.5 mb-1.5 px-2.5 py-1.5 rounded-lg bg-muted gap-1">
+            <View
+              role="button"
+              onPress={() => openActivityCenter()}
+              style={{ cursor: "pointer" }}
+              class="mx-2.5 mb-1.5 px-2.5 py-1.5 rounded-lg bg-muted hover:bg-accent active:opacity-75 gap-1"
+            >
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="line-clamp-1 text-[11px] text-muted-foreground flex-1">
                   {task().message}
@@ -577,6 +588,44 @@ export function Sidebar() {
               accentBadge
               onPress={() => openSettingsPage(availableUpdate() ? "about" : settingsSection())}
             />
+          </View>
+          <View
+            testID="sidebar-activity-btn"
+            onPress={() => openActivityCenter()}
+            tooltip={
+              <SipTooltip
+                label={() => {
+                  const r = runningActivityCount();
+                  const f = failedActivityCount();
+                  if (r > 0) return `后台任务（${r} 项进行中）`;
+                  if (f > 0) return `后台任务（${f} 项需要处理）`;
+                  return "后台任务与待处理";
+                }}
+                shortcut="Mod+Shift+A"
+                placement="top"
+                align="end"
+              />
+            }
+            role="button"
+            accessibilityLabel="后台任务与待处理"
+            style={{ width: 28, height: 28, cursor: "pointer", flexShrink: 0 }}
+            class="rounded-lg border border-transparent hover:bg-accent active:opacity-75 items-center justify-center relative"
+          >
+            <If
+              when={runningActivityCount() > 0}
+              else={
+                <Ico
+                  icon={Inbox}
+                  size={14}
+                  class={failedActivityCount() > 0 ? "text-red-500" : "text-muted-foreground"}
+                />
+              }
+            >
+              <SipSpinner size={13} />
+            </If>
+            <If when={failedActivityCount() > 0 && runningActivityCount() === 0}>
+              <View class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-red-500" />
+            </If>
           </View>
           <View
             testID="sidebar-color-mode-btn"
