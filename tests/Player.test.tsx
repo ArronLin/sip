@@ -9,6 +9,15 @@ import {citeTimes, matches, missing, playbackTime, serialize, stamps} from "../s
 import type {EpisodeDetail} from "../src/types";
 import {subtitleAt} from "../src/store/playback";
 import {recognition, COHERE_ID} from "../src/store/transcription";
+import {
+  buildYoutubeCmdScript,
+  buildYoutubeEmbedHtml,
+  buildYoutubeEmbedUrl,
+  isYoutubeBotCheckError,
+  nextNativeStreamMode,
+  parseYoutubeEmbedMessage,
+  youtubeErrorMessage,
+} from "../src/utils/youtubePlayer";
 import type {UnifiedSettings} from "../src/types";
 test("本机选择不影响云端，缺少密钥时回到已安装模型",()=>{
   const s={subcast:{asrModel:"qwen3-asr-0.6b",asrLanguage:"en",asrEngine:"cloud"},
@@ -176,4 +185,47 @@ test("切换到一万句双语字幕，搜索译文能定位最后一句",async(
   await app.waitFor("id:subtitle-line-9999");
   await app.press("id:sub-close");
   await app.waitFor("id:subtitle-line-0");
+});
+
+test("YouTube 内嵌播放器与原生容灾辅助函数覆盖 Error 153 修复与控制协议", () => {
+  expect(nextNativeStreamMode(null)).toBe("native-hls");
+  expect(nextNativeStreamMode("native-hls")).toBe("proxy-hls");
+  expect(nextNativeStreamMode("proxy-hls")).toBe("mp4");
+  expect(nextNativeStreamMode("mp4")).toBe(null);
+
+  expect(isYoutubeBotCheckError("LOGIN_REQUIRED")).toBe(true);
+  expect(isYoutubeBotCheckError("Sign in to confirm you're not a bot")).toBe(true);
+  expect(isYoutubeBotCheckError("network timeout")).toBe(false);
+
+  expect(buildYoutubeEmbedUrl("http://127.0.0.1:4567/", "dQw4w9WgXcQ", 42.9, true, 1.5)).toBe(
+    "http://127.0.0.1:4567/yt-embed?v=dQw4w9WgXcQ&start=42&autoplay=1&rate=1.5"
+  );
+
+  const html = buildYoutubeEmbedHtml("dQw4w9WgXcQ", 15, true, 1.25);
+  expect(html.includes('<meta name="referrer" content="strict-origin-when-cross-origin" />')).toBe(true);
+  expect(html.includes('iframe.referrerPolicy = "strict-origin-when-cross-origin";')).toBe(true);
+  expect(html.includes("https://www.youtube-nocookie.com")).toBe(true);
+  expect(html.includes("new window.YT.Player")).toBe(true);
+
+  expect(parseYoutubeEmbedMessage('{"type":"ready","duration":120}')).toEqual({
+    type: "ready",
+    duration: 120,
+  });
+  expect(parseYoutubeEmbedMessage('{"type":"state","state":1,"currentTime":9.5,"duration":120}')).toEqual({
+    type: "state",
+    state: 1,
+    currentTime: 9.5,
+    duration: 120,
+  });
+  expect(parseYoutubeEmbedMessage('{"type":"error","code":153}')).toEqual({
+    type: "error",
+    code: 153,
+  });
+  expect(parseYoutubeEmbedMessage("invalid-json")).toBe(null);
+
+  expect(buildYoutubeCmdScript({ type: "seek", seconds: 30 })).toBe(
+    'window.__sipYtCmd && window.__sipYtCmd({"type":"seek","seconds":30});'
+  );
+  expect(youtubeErrorMessage(153).includes("153")).toBe(true);
+  expect(youtubeErrorMessage(101).includes("禁止")).toBe(true);
 });

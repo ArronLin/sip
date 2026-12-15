@@ -1002,6 +1002,9 @@ pub async fn subscribe_personal_feed(
         platform: String::new(),
         handle: String::new(),
         avatar_url: None,
+        created_at: now,
+        article_count: articles.len() as i64,
+        latest_published_ts: articles.iter().map(|a| a.published_ts).max().unwrap_or(0),
     };
     let count = articles.len();
     {
@@ -1127,6 +1130,7 @@ pub fn import_opml_into_db(state: &SipState, xml: &str) -> Result<usize> {
         .into_iter()
         .map(|f| f.url.trim().to_lowercase())
         .collect();
+    let now = chrono::Utc::now().timestamp_millis();
     let db = state.rss_db.lock();
     let mut added = 0usize;
     for e in entries {
@@ -1146,6 +1150,9 @@ pub fn import_opml_into_db(state: &SipState, xml: &str) -> Result<usize> {
             platform: String::new(),
             handle: String::new(),
             avatar_url: None,
+            created_at: now,
+            article_count: 0,
+            latest_published_ts: 0,
         };
         if db.upsert_personal_feed(&feed).is_ok() {
             added += 1;

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on effect/Image/openUrl/signal/Text/Video/View/WebView from "nsh", Icons (ExternalLink, Globe, Ico, Maximize2, Play), SipSpinner from ./SipArt, sipApi from ../api/client, SocialVideoMeta from "../types", lightboxActive from "../store/appStore", MAC_SAFARI_UA and resolveSocialMediaUrl from "../utils/socialMeta", and MediaLightbox from "./MediaLightbox"
- * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with on-demand Jike video URL resolution/refresh, fullscreen zoom, and seamless Safari WKWebView fallback across ArticleReader and SocialStreamView
- * [POS]: Shared inline video player component supporting direct X/Bluesky streaming, proxy MP4/HLS URLs, on-demand Jike mediaMeta/interactive resolution, poster previews, fullscreen lightbox playback, and WKWebView/browser fallback
+ * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with on-demand Jike/Weibo video URL resolution/refresh, fullscreen zoom, and seamless Safari WKWebView fallback across ArticleReader and SocialStreamView
+ * [POS]: Shared inline video player component supporting direct X/Bluesky streaming, proxy MP4/HLS URLs, on-demand Jike mediaMeta/interactive & Weibo statuses/show refresh, poster previews, fullscreen lightbox playback, and WKWebView/browser fallback
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { effect, Image, openUrl, signal, Text, Video, View, WebView } from "nsh";
@@ -62,6 +62,12 @@ export function SocialVideoPlayer(props: {
     props.video.url.includes("ruguoapp") ||
     props.video.url.includes("jike") ||
     props.video.url.includes("jellow");
+
+  const isWeiboVideoContext = () =>
+    props.video.url.includes("weibocdn.com") ||
+    props.video.url.includes("sinaimg.cn") ||
+    props.video.url.includes("miaopai.com") ||
+    Boolean(props.originUrl && (props.originUrl.includes("weibo.com") || props.originUrl.includes("m.weibo.cn")));
 
   async function ensureResolvedForPlay(): Promise<boolean> {
     const current = resolvedOverride() ?? props.video.url;
@@ -266,6 +272,21 @@ export function SocialVideoPlayer(props: {
                       : props.originUrl || props.video.url;
                     void sipApi
                       .resolveJikeVideo(target)
+                      .then((res) => {
+                        if (res?.url) {
+                          resolvedOverride.set(res.url);
+                          failed.set(false);
+                          return;
+                        }
+                        triggerVideoFallback();
+                      })
+                      .catch(() => triggerVideoFallback());
+                    return;
+                  }
+                  if (isWeiboVideoContext() && !retriedRefresh() && props.originUrl) {
+                    retriedRefresh.set(true);
+                    void sipApi
+                      .resolveWeiboVideo(props.originUrl)
                       .then((res) => {
                         if (res?.url) {
                           resolvedOverride.set(res.url);

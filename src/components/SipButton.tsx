@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (Text, View), Icons (Check, Ico), and SipArt (SipSpinner)
- * [OUTPUT]: exports SipButton enforcing universal 5-state interaction feedback (hover, active press, pointer cursor, 60fps SipSpinner loading lock, and inline done state) with zero layout jitter
+ * [OUTPUT]: exports SipButton enforcing universal 5-state interaction feedback (hover, active press, pointer cursor, 60fps SipSpinner loading lock, danger variant, and inline done state) with zero layout jitter
  * [POS]: Shared interactive button primitive across Settings, Discover, Reader, and Media panels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,7 +9,7 @@ import { colorScheme, Text, View } from "nsh";
 import { Check, Ico } from "./Icons";
 import { SipSpinner } from "./SipArt";
 
-export type SipButtonVariant = "primary" | "secondary" | "accent" | "ghost" | "success";
+export type SipButtonVariant = "primary" | "secondary" | "accent" | "ghost" | "success" | "danger";
 export type SipButtonSize = "xs" | "sm" | "md";
 
 export interface SipButtonProps {
@@ -65,6 +65,14 @@ function variantClasses(v: SipButtonVariant, inactive: boolean): {
         ico: "text-emerald-600 dark:text-emerald-400",
         spinnerColor: "#059669",
         spinnerTrack: "rgba(5,150,105,0.2)",
+      };
+    case "danger":
+      return {
+        box: `border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 ${inactive ? "" : "hover:bg-red-100/80 dark:hover:bg-red-950/70"} ${interactive}`,
+        text: "font-medium text-red-700 dark:text-red-300",
+        ico: "text-red-600 dark:text-red-400",
+        spinnerColor: "#DC2626",
+        spinnerTrack: "rgba(220,38,38,0.2)",
       };
     case "ghost":
       return {

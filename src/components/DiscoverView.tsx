@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 本地音视频导入提示从 Finder 复制路径。显示任务操作。recognition 选择本机模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, SettingsObsidianPanel, PreviewDrawer, JikeFollowsDialog, Icons, format utilities
- * [OUTPUT]: exports DiscoverView clean bookstore-style scrollable discovery page (in-place category & preview browsing with back breadcrumb, Readwise X leaderboard shelf & full tab, X & Jike login prompts + Jike follows batch import, adaptive catalogs, live YouTube/Apple Podcasts search)
+ * [OUTPUT]: exports DiscoverView clean bookstore-style scrollable discovery page (in-place category & preview browsing with back breadcrumb, Readwise X leaderboard shelf & full tab, X / Weibo / Jike / Zhihu login prompts + Weibo / Jike / Zhihu follows batch import, adaptive catalogs, live YouTube/Apple Podcasts search)
  * [POS]: Full-width Studio view inside SipShell reachable from Sidebar「探索发现」、专栏管理或「+」icon
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -71,7 +71,7 @@ import { DiscoverBooksPanel } from "./DiscoverBooksPanel";
 import { SettingsObsidianSection, showFolderDialog } from "./SettingsObsidianPanel";
 import { SipButton } from "./SipButton";
 import { PreviewDrawer } from "./PreviewDrawer";
-import { JikeFollowsDialog } from "./JikeFollowsDialog";
+import { JikeFollowsDialog, WeiboFollowsDialog, ZhihuFollowsDialog } from "./JikeFollowsDialog";
 
 type DiscoverTab = "overview" | "books" | "media" | "social" | "qiaomu" | "wechat" | "blogs" | "manage";
 const QIAOMU_DIVIDERS = ["全部", "微信公众号", "播客", "Newsletter", "博客与资讯"] as const;
@@ -153,6 +153,12 @@ export function DiscoverView() {
   const jikeLiveAvailable = signal(true);
   const jikeAuthExpired = signal(false);
   const jikeFollowsOpen = signal(false);
+  const weiboLiveAvailable = signal(true);
+  const weiboAuthExpired = signal(false);
+  const weiboFollowsOpen = signal(false);
+  const zhihuLiveAvailable = signal(true);
+  const zhihuAuthExpired = signal(false);
+  const zhihuFollowsOpen = signal(false);
   const readwiseMode = signal<"threads" | "tweets">("threads");
   const readwiseItems = signal<SocialSearchPerson[]>([]);
   const readwiseTotal = signal(0);
@@ -233,6 +239,18 @@ export function DiscoverView() {
         if (typeof res.jikeAuthExpired === "boolean") {
           jikeAuthExpired.set(res.jikeAuthExpired);
         }
+        if (typeof res.weiboLiveAvailable === "boolean") {
+          weiboLiveAvailable.set(res.weiboLiveAvailable);
+        }
+        if (typeof res.weiboAuthExpired === "boolean") {
+          weiboAuthExpired.set(res.weiboAuthExpired);
+        }
+        if (typeof res.zhihuLiveAvailable === "boolean") {
+          zhihuLiveAvailable.set(res.zhihuLiveAvailable);
+        }
+        if (typeof res.zhihuAuthExpired === "boolean") {
+          zhihuAuthExpired.set(res.zhihuAuthExpired);
+        }
       }
     } catch {
       // ignore transient network errors
@@ -305,6 +323,18 @@ export function DiscoverView() {
       }
       if ("jikeAuthExpired" in sRes && typeof sRes.jikeAuthExpired === "boolean") {
         jikeAuthExpired.set(sRes.jikeAuthExpired);
+      }
+      if ("weiboLiveAvailable" in sRes && typeof sRes.weiboLiveAvailable === "boolean") {
+        weiboLiveAvailable.set(sRes.weiboLiveAvailable);
+      }
+      if ("weiboAuthExpired" in sRes && typeof sRes.weiboAuthExpired === "boolean") {
+        weiboAuthExpired.set(sRes.weiboAuthExpired);
+      }
+      if ("zhihuLiveAvailable" in sRes && typeof sRes.zhihuLiveAvailable === "boolean") {
+        zhihuLiveAvailable.set(sRes.zhihuLiveAvailable);
+      }
+      if ("zhihuAuthExpired" in sRes && typeof sRes.zhihuAuthExpired === "boolean") {
+        zhihuAuthExpired.set(sRes.zhihuAuthExpired);
       }
     } catch (e) {
       if (seq !== searchSeq) return;
@@ -1672,7 +1702,7 @@ export function DiscoverView() {
                             { id: "readwise_x", label: "Readwise 热藏榜" },
                             { id: "zhihu", label: "知乎" },
                             { id: "jike", label: "即刻" },
-                            { id: "weibo", label: "微博（免 RSSHub 直连）" },
+                            { id: "weibo", label: "微博" },
                             { id: "reddit", label: "Reddit" },
                             { id: "github", label: "GitHub" },
                             { id: "hn", label: "Hacker News" },
@@ -1869,6 +1899,124 @@ export function DiscoverView() {
                         variant="secondary"
                         label="导入我关注的即友与圈子"
                         onPress={() => jikeFollowsOpen.set(true)}
+                      />
+                    </View>
+                  </If>
+
+                  {/* Weibo Login Notice when browsing or searching Weibo without an active session */}
+                  <If
+                    when={
+                      socialPlatform() !== "readwise_x" &&
+                      !weiboLiveAvailable() &&
+                      (socialPlatform() === "weibo" ||
+                        (weiboAuthExpired() &&
+                          socialPlatform() === "all" &&
+                          socialBrowseQuery().trim() !== ""))
+                    }
+                  >
+                    <View
+                      testID="discover-weibo-login-banner"
+                      class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-2.5"
+                    >
+                      <Text class="flex-1 min-w-0 text-[12px] text-muted-foreground">
+                        {weiboAuthExpired()
+                          ? "微博登录态已失效。重新登录微博后，可稳定直连博主长文、超话，并一键导入关注列表。"
+                          : "微博基础主页免登录即可预览，登录微博后支持全文展开、超话订阅、全站搜索超话及一键导入关注列表。"}
+                      </Text>
+                      <SipButton
+                        testID="discover-weibo-login-btn"
+                        size="xs"
+                        variant="primary"
+                        label={weiboAuthExpired() ? "重新登录微博" : "登录微博"}
+                        onPress={() =>
+                          socialLoginPrompt.set({
+                            platform: "weibo",
+                            reason: "登录微博后，即可直连博主长文/超话并一键导入你的关注列表",
+                            onSuccess: () => {
+                              weiboLiveAvailable.set(true);
+                              weiboAuthExpired.set(false);
+                              void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
+                            },
+                          })
+                        }
+                      />
+                    </View>
+                  </If>
+
+                  {/* Weibo Connected Bar with One-Click Import */}
+                  <If when={socialPlatform() === "weibo" && weiboLiveAvailable()}>
+                    <View
+                      testID="discover-weibo-connected-bar"
+                      class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-2.5"
+                    >
+                      <Text class="flex-1 min-w-0 text-[12px] text-muted-foreground">
+                        微博已登录 · 支持博主长文自动展开、超话订阅与全站搜索，也可批量导入关注列表。
+                      </Text>
+                      <SipButton
+                        testID="discover-weibo-import-btn"
+                        size="xs"
+                        variant="secondary"
+                        label="导入我关注的微博博主与超话"
+                        onPress={() => weiboFollowsOpen.set(true)}
+                      />
+                    </View>
+                  </If>
+
+                  {/* Zhihu Login Notice when browsing or searching Zhihu without an active session */}
+                  <If
+                    when={
+                      socialPlatform() !== "readwise_x" &&
+                      (!zhihuLiveAvailable() || zhihuAuthExpired()) &&
+                      (socialPlatform() === "zhihu" ||
+                        (zhihuAuthExpired() &&
+                          socialPlatform() === "all" &&
+                          socialBrowseQuery().trim() !== ""))
+                    }
+                  >
+                    <View
+                      testID="discover-zhihu-login-banner"
+                      class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-2.5"
+                    >
+                      <Text class="flex-1 min-w-0 text-[12px] text-muted-foreground">
+                        {zhihuAuthExpired()
+                          ? "知乎登录态已失效。重新扫码登录知乎后，可全站搜索答主/专栏并一键导入关注列表。"
+                          : "登录知乎后可开启全站搜索答主与专栏、稳定直读回答/专栏/想法，并一键导入关注列表。"}
+                      </Text>
+                      <SipButton
+                        testID="discover-zhihu-login-btn"
+                        size="xs"
+                        variant="primary"
+                        label={zhihuAuthExpired() ? "重新登录知乎" : "登录知乎"}
+                        onPress={() =>
+                          socialLoginPrompt.set({
+                            platform: "zhihu",
+                            reason: "登录知乎后，即可全站搜索答主/专栏并一键导入你的关注列表",
+                            onSuccess: () => {
+                              zhihuLiveAvailable.set(true);
+                              zhihuAuthExpired.set(false);
+                              void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
+                            },
+                          })
+                        }
+                      />
+                    </View>
+                  </If>
+
+                  {/* Zhihu Connected Bar with One-Click Import */}
+                  <If when={socialPlatform() === "zhihu" && zhihuLiveAvailable() && !zhihuAuthExpired()}>
+                    <View
+                      testID="discover-zhihu-connected-bar"
+                      class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-2.5"
+                    >
+                      <Text class="flex-1 min-w-0 text-[12px] text-muted-foreground">
+                        知乎已登录 · 支持订阅答主回答/文章/想法与专栏、全站搜索，也可批量导入关注列表。
+                      </Text>
+                      <SipButton
+                        testID="discover-zhihu-import-btn"
+                        size="xs"
+                        variant="secondary"
+                        label="导入我关注的知乎答主与专栏"
+                        onPress={() => zhihuFollowsOpen.set(true)}
                       />
                     </View>
                   </If>
@@ -2158,6 +2306,63 @@ export function DiscoverView() {
             onClose={() => jikeFollowsOpen.set(false)}
             onPreview={(p) => {
               jikeFollowsOpen.set(false);
+              previewTarget.set({
+                kind: "social",
+                input: p.inputUrl,
+                title: p.name,
+                platform: p.platform,
+                handle: p.handle,
+                avatar: p.avatar,
+                bio: p.bio,
+              });
+            }}
+            onImported={() => {
+              void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
+            }}
+          />
+          <ZhihuFollowsDialog
+            open={zhihuFollowsOpen}
+            onClose={() => zhihuFollowsOpen.set(false)}
+            onPreview={(p) => {
+              zhihuFollowsOpen.set(false);
+              previewTarget.set({
+                kind: "social",
+                input: p.inputUrl,
+                title: p.name,
+                platform: p.platform,
+                handle: p.handle,
+                avatar: p.avatar,
+                bio: p.bio,
+              });
+            }}
+            onImported={() => {
+              void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
+            }}
+          />
+          <WeiboFollowsDialog
+            open={weiboFollowsOpen}
+            onClose={() => weiboFollowsOpen.set(false)}
+            onPreview={(p) => {
+              weiboFollowsOpen.set(false);
+              previewTarget.set({
+                kind: "social",
+                input: p.inputUrl,
+                title: p.name,
+                platform: p.platform,
+                handle: p.handle,
+                avatar: p.avatar,
+                bio: p.bio,
+              });
+            }}
+            onImported={() => {
+              void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
+            }}
+          />
+          <ZhihuFollowsDialog
+            open={zhihuFollowsOpen}
+            onClose={() => zhihuFollowsOpen.set(false)}
+            onPreview={(p) => {
+              zhihuFollowsOpen.set(false);
               previewTarget.set({
                 kind: "social",
                 input: p.inputUrl,

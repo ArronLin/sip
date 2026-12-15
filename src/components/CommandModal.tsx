@@ -34,7 +34,7 @@ import type {
   QiaomuSource,
   SocialSearchPerson,
 } from "../types";
-import { buildLinkDirectSpec, normDiscoverUrl } from "../utils/discoverSearch";
+import { buildLinkDirectSpec, type CommandSearchScope, normDiscoverUrl } from "../utils/discoverSearch";
 import { looksLikeLink } from "../utils/format";
 import { SIP_BACKDROP } from "../utils/tokens";
 import { buildCommandCatalog, type CommandAction } from "./commandCatalog";
@@ -49,16 +49,33 @@ export function CommandModal() {
   const previewTarget = signal<DiscoverPreviewTarget | null>(null);
   const knowledgeHits = signal<BrainSearchHit[]>([]);
   const knowledgeTotal = signal(0);
-  const mediaResults = signal<MediaSearchResult[]>([]);
+  const liveMediaResults = signal<MediaSearchResult[]>([]);
+  const curatedMediaResults = signal<MediaSearchResult[]>([]);
   const mediaWarning = signal<string | null>(null);
   const socialResults = signal<SocialSearchPerson[]>([]);
   const rssResults = signal<DiscoveryItem[]>([]);
   const hbCatalog = signal<Catalog | null>(null);
   const searchingLocal = signal(false);
-  const searchingDiscover = signal(false);
+  const searchingSocial = signal(false);
+  const searchingMedia = signal(false);
+  const searchingRss = signal(false);
+  const loadingMoreScope = signal<string | null>(null);
+  const deepFetchedKeys = signal<Record<string, boolean>>({});
   const subscribingKey = signal<string | null>(null);
   const selectedCmdIdx = signal(0);
   const cmdNavigated = signal(false);
+
+  const mediaResults = computed<MediaSearchResult[]>(() => {
+    const base = liveMediaResults();
+    const seenUrls = new Set(base.map((r) => normDiscoverUrl(r.feedUrl)));
+    return [
+      ...base,
+      ...curatedMediaResults().filter((it) => !seenUrls.has(normDiscoverUrl(it.feedUrl))),
+    ];
+  });
+  const searchingDiscover = computed(
+    () => searchingSocial() || searchingMedia() || searchingRss()
+  );
 
   let searchSeq = 0;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -75,12 +92,17 @@ export function CommandModal() {
     searchSeq++;
     knowledgeHits.set([]);
     knowledgeTotal.set(0);
-    mediaResults.set([]);
+    liveMediaResults.set([]);
+    curatedMediaResults.set([]);
     mediaWarning.set(null);
     socialResults.set([]);
     rssResults.set([]);
     searchingLocal.set(false);
-    searchingDiscover.set(false);
+    searchingSocial.set(false);
+    searchingMedia.set(false);
+    searchingRss.set(false);
+    loadingMoreScope.set(null);
+    deepFetchedKeys.set({});
   }
 
   function closeModal() {
@@ -141,7 +163,7 @@ export function CommandModal() {
     if (!q || isCommandOnlyMode() || isLinkMode()) return [];
     return qiaomuSources()
       .filter((s) => `${s.name} ${s.originalName ?? ""} ${s.divider} ${s.category}`.toLowerCase().includes(q))
-      .slice(0, 8);
+      .slice(0, 24);
   });
 
   const bookMatches = computed<HackerBookEntry[]>(() => {
@@ -150,7 +172,7 @@ export function CommandModal() {
     const entries = hbCatalog()?.entries ?? [];
     return entries
       .filter((b) => `${b.t} ${b.tz ?? ""} ${(b.a || []).join(" ")}`.toLowerCase().includes(q))
-      .slice(0, 6);
+      .slice(0, 24);
   });
 
   async function runUnifiedSearch(rawQ: string) {
@@ -161,9 +183,14 @@ export function CommandModal() {
       return;
     }
     const seq = ++searchSeq;
+    const socialOn = sipSettings().showSocial !== false;
     searchingLocal.set(true);
-    searchingDiscover.set(true);
+    searchingRss.set(true);
+    searchingMedia.set(true);
+    searchingSocial.set(socialOn);
     mediaWarning.set(null);
+    loadingMoreScope.set(null);
+    deepFetchedKeys.set({});
 
     const localPromise = sipApi
       .hybridSearchKnowledge({ query: q, limit: 12 })
@@ -182,43 +209,116 @@ export function CommandModal() {
         if (seq === searchSeq) searchingLocal.set(false);
       });
 
-    const socialOn = sipSettings().showSocial !== false;
-    const discoverPromise = Promise.all([
-      sipApi.searchMedia(q).catch((e) => ({ results: [] as MediaSearchResult[], warning: String(e) })),
-      sipApi.queryDiscovery("all", q, 30).catch(() => ({ items: [] as DiscoveryItem[], total: 0 })),
-      socialOn
-        ? sipApi.searchSocialPeople(q, "all").catch(() => ({ results: [] as SocialSearchPerson[] }))
-        : Promise.resolve({ results: [] as SocialSearchPerson[] }),
-    ])
-      .then(([mRes, dRes, sRes]) => {
+    const discoveryPromise = sipApi
+      .queryDiscovery("all", q, 30)
+      .then((dRes) => {
         if (seq !== searchSeq) return;
-        const baseMedia = mRes.results ?? [];
-        const seenUrls = new Set(baseMedia.map((r) => normDiscoverUrl(r.feedUrl)));
-        const pickMedia: MediaSearchResult[] = dRes.items
-          .filter((it) => it.kind === "media" && !seenUrls.has(normDiscoverUrl(it.url)))
-          .map((it) => ({
-            title: it.name,
-            origTitle: it.name,
-            author: it.subtitle,
-            intro: it.description,
-            cover: it.cover ?? null,
-            feedUrl: it.url,
-            source: it.isVideo ? "youtube" : "podcast",
-            isVideo: it.isVideo,
-            hasDeep: it.hasDeep,
-            curated: true,
-            subscribed: false,
-          }));
-        mediaResults.set([...baseMedia, ...pickMedia]);
-        mediaWarning.set(mRes.warning ?? null);
-        rssResults.set(dRes.items.filter((it) => it.kind === "rss"));
-        socialResults.set(sRes.results ?? []);
+        const items = dRes.items ?? [];
+        rssResults.set(items.filter((it) => it.kind === "rss"));
+        curatedMediaResults.set(
+          items
+            .filter((it) => it.kind === "media")
+            .map((it) => ({
+              title: it.name,
+              origTitle: it.name,
+              author: it.subtitle,
+              intro: it.description,
+              cover: it.cover ?? null,
+              feedUrl: it.url,
+              source: it.isVideo ? "youtube" : "podcast",
+              isVideo: it.isVideo,
+              hasDeep: it.hasDeep,
+              curated: true,
+              subscribed: false,
+            }))
+        );
+      })
+      .catch(() => {
+        if (seq === searchSeq) {
+          rssResults.set([]);
+          curatedMediaResults.set([]);
+        }
       })
       .finally(() => {
-        if (seq === searchSeq) searchingDiscover.set(false);
+        if (seq === searchSeq) searchingRss.set(false);
       });
 
-    await Promise.all([localPromise, discoverPromise]);
+    const socialPromise = socialOn
+      ? sipApi
+          .searchSocialPeople(q, "all", 36)
+          .then((sRes) => {
+            if (seq !== searchSeq) return;
+            socialResults.set(sRes.results ?? []);
+          })
+          .catch(() => {
+            if (seq === searchSeq) socialResults.set([]);
+          })
+          .finally(() => {
+            if (seq === searchSeq) searchingSocial.set(false);
+          })
+      : Promise.resolve();
+
+    const mediaPromise = sipApi
+      .searchMedia(q)
+      .then((mRes) => {
+        if (seq !== searchSeq) return;
+        liveMediaResults.set(mRes.results ?? []);
+        mediaWarning.set(mRes.warning ?? null);
+      })
+      .catch((e) => {
+        if (seq === searchSeq) {
+          liveMediaResults.set([]);
+          mediaWarning.set(String(e));
+        }
+      })
+      .finally(() => {
+        if (seq === searchSeq) searchingMedia.set(false);
+      });
+
+    await Promise.all([localPromise, discoveryPromise, socialPromise, mediaPromise]);
+  }
+
+  async function handleLoadMore(scope: CommandSearchScope, socialPlatform: string) {
+    const q = query().trim();
+    if (!q) return;
+    const key = scope === "social" ? `social:${socialPlatform}` : scope;
+    if (loadingMoreScope() || deepFetchedKeys()[key]) return;
+    const seq = searchSeq;
+    loadingMoreScope.set(key);
+    try {
+      if (scope === "social") {
+        const res = await sipApi.searchSocialPeople(
+          q,
+          socialPlatform === "all" ? "all" : socialPlatform,
+          50
+        );
+        if (seq !== searchSeq) return;
+        const existing = socialResults();
+        const seen = new Set(existing.map((p) => normDiscoverUrl(p.inputUrl)));
+        const appended = (res.results ?? []).filter(
+          (p) => !seen.has(normDiscoverUrl(p.inputUrl))
+        );
+        if (appended.length > 0) {
+          socialResults.set([...existing, ...appended]);
+        }
+        deepFetchedKeys.set({ ...deepFetchedKeys(), [key]: true });
+      } else if (scope === "local") {
+        const res = await sipApi.hybridSearchKnowledge({ query: q, limit: 30 });
+        if (seq !== searchSeq) return;
+        knowledgeHits.set(res.hits ?? []);
+        knowledgeTotal.set(res.total ?? (res.hits ?? []).length);
+        deepFetchedKeys.set({ ...deepFetchedKeys(), [key]: true });
+      } else if (scope === "rss") {
+        const res = await sipApi.queryDiscovery("all", q, 60);
+        if (seq !== searchSeq) return;
+        rssResults.set((res.items ?? []).filter((it) => it.kind === "rss"));
+        deepFetchedKeys.set({ ...deepFetchedKeys(), [key]: true });
+      }
+    } catch {
+      // Keep current results intact on transient failure
+    } finally {
+      if (loadingMoreScope() === key) loadingMoreScope.set(null);
+    }
   }
 
   effect(() => {
@@ -540,6 +640,11 @@ export function CommandModal() {
                   isLinkMode={() => isLinkMode()}
                   searchingLocal={() => searchingLocal()}
                   searchingDiscover={() => searchingDiscover()}
+                  searchingSocial={() => searchingSocial()}
+                  searchingMedia={() => searchingMedia()}
+                  searchingRss={() => searchingRss()}
+                  loadingMoreScope={() => loadingMoreScope()}
+                  deepFetchedKeys={() => deepFetchedKeys()}
                   knowledgeHits={() => knowledgeHits()}
                   knowledgeTotal={() => knowledgeTotal()}
                   mediaResults={() => mediaResults()}
@@ -553,6 +658,7 @@ export function CommandModal() {
                   onPreviewTarget={(target) => previewTarget.set(target)}
                   onSubscribeSource={(opts) => void handleSubscribeSource(opts)}
                   onOpenSubscribedChannel={handleOpenSubscribedChannel}
+                  onLoadMore={(scope, pf) => void handleLoadMore(scope, pf)}
                   onOpenBookDiscover={(bq) => {
                     closeModal();
                     openDiscoverBookFromCommand(bq);

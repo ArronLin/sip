@@ -1,6 +1,6 @@
 /**
- * [INPUT]: study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, hn, hn_discussion, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
- * [OUTPUT]: 提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新（`/rss/personal/batch`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
+ * [INPUT]: system_fonts 提供本机字体列表查询。study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, hn, hn_discussion, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
+ * [OUTPUT]: 提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
  * [POS]: Single unified IPC router bridging TSX UI requests to Rust RSS/SubCast/AI modules
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@ use crate::{
     ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools,
     book_webdav, cards, discovery, hn, hn_discussion, kindle_sync, knowledge, mcp_server, media,
     obsidian_source, recommender, rss_api, rss_db::RssDb, social, state::SipState, stats,
-    web_archive, weread_sync, x_bookmarks, x_sync_sources,
+    system_fonts, web_archive, weread_sync, x_bookmarks, x_sync_sources,
 };
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -673,6 +673,43 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let folders = db.list_feed_folders();
             json!({ "personalFeeds": feeds, "folders": folders })
         }
+        "/rss/personal/restore" => {
+            let feeds: Vec<crate::rss_db::PersonalFeed> = payload
+                .get("feeds")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default();
+            let db = state.rss_db.lock();
+            let restored = db.restore_personal_feeds(&feeds)?;
+            let personal_feeds = db.list_personal_feeds()?;
+            let folders = db.list_feed_folders();
+            json!({
+                "restored": restored,
+                "personalFeeds": personal_feeds,
+                "folders": folders,
+            })
+        }
+        "/rss/sources/batch-read" => {
+            let source_ids: Vec<String> = payload
+                .get("sourceIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let db = state.rss_db.lock();
+            let count = db.batch_mark_sources_read(&source_ids)?;
+            let personal_feeds = db.list_personal_feeds()?;
+            let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
+            json!({
+                "count": count,
+                "personalFeeds": personal_feeds,
+                "obsidianSources": obsidian_sources,
+            })
+        }
         "/rss/folders/list" => {
             let db = state.rss_db.lock();
             json!({
@@ -916,9 +953,14 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("缺少 videoId"))?;
             let fresh = payload.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+            let mode = payload
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             state
                 .rt
-                .block_on(media::resolve_video_stream(&state, video_id, fresh))?
+                .block_on(media::resolve_video_stream(&state, video_id, mode, fresh))?
         }
         "/media/transcript/fetch" => {
             let id = payload
@@ -1547,6 +1589,13 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state.book_db.lock().save_appearance(&next)?;
             json!({ "appearance": next })
         }
+        "/fonts/system" => {
+            let refresh = payload
+                .get("refresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            json!({ "fonts": system_fonts::list_system_fonts(refresh) })
+        }
         "/books/font/import" => {
             let file_name = payload
                 .get("fileName")
@@ -1556,7 +1605,18 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .get("base64")
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("缺少字体数据"))?;
-            book_tools::import_custom_font(&state, file_name, b64)?
+            let apply_to_book = payload
+                .get("applyToBook")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            book_tools::import_custom_font(&state, file_name, b64, apply_to_book)?
+        }
+        "/books/font/delete" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少字体 ID"))?;
+            book_tools::delete_custom_font(&state, id)?
         }
         "/books/bookmark/add" => {
             let book_id = payload
@@ -1850,6 +1910,14 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .unwrap_or("x");
             social::logout_platform_cookie(&state, platform)?
         }
+        "/social/clear-webview" => {
+            let platform = payload
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("x");
+            let cleared = crate::wk_cookies::clear_platform_wk_cookies(platform);
+            json!({ "ok": true, "clearedCookies": cleared })
+        }
         "/social/test" => {
             let platform = payload
                 .get("platform")
@@ -1862,9 +1930,13 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/social/search" => {
             let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
             let platform = payload.get("platform").and_then(Value::as_str);
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
             state
                 .rt
-                .block_on(social::search_people(&state, query, platform))?
+                .block_on(social::search_people(&state, query, platform, limit))?
         }
         "/social/readwise-leaderboard" => {
             let mode = payload.get("mode").and_then(Value::as_str).unwrap_or("threads");
@@ -1891,6 +1963,29 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state
                 .rt
                 .block_on(social::resolve_jike_video_for_post(&state, input, post_type))?
+        }
+        "/social/weibo-following" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let refresh = payload.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .rt
+                .block_on(crate::weibo::list_weibo_following(&state, query, refresh))?
+        }
+        "/social/weibo-video" => {
+            let input = payload
+                .get("input")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 input"))?;
+            state
+                .rt
+                .block_on(crate::weibo::resolve_weibo_video_for_post(&state, input))?
+        }
+        "/social/zhihu-following" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let refresh = payload.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .rt
+                .block_on(crate::zhihu::list_zhihu_following(&state, query, refresh))?
         }
         "/social/preview" => {
             let input = payload

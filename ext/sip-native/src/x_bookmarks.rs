@@ -174,6 +174,8 @@ pub struct XSyncSettings {
     pub api_user_id: String,
     #[serde(default)]
     pub api_username: String,
+    #[serde(default = "default_true")]
+    pub timeline_prefer_official_api: bool,
 }
 
 fn default_true() -> bool {
@@ -193,6 +195,7 @@ impl Default for XSyncSettings {
             api_client_id: String::new(),
             api_user_id: String::new(),
             api_username: String::new(),
+            timeline_prefer_official_api: true,
         }
     }
 }
@@ -310,6 +313,9 @@ pub fn save_x_sync_settings(state: &SipState, patch: &Value) -> Result<XSyncSett
     }
     if let Some(v) = patch.get("apiUsername").and_then(Value::as_str) {
         current.api_username = v.trim().to_string();
+    }
+    if let Some(v) = patch.get("timelinePreferOfficialApi").and_then(Value::as_bool) {
+        current.timeline_prefer_official_api = v;
     }
     let raw = serde_json::to_string(&current)?;
     state.rss_db.lock().set_kv("x_sync_settings", &raw)?;

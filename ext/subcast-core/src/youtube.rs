@@ -27,14 +27,18 @@ fn clients() -> Vec<(String, String, Option<u32>)> {
 
 const CLIENTS: &[(&str, &str, Option<u32>)] = &[
     ("ANDROID", "20.10.38", Some(34)),
-    ("IOS", "20.10.3", None),
+    ("IOS", "21.02.3", None),
     ("ANDROID_VR", "1.60.19", Some(32)),
+    ("IOS", "20.10.3", None),
 ];
 
 fn client_headers(name: &str, version: &str) -> Option<(&'static str, String)> {
     match name {
         "ANDROID" => Some(("3", format!("com.google.android.youtube/{version} (Linux; U; Android 14) gzip"))),
-        "IOS" => Some(("5", format!("com.google.ios.youtube/{version} (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"))),
+        "IOS" => {
+            let os = if version.starts_with("21.") { "18_3_2" } else { "17_5_1" };
+            Some(("5", format!("com.google.ios.youtube/{version} (iPhone16,2; U; CPU iOS {os} like Mac OS X;)")))
+        }
         "ANDROID_VR" => Some(("28", format!("com.google.android.apps.youtube.vr.oculus/{version} (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"))),
         "MWEB" => Some(("2", format!("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"))),
         "TVHTML5" => Some(("7", format!("Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"))),
@@ -348,41 +352,106 @@ pub async fn adaptive_pair(video_id: &str, max_h: u32) -> Option<(String, String
 
 /// Fast native InnerTube HLS manifest lookup (avoids 15-30s yt-dlp cold start when IOS client provides hlsManifestUrl).
 pub async fn hls_stream(video_id: &str) -> Option<(String, Option<f64>, Vec<(String, String)>)> {
-    let ios_ver = clients()
+    let mut versions: Vec<String> = clients()
         .into_iter()
-        .find(|(n, _, _)| n == "IOS")
+        .filter(|(n, _, _)| n == "IOS")
         .map(|(_, v, _)| v)
-        .unwrap_or_else(|| "20.10.3".to_string());
-    let body = json!({
-        "context": { "client": { "clientName": "IOS", "clientVersion": ios_ver, "hl": "en" } },
-        "videoId": video_id,
-        "contentCheckOk": true,
-        "racyCheckOk": true
-    });
-    let mut req = net::client()
-        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-        .timeout(std::time::Duration::from_secs(8));
-    let mut headers = Vec::new();
-    if let Some((cid, ua)) = client_headers("IOS", &ios_ver) {
-        req = req
-            .header("X-YouTube-Client-Name", cid)
-            .header("X-YouTube-Client-Version", &ios_ver)
-            .header("User-Agent", &ua);
-        headers.push(("User-Agent".to_string(), ua));
+        .collect();
+    for fallback in ["21.02.3", "20.10.3"] {
+        if !versions.iter().any(|v| v == fallback) {
+            versions.push(fallback.to_string());
+        }
     }
-    let r = req.json(&body).send().await.ok()?;
-    if !r.status().is_success() { return None; }
-    let player = r.json::<Value>().await.ok()?;
-    if playability_error(&player).is_some() { return None; }
-    let hls_url = player["streamingData"]["hlsManifestUrl"]
-        .as_str()
-        .filter(|u| u.starts_with("https://"))?
-        .to_string();
-    let duration = player["videoDetails"]["lengthSeconds"]
-        .as_str()
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|&d| d > 0.0);
-    Some((hls_url, duration, headers))
+    for ios_ver in versions {
+        let body = json!({
+            "context": { "client": { "clientName": "IOS", "clientVersion": ios_ver, "hl": "en" } },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let mut req = net::client()
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .timeout(std::time::Duration::from_secs(8));
+        let mut headers = Vec::new();
+        if let Some((cid, ua)) = client_headers("IOS", &ios_ver) {
+            req = req
+                .header("X-YouTube-Client-Name", cid)
+                .header("X-YouTube-Client-Version", &ios_ver)
+                .header("User-Agent", &ua);
+            headers.push(("User-Agent".to_string(), ua));
+        }
+        let Ok(r) = req.json(&body).send().await else { continue };
+        if !r.status().is_success() { continue; }
+        let Ok(player) = r.json::<Value>().await else { continue };
+        if playability_error(&player).is_some() { continue; }
+        let Some(hls_url) = player["streamingData"]["hlsManifestUrl"]
+            .as_str()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_string)
+        else { continue };
+        // Verify manifest is reachable and actually starts with #EXTM3U before returning/caching.
+        let mut probe = net::client().get(&hls_url).timeout(std::time::Duration::from_secs(6));
+        for (k, v) in &headers {
+            probe = probe.header(k.as_str(), v.as_str());
+        }
+        let Ok(mr) = probe.send().await else { continue };
+        if !mr.status().is_success() { continue; }
+        let Ok(text) = mr.text().await else { continue };
+        if !text.trim_start().starts_with("#EXTM3U") { continue; }
+        let duration = player["videoDetails"]["lengthSeconds"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|&d| d > 0.0);
+        return Some((hls_url, duration, headers));
+    }
+    None
+}
+
+/// Fast native InnerTube progressive MP4 lookup using ANDROID_VR / ANDROID clients.
+pub async fn progressive_mp4(video_id: &str) -> Option<(String, Option<f64>, Vec<(String, String)>)> {
+    for (name, version, sdk) in [("ANDROID_VR", "1.60.19", Some(32u32)), ("ANDROID", "20.10.38", Some(34u32))] {
+        let mut client = json!({ "clientName": name, "clientVersion": version, "hl": "en" });
+        if let Some(sdk) = sdk { client["androidSdkVersion"] = json!(sdk); }
+        let body = json!({ "context": { "client": client }, "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true });
+        let mut req = net::client()
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .timeout(std::time::Duration::from_secs(8));
+        let mut headers = Vec::new();
+        if let Some((cid, ua)) = client_headers(name, version) {
+            req = req
+                .header("X-YouTube-Client-Name", cid)
+                .header("X-YouTube-Client-Version", version)
+                .header("User-Agent", &ua);
+            headers.push(("User-Agent".to_string(), ua));
+        }
+        let Ok(r) = req.json(&body).send().await else { continue };
+        if !r.status().is_success() { continue; }
+        let Ok(player) = r.json::<Value>().await else { continue };
+        if playability_error(&player).is_some() { continue; }
+        let Some(formats) = player["streamingData"]["formats"].as_array() else { continue };
+        let best = formats.iter()
+            .filter(|f| f["url"].as_str().is_some_and(|u| u.starts_with("https://")))
+            .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("video/mp4")))
+            .max_by_key(|f| {
+                let disp = f["audioTrack"]["displayName"].as_str().unwrap_or("").to_lowercase();
+                let is_orig = if disp.contains("original") {
+                    2i64
+                } else if disp.contains("dub") {
+                    0i64
+                } else {
+                    1i64
+                };
+                (is_orig, f["height"].as_i64().unwrap_or(0), f["bitrate"].as_i64().unwrap_or(0))
+            });
+        let Some(url) = best.and_then(|f| f["url"].as_str()).map(str::to_string) else { continue };
+        if !audio_url_playable(&url, &headers).await { continue; }
+        let duration = player["videoDetails"]["lengthSeconds"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|&d| d > 0.0);
+        return Some((url, duration, headers));
+    }
+    None
 }
 
 /// Verifies that an audio URL serves full/open-range playback rather than YouTube's 1 MiB PO-token wall

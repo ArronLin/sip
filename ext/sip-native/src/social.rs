@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on state::SipState, rss_db::{PersonalFeed, RssArticle}, rss_api::{parse_feed_xml, sha256_short}, hn, x_client, reqwest, regex, serde_json, chrono
- * [OUTPUT]: exports X / Weibo / Bluesky / Jike (users + topics + live search + following import) / RSSHub social target resolver, live person & topic search, platform connector registry, Bluesky 4-embed extractor, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, connection test, and unified social AI material builder
+ * [INPUT]: depends on state::SipState, rss_db::{PersonalFeed, RssArticle}, rss_api::{parse_feed_xml, sha256_short}, hn, social_filter, weibo, x_client, reqwest, regex, serde_json, chrono
+ * [OUTPUT]: exports X / Weibo (users + SuperTopics + live search + following import + longtext + single-post clip) / Bluesky / Jike (users + topics + live search + following import) / RSSHub social target resolver, live person & topic search, platform connector registry, Bluesky 4-embed extractor, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, connection test, and unified social AI material builder
  * [POS]: Native social subscription engine in ext/sip-native unifying micro-posts into Sip's local RSS/Knowledge pipeline
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -21,10 +21,10 @@ pub const KEY_ZHIHU_COOKIE: &str = "social_zhihu_cookie";
 pub const KEY_XHS_COOKIE: &str = "social_xhs_cookie";
 pub const KEY_RSSHUB_KEY: &str = "social_rsshub_key";
 
-const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
-const DESKTOP_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
+pub(crate) const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
+pub(crate) const DESKTOP_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
 
-fn extract_xsrf_from_cookie(cookie: &str) -> Option<String> {
+pub(crate) fn extract_xsrf_from_cookie(cookie: &str) -> Option<String> {
     for part in cookie.split(';') {
         if let Some((k, v)) = part.trim().split_once('=') {
             if k.trim().eq_ignore_ascii_case("XSRF-TOKEN") {
@@ -138,6 +138,7 @@ pub enum SocialTarget {
     X { handle: String },
     WeiboUid { uid: String },
     WeiboName { name: String },
+    WeiboSuperTopic { container_id: String },
     Bluesky { handle: String },
     Jike { id: String },
     JikeTopic { id: String },
@@ -163,6 +164,9 @@ impl SocialTarget {
             SocialTarget::X { handle } => format!("https://x.com/{handle}"),
             SocialTarget::WeiboUid { uid } => format!("https://weibo.com/u/{uid}"),
             SocialTarget::WeiboName { name } => format!("https://weibo.com/n/{name}"),
+            SocialTarget::WeiboSuperTopic { container_id } => {
+                format!("https://weibo.com/p/{container_id}")
+            }
             SocialTarget::Bluesky { handle } => format!("https://bsky.app/profile/{handle}"),
             SocialTarget::Jike { id } => format!("https://web.okjike.com/u/{id}"),
             SocialTarget::JikeTopic { id } => format!("https://web.okjike.com/topic/{id}"),
@@ -205,7 +209,9 @@ impl SocialTarget {
     pub fn platform(&self) -> &'static str {
         match self {
             SocialTarget::X { .. } => "x",
-            SocialTarget::WeiboUid { .. } | SocialTarget::WeiboName { .. } => "weibo",
+            SocialTarget::WeiboUid { .. }
+            | SocialTarget::WeiboName { .. }
+            | SocialTarget::WeiboSuperTopic { .. } => "weibo",
             SocialTarget::Bluesky { .. } => "bluesky",
             SocialTarget::Jike { .. } | SocialTarget::JikeTopic { .. } => "jike",
             SocialTarget::ZhihuPeople { .. } | SocialTarget::ZhihuColumn { .. } => "zhihu",
@@ -268,6 +274,10 @@ impl SocialTarget {
             SocialTarget::X { handle } => format!("@{handle}"),
             SocialTarget::WeiboUid { uid } => format!("uid:{uid}"),
             SocialTarget::WeiboName { name } => name.clone(),
+            SocialTarget::WeiboSuperTopic { container_id } => {
+                let short: String = container_id.chars().take(12).collect();
+                format!("超话:{short}")
+            }
             SocialTarget::Bluesky { handle } => format!("@{handle}"),
             SocialTarget::Jike { id } => {
                 let short: String = id.chars().take(12).collect();
@@ -348,6 +358,9 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
         }
     }
     if let Some(rest) = trimmed.strip_prefix("weibo:").or_else(|| trimmed.strip_prefix("wb:")) {
+        if let Some(cid) = crate::weibo::extract_weibo_supertopic_id(trimmed) {
+            return Some(SocialTarget::WeiboSuperTopic { container_id: cid });
+        }
         let v = rest.trim().trim_start_matches('@');
         if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()) {
             return Some(SocialTarget::WeiboUid { uid: v.to_string() });
@@ -379,6 +392,17 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
     }
     if let Some(rest) = trimmed.strip_prefix("zhihu:") {
         let token = rest.trim().trim_matches('/');
+        if let Some(col_id) = token
+            .strip_prefix("column:")
+            .or_else(|| token.strip_prefix("zhuanlan:"))
+        {
+            let clean = col_id.trim().trim_matches('/');
+            if !clean.is_empty() {
+                return Some(SocialTarget::ZhihuColumn {
+                    id: clean.to_string(),
+                });
+            }
+        }
         if !token.is_empty() {
             return Some(SocialTarget::ZhihuPeople { token: token.to_string() });
         }
@@ -518,6 +542,9 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
                 || host == "m.weibo.cn"
                 || host == "weibo.cn"
             {
+                if let Some(cid) = crate::weibo::extract_weibo_supertopic_id(&with_scheme) {
+                    return Some(SocialTarget::WeiboSuperTopic { container_id: cid });
+                }
                 if segs.len() >= 2 && (segs[0] == "u" || segs[0] == "profile") {
                     if segs[1].chars().all(|c| c.is_ascii_digit()) {
                         return Some(SocialTarget::WeiboUid {
@@ -532,7 +559,14 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
                     }
                 }
                 if let Some(first) = segs.first() {
-                    if first.chars().all(|c| c.is_ascii_digit()) && first.len() >= 5 {
+                    if first.chars().all(|c| c.is_ascii_digit())
+                        && first.len() >= 5
+                        && (segs.len() == 1
+                            || matches!(
+                                segs.get(1).copied(),
+                                Some("profile" | "home" | "fans" | "follow")
+                            ))
+                    {
                         return Some(SocialTarget::WeiboUid {
                             uid: (*first).to_string(),
                         });
@@ -752,7 +786,7 @@ pub fn expand_rsshub_url(state: &SipState, route: &str) -> String {
     url
 }
 
-fn get_secret(state: &SipState, slot: &str) -> Option<String> {
+pub(crate) fn get_secret(state: &SipState, slot: &str) -> Option<String> {
     state
         .local_keys
         .lock()
@@ -832,10 +866,10 @@ pub fn list_platform_specs(state: &SipState) -> Vec<SocialPlatformSpec> {
             short_label: "知乎".to_string(),
             auth_kind: "webkit_login".to_string(),
             login_url: Some("https://www.zhihu.com/signin".to_string()),
-            placeholder: "https://www.zhihu.com/people/用户".to_string(),
+            placeholder: "https://www.zhihu.com/people/用户 或 /column/专栏ID".to_string(),
             connected: has_zh,
             account_mask: zh_mask,
-            supports_search: false,
+            supports_search: true,
         },
         SocialPlatformSpec {
             id: "xiaohongshu".to_string(),
@@ -905,6 +939,8 @@ pub fn get_social_config(state: &SipState) -> Value {
     let (has_xhs, xhs_mask) = mask_secret(get_secret(state, KEY_XHS_COOKIE));
     let (has_rh, rh_mask) = mask_secret(get_secret(state, KEY_RSSHUB_KEY));
     let (x_circuit_open, x_circuit_rem, x_circuit_reason) = crate::x_client::circuit_status();
+    let x_sync = crate::x_bookmarks::load_x_sync_settings(state);
+    let x_official_connected = crate::x_sync_sources::is_official_x_api_connected(state);
     let platforms = list_platform_specs(state);
     json!({
         "showSocial": settings.show_social,
@@ -915,6 +951,9 @@ pub fn get_social_config(state: &SipState) -> Value {
         "twitterApiMask": tw_mask,
         "xCookieConfigured": has_x,
         "xCookieMask": x_mask,
+        "xOfficialApiConnected": x_official_connected,
+        "xOfficialApiUsername": x_sync.api_username,
+        "xTimelinePreferOfficialApi": x_sync.timeline_prefer_official_api,
         "jikeCookieConfigured": has_jk,
         "jikeCookieMask": jk_mask,
         "zhihuCookieConfigured": has_zh,
@@ -956,12 +995,14 @@ pub fn capture_webview_cookie(state: &SipState, platform: &str) -> Result<Value>
         }
         "weibo" => {
             state.set_local_api_key(KEY_WEIBO_COOKIE, &extracted)?;
+            crate::weibo::invalidate_weibo_following_cache();
         }
         "jike" => {
             state.set_local_api_key(KEY_JIKE_COOKIE, &extracted)?;
         }
         "zhihu" => {
             state.set_local_api_key(KEY_ZHIHU_COOKIE, &extracted)?;
+            crate::zhihu::invalidate_zhihu_following_cache();
         }
         "xiaohongshu" => {
             state.set_local_api_key(KEY_XHS_COOKIE, &extracted)?;
@@ -982,6 +1023,7 @@ pub fn logout_platform_cookie(state: &SipState, platform: &str) -> Result<Value>
         }
         "weibo" => {
             state.set_local_api_key(KEY_WEIBO_COOKIE, "")?;
+            crate::weibo::invalidate_weibo_following_cache();
         }
         "jike" => {
             state.set_local_api_key(KEY_JIKE_COOKIE, "")?;
@@ -989,6 +1031,7 @@ pub fn logout_platform_cookie(state: &SipState, platform: &str) -> Result<Value>
         }
         "zhihu" => {
             state.set_local_api_key(KEY_ZHIHU_COOKIE, "")?;
+            crate::zhihu::invalidate_zhihu_following_cache();
         }
         "xiaohongshu" => {
             state.set_local_api_key(KEY_XHS_COOKIE, "")?;
@@ -1014,6 +1057,15 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
         settings.show_social = show;
         state.rss_db.lock().save_sip_settings(&settings)?;
     }
+    if let Some(prefer) = payload
+        .get("xTimelinePreferOfficialApi")
+        .and_then(Value::as_bool)
+    {
+        crate::x_bookmarks::save_x_sync_settings(
+            state,
+            &json!({ "timelinePreferOfficialApi": prefer }),
+        )?;
+    }
     for (field, slot) in [
         ("weiboCookie", KEY_WEIBO_COOKIE),
         ("twitterApiKey", KEY_TWITTERAPI_KEY),
@@ -1025,21 +1077,41 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
     ] {
         if let Some(v) = payload.get(field).and_then(Value::as_str) {
             let clean = v.trim();
+            if slot == KEY_TWITTERAPI_KEY && !clean.is_empty() {
+                let lower = clean.to_ascii_lowercase();
+                if clean.starts_with('/')
+                    || clean.starts_with('~')
+                    || clean.chars().any(char::is_whitespace)
+                    || [".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"]
+                        .iter()
+                        .any(|ext| lower.ends_with(ext))
+                {
+                    return Err(anyhow!(
+                        "请输入有效的 TwitterAPI.io Key（不要粘贴本地文件路径或包含空格的文本）"
+                    ));
+                }
+            }
             state.set_local_api_key(slot, clean)?;
             if slot == KEY_X_COOKIE {
                 crate::x_client::reset_circuit_breaker();
                 if clean.is_empty() {
                     crate::wk_cookies::clear_platform_wk_cookies("x");
                 }
-            } else if slot == KEY_WEIBO_COOKIE && clean.is_empty() {
-                crate::wk_cookies::clear_platform_wk_cookies("weibo");
+            } else if slot == KEY_WEIBO_COOKIE {
+                crate::weibo::invalidate_weibo_following_cache();
+                if clean.is_empty() {
+                    crate::wk_cookies::clear_platform_wk_cookies("weibo");
+                }
             } else if slot == KEY_JIKE_COOKIE {
                 invalidate_jike_following_cache();
                 if clean.is_empty() {
                     crate::wk_cookies::clear_platform_wk_cookies("jike");
                 }
-            } else if slot == KEY_ZHIHU_COOKIE && clean.is_empty() {
-                crate::wk_cookies::clear_platform_wk_cookies("zhihu");
+            } else if slot == KEY_ZHIHU_COOKIE {
+                crate::zhihu::invalidate_zhihu_following_cache();
+                if clean.is_empty() {
+                    crate::wk_cookies::clear_platform_wk_cookies("zhihu");
+                }
             } else if slot == KEY_XHS_COOKIE && clean.is_empty() {
                 crate::wk_cookies::clear_platform_wk_cookies("xiaohongshu");
             }
@@ -1071,6 +1143,7 @@ pub fn normalize_social_media_url(raw: &str) -> String {
             || low.contains("twimg.com")
             || low.contains("ruguoapp.com")
             || low.contains("jellow.site")
+            || low.contains("zhimg.com")
         {
             s = format!("https://{rest}");
         }
@@ -1078,7 +1151,7 @@ pub fn normalize_social_media_url(raw: &str) -> String {
     s
 }
 
-fn proxy_if_needed(_state: &SipState, url: &str) -> String {
+pub(crate) fn proxy_if_needed(_state: &SipState, url: &str) -> String {
     normalize_social_media_url(url)
 }
 
@@ -1373,16 +1446,20 @@ pub fn build_article_ai_material(state: &SipState, article: &RssArticle, max_cha
     full.chars().take(max_chars).collect()
 }
 
-fn extract_all_images(html: &str) -> Vec<String> {
-    static IMG_RE: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r#"(?i)<img[^>]+src=["']([^"']+)["']"#).unwrap());
+pub(crate) fn extract_all_images(html: &str) -> Vec<String> {
+    static IMG_TAG_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r#"(?is)<img\b(?:[^>"']|"[^"]*"|'[^']*')*>"#).unwrap());
+    static SRC_ATTR_RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r#"(?is)\bsrc=(?:"([^"]*)"|'([^']*)')"#).unwrap());
     let mut out = Vec::new();
-    for cap in IMG_RE.captures_iter(html) {
-        if let Some(m) = cap.get(1) {
-            let u = m.as_str().trim();
-            if u.starts_with("http://") || u.starts_with("https://") {
-                if !out.iter().any(|x| x == u) {
-                    out.push(u.to_string());
+    for tag in IMG_TAG_RE.find_iter(html) {
+        if let Some(cap) = SRC_ATTR_RE.captures(tag.as_str()) {
+            if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
+                let u = m.as_str().trim();
+                if u.starts_with("http://") || u.starts_with("https://") {
+                    if !out.iter().any(|x| x == u) {
+                        out.push(u.to_string());
+                    }
                 }
             }
         }
@@ -1393,7 +1470,7 @@ fn extract_all_images(html: &str) -> Vec<String> {
     out
 }
 
-fn make_post_title(text: &str, author: &str) -> String {
+pub(crate) fn make_post_title(text: &str, author: &str) -> String {
     let first_line = text
         .lines()
         .map(str::trim)
@@ -1409,6 +1486,20 @@ fn make_post_title(text: &str, author: &str) -> String {
     }
 }
 
+fn clean_weibo_text(raw: &str) -> String {
+    let s = raw
+        .replace('\u{200b}', "")
+        .trim()
+        .to_string();
+    let s = s
+        .strip_suffix("...展开")
+        .or_else(|| s.strip_suffix("…展开"))
+        .or_else(|| s.strip_suffix("...全文"))
+        .or_else(|| s.strip_suffix("…全文"))
+        .unwrap_or(&s);
+    s.trim().to_string()
+}
+
 fn parse_weibo_time_ms(raw: &str) -> i64 {
     let s = raw.trim();
     if s.is_empty() {
@@ -1420,9 +1511,13 @@ fn parse_weibo_time_ms(raw: &str) -> i64 {
     if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(s) {
         return dt.timestamp_millis();
     }
-    let now = chrono::Utc::now().timestamp_millis();
+    let now_utc = chrono::Utc::now();
+    let now = now_utc.timestamp_millis();
     if s.contains("刚刚") {
         return now;
+    }
+    if let Some(sec) = s.strip_suffix("秒前").and_then(|n| n.trim().parse::<i64>().ok()) {
+        return now - sec * 1_000;
     }
     if let Some(m) = s.strip_suffix("分钟前").and_then(|n| n.trim().parse::<i64>().ok()) {
         return now - m * 60_000;
@@ -1430,7 +1525,64 @@ fn parse_weibo_time_ms(raw: &str) -> i64 {
     if let Some(h) = s.strip_suffix("小时前").and_then(|n| n.trim().parse::<i64>().ok()) {
         return now - h * 3_600_000;
     }
+    let tz8 = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    if let Some(rest) = s.strip_prefix("昨天").map(str::trim) {
+        if let Ok(t) = chrono::NaiveTime::parse_from_str(rest, "%H:%M") {
+            let local_today = now_utc.with_timezone(&tz8).date_naive();
+            if let Some(yday) = local_today.pred_opt() {
+                if let Some(dt) = yday.and_time(t).and_local_timezone(tz8).single() {
+                    return dt.timestamp_millis();
+                }
+            }
+        }
+    }
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        if let Some(dt) = d.and_hms_opt(12, 0, 0).and_then(|ndt| ndt.and_local_timezone(tz8).single()) {
+            return dt.timestamp_millis();
+        }
+    }
+    if let Some((mm, dd)) = s.split_once('-').and_then(|(m, d)| {
+        let mn = m.trim().parse::<u32>().ok()?;
+        let dn = d.trim().parse::<u32>().ok()?;
+        Some((mn, dn))
+    }) {
+        let cur_year = chrono::Datelike::year(&now_utc.with_timezone(&tz8));
+        if let Some(d) = chrono::NaiveDate::from_ymd_opt(cur_year, mm, dd) {
+            if let Some(dt) = d.and_hms_opt(12, 0, 0).and_then(|ndt| ndt.and_local_timezone(tz8).single()) {
+                return dt.timestamp_millis();
+            }
+        }
+    }
     now
+}
+
+fn extract_weibo_playback_url(mi: &Value) -> Option<String> {
+    if let Some(url) = mi
+        .get("mp4_720p_mp4")
+        .or_else(|| mi.get("mp4_hd_url"))
+        .or_else(|| mi.get("stream_url_hd"))
+        .or_else(|| mi.get("mp4_sd_url"))
+        .or_else(|| mi.get("stream_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("http"))
+    {
+        return Some(normalize_social_media_url(url));
+    }
+    if let Some(arr) = mi.get("playback_list").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(u) = item
+                .pointer("/play_info/url")
+                .or_else(|| item.get("url"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.starts_with("http"))
+            {
+                return Some(normalize_social_media_url(u));
+            }
+        }
+    }
+    None
 }
 
 fn extract_weibo_video_and_links(
@@ -1457,17 +1609,7 @@ fn extract_weibo_video_and_links(
             .filter(|s| !s.is_empty())
             .map(&proxy_fn);
         if let Some(mi) = pi.get("media_info") {
-            let v_url = mi
-                .get("mp4_720p_mp4")
-                .or_else(|| mi.get("mp4_hd_url"))
-                .or_else(|| mi.get("stream_url_hd"))
-                .or_else(|| mi.get("mp4_sd_url"))
-                .or_else(|| mi.get("stream_url"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| s.starts_with("http"))
-                .map(|u| normalize_social_media_url(&u));
-            if let Some(url) = v_url {
+            if let Some(url) = extract_weibo_playback_url(mi) {
                 let dur = mi.get("duration").and_then(Value::as_i64).map(|d| d * 1000);
                 video = Some(SocialVideoMeta {
                     url,
@@ -1507,6 +1649,33 @@ fn extract_weibo_video_and_links(
                         thumb: poster,
                         domain: domain_from_url(page_url),
                     });
+                }
+            }
+        }
+    }
+
+    if video.is_none() {
+        if let Some(items) = mblog.pointer("/mix_media_info/items").and_then(Value::as_array) {
+            for item in items {
+                if item.get("type").and_then(Value::as_str) == Some("video") {
+                    let data = item.get("data").unwrap_or(&Value::Null);
+                    let mi = data.get("media_info").unwrap_or(data);
+                    if let Some(url) = extract_weibo_playback_url(mi) {
+                        let poster = data
+                            .pointer("/page_pic/url")
+                            .or_else(|| data.get("page_pic").filter(|v| v.is_string()))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(&proxy_fn);
+                        let dur = mi.get("duration").and_then(Value::as_i64).map(|d| d * 1000);
+                        video = Some(SocialVideoMeta {
+                            url,
+                            poster,
+                            duration_ms: dur,
+                            is_gif: false,
+                        });
+                        break;
+                    }
                 }
             }
         }
@@ -1555,7 +1724,7 @@ fn extract_weibo_video_and_links(
     (video, links)
 }
 
-fn parse_weibo_cards_json(
+pub(crate) fn parse_weibo_cards_json(
     state: &SipState,
     feed_id: &str,
     uid: &str,
@@ -1565,8 +1734,10 @@ fn parse_weibo_cards_json(
 ) -> Vec<RssArticle> {
     let mut out = Vec::new();
     for card in cards {
-        if card.get("card_type").and_then(Value::as_i64) != Some(9) {
-            continue;
+        if let Some(ct) = card.get("card_type").and_then(Value::as_i64) {
+            if ct != 9 {
+                continue;
+            }
         }
         let Some(mblog) = card.get("mblog") else {
             continue;
@@ -1574,8 +1745,8 @@ fn parse_weibo_cards_json(
         let mid = mblog
             .get("id")
             .or_else(|| mblog.get("mid"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
+            .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .unwrap_or_default();
         if mid.is_empty() {
             continue;
         }
@@ -1583,7 +1754,7 @@ fn parse_weibo_cards_json(
             .get("text")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let mut plain = strip_tags_keep_breaks(&recover_weibo_html_links(raw_html));
+        let mut plain = clean_weibo_text(&strip_tags_keep_breaks(&recover_weibo_html_links(raw_html)));
         let created_at = mblog
             .get("created_at")
             .and_then(Value::as_str)
@@ -1607,20 +1778,10 @@ fn parse_weibo_cards_json(
         let (video, links) = extract_weibo_video_and_links(&|u| proxy_if_needed(state, u), mblog, &mut plain);
 
         let quoted = mblog.get("retweeted_status").and_then(|rt| {
-            let mut rt_text = strip_tags_keep_breaks(&recover_weibo_html_links(
+            let mut rt_text = clean_weibo_text(&strip_tags_keep_breaks(&recover_weibo_html_links(
                 rt.get("text").and_then(Value::as_str).unwrap_or(""),
-            ));
+            )));
             let (rt_video, _) = extract_weibo_video_and_links(&|u| proxy_if_needed(state, u), rt, &mut rt_text);
-            if rt_text.is_empty() && rt_video.is_none() {
-                return None;
-            }
-            let rt_user = rt
-                .get("user")
-                .and_then(|u| u.get("screen_name"))
-                .and_then(Value::as_str)
-                .unwrap_or("原博主")
-                .to_string();
-            let rt_id = rt.get("id").and_then(Value::as_str).unwrap_or("");
             let mut rt_imgs = Vec::new();
             if let Some(pics) = rt.get("pics").and_then(Value::as_array) {
                 for p in pics.iter().take(4) {
@@ -1634,6 +1795,20 @@ fn parse_weibo_cards_json(
                     }
                 }
             }
+            if rt_text.is_empty() && rt_video.is_none() && rt_imgs.is_empty() {
+                return None;
+            }
+            let rt_user = rt
+                .get("user")
+                .and_then(|u| u.get("screen_name"))
+                .and_then(Value::as_str)
+                .unwrap_or("原博主")
+                .to_string();
+            let rt_id = rt
+                .get("id")
+                .or_else(|| rt.get("mid"))
+                .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
+                .unwrap_or_default();
             Some(SocialQuotedPost {
                 author: rt_user.clone(),
                 handle: format!("@{rt_user}"),
@@ -1648,19 +1823,38 @@ fn parse_weibo_cards_json(
             })
         });
 
-        let author = mblog
-            .get("user")
-            .and_then(|u| u.get("screen_name"))
+        let post_user = mblog.get("user").unwrap_or(&Value::Null);
+        let author = post_user
+            .get("screen_name")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or(user_name)
             .to_string();
+        let author_uid = post_user
+            .get("idstr")
+            .or_else(|| post_user.get("id"))
+            .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .unwrap_or_default();
+        let post_avatar = post_user
+            .get("avatar_hd")
+            .or_else(|| post_user.get("profile_image_url"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|u| proxy_if_needed(state, u))
+            .or_else(|| avatar.clone());
+        let handle = if !uid.is_empty() {
+            format!("uid:{uid}")
+        } else if !author_uid.is_empty() {
+            format!("uid:{author_uid}")
+        } else {
+            author.clone()
+        };
 
         let meta = SocialPostMeta {
             platform: "weibo".to_string(),
             author: author.clone(),
-            handle: format!("uid:{uid}"),
-            avatar: avatar.clone(),
+            handle,
+            avatar: post_avatar,
             images: images.clone(),
             video: video.clone(),
             quoted: quoted.clone(),
@@ -1690,7 +1884,9 @@ fn parse_weibo_cards_json(
             .first()
             .cloned()
             .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
-            .or_else(|| links.first().and_then(|c| c.thumb.clone()));
+            .or_else(|| links.first().and_then(|c| c.thumb.clone()))
+            .or_else(|| quoted.as_ref().and_then(|q| q.images.first().cloned()))
+            .or_else(|| quoted.as_ref().and_then(|q| q.video.as_ref().and_then(|v| v.poster.clone())));
 
         out.push(RssArticle {
             id: format!("social:wb:{mid}"),
@@ -1732,39 +1928,68 @@ fn extract_weibo_desktop_pics(
     max_pics: usize,
 ) -> Vec<String> {
     let mut images = Vec::new();
-    let Some(pic_infos) = item.get("pic_infos").and_then(Value::as_object) else {
-        return images;
-    };
-    let ordered_ids: Vec<String> = item
-        .get("pic_ids")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(String::from)
-                .collect()
-        })
-        .filter(|v: &Vec<String>| !v.is_empty())
-        .unwrap_or_else(|| pic_infos.keys().cloned().collect());
+    let mut seen = std::collections::HashSet::new();
+    if let Some(pic_infos) = item.get("pic_infos").and_then(Value::as_object) {
+        let ordered_ids: Vec<String> = item
+            .get("pic_ids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| pic_infos.keys().cloned().collect());
 
-    for pid in ordered_ids.into_iter().take(max_pics) {
-        if let Some(info) = pic_infos.get(&pid) {
-            if let Some(u) = info
-                .pointer("/largest/url")
-                .or_else(|| info.pointer("/original/url"))
-                .or_else(|| info.pointer("/large/url"))
-                .or_else(|| info.pointer("/bmiddle/url"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                images.push(proxy_fn(u));
+        for pid in ordered_ids.into_iter().take(max_pics) {
+            if let Some(info) = pic_infos.get(&pid) {
+                if let Some(u) = info
+                    .pointer("/largest/url")
+                    .or_else(|| info.pointer("/original/url"))
+                    .or_else(|| info.pointer("/large/url"))
+                    .or_else(|| info.pointer("/bmiddle/url"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let pu = proxy_fn(u);
+                    if seen.insert(pu.clone()) {
+                        images.push(pu);
+                    }
+                }
+            }
+        }
+    }
+    if images.len() < max_pics {
+        if let Some(items) = item.pointer("/mix_media_info/items").and_then(Value::as_array) {
+            for mi in items {
+                if mi.get("type").and_then(Value::as_str) != Some("pic") {
+                    continue;
+                }
+                let data = mi.get("data").unwrap_or(&Value::Null);
+                if let Some(u) = data
+                    .pointer("/largest/url")
+                    .or_else(|| data.pointer("/original/url"))
+                    .or_else(|| data.pointer("/large/url"))
+                    .or_else(|| data.get("url"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let pu = proxy_fn(u);
+                    if seen.insert(pu.clone()) {
+                        images.push(pu);
+                        if images.len() >= max_pics {
+                            break;
+                        }
+                    }
+                }
             }
         }
     }
     images
 }
 
-fn parse_weibo_desktop_ajax_list(
+pub(crate) fn parse_weibo_desktop_ajax_list(
     proxy_fn: impl Fn(&str) -> String,
     feed_id: &str,
     uid: &str,
@@ -1795,58 +2020,69 @@ fn parse_weibo_desktop_ajax_list(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
 
-        let mut raw_text = mblog
-            .get("text_raw")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| {
-                strip_tags_keep_breaks(&recover_weibo_html_links(
-                    mblog.get("text").and_then(Value::as_str).unwrap_or(""),
-                ))
-            });
-        let created_at = mblog.get("created_at").and_then(Value::as_str).unwrap_or("");
-        let ts = parse_weibo_time_ms(created_at);
-        let link = match mblogid {
-            Some(bid) => format!("https://weibo.com/{uid}/{bid}"),
-            None => format!("https://m.weibo.cn/detail/{mid}"),
-        };
-
-        let user = mblog.get("user").unwrap_or(&Value::Null);
-        let author = user
-            .get("screen_name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&display_name)
-            .to_string();
-        if display_name == uid && !author.is_empty() {
-            display_name = author.clone();
-        }
-        if avatar.is_none() {
-            avatar = user
-                .get("avatar_hd")
-                .or_else(|| user.get("avatar_large"))
-                .or_else(|| user.get("profile_image_url"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(|u| proxy_fn(u));
-        }
-
-        let images = extract_weibo_desktop_pics(&proxy_fn, mblog, 9);
-        let (video, links) = extract_weibo_video_and_links(&proxy_fn, mblog, &mut raw_text);
-        let quoted = mblog.get("retweeted_status").and_then(|rt| {
-            let mut rt_text = rt
+        let mut raw_text = clean_weibo_text(
+            &mblog
                 .get("text_raw")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| {
                     strip_tags_keep_breaks(&recover_weibo_html_links(
-                        rt.get("text").and_then(Value::as_str).unwrap_or(""),
+                        mblog.get("text").and_then(Value::as_str).unwrap_or(""),
                     ))
-                });
+                }),
+        );
+        let created_at = mblog.get("created_at").and_then(Value::as_str).unwrap_or("");
+        let ts = parse_weibo_time_ms(created_at);
+
+        let user = mblog.get("user").unwrap_or(&Value::Null);
+        let author_uid = user
+            .get("idstr")
+            .or_else(|| user.get("id"))
+            .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .unwrap_or_default();
+        let link_uid = if !uid.is_empty() { uid } else { author_uid.as_str() };
+        let link = match (mblogid, link_uid.is_empty()) {
+            (Some(bid), false) => format!("https://weibo.com/{link_uid}/{bid}"),
+            _ => format!("https://m.weibo.cn/detail/{mid}"),
+        };
+        let author = user
+            .get("screen_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&display_name)
+            .to_string();
+        if !uid.is_empty() && display_name == uid && !author.is_empty() {
+            display_name = author.clone();
+        }
+        let post_avatar = user
+            .get("avatar_hd")
+            .or_else(|| user.get("avatar_large"))
+            .or_else(|| user.get("profile_image_url"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|u| proxy_fn(u));
+        if avatar.is_none() && post_avatar.is_some() {
+            avatar = post_avatar.clone();
+        }
+
+        let images = extract_weibo_desktop_pics(&proxy_fn, mblog, 9);
+        let (video, links) = extract_weibo_video_and_links(&proxy_fn, mblog, &mut raw_text);
+        let quoted = mblog.get("retweeted_status").and_then(|rt| {
+            let mut rt_text = clean_weibo_text(
+                &rt.get("text_raw")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| {
+                        strip_tags_keep_breaks(&recover_weibo_html_links(
+                            rt.get("text").and_then(Value::as_str).unwrap_or(""),
+                        ))
+                    }),
+            );
             let (rt_video, _) = extract_weibo_video_and_links(&proxy_fn, rt, &mut rt_text);
-            if rt_text.is_empty() && rt_video.is_none() {
+            let rt_imgs = extract_weibo_desktop_pics(&proxy_fn, rt, 4);
+            if rt_text.is_empty() && rt_video.is_none() && rt_imgs.is_empty() {
                 return None;
             }
             let rt_user = rt
@@ -1860,7 +2096,6 @@ fn parse_weibo_desktop_ajax_list(
                 .or_else(|| rt.get("id"))
                 .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
                 .unwrap_or_default();
-            let rt_imgs = extract_weibo_desktop_pics(&proxy_fn, rt, 4);
             Some(SocialQuotedPost {
                 author: rt_user.clone(),
                 handle: format!("@{rt_user}"),
@@ -1875,11 +2110,19 @@ fn parse_weibo_desktop_ajax_list(
             })
         });
 
+        let handle = if !uid.is_empty() {
+            format!("uid:{uid}")
+        } else if !author_uid.is_empty() {
+            format!("uid:{author_uid}")
+        } else {
+            author.clone()
+        };
+
         let meta = SocialPostMeta {
             platform: "weibo".to_string(),
             author: author.clone(),
-            handle: format!("uid:{uid}"),
-            avatar: avatar.clone(),
+            handle,
+            avatar: post_avatar.or_else(|| avatar.clone()),
             images: images.clone(),
             video: video.clone(),
             quoted: quoted.clone(),
@@ -1909,7 +2152,9 @@ fn parse_weibo_desktop_ajax_list(
             .first()
             .cloned()
             .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
-            .or_else(|| links.first().and_then(|c| c.thumb.clone()));
+            .or_else(|| links.first().and_then(|c| c.thumb.clone()))
+            .or_else(|| quoted.as_ref().and_then(|q| q.images.first().cloned()))
+            .or_else(|| quoted.as_ref().and_then(|q| q.video.as_ref().and_then(|v| v.poster.clone())));
 
         out.push(RssArticle {
             id: format!("social:wb:{mid}"),
@@ -1976,11 +2221,12 @@ async fn fetch_weibo_desktop_ajax(
     if v.get("ok").and_then(Value::as_i64) != Some(1) {
         return Err(anyhow!("weibo.com 登录态失效或风控拦截，请重新登录微博"));
     }
-    let list = v
+    let mut list = v
         .pointer("/data/list")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    crate::weibo::hydrate_weibo_desktop_longtext(state, cookie, &mut list).await;
     let (name, avatar, articles) = parse_weibo_desktop_ajax_list(
         |u| proxy_if_needed(state, u),
         feed_id,
@@ -2083,11 +2329,12 @@ async fn fetch_weibo_user(
             return Err(anyhow!("m.weibo.cn 动态流返回 HTTP {}", t_resp.status().as_u16()));
         }
         let tv: Value = t_resp.json().await?;
-        let cards = tv
+        let mut cards = tv
             .pointer("/data/cards")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        crate::weibo::hydrate_weibo_mobile_longtext(state, cookie.as_deref(), &mut cards).await;
         let articles = parse_weibo_cards_json(state, feed_id, uid, &screen_name, avatar.clone(), &cards);
         Ok((screen_name, avatar, articles))
     }
@@ -2110,7 +2357,7 @@ async fn fetch_weibo_user(
                 Err(e) => errs.push(e.to_string()),
             }
             Err(anyhow!(
-                "无法读取该微博动态（{}）。请在「设置 → 订阅与分组 → 动态订阅」点击「重新登录微博」或配置自建 RSSHub。",
+                "无法读取该微博动态（{}）。请在「设置 → 社交与 X 书签」点击「重新登录微博」或配置自建 RSSHub。",
                 errs.join("；")
             ))
         }
@@ -2139,6 +2386,11 @@ fn parse_twitterapi_tweets(
             continue;
         }
         let author_obj = tw.get("author").unwrap_or(&Value::Null);
+        if crate::social_filter::is_x_tweet_sensitive(tw, tw)
+            || crate::social_filter::is_x_user_sensitive(author_obj)
+        {
+            continue;
+        }
         let name = author_obj
             .get("name")
             .and_then(Value::as_str)
@@ -2210,6 +2462,10 @@ fn parse_twitterapi_tweets(
             &expanded_tw_text,
             !images.is_empty() || video.is_some() || quoted.is_some(),
         );
+        let link_urls: Vec<String> = links.iter().map(|l| l.url.clone()).collect();
+        if crate::social_filter::is_nsfw_post_text(&text, &link_urls) {
+            continue;
+        }
         let meta = SocialPostMeta {
             platform: "x".to_string(),
             author: name.clone(),
@@ -2295,8 +2551,80 @@ async fn fetch_x_user(
     let mut errs: Vec<String> = Vec::new();
     let mut x_cookie_err: Option<String> = None;
 
-    // Strategy 1: TwitterAPI.io (BYOK — highest reliability, zero account ban risk)
-    if let Some(api_key) = get_secret(state, KEY_TWITTERAPI_KEY) {
+    let x_official_connected = crate::x_sync_sources::is_official_x_api_connected(state);
+    let prefer_official = crate::x_bookmarks::load_x_sync_settings(state).timeline_prefer_official_api;
+
+    // Strategy 1 (default when authorized): Official X API v2
+    if x_official_connected && prefer_official {
+        match crate::x_sync_sources::fetch_x_user_via_official_api(state, feed_id, clean).await {
+            Ok((name, avatar, arts)) if !arts.is_empty() => {
+                return Ok(SocialFetchOutcome {
+                    title: name,
+                    avatar,
+                    site_url: Some(site_url),
+                    articles: arts,
+                    fetch_mode: "x_official_api",
+                    notice: None,
+                });
+            }
+            Ok(_) => errs.push("官方 X API 未返回推文".to_string()),
+            Err(e) => errs.push(e.to_string()),
+        }
+    }
+
+    // Strategy 2: Local X Account Cookie direct GraphQL (chronological latest + 4 safety guardrails)
+    if get_secret(state, KEY_X_COOKIE).is_some() {
+        match crate::x_client::fetch_x_user_via_cookie(state, feed_id, clean, bypass_cooldown).await
+        {
+            Ok((name, avatar, arts)) if !arts.is_empty() => {
+                return Ok(SocialFetchOutcome {
+                    title: name,
+                    avatar,
+                    site_url: Some(site_url),
+                    articles: arts,
+                    fetch_mode: "x_cookie",
+                    notice: None,
+                });
+            }
+            Ok(_) => {
+                let msg = "未返回推文".to_string();
+                errs.push(format!("X Cookie {msg}"));
+                x_cookie_err = Some(msg);
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("账号本身不可用") {
+                    return Err(anyhow::anyhow!(msg));
+                }
+                errs.push(format!("X Cookie {msg}"));
+                x_cookie_err = Some(msg);
+            }
+        }
+    }
+
+    // Strategy 3: Official X API v2 fallback when user toggled cookie-first
+    if x_official_connected && !prefer_official {
+        match crate::x_sync_sources::fetch_x_user_via_official_api(state, feed_id, clean).await {
+            Ok((name, avatar, arts)) if !arts.is_empty() => {
+                return Ok(SocialFetchOutcome {
+                    title: name,
+                    avatar,
+                    site_url: Some(site_url),
+                    articles: arts,
+                    fetch_mode: "x_official_api",
+                    notice: None,
+                });
+            }
+            Ok(_) => errs.push("官方 X API 未返回推文".to_string()),
+            Err(e) => errs.push(e.to_string()),
+        }
+    }
+
+    // Strategy 4: TwitterAPI.io (legacy/compat BYOK; skip obviously corrupt path values)
+    if let Some(api_key) = get_secret(state, KEY_TWITTERAPI_KEY).filter(|k| {
+        let t = k.trim();
+        !t.starts_with('/') && !t.starts_with('~') && !t.chars().any(char::is_whitespace)
+    }) {
         let url = format!(
             "https://api.twitterapi.io/twitter/user/last_tweets?userName={}",
             urlencoding::encode(clean)
@@ -2327,36 +2655,6 @@ async fn fetch_x_user(
             }
             Ok(resp) => errs.push(format!("TwitterAPI.io HTTP {}", resp.status().as_u16())),
             Err(e) => errs.push(format!("TwitterAPI.io {e}")),
-        }
-    }
-
-    // Strategy 2: Local X Sub-Account Cookie direct GraphQL (chronological latest + 4 safety guardrails)
-    if get_secret(state, KEY_X_COOKIE).is_some() {
-        match crate::x_client::fetch_x_user_via_cookie(state, feed_id, clean, bypass_cooldown).await
-        {
-            Ok((name, avatar, arts)) if !arts.is_empty() => {
-                return Ok(SocialFetchOutcome {
-                    title: name,
-                    avatar,
-                    site_url: Some(site_url),
-                    articles: arts,
-                    fetch_mode: "x_cookie",
-                    notice: None,
-                });
-            }
-            Ok(_) => {
-                let msg = "未返回推文".to_string();
-                errs.push(format!("X Cookie {msg}"));
-                x_cookie_err = Some(msg);
-            }
-            Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("账号本身不可用") {
-                    return Err(anyhow::anyhow!(msg));
-                }
-                errs.push(format!("X Cookie {msg}"));
-                x_cookie_err = Some(msg);
-            }
         }
     }
 
@@ -2480,6 +2778,11 @@ fn parse_x_syndication_html(
             continue;
         }
         let user = tw.get("user").unwrap_or(&Value::Null);
+        if crate::social_filter::is_x_tweet_sensitive(tw, tw)
+            || crate::social_filter::is_x_user_sensitive(user)
+        {
+            continue;
+        }
         let name = user
             .get("name")
             .and_then(Value::as_str)
@@ -2514,6 +2817,10 @@ fn parse_x_syndication_html(
         let (images, video, _) = crate::x_client::extract_x_media(tw, &normalize_social_media_url);
         let (expanded_syn, links) = crate::x_client::expand_x_urls_and_cards(tw, &raw_text, None);
         let clean_syn = clean_social_text(&expanded_syn, !images.is_empty() || video.is_some());
+        let link_urls: Vec<String> = links.iter().map(|l| l.url.clone()).collect();
+        if crate::social_filter::is_nsfw_post_text(&clean_syn, &link_urls) {
+            continue;
+        }
         let meta = SocialPostMeta {
             platform: "x".to_string(),
             author: name.clone(),
@@ -2768,6 +3075,14 @@ async fn fetch_bluesky_user(
             continue;
         }
         let author = post.get("author").unwrap_or(&Value::Null);
+        if crate::social_filter::has_bluesky_nsfw_label(post.get("labels"))
+            || crate::social_filter::has_bluesky_nsfw_label(author.get("labels"))
+            || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/record/labels/values"))
+            || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/embed/record/labels"))
+            || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/embed/record/record/labels"))
+        {
+            continue;
+        }
         let a_handle = author.get("handle").and_then(Value::as_str).unwrap_or(clean);
         let a_name = author
             .get("displayName")
@@ -2820,6 +3135,10 @@ async fn fetch_bluesky_user(
                     }
                 }
             }
+        }
+        let link_urls: Vec<String> = links.iter().map(|l| l.url.clone()).collect();
+        if crate::social_filter::is_nsfw_post_text(&text, &link_urls) {
+            continue;
         }
         let cover_image = images
             .first()
@@ -4003,7 +4322,7 @@ fn friendly_social_http_error(url: &str, code: u16) -> anyhow::Error {
     }
 }
 
-async fn fetch_social_rss_xml(
+pub(crate) async fn fetch_social_rss_xml(
     state: &SipState,
     feed_id: &str,
     url: &str,
@@ -4128,187 +4447,6 @@ async fn fetch_social_rss_xml(
         art.social_meta_json = serde_json::to_string(&meta).ok();
     }
     Ok((title, site_url, articles))
-}
-
-async fn resolve_weibo_name_to_uid(state: &SipState, name: &str) -> Result<String> {
-    let hits = search_weibo_live(state, name).await;
-    if let Some(first) = hits.into_iter().next() {
-        if let Some(uid) = first.input_url.rsplit('/').next() {
-            if uid.chars().all(|c| c.is_ascii_digit()) {
-                return Ok(uid.to_string());
-            }
-        }
-    }
-    Err(anyhow!("未能将微博昵称「{name}」解析为 UID，请直接搜索并选择博主"))
-}
-
-async fn fetch_zhihu_items(
-    state: &SipState,
-    feed_id: &str,
-    api_url: &str,
-    fallback_route: &str,
-    handle: &str,
-    site_url: String,
-    default_title: String,
-) -> Result<(String, Option<String>, String, Vec<RssArticle>)> {
-    let mut req = state
-        .http
-        .get(api_url)
-        .header("User-Agent", DESKTOP_UA)
-        .header("Referer", "https://www.zhihu.com/")
-        .header("Accept", "application/json, text/plain, */*");
-    if let Some(c) = get_secret(state, KEY_ZHIHU_COOKIE) {
-        req = req.header("Cookie", c);
-    }
-
-    let mut api_err: Option<String> = None;
-    if let Ok(resp) = req.send().await {
-        if resp.status().is_success() {
-            if let Ok(v) = resp.json::<Value>().await {
-                let items = v.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
-                let mut articles = Vec::new();
-                let mut resolved_name = default_title.clone();
-                let mut resolved_avatar: Option<String> = None;
-                for item in items {
-                    let obj = item.get("target").unwrap_or(&item);
-                    let id = obj
-                        .get("id")
-                        .and_then(|x| x.as_i64().map(|n| n.to_string()).or_else(|| x.as_str().map(String::from)))
-                        .unwrap_or_else(|| sha256_short(&item.to_string()));
-                    let q_title = obj
-                        .pointer("/question/title")
-                        .and_then(Value::as_str)
-                        .or_else(|| obj.get("title").and_then(Value::as_str))
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    let raw_content = obj
-                        .get("content")
-                        .and_then(Value::as_str)
-                        .or_else(|| obj.get("excerpt").and_then(Value::as_str))
-                        .unwrap_or("");
-                    let plain = strip_tags_keep_breaks(raw_content);
-                    let title = if !q_title.is_empty() {
-                        q_title
-                    } else {
-                        plain.lines().next().unwrap_or("知乎动态").chars().take(60).collect()
-                    };
-                    if let Some(a_name) = obj.pointer("/author/name").and_then(Value::as_str) {
-                        if !a_name.trim().is_empty() {
-                            resolved_name = a_name.trim().to_string();
-                        }
-                    }
-                    if resolved_avatar.is_none() {
-                        resolved_avatar = obj
-                            .pointer("/author/avatar_url")
-                            .and_then(Value::as_str)
-                            .map(|u| proxy_if_needed(state, u));
-                    }
-                    let q_id = obj
-                        .pointer("/question/id")
-                        .and_then(|x| x.as_i64().map(|n| n.to_string()).or_else(|| x.as_str().map(String::from)));
-                    let link = if let Some(qid) = q_id {
-                        format!("https://www.zhihu.com/question/{qid}/answer/{id}")
-                    } else if obj.get("type").and_then(Value::as_str) == Some("article") {
-                        format!("https://zhuanlan.zhihu.com/p/{id}")
-                    } else {
-                        site_url.clone()
-                    };
-                    let ts_sec = obj
-                        .get("updated_time")
-                        .or_else(|| obj.get("created_time"))
-                        .or_else(|| obj.get("updated"))
-                        .or_else(|| obj.get("created"))
-                        .and_then(Value::as_i64)
-                        .unwrap_or_else(|| chrono::Utc::now().timestamp());
-                    let imgs: Vec<String> = extract_all_images(raw_content)
-                        .into_iter()
-                        .map(|u| proxy_if_needed(state, &u))
-                        .collect();
-                    let likes = obj
-                        .get("voteup_count")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    let replies = obj
-                        .get("comment_count")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0);
-                    let content_html = if !raw_content.trim().is_empty() {
-                        raw_content.to_string()
-                    } else {
-                        plain_social_text_to_html(&plain)
-                    };
-                    let meta = SocialPostMeta {
-                        platform: "zhihu".to_string(),
-                        author: resolved_name.clone(),
-                        handle: handle.to_string(),
-                        avatar: resolved_avatar.clone(),
-                        images: imgs.clone(),
-                        video: None,
-                        quoted: None,
-                        link_card: None,
-                        links: Vec::new(),
-                        repost_by: None,
-                        likes,
-                        reposts: 0,
-                        replies,
-                        is_repost: false,
-                        ..Default::default()
-                    };
-                    articles.push(RssArticle {
-                        id: format!("{feed_id}:zhihu:{id}"),
-                        source_id: feed_id.to_string(),
-                        source_name: resolved_name.clone(),
-                        origin: "social".to_string(),
-                        title,
-                        title_zh: None,
-                        summary: plain.chars().take(280).collect(),
-                        link,
-                        image: imgs.first().cloned(),
-                        audio_url: None,
-                        video_url: None,
-                        published: chrono::DateTime::<chrono::Utc>::from_timestamp(ts_sec, 0)
-                            .map(|d| d.to_rfc3339()),
-                        published_ts: ts_sec * 1000,
-                        content_html: Some(content_html),
-                        rewrite_title: None,
-                        rewrite_body: None,
-                        translation_md: None,
-                        is_read: false,
-                        is_bookmarked: false,
-                        has_rewrite: false,
-                        has_translation: false,
-                        local_path: None,
-                        labels: vec!["知乎".to_string()],
-                        doc_note: None,
-                        triage_status: String::new(),
-                        reading_minutes: ((plain.chars().count() / 350).max(1)) as i32,
-                        highlight_count: 0,
-                        social_meta_json: serde_json::to_string(&meta).ok(),
-                    });
-                }
-                if !articles.is_empty() {
-                    return Ok((resolved_name, resolved_avatar, site_url, articles));
-                }
-            }
-        } else {
-            api_err = Some(format!("HTTP {}", resp.status().as_u16()));
-        }
-    }
-
-    let rh_url = expand_rsshub_url(state, fallback_route);
-    if let Ok((title, site, arts)) =
-        fetch_social_rss_xml(state, feed_id, &rh_url, "zhihu", handle, None).await
-    {
-        if !arts.is_empty() {
-            return Ok((title, None, site.unwrap_or(site_url), arts));
-        }
-    }
-
-    Err(anyhow!(
-        "无法读取该知乎主页（{}）。请一键扫码登录知乎后重试。",
-        api_err.unwrap_or_else(|| "需要知乎登录态".to_string())
-    ))
 }
 
 async fn fetch_mastodon_user(
@@ -4606,7 +4744,7 @@ async fn fetch_by_target(
             })
         }
         SocialTarget::WeiboName { name } => {
-            let uid = resolve_weibo_name_to_uid(state, name).await?;
+            let uid = crate::weibo::resolve_weibo_name_to_uid(state, name).await?;
             let (uname, av, site, arts) = fetch_weibo_user(state, feed_id, &uid).await?;
             Ok(SocialFetchOutcome {
                 title: uname,
@@ -4614,6 +4752,18 @@ async fn fetch_by_target(
                 site_url: Some(site),
                 articles: arts,
                 fetch_mode: "weibo_direct",
+                notice: None,
+            })
+        }
+        SocialTarget::WeiboSuperTopic { container_id } => {
+            let (title, av, site, arts) =
+                crate::weibo::fetch_weibo_supertopic(state, feed_id, container_id).await?;
+            Ok(SocialFetchOutcome {
+                title,
+                avatar: av,
+                site_url: Some(site),
+                articles: arts,
+                fetch_mode: "weibo_supertopic",
                 notice: None,
             })
         }
@@ -4654,17 +4804,7 @@ async fn fetch_by_target(
             })
         }
         SocialTarget::ZhihuPeople { token } => {
-            let api = format!("https://www.zhihu.com/api/v4/members/{token}/answers?include=data[*].question,content,voteup_count,comment_count&limit=20&sort_by=created");
-            let (name, av, site, arts) = fetch_zhihu_items(
-                state,
-                feed_id,
-                &api,
-                &format!("zhihu/people/activities/{token}"),
-                &format!("zhihu:{token}"),
-                format!("https://www.zhihu.com/people/{token}"),
-                token.clone(),
-            )
-            .await?;
+            let (name, av, site, arts) = crate::zhihu::fetch_zhihu_person(state, feed_id, token).await?;
             Ok(SocialFetchOutcome {
                 title: name,
                 avatar: av,
@@ -4675,17 +4815,7 @@ async fn fetch_by_target(
             })
         }
         SocialTarget::ZhihuColumn { id } => {
-            let api = format!("https://www.zhihu.com/api/v4/columns/{id}/items?limit=20");
-            let (name, av, site, arts) = fetch_zhihu_items(
-                state,
-                feed_id,
-                &api,
-                &format!("zhihu/zhuanlan/{id}"),
-                &format!("专栏:{id}"),
-                format!("https://zhuanlan.zhihu.com/{id}"),
-                format!("知乎专栏 · {id}"),
-            )
-            .await?;
+            let (name, av, site, arts) = crate::zhihu::fetch_zhihu_column(state, feed_id, id).await?;
             Ok(SocialFetchOutcome {
                 title: name,
                 avatar: av,
@@ -5035,6 +5165,9 @@ pub async fn subscribe_social(
         platform: target.platform().to_string(),
         handle: target.handle_label(),
         avatar_url: outcome.avatar,
+        created_at: now,
+        article_count: outcome.articles.len() as i64,
+        latest_published_ts: outcome.articles.iter().map(|a| a.published_ts).max().unwrap_or(0),
     };
     let count = outcome.articles.len();
     {
@@ -5420,91 +5553,8 @@ pub async fn list_readwise_leaderboard(
     }))
 }
 
-async fn search_weibo_live(state: &SipState, query: &str) -> Vec<SocialSearchPerson> {
-    let container = format!("100103type=3&q={query}&t=0");
-    let url = format!(
-        "https://m.weibo.cn/api/container/getIndex?containerid={}",
-        urlencoding::encode(&container)
-    );
-    let mut req = state
-        .http
-        .get(&url)
-        .header("User-Agent", MOBILE_UA)
-        .header("Referer", "https://m.weibo.cn/search")
-        .header("X-Requested-With", "XMLHttpRequest")
-        .header("Accept", "application/json, text/plain, */*");
-    if let Some(c) = get_secret(state, KEY_WEIBO_COOKIE) {
-        req = req.header("Cookie", c);
-    }
-    let Ok(resp) = req.send().await else {
-        return Vec::new();
-    };
-    if !resp.status().is_success() {
-        return Vec::new();
-    }
-    let Ok(v) = resp.json::<Value>().await else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let Some(cards) = v.pointer("/data/cards").and_then(Value::as_array) else {
-        return out;
-    };
-    for card in cards {
-        let group = card
-            .get("card_group")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        for item in group {
-            let Some(user) = item.get("user") else {
-                continue;
-            };
-            let uid = user
-                .get("id")
-                .and_then(|x| x.as_i64().map(|n| n.to_string()).or_else(|| x.as_str().map(String::from)))
-                .unwrap_or_default();
-            let name = user.get("screen_name").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            if uid.is_empty() || name.is_empty() {
-                continue;
-            }
-            let bio = item
-                .get("desc1")
-                .and_then(Value::as_str)
-                .or_else(|| user.get("description").and_then(Value::as_str))
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let followers = item
-                .get("desc2")
-                .and_then(Value::as_str)
-                .or_else(|| user.get("followers_count_str").and_then(Value::as_str))
-                .map(String::from);
-            let avatar = user
-                .get("profile_image_url")
-                .and_then(Value::as_str)
-                .map(|u| proxy_if_needed(state, u));
-            out.push(SocialSearchPerson {
-                id: format!("wb:{uid}"),
-                platform: "weibo".to_string(),
-                name,
-                handle: format!("uid:{uid}"),
-                bio,
-                avatar,
-                followers,
-                input_url: format!("https://weibo.com/u/{uid}"),
-                category: "微博搜索".to_string(),
-                curated: false,
-                subscribed: false,
-            });
-            if out.len() >= 8 {
-                return out;
-            }
-        }
-    }
-    out
-}
-
-async fn search_x_live(state: &SipState, query: &str) -> (Vec<SocialSearchPerson>, bool) {
+async fn search_x_live(state: &SipState, query: &str, max_items: usize) -> (Vec<SocialSearchPerson>, bool) {
+    let cap = max_items.clamp(6, 25);
     let mut out: Vec<SocialSearchPerson> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let has_cookie = crate::x_client::has_x_cookie_configured(state);
@@ -5514,6 +5564,18 @@ async fn search_x_live(state: &SipState, query: &str) -> (Vec<SocialSearchPerson
     if has_cookie {
         if let Ok(users) = crate::x_client::search_x_users_via_cookie(state, query).await {
             for u in users {
+                if u.possibly_sensitive
+                    || crate::social_filter::is_nsfw_profile(&u.name, &u.screen_name, &u.bio)
+                    || crate::social_filter::is_x_spam_burner_handle(
+                        &u.screen_name,
+                        u.verified,
+                        u.has_real_bio,
+                        u.followers,
+                        query,
+                    )
+                {
+                    continue;
+                }
                 let low = u.screen_name.to_ascii_lowercase();
                 if !seen.insert(low) {
                     continue;
@@ -5546,7 +5608,7 @@ async fn search_x_live(state: &SipState, query: &str) -> (Vec<SocialSearchPerson
         }
     }
 
-    if out.len() < 6 {
+    if out.len() < cap.min(8) {
         if let Some(key) = api_key {
             let url = format!(
                 "https://api.twitterapi.io/twitter/user/search?query={}",
@@ -5561,21 +5623,39 @@ async fn search_x_live(state: &SipState, query: &str) -> (Vec<SocialSearchPerson
                             .and_then(Value::as_array)
                             .cloned()
                             .unwrap_or_default();
-                        for u in users.into_iter().take(8) {
+                        for u in users.into_iter().take((cap * 2).min(30)) {
                             let Some(uname) = u.get("userName").or_else(|| u.get("screen_name")).and_then(Value::as_str) else {
                                 continue;
                             };
+                            let name = u.get("name").and_then(Value::as_str).unwrap_or(uname);
+                            let bio = u.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+                            let verified = u
+                                .get("isBlueVerified")
+                                .and_then(Value::as_bool)
+                                .or_else(|| u.get("verified").and_then(Value::as_bool))
+                                .unwrap_or(false);
+                            let followers_num = u.get("followers").and_then(Value::as_i64);
+                            if crate::social_filter::is_x_user_sensitive(&u)
+                                || crate::social_filter::is_nsfw_profile(name, uname, &bio)
+                                || crate::social_filter::is_x_spam_burner_handle(
+                                    uname,
+                                    verified,
+                                    !bio.trim().is_empty(),
+                                    followers_num,
+                                    query,
+                                )
+                            {
+                                continue;
+                            }
                             if !seen.insert(uname.to_ascii_lowercase()) {
                                 continue;
                             }
-                            let name = u.get("name").and_then(Value::as_str).unwrap_or(uname);
-                            let bio = u.get("description").and_then(Value::as_str).unwrap_or("").to_string();
                             let avatar = u
                                 .get("profilePicture")
                                 .or_else(|| u.get("profile_image_url_https"))
                                 .and_then(Value::as_str)
                                 .map(|s| proxy_if_needed(state, s));
-                            let followers = u.get("followers").and_then(Value::as_i64).map(|n| {
+                            let followers = followers_num.map(|n| {
                                 if n >= 10_000 {
                                     format!("{:.1}万 关注", n as f64 / 10_000.0)
                                 } else {
@@ -5591,10 +5671,17 @@ async fn search_x_live(state: &SipState, query: &str) -> (Vec<SocialSearchPerson
                                 avatar,
                                 followers,
                                 input_url: format!("https://x.com/{uname}"),
-                                category: "X 搜索".to_string(),
+                                category: if verified {
+                                    "X 认证".to_string()
+                                } else {
+                                    "X 搜索".to_string()
+                                },
                                 curated: false,
                                 subscribed: false,
                             });
+                            if out.len() >= cap {
+                                break;
+                            }
                         }
                     }
                 }
@@ -5624,10 +5711,13 @@ pub(crate) fn bluesky_actor_matches_query(query: &str, name: &str, handle: &str,
     }
 }
 
-async fn search_bluesky_live(state: &SipState, query: &str) -> Vec<SocialSearchPerson> {
+async fn search_bluesky_live(state: &SipState, query: &str, max_items: usize) -> Vec<SocialSearchPerson> {
+    let cap = max_items.clamp(6, 25);
+    let fetch_limit = (cap * 2).clamp(20, 40);
     let url = format!(
-        "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActors?q={}&limit=8",
-        urlencoding::encode(query)
+        "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActors?q={}&limit={}",
+        urlencoding::encode(query),
+        fetch_limit
     );
     let Ok(resp) = state.http.get(&url).send().await else {
         return Vec::new();
@@ -5642,6 +5732,9 @@ async fn search_bluesky_live(state: &SipState, query: &str) -> Vec<SocialSearchP
     actors
         .into_iter()
         .filter_map(|a| {
+            if crate::social_filter::has_bluesky_nsfw_label(a.get("labels")) {
+                return None;
+            }
             let handle = a.get("handle").and_then(Value::as_str)?;
             let name = a
                 .get("displayName")
@@ -5650,6 +5743,9 @@ async fn search_bluesky_live(state: &SipState, query: &str) -> Vec<SocialSearchP
                 .unwrap_or(handle);
             let bio = a.get("description").and_then(Value::as_str).unwrap_or("").to_string();
             if !bluesky_actor_matches_query(query, name, handle, &bio) {
+                return None;
+            }
+            if crate::social_filter::is_nsfw_profile(name, handle, &bio) {
                 return None;
             }
             let avatar = a.get("avatar").and_then(Value::as_str).map(String::from);
@@ -5667,10 +5763,11 @@ async fn search_bluesky_live(state: &SipState, query: &str) -> Vec<SocialSearchP
                 subscribed: false,
             })
         })
+        .take(cap)
         .collect()
 }
 
-fn format_jike_followers(n: i64) -> String {
+pub(crate) fn format_jike_followers(n: i64) -> String {
     if n >= 10_000 {
         format!("{:.1}万 关注", n as f64 / 10_000.0)
     } else {
@@ -5827,7 +5924,8 @@ pub(crate) fn parse_jike_topics_search(
     out
 }
 
-async fn search_jike_live(state: &SipState, query: &str) -> (Vec<SocialSearchPerson>, bool, bool) {
+async fn search_jike_live(state: &SipState, query: &str, max_items: usize) -> (Vec<SocialSearchPerson>, bool, bool) {
+    let cap = max_items.clamp(10, 25);
     let has_token = get_secret(state, KEY_JIKE_COOKIE)
         .and_then(|c| parse_jike_auth(&c).access_token)
         .is_some();
@@ -5835,7 +5933,7 @@ async fn search_jike_live(state: &SipState, query: &str) -> (Vec<SocialSearchPer
         return (Vec::new(), false, false);
     }
 
-    let integrate_body = json!({ "keywords": query, "limit": 20 });
+    let integrate_body = json!({ "keywords": query, "limit": cap });
     let topics_body = json!({
         "keywords": query,
         "limit": 12,
@@ -5915,7 +6013,7 @@ async fn search_jike_live(state: &SipState, query: &str) -> (Vec<SocialSearchPer
 
     let mut combined = users;
     combined.extend(topics);
-    combined.truncate(16);
+    combined.truncate(cap);
     (combined, true, false)
 }
 
@@ -6249,6 +6347,7 @@ pub async fn search_people(
     state: &SipState,
     query: &str,
     platform_filter: Option<&str>,
+    limit: Option<usize>,
 ) -> Result<Value> {
     let q = query.trim();
     let subscribed_urls: std::collections::HashSet<String> = state
@@ -6265,6 +6364,8 @@ pub async fn search_people(
     let has_jike_auth = get_secret(state, KEY_JIKE_COOKIE)
         .and_then(|c| parse_jike_auth(&c).access_token)
         .is_some();
+    let has_weibo_auth = get_secret(state, KEY_WEIBO_COOKIE).is_some();
+    let has_zhihu_auth = get_secret(state, KEY_ZHIHU_COOKIE).is_some();
     let has_x_live =
         crate::x_client::has_x_cookie_configured(state) || get_secret(state, KEY_TWITTERAPI_KEY).is_some();
 
@@ -6282,6 +6383,10 @@ pub async fn search_people(
             "xLiveAvailable": has_x_live,
             "jikeLiveAvailable": has_jike_auth,
             "jikeAuthExpired": false,
+            "weiboLiveAvailable": has_weibo_auth,
+            "weiboAuthExpired": false,
+            "zhihuLiveAvailable": has_zhihu_auth,
+            "zhihuAuthExpired": false,
         }));
     }
 
@@ -6305,34 +6410,58 @@ pub async fn search_people(
         }
     }
 
-    // 2. Concurrent live search across X (Cookie typeahead / twitterapi.io), Weibo, Bluesky, and Jike
-    let (wb_hits, (x_hits, x_live_available), bsky_hits, (jike_hits, jike_live_available, jike_auth_expired)) = tokio::join!(
+    let max_total = limit.unwrap_or(36).clamp(10, 60);
+    let per_platform_limit = if !pf.is_empty() && pf != "all" {
+        max_total.min(25)
+    } else if max_total > 36 {
+        18
+    } else {
+        12
+    };
+
+    // 2. Concurrent live search across X, Weibo, Bluesky, Jike, and Zhihu
+    let (
+        (wb_hits, weibo_live_available, weibo_auth_expired),
+        (x_hits, x_live_available),
+        bsky_hits,
+        (jike_hits, jike_live_available, jike_auth_expired),
+        (zhihu_hits, zhihu_live_available, zhihu_auth_expired),
+    ) = tokio::join!(
         async {
             if match_pf("weibo") {
-                search_weibo_live(state, q).await
+                crate::weibo::search_weibo_live(state, q, per_platform_limit).await
             } else {
-                Vec::new()
+                (Vec::new(), has_weibo_auth, false)
             }
         },
         async {
             if match_pf("x") {
-                search_x_live(state, q).await
+                search_x_live(state, q, per_platform_limit).await
             } else {
                 (Vec::new(), has_x_live)
             }
         },
         async {
             if match_pf("bluesky") {
-                search_bluesky_live(state, q).await
+                search_bluesky_live(state, q, per_platform_limit).await
             } else {
                 Vec::new()
             }
         },
         async {
             if match_pf("jike") {
-                search_jike_live(state, q).await
+                search_jike_live(state, q, per_platform_limit).await
             } else {
                 (Vec::new(), has_jike_auth, false)
+            }
+        },
+        async {
+            if match_pf("zhihu") {
+                let (mut hits, avail, exp) = crate::zhihu::search_zhihu_live(state, q).await;
+                hits.truncate(per_platform_limit);
+                (hits, avail, exp)
+            } else {
+                (Vec::new(), has_zhihu_auth, false)
             }
         }
     );
@@ -6341,8 +6470,12 @@ pub async fn search_people(
         .into_iter()
         .chain(jike_hits)
         .chain(wb_hits)
+        .chain(zhihu_hits)
         .chain(bsky_hits)
     {
+        if crate::social_filter::is_nsfw_profile(&p.name, &p.handle, &p.bio) {
+            continue;
+        }
         let key = p.input_url.to_ascii_lowercase();
         if seen.insert(key.clone()) {
             p.subscribed = subscribed_urls.contains(&key);
@@ -6397,13 +6530,45 @@ pub async fn search_people(
         }
     }
 
-    results.truncate(30);
+    for p in &mut results {
+        if !p.curated
+            && !p.category.contains("认证")
+            && p.category != "直达账号"
+            && crate::social_filter::is_fan_or_mirror_account(&p.name, &p.handle, &p.bio)
+        {
+            p.category = "搬运/粉丝".to_string();
+        }
+    }
+
+    let mut results = crate::social_filter::rank_social_people(
+        results,
+        |p| {
+            crate::social_filter::score_social_person(
+                q,
+                &p.name,
+                &p.handle,
+                &p.bio,
+                &p.category,
+                p.followers.as_deref(),
+                p.curated,
+                p.subscribed,
+            )
+        },
+        |p| p.platform.as_str(),
+    );
+    results.truncate(max_total);
+    let total = results.len();
     Ok(json!({
         "results": results,
+        "total": total,
         "curatedOnly": false,
         "xLiveAvailable": x_live_available,
         "jikeLiveAvailable": jike_live_available,
         "jikeAuthExpired": jike_auth_expired,
+        "weiboLiveAvailable": weibo_live_available,
+        "weiboAuthExpired": weibo_auth_expired,
+        "zhihuLiveAvailable": zhihu_live_available,
+        "zhihuAuthExpired": zhihu_auth_expired,
     }))
 }
 
@@ -6411,23 +6576,50 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
     let started = std::time::Instant::now();
     match platform {
         "weibo" => {
+            if let Some(cookie) = get_secret(state, KEY_WEIBO_COOKIE) {
+                match crate::weibo::fetch_weibo_current_user(state, &cookie).await? {
+                    Some(acct) => {
+                        let (name, _, _, arts) =
+                            fetch_weibo_user(state, "test:wb", "1749127163").await?;
+                        return Ok(json!({
+                            "ok": true,
+                            "ms": started.elapsed().as_millis() as i64,
+                            "message": format!(
+                                "微博登录态有效（{}），已读取「{name}」最新 {} 条",
+                                acct.screen_name,
+                                arts.len()
+                            ),
+                        }));
+                    }
+                    None => {
+                        return Err(anyhow!(
+                            "微博登录态已失效，请点击「重新登录」扫码刷新凭证"
+                        ));
+                    }
+                }
+            }
             let (name, _, _, arts) = fetch_weibo_user(state, "test:wb", "1749127163").await?;
             Ok(json!({
                 "ok": true,
                 "ms": started.elapsed().as_millis() as i64,
-                "message": format!("微博直连成功（已读取「{name}」最新 {} 条）", arts.len()),
+                "message": format!("微博公开接口直连成功（已读取「{name}」最新 {} 条）", arts.len()),
             }))
         }
         "x" => {
             let outcome = fetch_x_user(state, "test:x", "OpenAI", true).await?;
             let msg = match outcome.fetch_mode {
+                "x_official_api" => format!(
+                    "官方 X API v2 连接正常（已读取「{}」最新 {} 条推文）",
+                    outcome.title,
+                    outcome.articles.len()
+                ),
                 "twitterapi" => format!(
                     "TwitterAPI.io 实时通道成功（已读取「{}」最新 {} 条）",
                     outcome.title,
                     outcome.articles.len()
                 ),
                 "x_cookie" => format!(
-                    "X 小号 Cookie 直连成功（实时最新时间线 · 已读取「{}」最新 {} 条）",
+                    "X 账号直连成功（实时最新时间线 · 已读取「{}」最新 {} 条）",
                     outcome.title,
                     outcome.articles.len()
                 ),
@@ -6437,7 +6629,7 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
                     outcome.articles.len()
                 ),
                 _ => format!(
-                    "免登录公开快照可达（仅历史热门 · 已读取「{}」{} 条；如需实时最新请配置 X 小号 Cookie 或 TwitterAPI.io Key）",
+                    "免登录公开快照可达（仅历史热门 · 已读取「{}」{} 条；如需实时最新请登录 X 账号或授权官方 X API）",
                     outcome.title,
                     outcome.articles.len()
                 ),
@@ -6511,21 +6703,32 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
             }))
         }
         "zhihu" => {
-            let api = "https://www.zhihu.com/api/v4/members/zhang-jia-wei/answers?include=data[*].question,content,voteup_count,comment_count&limit=5&sort_by=created";
-            let (name, _, _, arts) = fetch_zhihu_items(
-                state,
-                "test:zhihu",
-                api,
-                "zhihu/people/activities/zhang-jia-wei",
-                "zhihu:zhang-jia-wei",
-                "https://www.zhihu.com/people/zhang-jia-wei".to_string(),
-                "知乎".to_string(),
-            )
-            .await?;
+            let mut account_label: Option<String> = None;
+            if let Some(cookie) = get_secret(state, KEY_ZHIHU_COOKIE) {
+                match crate::zhihu::fetch_zhihu_current_user(state, &cookie).await {
+                    Ok(info) => {
+                        account_label = Some(info.name);
+                    }
+                    Err((true, msg)) => {
+                        return Ok(json!({
+                            "ok": false,
+                            "ms": started.elapsed().as_millis() as i64,
+                            "message": msg,
+                        }));
+                    }
+                    Err((false, _)) => {}
+                }
+            }
+            let (name, _, _, arts) =
+                crate::zhihu::fetch_zhihu_person(state, "test:zhihu", "zhang-jia-wei").await?;
+            let prefix = match account_label {
+                Some(my_name) => format!("知乎登录态有效（{my_name}）"),
+                None => "知乎直连成功（未登录访客态）".to_string(),
+            };
             Ok(json!({
                 "ok": true,
                 "ms": started.elapsed().as_millis() as i64,
-                "message": format!("知乎直连成功（已读取「{name}」最新 {} 条）", arts.len()),
+                "message": format!("{prefix}，已读取「{name}」最新 {} 条回答与专栏", arts.len()),
             }))
         }
         "xiaohongshu" => {
@@ -6659,8 +6862,8 @@ fn is_single_post_url(url: &str) -> bool {
         || low.contains("v2ex.com/t/")
         || (low.contains("bsky.app/profile/") && low.contains("/post/"))
         || low.contains("okjike.com/originalpost")
-        || low.contains("m.weibo.cn/detail/")
-        || low.contains("m.weibo.cn/status/")
+        || crate::weibo::extract_weibo_post_id_from_url(url).is_some()
+        || crate::zhihu::extract_zhihu_single_target(url).is_some()
 }
 
 #[derive(Debug, Default)]
@@ -7133,6 +7336,18 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
     } else {
         ("rsshub", "网页")
     };
+
+    if platform == "weibo" {
+        if let Some(post_id) = crate::weibo::extract_weibo_post_id_from_url(&url) {
+            return crate::weibo::clip_weibo_single_post(state, &url, &post_id).await;
+        }
+    }
+
+    if platform == "zhihu" {
+        if let Some(target) = crate::zhihu::extract_zhihu_single_target(&url) {
+            return crate::zhihu::clip_zhihu_single_post(state, &url, &target).await;
+        }
+    }
 
     if platform == "xiaohongshu" {
         let wk_url = url.clone();
@@ -8161,5 +8376,79 @@ mod tests {
         let reddit_out = format_article_content_with_social(&reddit_art);
         assert!(reddit_out.contains("【来源平台：Reddit · 作者：r/LocalLLaMA (r/LocalLLaMA)】"));
         assert!(reddit_out.contains("【附带链接】Fast Local Quantization（arxiv.org）"));
+    }
+
+    #[test]
+    fn weibo_desktop_post_url_does_not_resolve_as_profile_and_supertopic_resolves() {
+        assert_eq!(
+            resolve_social_target("https://weibo.com/1749127163/PcAbCdEfG"),
+            None
+        );
+        assert_eq!(
+            resolve_social_target("https://weibo.com/1749127163"),
+            Some(SocialTarget::WeiboUid { uid: "1749127163".into() })
+        );
+        assert_eq!(
+            resolve_social_target("https://weibo.com/p/100808abc123456"),
+            Some(SocialTarget::WeiboSuperTopic { container_id: "100808abc123456".into() })
+        );
+    }
+
+    #[test]
+    fn parses_weibo_mix_media_pure_image_repost_and_chinese_dates() {
+        let list = vec![json!({
+            "idstr": "6001",
+            "mblogid": "PcMix01",
+            "text_raw": "图文混排转发...展开",
+            "created_at": "昨天 14:30",
+            "user": { "idstr": "1749127163", "screen_name": "博主A" },
+            "mix_media_info": {
+                "items": [
+                    { "type": "pic", "data": { "largest": { "url": "https://wx1.sinaimg.cn/large/m1.jpg" } } },
+                    { "type": "video", "data": {
+                        "page_pic": { "url": "https://wx1.sinaimg.cn/large/vp.jpg" },
+                        "media_info": { "playback_list": [{ "play_info": { "url": "https://f.video.weibocdn.com/mix.mp4" } }] }
+                    }}
+                ]
+            },
+            "retweeted_status": {
+                "idstr": "5999",
+                "text_raw": "",
+                "user": { "screen_name": "原图博主" },
+                "pic_ids": ["p1"],
+                "pic_infos": { "p1": { "largest": { "url": "https://wx2.sinaimg.cn/large/rt1.jpg" } } }
+            }
+        })];
+        let (_, _, arts) = parse_weibo_desktop_ajax_list(
+            |u| u.to_string(),
+            "social:wb",
+            "1749127163",
+            "博主A",
+            None,
+            &list,
+        );
+        assert_eq!(arts.len(), 1);
+        assert_eq!(arts[0].title, "图文混排转发");
+        assert_eq!(arts[0].video_url.as_deref(), Some("https://f.video.weibocdn.com/mix.mp4"));
+        let meta: SocialPostMeta = serde_json::from_str(arts[0].social_meta_json.as_deref().unwrap()).unwrap();
+        assert_eq!(meta.images, vec!["https://wx1.sinaimg.cn/large/m1.jpg"]);
+        let q = meta.quoted.expect("pure-image retweeted_status must be preserved");
+        assert_eq!(q.images, vec!["https://wx2.sinaimg.cn/large/rt1.jpg"]);
+
+        assert!(parse_weibo_time_ms("30秒前") > 0);
+        assert!(parse_weibo_time_ms("昨天 14:30") > 0);
+        assert!(parse_weibo_time_ms("2026-12-01") > 0);
+    }
+
+    #[test]
+    fn zhihu_column_prefix_and_single_post_detection_work() {
+        assert_eq!(
+            resolve_social_target("zhihu:column:c_123456"),
+            Some(SocialTarget::ZhihuColumn { id: "c_123456".into() })
+        );
+        assert!(is_single_post_url("https://www.zhihu.com/pin/11223344"));
+        assert!(is_single_post_url("https://www.zhihu.com/p/998877"));
+        assert!(is_single_post_url("https://zhuanlan.zhihu.com/p/998877"));
+        assert!(!is_single_post_url("https://www.zhihu.com/people/zhang-jia-wei"));
     }
 }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on signal/computed/colorScheme/Storage from "nsh", sipApi from ../api/client, types from ../types, theme helpers from ../utils/tokens
- * [OUTPUT]: 管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、单篇预览会话、社交动态源、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [OUTPUT]: 管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、单篇预览会话、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -673,7 +673,7 @@ export async function switchChatModel(providerId: string, model = "") {
 }
 
 const DEFAULT_SETTINGS_SUBTAB: Partial<Record<SettingsPrimarySectionId, string>> = {
-  social: "connectors",
+  social: "x",
   books: "library",
   ai: "engines",
   voice: "asr",
@@ -692,7 +692,7 @@ export function resolveSettingsRoute(
       break;
     case "x_bookmarks":
       section = "social";
-      inferredSub = "x_bookmarks";
+      inferredSub = "x";
       break;
     case "asr":
       section = "voice";
@@ -2052,24 +2052,30 @@ export async function updateQiaomuSourceMeta(
 
 export async function batchUpdateQiaomuSources(
   ids: string[],
-  opts: { group?: string; subscribed?: boolean }
+  opts: { group?: string; subscribed?: boolean; silent?: boolean }
 ) {
   if (ids.length === 0) return false;
   try {
-    const res = await sipApi.batchUpdateQiaomuSources({ ids, ...opts });
+    const res = await sipApi.batchUpdateQiaomuSources({
+      ids,
+      group: opts.group,
+      subscribed: opts.subscribed,
+    });
     qiaomuSources.set(res.qiaomuSources);
     feedFolders.set(res.folders);
     const ch = activeChannel();
     if (ch.mode === "qiaomu" || (ch.mode === "personal" && ch.groupName)) {
       void loadCurrentStream(false);
     }
-    if (opts.subscribed === false) {
-      notify(`已取消订阅 ${ids.length} 个精选源`);
-    } else if (opts.subscribed === true) {
-      notify(`已订阅 ${ids.length} 个精选源`);
-    } else if (opts.group !== undefined) {
-      const g = opts.group.trim();
-      notify(g ? `已将 ${ids.length} 个精选源移至「${g}」` : `已将 ${ids.length} 个精选源移出分组`);
+    if (!opts.silent) {
+      if (opts.subscribed === false) {
+        notify(`已取消订阅 ${ids.length} 个精选源`);
+      } else if (opts.subscribed === true) {
+        notify(`已订阅 ${ids.length} 个精选源`);
+      } else if (opts.group !== undefined) {
+        const g = opts.group.trim();
+        notify(g ? `已将 ${ids.length} 个精选源移至「${g}」` : `已将 ${ids.length} 个精选源移出分组`);
+      }
     }
     return true;
   } catch (e) {
@@ -2080,11 +2086,15 @@ export async function batchUpdateQiaomuSources(
 
 export async function batchUpdatePersonalFeeds(
   ids: string[],
-  opts: { group?: string; delete?: boolean }
+  opts: { group?: string; delete?: boolean; silent?: boolean }
 ) {
   if (ids.length === 0) return false;
   try {
-    const res = await sipApi.batchUpdatePersonalFeeds({ ids, ...opts });
+    const res = await sipApi.batchUpdatePersonalFeeds({
+      ids,
+      group: opts.group,
+      delete: opts.delete,
+    });
     personalFeeds.set(res.personalFeeds);
     feedFolders.set(res.folders);
     const ch = activeChannel();
@@ -2096,15 +2106,87 @@ export async function batchUpdatePersonalFeeds(
     } else if (ch.mode === "personal" && ch.groupName) {
       void loadCurrentStream(false);
     }
-    if (opts.delete) {
-      notify(`已取消 ${ids.length} 个订阅`);
-    } else if (opts.group !== undefined) {
-      const g = opts.group.trim();
-      notify(g ? `已将 ${ids.length} 个订阅移至「${g}」` : `已将 ${ids.length} 个订阅移出分组`);
+    if (!opts.silent) {
+      if (opts.delete) {
+        notify(`已取消 ${ids.length} 个订阅`);
+      } else if (opts.group !== undefined) {
+        const g = opts.group.trim();
+        notify(g ? `已将 ${ids.length} 个订阅移至「${g}」` : `已将 ${ids.length} 个订阅移出分组`);
+      }
     }
     return true;
   } catch (e) {
     notify(`批量操作失败：${String(e)}`, "error");
+    return false;
+  }
+}
+
+export async function restorePersonalFeedsBatch(feeds: PersonalFeed[], silent = false) {
+  if (feeds.length === 0) return false;
+  try {
+    const res = await sipApi.restorePersonalFeeds(feeds);
+    personalFeeds.set(res.personalFeeds);
+    feedFolders.set(res.folders);
+    const ch = activeChannel();
+    if (ch.mode === "personal" || ch.mode === "social") {
+      void loadCurrentStream(false);
+    }
+    if (!silent) {
+      notify(`已恢复 ${res.restored} 个订阅`);
+    }
+    return true;
+  } catch (e) {
+    notify(`恢复订阅失败：${String(e)}`, "error");
+    return false;
+  }
+}
+
+export async function batchMuteSocialFeeds(ids: string[], muted: boolean) {
+  if (ids.length === 0) return false;
+  const cur = sipSettings().mutedSocialFeedIds ?? [];
+  const targetSet = new Set(ids);
+  const next = muted
+    ? Array.from(new Set([...cur, ...ids]))
+    : cur.filter((id) => !targetSet.has(id));
+  await updateSipTypography({ mutedSocialFeedIds: next });
+  notify(
+    muted
+      ? `已将 ${ids.length} 个动态源设为静默（不计未读）`
+      : `已恢复 ${ids.length} 个动态源的未读计数`
+  );
+  return true;
+}
+
+export async function batchMarkSourcesRead(sourceIds: string[]) {
+  if (sourceIds.length === 0) return false;
+  try {
+    const res = await sipApi.batchMarkSourcesRead(sourceIds);
+    const idSet = new Set(sourceIds);
+    articles.update((list) =>
+      list.map((a) => (idSet.has(a.sourceId) ? { ...a, isRead: true } : a))
+    );
+    const cur = activeArticle();
+    if (cur && idSet.has(cur.sourceId)) {
+      activeArticle.set({ ...cur, isRead: true });
+    }
+    if (res.personalFeeds) {
+      personalFeeds.set(res.personalFeeds);
+    } else {
+      personalFeeds.update((list) =>
+        list.map((f) => (idSet.has(f.id) ? { ...f, unreadCount: 0 } : f))
+      );
+    }
+    if (res.obsidianSources) {
+      obsidianSources.set(res.obsidianSources);
+    }
+    notify(
+      res.count > 0
+        ? `已将 ${sourceIds.length} 个订阅源的 ${res.count} 篇内容标为已读`
+        : "所选订阅源暂无未读"
+    );
+    return true;
+  } catch (e) {
+    notify(`批量标为已读失败：${String(e)}`, "error");
     return false;
   }
 }

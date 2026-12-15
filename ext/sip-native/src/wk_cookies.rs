@@ -152,8 +152,17 @@ pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Opti
             if sub.len() < 10 {
                 return None;
             }
+            let has_strong_marker = ["SSOLoginState", "ALF", "SCF"]
+                .iter()
+                .any(|k| pick_cookie(cookies, k, &["weibo.com", "weibo.cn"]).is_some())
+                || pick_cookie(cookies, "MLOGIN", &["weibo.com", "weibo.cn"]) == Some("1");
+            let has_real_subp = pick_cookie(cookies, "SUBP", &["weibo.com", "weibo.cn"])
+                .is_some_and(|subp| !subp.contains("M72-") && !sub.starts_with("_2AkM"));
+            if !has_strong_marker && !has_real_subp {
+                return None;
+            }
             let mut parts = vec![format!("SUB={sub}")];
-            for extra in ["SUBP", "SCF", "ALF", "SSOLoginState", "MLOGIN", "XSRF-TOKEN"] {
+            for extra in ["SUBP", "SCF", "ALF", "SSOLoginState", "MLOGIN", "XSRF-TOKEN", "WBPSESS"] {
                 if let Some(val) = pick_cookie(cookies, extra, &["weibo.com", "weibo.cn"]) {
                     parts.push(format!("{extra}={val}"));
                 }
@@ -253,9 +262,23 @@ mod tests {
             mk("SUB", "_2A25_weibo_com_fresh", ".weibo.com", true),
             mk("SUBP", "0033WrSXqPxfM725", ".weibo.com", false),
             mk("XSRF-TOKEN", "tok123", ".weibo.com", false),
+            mk("WBPSESS", "sess_xyz", ".weibo.com", true),
         ];
         let got = extract_platform_cookie("weibo", &cookies).unwrap();
-        assert_eq!(got, "SUB=_2A25_weibo_com_fresh; SUBP=0033WrSXqPxfM725; XSRF-TOKEN=tok123");
+        assert_eq!(
+            got,
+            "SUB=_2A25_weibo_com_fresh; SUBP=0033WrSXqPxfM725; XSRF-TOKEN=tok123; WBPSESS=sess_xyz"
+        );
+    }
+
+    #[test]
+    fn ignores_weibo_guest_sub_and_visitor_subp() {
+        let guest_only = vec![
+            mk("SUB", "_2AkMWguestVisitorToken123456", ".weibo.com", true),
+            mk("SUBP", "0033WrSXqPxfM72-Ws9jqgMF55529P9D9WW_guest", ".weibo.com", false),
+            mk("XSRF-TOKEN", "guest_xsrf", ".weibo.com", false),
+        ];
+        assert_eq!(extract_platform_cookie("weibo", &guest_only), None);
     }
 
     #[test]

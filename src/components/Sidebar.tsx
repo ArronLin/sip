@@ -1,6 +1,6 @@
 /**
  * [INPUT]: appStore 提供栏目开关、跨模态分组索引与明暗/主题切换函数。FeedGroups 提供头像、分组管理与统一重命名/移组弹窗入口。SIP_THEMES 提供五套主题快捷菜单。
- * [OUTPUT]: 探索发现和电子书架分列两组。电子书架隐藏角标。Sidebar 提供书房、跨模态分组与五类订阅统一右键管理（刷新/标已读/重命名/移组/打开/复制/退订）与左下角明暗切换。语言决定字标。
+ * [OUTPUT]: 探索发现和电子书架分列两组。电子书架隐藏角标。Sidebar 提供书房、跨模态分组、订阅整理台直达入口（侧栏工具按钮/「动态 · 整理」/分支与订阅右键）与五类订阅统一右键管理（刷新/标已读/重命名/移组/打开/复制/退订）与左下角明暗切换。语言决定字标。
  * [POS]: SipShell 左栏。五类订阅共用统一右键契约。书架接收文件拖入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,7 +9,7 @@ import { Clipboard, colorScheme, computed, effect, locale, openUrl, Scroll, sign
 import { sipApi } from "../api/client";
 import { resolveSocialMediaUrl } from "../utils/socialMeta";
 import {
-  groupDialogOpen,
+  openSubscriptionManager,
   subscriptionActionState,
   SubscriptionMark,
   type SubscriptionActionTarget,
@@ -98,6 +98,7 @@ import {
   Search,
   Settings,
   Shuffle,
+  SlidersHorizontal,
   Sun,
   Tv,
 } from "./Icons";
@@ -248,7 +249,7 @@ export function Sidebar() {
       { type: "separator" },
       {
         label: "管理分组…",
-        onSelect: () => groupDialogOpen.set(true),
+        onSelect: () => openSubscriptionManager({ tab: "groups" }),
       },
     ];
     void Menu.popup(items, pos);
@@ -369,7 +370,11 @@ export function Sidebar() {
       },
       {
         label: "管理分组…",
-        onSelect: () => groupDialogOpen.set(true),
+        onSelect: () => openSubscriptionManager({ tab: "groups" }),
+      },
+      {
+        label: "批量管理订阅…",
+        onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: input.kind }),
       },
       ...(input.kind === "social"
         ? [
@@ -876,9 +881,19 @@ export function Sidebar() {
               <Text class="text-[10px] font-semibold tracking-wider text-muted-foreground">订阅</Text>
               <View class="flex-row items-center gap-0.5">
                 <View
+                  testID="sidebar-manage-subs-btn"
+                  accessibilityLabel="批量管理订阅"
+                  onPress={() => openSubscriptionManager({ tab: "subscriptions", kind: "all" })}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="w-5 h-5 items-center justify-center rounded hover:bg-accent"
+                >
+                  <Ico icon={SlidersHorizontal} size={12} class="text-muted-foreground dark:text-muted-foreground" />
+                </View>
+                <View
                   testID="sidebar-new-folder-btn"
                   accessibilityLabel="管理分组"
-                  onPress={() => groupDialogOpen.set(true)}
+                  onPress={() => openSubscriptionManager({ tab: "groups" })}
                   role="button"
                   style={{ cursor: "pointer" }}
                   class="w-5 h-5 items-center justify-center rounded hover:bg-accent"
@@ -1152,6 +1167,17 @@ export function Sidebar() {
             {/* Branch 1: 乔木精选 */}
             <View
               onPress={() => qiaomuTreeOpen.update((v) => !v)}
+              onContextMenu={(e) =>
+                void Menu.popup(
+                  [
+                    {
+                      label: "批量管理「乔木精选」订阅…",
+                      onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "qiaomu" }),
+                    },
+                  ],
+                  e.pagePosition
+                )
+              }
               role="button"
               style={{ cursor: "pointer" }}
               class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-accent"
@@ -1330,6 +1356,17 @@ export function Sidebar() {
             {/* Branch 2: 我的 RSS */}
             <View
               onPress={() => personalTreeOpen.update((v) => !v)}
+              onContextMenu={(e) =>
+                void Menu.popup(
+                  [
+                    {
+                      label: "批量管理「我的 RSS」订阅…",
+                      onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "rss" }),
+                    },
+                  ],
+                  e.pagePosition
+                )
+              }
               role="button"
               style={{ cursor: "pointer" }}
               class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-accent"
@@ -1406,7 +1443,20 @@ export function Sidebar() {
 
             {/* Branch: 动态（支持按人物 / 按平台 / 按主题分组自由切换） */}
             <If when={sipSettings().showSocial !== false}>
-              <View class="flex-row items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]">
+              <View
+                onContextMenu={(e) =>
+                  void Menu.popup(
+                    [
+                      {
+                        label: "批量管理「动态」订阅…",
+                        onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "social" }),
+                      },
+                    ],
+                    e.pagePosition
+                  )
+                }
+                class="flex-row items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]"
+              >
                 <View
                   testID="sidebar-social-branch"
                   onPress={() => socialTreeOpen.update((v) => !v)}
@@ -1423,7 +1473,17 @@ export function Sidebar() {
                     动态
                   </Text>
                 </View>
-                <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
+                  <View
+                    testID="sidebar-social-manage-btn"
+                    accessibilityLabel="批量管理动态订阅"
+                    onPress={() => openSubscriptionManager({ tab: "subscriptions", kind: "social" })}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="rounded px-1.5 py-0.5 bg-muted/70 hover:bg-accent active:opacity-75"
+                  >
+                    <Text class="text-[10px] font-medium text-muted-foreground">整理</Text>
+                  </View>
                   <View
                     testID="sidebar-social-groupby-btn"
                     onPress={cycleSocialSidebarView}
@@ -1704,6 +1764,17 @@ export function Sidebar() {
             {/* Branch 3: 频道与播客 */}
             <View
               onPress={() => mediaTreeOpen.update((v) => !v)}
+              onContextMenu={(e) =>
+                void Menu.popup(
+                  [
+                    {
+                      label: "批量管理「频道与播客」订阅…",
+                      onSelect: () => openSubscriptionManager({ tab: "subscriptions", kind: "show" }),
+                    },
+                  ],
+                  e.pagePosition
+                )
+              }
               role="button"
               style={{ cursor: "pointer" }}
               class="flex-row items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[#ECEAE5]/75 dark:hover:bg-[#1C1B19]"

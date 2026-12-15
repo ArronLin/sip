@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SipShell、sipApi 与全类型订阅（乔木精选/RSS/动态/音视频/本地文件夹）合成数据。
- * [OUTPUT]: 为 SubscriptionManagement.test.tsx 提供离线隔离窗口。
+ * [OUTPUT]: 为 SubscriptionManagement.test.tsx 提供离线隔离窗口，含多平台社交订阅与批量移组/标已读/退订/撤销模拟接口。
  * [POS]: 回归测试专用宿主入口，不读写本机数据库。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@ import { mount } from "nsh";
 import { Window } from "nsh/desktop";
 import { sipApi } from "../src/api/client";
 import { SipShell } from "../src/components/SipShell";
-import type { MediaShow, PersonalFeed, QiaomuSource, RssArticle, UnifiedSettings } from "../src/types";
+import type { MediaShow, PersonalFeed, QiaomuSource, RssArticle, SocialSearchPerson, UnifiedSettings } from "../src/types";
 
 let folders: string[] = ["AI 前沿"];
 let showGroups: Record<string, string> = {};
@@ -52,6 +52,7 @@ let qiaomuList: QiaomuSource[] = [
   },
 ];
 
+const NOW_MS = Date.now();
 let personalList: PersonalFeed[] = [
   {
     id: "rss-simon",
@@ -62,6 +63,55 @@ let personalList: PersonalFeed[] = [
     updatedAt: 1,
     unreadCount: 2,
     feedKind: "rss",
+    createdAt: NOW_MS - 10 * 86400 * 1000,
+    articleCount: 12,
+    latestPublishedTs: NOW_MS - 3600 * 1000,
+  },
+  {
+    id: "soc-x-noisy",
+    title: "Dickie Bush",
+    url: "https://x.com/dickiebush",
+    groupName: "",
+    siteUrl: "https://x.com/dickiebush",
+    updatedAt: NOW_MS - 2 * 3600 * 1000,
+    unreadCount: 21,
+    feedKind: "social",
+    platform: "x",
+    handle: "@dickiebush",
+    createdAt: NOW_MS - 2 * 3600 * 1000,
+    articleCount: 21,
+    latestPublishedTs: NOW_MS - 1800 * 1000,
+  },
+  {
+    id: "soc-x-quiet",
+    title: "AndyXu",
+    url: "https://x.com/andyxu",
+    groupName: "",
+    siteUrl: "https://x.com/andyxu",
+    updatedAt: NOW_MS - 12 * 86400 * 1000,
+    unreadCount: 4,
+    feedKind: "social",
+    platform: "x",
+    handle: "@andyxu",
+    createdAt: NOW_MS - 12 * 86400 * 1000,
+    articleCount: 8,
+    latestPublishedTs: NOW_MS - 86400 * 1000,
+  },
+  {
+    id: "soc-jike-err",
+    title: "FridaS",
+    url: "https://m.okjike.com/users/fridas",
+    groupName: "",
+    siteUrl: "https://m.okjike.com/users/fridas",
+    updatedAt: NOW_MS - 40 * 86400 * 1000,
+    lastError: "请求超时",
+    unreadCount: 0,
+    feedKind: "social",
+    platform: "jike",
+    handle: "@fridas",
+    createdAt: NOW_MS - 40 * 86400 * 1000,
+    articleCount: 0,
+    latestPublishedTs: 0,
   },
 ];
 
@@ -155,9 +205,11 @@ sipApi.searchMedia = async (q) => ({
     : [],
   warning: null,
 });
-sipApi.searchSocialPeople = async (q) => ({
-  results: q.toLowerCase().includes("karpathy")
-    ? [
+sipApi.searchSocialPeople = async (q, platform = "all", limit = 36) => {
+  const low = q.toLowerCase();
+  if (low.includes("karpathy")) {
+    return {
+      results: [
         {
           id: "karpathy",
           platform: "x",
@@ -171,11 +223,103 @@ sipApi.searchSocialPeople = async (q) => ({
           curated: true,
           subscribed: false,
         },
-      ]
-    : [],
-  curatedOnly: false,
-  xLiveAvailable: true,
-});
+      ],
+      curatedOnly: false,
+      xLiveAvailable: true,
+    };
+  }
+  if (q.includes("雷军")) {
+    const base: SocialSearchPerson[] = [
+      {
+        id: "wb-1749127163",
+        platform: "weibo",
+        name: "雷军",
+        handle: "uid:1749127163",
+        bio: "小米创办人，董事长兼CEO",
+        avatar: null,
+        followers: "2500.0万 关注",
+        inputUrl: "https://weibo.com/u/1749127163",
+        category: "微博认证",
+        curated: false,
+        subscribed: false,
+      },
+      {
+        id: "x-leijun",
+        platform: "x",
+        name: "Lei Jun",
+        handle: "@leijun",
+        bio: "Founder & CEO of Xiaomi",
+        avatar: null,
+        followers: "120.0万 关注",
+        inputUrl: "https://x.com/leijun",
+        category: "X 认证",
+        curated: false,
+        subscribed: false,
+      },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        id: `wb-extra-${i + 1}`,
+        platform: "weibo",
+        name: `雷军科技观察 ${i + 1}`,
+        handle: `uid:9000${i + 1}`,
+        bio: "科技与智能汽车动态",
+        avatar: null,
+        followers: `${80 - i}00 关注`,
+        inputUrl: `https://weibo.com/u/9000${i + 1}`,
+        category: "微博搜索",
+        curated: false,
+        subscribed: false,
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `x-extra-${i + 1}`,
+        platform: "x",
+        name: `雷军语录精选 ${i + 1}`,
+        handle: `@leijun_note_${i + 1}`,
+        bio: "每日语录整理",
+        avatar: null,
+        followers: `${40 + i} 关注`,
+        inputUrl: `https://x.com/leijun_note_${i + 1}`,
+        category: "搬运/粉丝",
+        curated: false,
+        subscribed: false,
+      })),
+    ];
+    const extra: SocialSearchPerson[] =
+      limit >= 50
+        ? [
+            {
+              id: "jike-leijun-deep",
+              platform: "jike",
+              name: "雷军深度动态追踪",
+              handle: "jike:leijun_deep",
+              bio: "深层搜索追加的即刻号",
+              avatar: null,
+              followers: "3200 关注",
+              inputUrl: "https://web.okjike.com/u/leijun_deep",
+              category: "即刻用户",
+              curated: false,
+              subscribed: false,
+            },
+          ]
+        : [];
+    const pool = [...base, ...extra];
+    const filtered =
+      platform && platform !== "all"
+        ? pool.filter((p) => p.platform === platform)
+        : pool;
+    return {
+      results: filtered.slice(0, limit),
+      total: filtered.length,
+      curatedOnly: false,
+      xLiveAvailable: true,
+      weiboLiveAvailable: true,
+    };
+  }
+  return {
+    results: [],
+    curatedOnly: false,
+    xLiveAvailable: true,
+  };
+};
 sipApi.previewSocial = async (input) => ({
   feedUrl: input,
   title: "Andrej Karpathy",
@@ -288,6 +432,42 @@ sipApi.updatePersonalFeed = async (id, title, group) => {
     f.id === id ? { ...f, title: title.trim() || f.title, groupName: cleanGroup } : f
   );
   return { personalFeeds: personalList, folders };
+};
+
+sipApi.batchUpdatePersonalFeeds = async (p) => {
+  const idSet = new Set(p.ids);
+  if (p.delete) {
+    personalList = personalList.filter((f) => !idSet.has(f.id));
+  } else if (p.group !== undefined) {
+    const cleanGroup = p.group.trim();
+    if (cleanGroup && !folders.includes(cleanGroup)) folders = [...folders, cleanGroup];
+    personalList = personalList.map((f) =>
+      idSet.has(f.id) ? { ...f, groupName: cleanGroup } : f
+    );
+  }
+  return { personalFeeds: personalList, folders };
+};
+
+sipApi.restorePersonalFeeds = async (feeds) => {
+  const existingIds = new Set(personalList.map((f) => f.id));
+  const toAdd = feeds.filter((f) => !existingIds.has(f.id));
+  for (const f of feeds) {
+    const g = (f.groupName || "").trim();
+    if (g && !folders.includes(g)) folders = [...folders, g];
+  }
+  personalList = [...personalList, ...toAdd];
+  return { restored: feeds.length, personalFeeds: personalList, folders };
+};
+
+sipApi.batchMarkSourcesRead = async (sourceIds) => {
+  const idSet = new Set(sourceIds);
+  let total = 0;
+  personalList = personalList.map((f) => {
+    if (!idSet.has(f.id)) return f;
+    total += Math.max(0, f.unreadCount || 0);
+    return { ...f, unreadCount: 0 };
+  });
+  return { count: total, personalFeeds: personalList, obsidianSources: [] };
 };
 
 sipApi.updateMediaShowMeta = async (p) => {

@@ -230,11 +230,14 @@ export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null
   if (/(?:x\.com|twitter\.com)\/[^/]+\/status\/\d+/i.test(s)) {
     return { url: s, kind: "single_post", platform: "x", label: "X 推文" };
   }
-  if (/zhihu\.com\/question\/\d+\/answer\/\d+/i.test(s)) {
+  if (/zhihu\.com\/(?:question\/\d+\/)?answer\/\d+/i.test(s)) {
     return { url: s, kind: "single_post", platform: "zhihu", label: "知乎回答" };
   }
-  if (/zhuanlan\.zhihu\.com\/p\/\d+/i.test(s)) {
+  if (/(?:zhuanlan\.)?zhihu\.com\/p\/\d+/i.test(s)) {
     return { url: s, kind: "single_post", platform: "zhihu", label: "知乎专栏文章" };
+  }
+  if (/zhihu\.com\/pin\/\d+/i.test(s)) {
+    return { url: s, kind: "single_post", platform: "zhihu", label: "知乎想法" };
   }
   if (/xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-z0-9]+/i.test(s) || /xhslink\.com\//i.test(s)) {
     return { url: s, kind: "single_post", platform: "xiaohongshu", label: "小红书笔记" };
@@ -254,7 +257,11 @@ export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null
   if (/okjike\.com\/originalPosts?\//i.test(s)) {
     return { url: s, kind: "single_post", platform: "jike", label: "即刻动态" };
   }
-  if (/m\.weibo\.cn\/(?:detail|status)\//i.test(s) || /weibo\.com\/\d+\/[A-Za-z0-9]+/i.test(s)) {
+  if (
+    /m\.weibo\.cn\/(?:detail|status)\//i.test(s) ||
+    /weibo\.com\/detail\//i.test(s) ||
+    /weibo\.com\/\d+\/(?!profile\b|home\b|fans\b|follow\b)[A-Za-z0-9]+/i.test(s)
+  ) {
     return { url: s, kind: "single_post", platform: "weibo", label: "微博动态" };
   }
   if (low.includes("mp.weixin.qq.com/s")) {
@@ -266,7 +273,16 @@ export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null
   if (isLikelySocialUrl(s)) {
     if (low.includes("github.com/")) return { url: s, kind: "social_profile", platform: "github", label: "GitHub 仓库 / 开发者" };
     if (low.includes("reddit.com/")) return { url: s, kind: "social_profile", platform: "reddit", label: "Reddit 社区" };
-    if (low.includes("zhihu.com")) return { url: s, kind: "social_profile", platform: "zhihu", label: "知乎主页 / 专栏" };
+    if (low.includes("zhihu.com") || low.startsWith("zhihu:")) {
+      return {
+        url: s,
+        kind: "social_profile",
+        platform: "zhihu",
+        label: /zhihu\.com\/column\/|zhuanlan\.zhihu\.com\/|^zhihu:(?:column|zhuanlan):/i.test(s)
+          ? "知乎专栏"
+          : "知乎主页",
+      };
+    }
     if (low.includes("okjike.com")) {
       return {
         url: s,
@@ -275,7 +291,16 @@ export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null
         label: /okjike\.com\/topics?\//i.test(s) ? "即刻圈子" : "即刻主页",
       };
     }
-    if (low.includes("weibo.")) return { url: s, kind: "social_profile", platform: "weibo", label: "微博主页" };
+    if (low.includes("weibo.") || low.startsWith("weibo:") || low.startsWith("wb:")) {
+      return {
+        url: s,
+        kind: "social_profile",
+        platform: "weibo",
+        label: /\/p\/100808|containerid=(?:1022:)?100808|^wb:(?:topic|chaohua):|^weibo:(?:topic|chaohua):/i.test(s)
+          ? "微博超话"
+          : "微博主页",
+      };
+    }
     if (low.includes("x.com") || low.includes("twitter.com")) return { url: s, kind: "social_profile", platform: "x", label: "X 博主" };
     if (isMastodonProfileUrl(s)) return { url: s, kind: "social_profile", platform: "mastodon", label: "Mastodon 账号" };
     return { url: s, kind: "social_profile", label: "社交主页" };

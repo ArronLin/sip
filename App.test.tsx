@@ -170,8 +170,11 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
 
   await app.press("id:settings-nav-social");
   await app.waitFor("id:social-settings-card");
-  await app.press("id:settings-tab-x_bookmarks");
-  await app.waitFor("text:X 书签同步");
+  await app.waitFor("text:X 书签");
+  await app.press("id:settings-tab-weibo");
+  await app.waitFor("text:已订阅的微博与超话");
+  await app.press("id:settings-tab-more");
+  await app.waitFor("text:免登录开放平台");
 
   await app.press("id:settings-nav-integrations");
   await app.waitFor("text:试试这样问");

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 提供时间轴与章节。transcript_history 提供上一版标识。transcription 控制转写。cohere 提供独立模型。depends on subcast_core::{ai, asr, db, llm, model, ops, settings}, state::{SipState, TaskSink}
- * [OUTPUT]: 按发布时间分页列出订阅和独立单集。校验 SubCast 本机模型 ID。云端服务独立读取模型。规范化 Gemini 模型 ID 并支持本地 Agent 模型拉取、并发池状态查询/重置与任务取消。exports SubCast media subscription, multi-engine transcription, translation, AI Guide, AI Q&A, Article AI Q&A, and settings handlers
+ * [OUTPUT]: 按发布时间分页列出订阅和独立单集。校验 SubCast 本机模型 ID。云端服务独立读取模型。规范化 Gemini 模型 ID 并支持本地 Agent 模型拉取、并发池状态查询/重置与任务取消；`resolve_video_stream` 支持按流模式（`native-hls`/`proxy-hls`/`mp4`）分步容灾解析。exports SubCast media subscription, multi-engine transcription, translation, AI Guide, AI Q&A, Article AI Q&A, and settings handlers
  * [POS]: Native Rust bridge unifying SubCast's video/podcast/ASR/LLM engine into Sip
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -342,9 +342,14 @@ pub fn get_episode_detail(state: &SipState, episode_id: &str) -> Result<Value> {
     }))
 }
 
-pub async fn resolve_video_stream(state: &SipState, video_id: &str, fresh: bool) -> Result<Value> {
+pub async fn resolve_video_stream(
+    state: &SipState,
+    video_id: &str,
+    mode: Option<&str>,
+    fresh: bool,
+) -> Result<Value> {
     let sink = NoopSink;
-    let stream = ops::youtube_stream(&state.subcast, video_id, None, fresh, &sink).await?;
+    let stream = ops::youtube_stream(&state.subcast, video_id, mode, fresh, &sink).await?;
     Ok(json!(stream))
 }
 

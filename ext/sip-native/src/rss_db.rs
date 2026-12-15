@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on rusqlite::{Connection, params}, serde, serde_json, chrono
- * [OUTPUT]: 支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
+ * [OUTPUT]: 支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
  * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -50,7 +50,7 @@ pub struct QiaomuSource {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct PersonalFeed {
     pub id: String,
     pub title: String,
@@ -68,6 +68,34 @@ pub struct PersonalFeed {
     pub handle: String,
     #[serde(default)]
     pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub article_count: i64,
+    #[serde(default)]
+    pub latest_published_ts: i64,
+}
+
+impl Default for PersonalFeed {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            url: String::new(),
+            group_name: String::new(),
+            site_url: None,
+            updated_at: 0,
+            last_error: None,
+            unread_count: 0,
+            feed_kind: default_feed_kind(),
+            platform: String::new(),
+            handle: String::new(),
+            avatar_url: None,
+            created_at: 0,
+            article_count: 0,
+            latest_published_ts: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -495,6 +523,7 @@ impl RssDb {
             "ALTER TABLE personal_feeds ADD COLUMN platform TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE personal_feeds ADD COLUMN handle TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE personal_feeds ADD COLUMN avatar_url TEXT",
+            "ALTER TABLE personal_feeds ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE articles ADD COLUMN social_meta_json TEXT",
             "ALTER TABLE highlights ADD COLUMN position_order REAL NOT NULL DEFAULT 0",
             "ALTER TABLE highlights ADD COLUMN external_id TEXT NOT NULL DEFAULT ''",
@@ -796,9 +825,16 @@ impl RssDb {
             return Ok(());
         }
         if delete {
+            let tx = self.conn.unchecked_transaction()?;
             for id in ids {
-                let _ = self.delete_personal_feed(id);
+                tx.execute(
+                    "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
+                     AND id NOT IN (SELECT article_id FROM bookmarks)",
+                    params![id],
+                )?;
+                tx.execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
             }
+            tx.commit()?;
             return Ok(());
         }
         if let Some(raw_group) = group_name {
@@ -818,11 +854,74 @@ impl RssDb {
         Ok(())
     }
 
+    pub fn restore_personal_feeds(&self, feeds: &[PersonalFeed]) -> Result<usize> {
+        if feeds.is_empty() {
+            return Ok(0);
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let tx = self.conn.unchecked_transaction()?;
+        let mut restored = 0usize;
+        let mut folders_to_create: Vec<String> = Vec::new();
+        for feed in feeds {
+            if feed.id.trim().is_empty() || feed.url.trim().is_empty() {
+                continue;
+            }
+            let kind = if feed.feed_kind.trim().is_empty() {
+                "rss"
+            } else {
+                feed.feed_kind.as_str()
+            };
+            let created_at = if feed.created_at > 0 { feed.created_at } else { now };
+            tx.execute(
+                "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error, feed_kind, platform, handle, avatar_url, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(url) DO UPDATE SET
+                   title = excluded.title,
+                   group_name = excluded.group_name,
+                   site_url = COALESCE(excluded.site_url, personal_feeds.site_url),
+                   feed_kind = CASE WHEN excluded.feed_kind != '' THEN excluded.feed_kind ELSE personal_feeds.feed_kind END,
+                   platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE personal_feeds.platform END,
+                   handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE personal_feeds.handle END,
+                   avatar_url = COALESCE(excluded.avatar_url, personal_feeds.avatar_url),
+                   created_at = CASE WHEN personal_feeds.created_at > 0 THEN personal_feeds.created_at ELSE excluded.created_at END",
+                params![
+                    feed.id,
+                    feed.title,
+                    feed.url,
+                    feed.group_name.trim(),
+                    feed.site_url,
+                    feed.updated_at,
+                    feed.last_error,
+                    kind,
+                    feed.platform,
+                    feed.handle,
+                    feed.avatar_url,
+                    created_at
+                ],
+            )?;
+            let g = feed.group_name.trim();
+            if !g.is_empty() {
+                folders_to_create.push(g.to_string());
+            }
+            restored += 1;
+        }
+        tx.commit()?;
+        for g in folders_to_create {
+            let _ = self.create_feed_folder(&g);
+        }
+        Ok(restored)
+    }
+
     pub fn upsert_personal_feed(&self, feed: &PersonalFeed) -> Result<()> {
         let kind = if feed.feed_kind.trim().is_empty() { "rss" } else { feed.feed_kind.as_str() };
+        let created_at = if feed.created_at > 0 {
+            feed.created_at
+        } else {
+            chrono::Utc::now().timestamp_millis()
+        };
         self.conn.execute(
-            "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error, feed_kind, platform, handle, avatar_url)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error, feed_kind, platform, handle, avatar_url, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(url) DO UPDATE SET
                title = excluded.title,
                group_name = CASE WHEN excluded.group_name != '' THEN excluded.group_name ELSE personal_feeds.group_name END,
@@ -832,7 +931,8 @@ impl RssDb {
                feed_kind = CASE WHEN excluded.feed_kind != '' THEN excluded.feed_kind ELSE personal_feeds.feed_kind END,
                platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE personal_feeds.platform END,
                handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE personal_feeds.handle END,
-               avatar_url = COALESCE(excluded.avatar_url, personal_feeds.avatar_url)",
+               avatar_url = COALESCE(excluded.avatar_url, personal_feeds.avatar_url),
+               created_at = CASE WHEN personal_feeds.created_at > 0 THEN personal_feeds.created_at ELSE excluded.created_at END",
             params![
                 feed.id,
                 feed.title,
@@ -844,7 +944,8 @@ impl RssDb {
                 kind,
                 feed.platform,
                 feed.handle,
-                feed.avatar_url
+                feed.avatar_url,
+                created_at
             ],
         )?;
         Ok(())
@@ -1094,14 +1195,25 @@ impl RssDb {
     pub fn list_personal_feeds(&self) -> Result<Vec<PersonalFeed>> {
         let mut stmt = self.conn.prepare(
             "SELECT f.id, f.title, f.url, f.group_name, f.site_url, f.updated_at, f.last_error,
-                    (SELECT COUNT(*) FROM articles a
-                     WHERE a.source_id = f.id AND a.origin IN ('personal', 'social')
-                       AND a.id NOT IN (SELECT article_id FROM read_state)) AS unread_count,
+                    COALESCE(s.unread_count, 0) AS unread_count,
                     COALESCE(NULLIF(f.feed_kind,''), 'rss') AS feed_kind,
                     COALESCE(f.platform, '') AS platform,
                     COALESCE(f.handle, '') AS handle,
-                    f.avatar_url
+                    f.avatar_url,
+                    COALESCE(NULLIF(f.created_at, 0), f.updated_at, 0) AS created_at,
+                    COALESCE(s.article_count, 0) AS article_count,
+                    COALESCE(s.latest_ts, 0) AS latest_published_ts
              FROM personal_feeds f
+             LEFT JOIN (
+               SELECT a.source_id,
+                      COUNT(*) AS article_count,
+                      COALESCE(MAX(a.published_ts), 0) AS latest_ts,
+                      SUM(CASE WHEN r.article_id IS NULL THEN 1 ELSE 0 END) AS unread_count
+               FROM articles a
+               LEFT JOIN read_state r ON r.article_id = a.id
+               WHERE a.origin IN ('personal', 'social')
+               GROUP BY a.source_id
+             ) s ON s.source_id = f.id
              ORDER BY f.group_name, f.title",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -1118,6 +1230,9 @@ impl RssDb {
                 platform: r.get(9)?,
                 handle: r.get(10)?,
                 avatar_url: r.get(11)?,
+                created_at: r.get(12)?,
+                article_count: r.get(13)?,
+                latest_published_ts: r.get(14)?,
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
@@ -1630,6 +1745,28 @@ impl RssDb {
             )?,
         };
         Ok(count)
+    }
+
+    pub fn batch_mark_sources_read(&self, source_ids: &[String]) -> Result<usize> {
+        if source_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let tx = self.conn.unchecked_transaction()?;
+        let mut total = 0usize;
+        for sid in source_ids {
+            let clean = sid.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            total += tx.execute(
+                "INSERT OR IGNORE INTO read_state(article_id, read_at)
+                 SELECT id, ?1 FROM articles WHERE source_id = ?2",
+                params![now, clean],
+            )?;
+        }
+        tx.commit()?;
+        Ok(total)
     }
 
     pub fn record_behavior_event(

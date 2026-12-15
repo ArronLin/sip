@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on tokio::net::TcpListener, tokio::io, book_db::BookDb, hackerbooks::cover, assets/book-engine/, assets/fonts/ 和 Joka 离线脚本
- * [OUTPUT]: 提供 /img-proxy 防盗链图片代理（微博/X/公众号）。exports BookAssetServer serving embedded offline book engine, fonts, covers, and HTTP Range-streamed book files on 127.0.0.1
+ * [INPUT]: depends on tokio::net::TcpListener, tokio::io, book_db::BookDb, system_fonts::resolve_system_font_path, hackerbooks::cover, assets/book-engine/, assets/fonts/ 和 Joka 离线脚本
+ * [OUTPUT]: 提供 /fonts/system/ 本机白名单字体直出、/img-proxy 防盗链图片代理（微博/X/公众号）与 /yt-embed（含 strict-origin-when-cross-origin Referrer-Policy 与 YT.Player 双向控制桥）。exports BookAssetServer serving embedded offline book engine, fonts, covers, and HTTP Range-streamed book files on 127.0.0.1
  * [POS]: Zero-CORS local loopback HTTP server powering WKWebView book canvas and native Bookshelf cover images
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -300,6 +300,199 @@ fn rewrite_m3u8_playlist(body: &str, base_url: &str, token: &str) -> String {
     joined
 }
 
+fn is_valid_youtube_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate: f64) -> Option<String> {
+    if !is_valid_youtube_id(video_id) {
+        return None;
+    }
+    let clamped_rate = if rate.is_finite() { rate.clamp(0.5, 2.0) } else { 1.0 };
+    let auto_str = if autoplay { "1" } else { "0" };
+    Some(format!(
+        r#"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<style>
+  html, body, #yt-root, iframe {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #0b0a09; border: 0; overflow: hidden; display: block; }}
+</style>
+</head>
+<body>
+<div id="yt-root"></div>
+<script>
+(function() {{
+  var VIDEO_ID = "{video_id}";
+  var START_SEC = {start_sec};
+  var AUTOPLAY = {auto_str};
+  var RATE = {clamped_rate};
+  var hosts = ["https://www.youtube.com", "https://www.youtube-nocookie.com"];
+  var hostIdx = 0;
+  var player = null;
+  var ready = false;
+  var started = false;
+  var pollTimer = null;
+  var readyTimer = null;
+  var desiredRate = RATE;
+  var desiredVol = 100;
+  var desiredMuted = false;
+
+  function post(payload) {{
+    try {{
+      if (window.nsh && typeof window.nsh.postMessage === "function") {{
+        window.nsh.postMessage(JSON.stringify(payload));
+      }}
+    }} catch (_) {{}}
+  }}
+
+  function hideCaptions() {{
+    try {{
+      if (player && typeof player.unloadModule === "function") {{
+        player.unloadModule("captions");
+        player.unloadModule("cc");
+      }}
+    }} catch (_) {{}}
+  }}
+
+  function clearTimers() {{
+    if (pollTimer) {{ clearInterval(pollTimer); pollTimer = null; }}
+    if (readyTimer) {{ clearTimeout(readyTimer); readyTimer = null; }}
+  }}
+
+  function mountPlayer() {{
+    clearTimers();
+    ready = false;
+    var root = document.getElementById("yt-root");
+    if (!root) return;
+    try {{ if (player && typeof player.destroy === "function") player.destroy(); }} catch (_) {{}}
+    player = null;
+    root.innerHTML = "";
+    var iframe = document.createElement("iframe");
+    iframe.width = "100%";
+    iframe.height = "100%";
+    iframe.style.border = "0";
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen";
+    iframe.allowFullscreen = true;
+    var origin = (location.origin && location.origin !== "null") ? location.origin : "https://ai.qiaomu.sip";
+    var params = new URLSearchParams({{
+      enablejsapi: "1",
+      playsinline: "1",
+      controls: "1",
+      fs: "1",
+      rel: "0",
+      modestbranding: "1",
+      cc_load_policy: "0",
+      iv_load_policy: "3",
+      autoplay: AUTOPLAY ? "1" : "0",
+      start: String(Math.max(0, Math.floor(START_SEC))),
+      origin: origin,
+      widget_referrer: origin
+    }});
+    iframe.src = hosts[hostIdx] + "/embed/" + VIDEO_ID + "?" + params.toString();
+    root.appendChild(iframe);
+
+    readyTimer = setTimeout(function() {{
+      if (!ready) post({{ type: "error", code: "timeout" }});
+    }}, 12000);
+
+    player = new window.YT.Player(iframe, {{
+      events: {{
+        onReady: function() {{
+          ready = true;
+          clearTimeout(readyTimer);
+          readyTimer = null;
+          hideCaptions();
+          try {{ player.setPlaybackRate(desiredRate); }} catch (_) {{}}
+          try {{
+            player.setVolume(desiredVol);
+            if (desiredMuted) player.mute(); else player.unMute();
+          }} catch (_) {{}}
+          var dur = 0;
+          try {{ dur = Number(player.getDuration()) || 0; }} catch (_) {{}}
+          post({{ type: "ready", duration: dur }});
+          if (AUTOPLAY) {{
+            try {{ player.playVideo(); }} catch (_) {{}}
+          }}
+          pollTimer = setInterval(function() {{
+            if (!player || !ready) return;
+            try {{
+              var ct = player.getCurrentTime();
+              var d = Number(player.getDuration()) || 0;
+              if (typeof ct === "number" && isFinite(ct) && (started || ct > 0)) {{
+                post({{ type: "time", currentTime: ct, duration: d }});
+              }}
+            }} catch (_) {{}}
+          }}, 250);
+        }},
+        onStateChange: function(e) {{
+          if (e.data === 1 || e.data === 2 || e.data === 3) started = true;
+          if (e.data === 1) hideCaptions();
+          var ct = 0, d = 0;
+          try {{ ct = Number(player.getCurrentTime()) || 0; }} catch (_) {{}}
+          try {{ d = Number(player.getDuration()) || 0; }} catch (_) {{}}
+          post({{ type: "state", state: e.data, currentTime: ct, duration: d }});
+        }},
+        onError: function(e) {{
+          clearTimeout(readyTimer);
+          readyTimer = null;
+          var code = e && e.data;
+          if ((code === 152 || code === 153) && hostIdx === 0) {{
+            hostIdx = 1;
+            post({{ type: "host-switch", host: "youtube-nocookie" }});
+            mountPlayer();
+            return;
+          }}
+          post({{ type: "error", code: code }});
+        }}
+      }}
+    }});
+  }}
+
+  window.__sipYtCmd = function(cmd) {{
+    if (!cmd || !player || !ready) return;
+    try {{
+      switch (cmd.type) {{
+        case "play": player.playVideo(); break;
+        case "pause": player.pauseVideo(); break;
+        case "seek":
+          var sec = Math.max(0, Number(cmd.seconds) || 0);
+          START_SEC = sec;
+          player.seekTo(sec, true);
+          break;
+        case "setRate":
+          desiredRate = Math.min(2, Math.max(0.5, Number(cmd.rate) || 1));
+          player.setPlaybackRate(desiredRate);
+          break;
+        case "setVolume":
+          desiredVol = Math.round(Math.min(1, Math.max(0, Number(cmd.volume))) * 100);
+          desiredMuted = !!cmd.muted;
+          player.setVolume(desiredVol);
+          if (desiredMuted) player.mute(); else player.unMute();
+          break;
+      }}
+    }} catch (_) {{}}
+  }};
+
+  window.onYouTubeIframeAPIReady = mountPlayer;
+  var s = document.createElement("script");
+  s.async = true;
+  s.src = "https://www.youtube.com/iframe_api";
+  s.onerror = function() {{
+    clearTimers();
+    post({{ type: "error", code: "api-load" }});
+  }};
+  document.head.appendChild(s);
+}})();
+</script>
+</body>
+</html>"#
+    ))
+}
+
 fn parse_query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
@@ -438,6 +631,27 @@ async fn handle_conn(
         "/fonts/zhuque.woff2" => {
             return write_bytes_response(&mut stream, "200 OK", "font/woff2", FONT_ZHUQUE, "").await;
         }
+        "/yt-embed" => {
+            let vid = parse_query_param(query, "v").unwrap_or_default();
+            let start = parse_query_param(query, "start")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let autoplay = parse_query_param(query, "autoplay").as_deref() != Some("0");
+            let rate = parse_query_param(query, "rate")
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(1.0);
+            if let Some(html) = build_youtube_embed_html(&vid, start, autoplay, rate) {
+                return write_bytes_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                    "Referrer-Policy: strict-origin-when-cross-origin\r\nCache-Control: no-store\r\n",
+                )
+                .await;
+            }
+            return write_bytes_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid video id", "").await;
+        }
         _ => {}
     }
 
@@ -460,6 +674,20 @@ async fn handle_conn(
                 _ => "font/ttf",
             };
             return serve_file_with_range(&mut stream, p, mime, None).await;
+        }
+        return write_bytes_response(&mut stream, "404 Not Found", "text/plain", b"Font not found", "").await;
+    }
+
+    if let Some(font_id) = path_only.strip_prefix("/fonts/system/") {
+        let decoded = urlencoding::decode(font_id).unwrap_or_default();
+        if let Some(p) = crate::system_fonts::resolve_system_font_path(decoded.as_ref()) {
+            let mime = match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+                "woff2" => "font/woff2",
+                "woff" => "font/woff",
+                "otf" => "font/otf",
+                _ => "font/ttf",
+            };
+            return serve_file_with_range(&mut stream, &p, mime, None).await;
         }
         return write_bytes_response(&mut stream, "404 Not Found", "text/plain", b"Font not found", "").await;
     }
@@ -829,5 +1057,18 @@ mod tests {
         assert!(rewritten.contains("/media-proxy/seg.key?token=tok123&url=https%3A%2F%2Fcdnv2.ruguoapp.com%2Fhls%2Fkeys%2Fenc.key"));
         assert!(rewritten.contains("/media-proxy/playlist.m3u8?token=tok123&url=https%3A%2F%2Fcdnv2.ruguoapp.com%2Fhls%2F720p%2Fsub.m3u8"));
         assert!(rewritten.contains("/media-proxy/seg.ts?token=tok123&url=https%3A%2F%2Fcdnv2.ruguoapp.com%2Fhls%2Fseg001.ts"));
+    }
+
+    #[test]
+    fn youtube_embed_html_validates_id_and_enforces_referrer_policy() {
+        assert!(build_youtube_embed_html("bad", 0, true, 1.0).is_none());
+        assert!(build_youtube_embed_html("dQw4w9WgXc;", 0, true, 1.0).is_none());
+        let html = build_youtube_embed_html("dQw4w9WgXcQ", 42, true, 1.5).expect("valid id");
+        assert!(html.contains(r#"<meta name="referrer" content="strict-origin-when-cross-origin" />"#));
+        assert!(html.contains(r#"iframe.referrerPolicy = "strict-origin-when-cross-origin";"#));
+        assert!(html.contains("https://www.youtube-nocookie.com"));
+        assert!(html.contains("window.__sipYtCmd"));
+        assert!(html.contains("START_SEC = 42"));
+        assert!(html.contains("RATE = 1.5"));
     }
 }

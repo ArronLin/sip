@@ -187,16 +187,20 @@ test("X 免登录预览支持一键登录入口与跳转设置，设置页精简
   await app.waitFor("text:免登录热门快照");
   await app.waitFor("id:preview-social-login-btn");
 
-  // 2. 点击「API / 设置」直达设置 → 订阅与分组，校验小号登录优先、TwitterAPI.io 链接、熔断重置与高级折叠
+  // 2. 点击「API / 设置」直达设置 → 社交平台 [X] Tab，校验纯净连接状态（不暴露原始 Cookie）、熔断重置与二级折叠（官方 API + 兼容方式）
   await app.press("id:preview-social-config-btn");
   await app.waitFor("id:social-x-cookie-box");
-  await app.waitFor("text:方式一：登录 X 小号（免费 · 推荐）");
-  await app.waitFor("text:已登录 abcd••••9876");
-  await app.waitFor("id:social-twitterapi-link");
+  await app.waitFor("text:已连接");
+  expect(app.shows("text:abcd••••9876")).toBe(false);
+  await app.waitFor("text:已订阅的 X 博主");
   await app.waitFor("id:social-x-circuit-banner");
   await app.press("id:social-x-circuit-reset");
   await app.wait(250);
   expect(app.shows("id:social-x-circuit-banner")).toBe(false);
+  await app.press("id:social-advanced-toggle");
+  await app.waitFor("text:官方 X API（OAuth 2.0 · 推荐进阶）");
+  await app.press("id:social-x-compat-toggle");
+  await app.waitFor("id:social-twitterapi-link");
 
   // 4. 单博主视图展示矢量平台角标 + 紧凑模式下依然显示缩略图与媒体微标
   await app.waitFor("id:sidebar-social-branch");

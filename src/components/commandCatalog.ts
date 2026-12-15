@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on Clipboard from "nsh", sipApi, appStore, bookStore, Icons, PLATFORM_ORDER/platformBadgeMeta from socialMeta, SIP_THEMES from tokens
- * [OUTPUT]: exports CommandAction interface and buildCommandCatalog() reactive command list builder for Spotlight Cmd+K
+ * [INPUT]: depends on Clipboard from "nsh", sipApi, appStore, bookStore, openSubscriptionManager from FeedGroups, Icons, PLATFORM_ORDER/platformBadgeMeta from socialMeta, SIP_THEMES from tokens
+ * [OUTPUT]: exports CommandAction interface and buildCommandCatalog() reactive command list builder (含订阅整理台快捷指令) for Spotlight Cmd+K
  * [POS]: Static + subscribed-channel command registry extracted from CommandModal to keep modal UI concise and modular
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -39,6 +39,7 @@ import {
 } from "../store/bookStore";
 import { PLATFORM_ORDER, platformBadgeMeta } from "../utils/socialMeta";
 import { SIP_THEMES } from "../utils/tokens";
+import { openSubscriptionManager } from "./FeedGroups";
 import {
   ArrowLeftRight,
   BarChart3,
@@ -62,6 +63,7 @@ import {
   Rss,
   Settings,
   Shuffle,
+  SlidersHorizontal,
   Sun,
   Tv,
 } from "./Icons";
@@ -152,6 +154,13 @@ export function buildCommandCatalog(): CommandAction[] {
       group: "导航",
       icon: BookOpen,
       run: () => openBookshelf("all"),
+    },
+    {
+      id: "act-manage-subscriptions",
+      label: "批量管理与清理订阅（筛选 / 静默 / 移组 / 退订）",
+      group: "快捷操作",
+      icon: SlidersHorizontal,
+      run: () => openSubscriptionManager({ tab: "subscriptions", kind: "all" }),
     },
     {
       id: "act-webdav-sync",

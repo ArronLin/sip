@@ -1,5 +1,5 @@
 /**
- * [INPUT]: listeningSession 控制精听与队列。StudyDialog 操作字幕和时间轴。subtitleAt 定位当前句。Popup 在根层显示菜单。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Video, WebView, Clipboard, openUrl), mediaSurface 与 PlaybackControls, appStore, Splitter, MediaCompanionPanel, MediaTranscriptBody, Icons, SipPixelFriend
+ * [INPUT]: listeningSession 控制精听与队列。StudyDialog 操作字幕和时间轴。subtitleAt 定位当前句。Popup 在根层显示菜单。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。youtubePlayer 提供 YouTube 内嵌桥接与原生流容灾。depends on nsh primitives (AudioPlayer, Video, WebView, Clipboard, openUrl), mediaSurface 与 PlaybackControls, appStore, bookStore (bookServer), Splitter, MediaCompanionPanel, MediaTranscriptBody, Icons, SipPixelFriend
  * [OUTPUT]: exports MediaWorkspace 视频点按、全屏、节目倍速与逐句跳转 with in-video bilingual subtitle overlay, zero-reload native fullscreen, draggable split ratio, and collapsible companion panel
  * [POS]: Right main pane of SipShell when browsing Video & Podcast (SubCast) channels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -25,8 +25,22 @@ import {
   type VideoRef,
   View,
   WebView,
+  type WebViewRef,
 } from "nsh";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
+import { bookServer } from "../store/bookStore";
+import {
+  buildYoutubeCmdScript,
+  buildYoutubeEmbedHtml,
+  buildYoutubeEmbedUrl,
+  isYoutubeBotCheckError,
+  nextNativeStreamMode,
+  parseYoutubeEmbedMessage,
+  YOUTUBE_EMBED_FALLBACK_ORIGIN,
+  youtubeErrorMessage,
+  type YoutubeEmbedCmd,
+  type YoutubeStreamMode,
+} from "../utils/youtubePlayer";
 import { mediaSurface, subtitleAt } from "../store/playback";
 import { MEDIA_RATES, RateMenu, SeekBar, VolumeMenu } from "./PlaybackControls";
 import { sipApi } from "../api/client";
@@ -83,6 +97,7 @@ import { isFromWalk, WalkReturn } from "./WalkView";
 
 const MIN_STAGE_WIDTH = 380;
 const MIN_PANEL_WIDTH = 290;
+const sessionPreferEmbed = new Set<string>();
 
 export function MediaWorkspace() {
   const activeTab = signal<CompanionTab>("transcript");
@@ -93,11 +108,15 @@ export function MediaWorkspace() {
   const rate = signal<number>(1);
 
   const videoMode = signal<"native" | "embed">("native");
+  const nativeStreamMode = signal<YoutubeStreamMode | null>(null);
   const videoStreamUrl = signal<string | null>(null);
   const resolvingStream = signal(false);
   const audioBuffering = signal(false);
   const videoBuffering = signal(false);
   const embedStartSec = signal(0);
+  const embedReady = signal(false);
+  const embedError = signal<string | null>(null);
+  const embedReloadNonce = signal(0);
 
   const moreMenuOpenAnchor = popupAnchor();
   const moreMenuOpen = signal(false);
@@ -126,6 +145,8 @@ export function MediaWorkspace() {
   });
 
   let videoRef: VideoRef | undefined;
+  let embedWebViewRef: WebViewRef | undefined;
+  let nativeStallTimer: ReturnType<typeof setTimeout> | undefined;
   let audioPlayer: AudioPlayer | null = null;
   let lastLoadedId: string | null = null;
   const volume=signal(1), muted=signal(false);
@@ -134,7 +155,7 @@ export function MediaWorkspace() {
   const readingStop=signal(0);
   const rateKey=()=>activeEpisodeDetail()?.episode.showId || "single";
   const timed=computed(()=>timedLines(activeEpisodeDetail()));
-  const listening=listeningSession({lines:timed,paused,toggle:togglePlay,seek:seekTo,card:wordCardVisible,native:()=>videoMode()!=="embed",stopReading:()=>readingStop.update(n=>n+1)});
+  const listening=listeningSession({lines:timed,paused,toggle:togglePlay,seek:seekTo,card:wordCardVisible,native:()=>videoMode()!=="embed" || embedReady(),stopReading:()=>readingStop.update(n=>n+1)});
   const surface=mediaSurface(action=>{
     if(action==="find"){
       if(mediaFullscreen())setFullscreen(false);
@@ -143,7 +164,7 @@ export function MediaWorkspace() {
     }
     if(pane())return;
     const video=!!activeEpisodeDetail()?.episode.videoId;
-    if(video && videoMode()==="embed")return;
+    if(video && videoMode()==="embed" && !embedReady())return;
     switch(action){
       case "toggle":togglePlay();break;
       case "back":listening.jump(currentTime()-15);break;
@@ -168,6 +189,7 @@ export function MediaWorkspace() {
         volume.set(Math.max(0,Math.min(1,Math.round(level()*10+(action==="louder"?1:-1))/10)));
         muted.set(false);
         if(audioPlayer)audioPlayer.volume=level();
+        if(videoMode()==="embed")sendEmbedCmd({type:"setVolume",volume:level(),muted:muted()});
         break;
       }
       case "larger":case "smaller":
@@ -182,6 +204,31 @@ export function MediaWorkspace() {
   function toggleMute(){
     if(!volume()){volume.set(1);muted.set(false);}else muted.set(!muted());
     if(audioPlayer)audioPlayer.volume=level();
+    if(videoMode()==="embed")sendEmbedCmd({type:"setVolume",volume:level(),muted:muted()});
+  }
+  function clearNativeStallTimer(){
+    if(nativeStallTimer!==undefined){
+      clearTimeout(nativeStallTimer);
+      nativeStallTimer=undefined;
+    }
+  }
+  function sendEmbedCmd(cmd:YoutubeEmbedCmd){
+    if(videoMode()!=="embed" || !embedReady() || !embedWebViewRef)return;
+    embedWebViewRef.injectJavaScript(buildYoutubeCmdScript(cmd));
+  }
+  function switchToEmbedMode(message?:string){
+    clearNativeStallTimer();
+    playRequestId++;
+    resolvingStream.set(false);
+    videoStreamUrl.set(null);
+    nativeStreamMode.set(null);
+    embedError.set(null);
+    embedReady.set(false);
+    embedStartSec.set(Math.floor(currentTime()));
+    videoBuffering.set(true);
+    paused.set(false);
+    videoMode.set("embed");
+    if(message)notify(message);
   }
   let playRequestId = 0;
   let playAnchorSec = 0;
@@ -263,6 +310,7 @@ export function MediaWorkspace() {
   }
 
   cleanup(() => {
+    clearNativeStallTimer();
     persistPosition(true);
     disposeAudio();
     playRequestId++;
@@ -285,16 +333,21 @@ export function MediaWorkspace() {
         rate.set(MEDIA_RATES.includes(Number(stored))?Number(stored):1);
       });
       playRequestId++;
+      clearNativeStallTimer();
       disposeAudio();
       paused.set(true);
       resolvingStream.set(false);
       audioBuffering.set(false);
       videoBuffering.set(false);
+      videoStreamUrl.set(null);
+      nativeStreamMode.set(null);
+      videoMode.set("native");
+      embedReady.set(false);
+      embedError.set(null);
+      embedWebViewRef = undefined;
       savedPosition=det?.episode.progress ?? 0;
       currentTime.set(savedPosition);playhead.set(savedPosition);
       duration.set(det?.episode.duration ?? 0);
-      videoStreamUrl.set(null);
-      videoMode.set("native");
       embedStartSec.set(Math.floor(det?.episode.progress ?? 0));
       notesOpen.set(false);
       enginePickerOpen.set(false);
@@ -381,26 +434,69 @@ export function MediaWorkspace() {
     };
   });
 
-  async function loadNativeVideoStream(videoId: string) {
-    const req = ++playRequestId;
-    playAnchorSec = currentTime();
+  function scheduleNativeStallWatch(videoId:string,mode:YoutubeStreamMode,req:number){
+    clearNativeStallTimer();
+    nativeStallTimer=setTimeout(()=>{
+      nativeStallTimer=undefined;
+      if(req!==playRequestId || paused() || videoMode()!=="native")return;
+      if(activeEpisodeDetail()?.episode.videoId!==videoId)return;
+      void failoverNativeVideo(videoId,mode);
+    },14_000);
+  }
+
+  async function failoverNativeVideo(videoId:string,failedMode?:YoutubeStreamMode|null){
+    const curMode=failedMode!==undefined?failedMode:nativeStreamMode();
+    const next=nextNativeStreamMode(curMode);
+    if(next){
+      await loadNativeVideoStream(videoId,next,true);
+      return;
+    }
+    switchToEmbedMode("原生流播放受限，已自动切换为 YouTube 官方播放器");
+  }
+
+  async function loadNativeVideoStream(
+    videoId:string,
+    startMode?:YoutubeStreamMode,
+    fresh=false
+  ){
+    if(!startMode && sessionPreferEmbed.has(videoId)){
+      switchToEmbedMode();
+      return;
+    }
+    const mode=startMode ?? "native-hls";
+    const req=++playRequestId;
+    clearNativeStallTimer();
+    playAnchorSec=currentTime();
+    videoMode.set("native");
+    nativeStreamMode.set(mode);
+    embedError.set(null);
+    embedReady.set(false);
     paused.set(false);
     resolvingStream.set(true);
     videoBuffering.set(true);
-    try {
-      const res = await sipApi.resolveVideoStream(videoId, false);
-      if (req !== playRequestId) return;
+    try{
+      const res=await sipApi.resolveVideoStream(videoId,fresh,mode);
+      if(req!==playRequestId)return;
       resumeVideo=currentTime();
       videoStreamUrl.set(res.url);
-      if (res.duration && res.duration > 0) duration.set(res.duration);
-    } catch {
-      if (req !== playRequestId) return;
-      paused.set(true);
-      videoBuffering.set(false);
-      videoMode.set("embed");
-      notify("已自动切换为 YouTube 内嵌播放器播放");
-    } finally {
-      if (req === playRequestId) {
+      if(res.duration && res.duration>0)duration.set(res.duration);
+      scheduleNativeStallWatch(videoId,mode,req);
+    }catch(err){
+      if(req!==playRequestId)return;
+      clearNativeStallTimer();
+      if(isYoutubeBotCheckError(err)){
+        sessionPreferEmbed.add(videoId);
+        switchToEmbedMode("已切换为 YouTube 官方播放器播放");
+        return;
+      }
+      const next=nextNativeStreamMode(mode);
+      if(next){
+        await loadNativeVideoStream(videoId,next,true);
+        return;
+      }
+      switchToEmbedMode("原生流播放受限，已自动切换为 YouTube 官方播放器");
+    }finally{
+      if(req===playRequestId){
         resolvingStream.set(false);
       }
     }
@@ -461,7 +557,28 @@ export function MediaWorkspace() {
   function togglePlay() {
     const ep = activeEpisodeDetail()?.episode;
     if (!ep) return;
-    if (ep.videoId && videoMode() === "embed") return;
+    if (ep.videoId && videoMode() === "embed") {
+      if (embedError()) {
+        embedError.set(null);
+        embedReady.set(false);
+        embedStartSec.set(Math.floor(currentTime()));
+        videoBuffering.set(true);
+        paused.set(false);
+        embedReloadNonce.update((n) => n + 1);
+        return;
+      }
+      if (!embedReady()) return;
+      if (paused()) {
+        videoBuffering.set(true);
+        paused.set(false);
+        sendEmbedCmd({ type: "play" });
+      } else {
+        videoBuffering.set(false);
+        paused.set(true);
+        sendEmbedCmd({ type: "pause" });
+      }
+      return;
+    }
     if(paused() && duration()>0 && currentTime()>=duration()-0.05){
       currentTime.set(0);
       if(videoStreamUrl())videoRef?.seek(0);
@@ -471,6 +588,7 @@ export function MediaWorkspace() {
     // Clicking while resolving or buffering cancels cleanly (Spotify/SubCast best practice)
     if (!paused() && (resolvingStream() || audioBuffering() || videoBuffering())) {
       playRequestId++;
+      clearNativeStallTimer();
       resolvingStream.set(false);
       audioBuffering.set(false);
       videoBuffering.set(false);
@@ -532,7 +650,14 @@ export function MediaWorkspace() {
     playAnchorSec = sec;
     const ep = activeEpisodeDetail()?.episode;
     if (ep?.videoId && videoMode() === "embed") {
-      embedStartSec.set(Math.floor(sec));
+      if (embedReady()) {
+        videoBuffering.set(true);
+        paused.set(false);
+        sendEmbedCmd({ type: "seek", seconds: sec });
+        sendEmbedCmd({ type: "play" });
+      } else {
+        embedStartSec.set(Math.floor(sec));
+      }
       return;
     }
     if (videoStreamUrl() && videoRef) {
@@ -557,9 +682,11 @@ export function MediaWorkspace() {
   }
 
   function changeSpeed(next:number){
-    rate.set(next);
-    if(audioPlayer)audioPlayer.rate=next;
-    void updateSipTypography({showRates:{...sipSettings().showRates,[rateKey()]:next}});
+    const effective = videoMode()==="embed" ? Math.min(2, next) : next;
+    rate.set(effective);
+    if(audioPlayer)audioPlayer.rate=effective;
+    if(videoMode()==="embed")sendEmbedCmd({type:"setRate",rate:effective});
+    void updateSipTypography({showRates:{...sipSettings().showRates,[rateKey()]:effective}});
   }
 
   async function toggleFavorite() {
@@ -588,25 +715,60 @@ export function MediaWorkspace() {
     notify("已复制完整双语逐字稿");
   }
 
-  function buildYoutubeEmbedHtml(videoId: string, startSec: number): string {
-    return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0b0a09; overflow: hidden; }
-  iframe { width: 100%; height: 100%; border: 0; display: block; }
-</style>
-</head>
-<body>
-  <iframe
-    src="https://www.youtube.com/embed/${videoId}?autoplay=1&start=${Math.max(0, Math.floor(startSec))}&rel=0&modestbranding=1&fs=1"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-    allowfullscreen
-  ></iframe>
-</body>
-</html>`;
+  function handleEmbedMessage(raw: string) {
+    const msg = parseYoutubeEmbedMessage(raw);
+    if (!msg) return;
+    if (msg.type === "ready") {
+      embedReady.set(true);
+      embedError.set(null);
+      videoBuffering.set(false);
+      if (msg.duration > 0) duration.set(msg.duration);
+      sendEmbedCmd({ type: "setRate", rate: Math.min(2, rate()) });
+      sendEmbedCmd({ type: "setVolume", volume: level(), muted: muted() });
+      return;
+    }
+    if (msg.type === "state") {
+      if (msg.duration > 0) duration.set(msg.duration);
+      if (msg.currentTime > 0) {
+        currentTime.set(msg.currentTime);
+        playhead.set(msg.currentTime);
+      }
+      if (msg.state === 1) {
+        paused.set(false);
+        videoBuffering.set(false);
+      } else if (msg.state === 2) {
+        paused.set(true);
+        videoBuffering.set(false);
+        persistPosition(true);
+      } else if (msg.state === 3) {
+        videoBuffering.set(true);
+      } else if (msg.state === 0) {
+        paused.set(true);
+        videoBuffering.set(false);
+        listening.end();
+      }
+      return;
+    }
+    if (msg.type === "time") {
+      currentTime.set(msg.currentTime);
+      listening.progress(msg.currentTime, activeSegmentIndex());
+      persistPosition();
+      if (msg.duration > 0) duration.set(msg.duration);
+      if (!paused()) videoBuffering.set(false);
+      return;
+    }
+    if (msg.type === "error") {
+      embedReady.set(false);
+      videoBuffering.set(false);
+      paused.set(true);
+      const vid = activeEpisodeDetail()?.episode.videoId;
+      if (vid && (msg.code === 101 || msg.code === 150) && !sessionPreferEmbed.has(vid) && !videoStreamUrl()) {
+        notify("作者限制嵌入播放，正在尝试原生直连流…");
+        void loadNativeVideoStream(vid, "proxy-hls", true);
+        return;
+      }
+      embedError.set(youtubeErrorMessage(msg.code));
+    }
   }
 
   /** Renders live bilingual subtitle overlay directly over the bottom of the video frame */
@@ -615,7 +777,16 @@ export function MediaWorkspace() {
       <If when={videoOverlayOn() && Boolean(liveSubtitle())}>
         <View
           class="pointer-events-none absolute left-4 right-4 items-center"
-          style={{ bottom: mediaFullscreen() ? (surface.visible()?84:34) : 14, zIndex: 12 }}
+          style={{
+            bottom: mediaFullscreen()
+              ? surface.visible()
+                ? 84
+                : 34
+              : videoMode() === "embed"
+                ? 48
+                : 14,
+            zIndex: 12,
+          }}
         >
           <View
             class="rounded-xl px-4 py-2 items-center gap-0.5"
@@ -809,7 +980,7 @@ export function MediaWorkspace() {
           </View>
 
           <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-            <If when={!isVideo() || videoMode()!=="embed"}>
+            <If when={!isVideo() || videoMode()!=="embed" || embedReady()}>
               <If when={scrubWidth()>325 || !isVideo()}>
                 <VolumeMenu level={level} toggle={toggleMute} cinema={tProps.cinema}/>
               </If>
@@ -957,10 +1128,107 @@ export function MediaWorkspace() {
           <If
             when={videoMode() === "native"}
             else={
-              <WebView
-                html={buildYoutubeEmbedHtml(det()!.episode.videoId!, embedStartSec())}
-                class="w-full h-full"
-              />
+              <View class="w-full h-full relative">
+                <If
+                  when={Boolean(bookServer()?.baseUrl)}
+                  else={
+                    <WebView
+                      ref={(r) => {
+                        embedWebViewRef = r;
+                      }}
+                      html={buildYoutubeEmbedHtml(
+                        det()!.episode.videoId!,
+                        embedStartSec(),
+                        true,
+                        untracked(() => rate())
+                      )}
+                      baseUrl={YOUTUBE_EMBED_FALLBACK_ORIGIN}
+                      onMessage={(e) => handleEmbedMessage(e.data)}
+                      onError={() => {
+                        embedReady.set(false);
+                        videoBuffering.set(false);
+                        paused.set(true);
+                        embedError.set("无法加载 YouTube 播放器，请检查网络或代理");
+                      }}
+                      class="w-full h-full"
+                    />
+                  }
+                >
+                  <WebView
+                    ref={(r) => {
+                      embedWebViewRef = r;
+                    }}
+                    src={`${buildYoutubeEmbedUrl(
+                      bookServer()!.baseUrl,
+                      det()!.episode.videoId!,
+                      embedStartSec(),
+                      true,
+                      untracked(() => rate())
+                    )}&r=${embedReloadNonce()}`}
+                    onMessage={(e) => handleEmbedMessage(e.data)}
+                    onError={() => {
+                      embedReady.set(false);
+                      videoBuffering.set(false);
+                      paused.set(true);
+                      embedError.set("无法加载 YouTube 播放器，请检查网络或代理");
+                    }}
+                    class="w-full h-full"
+                  />
+                </If>
+                <If when={Boolean(embedError())}>
+                  {(errMsg) => (
+                    <View
+                      class="absolute inset-0 items-center justify-center px-6 gap-3"
+                      style={{ backgroundColor: "rgba(12, 11, 10, 0.92)", zIndex: 13 }}
+                    >
+                      <Text class="text-[13.5px] font-medium text-white text-center">
+                        {errMsg()}
+                      </Text>
+                      <View class="flex-row flex-wrap items-center justify-center gap-2">
+                        <View
+                          onPress={() => {
+                            embedError.set(null);
+                            embedReady.set(false);
+                            embedStartSec.set(Math.floor(currentTime()));
+                            videoBuffering.set(true);
+                            paused.set(false);
+                            embedReloadNonce.update((n) => n + 1);
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg bg-white px-3 py-1.5 hover:opacity-90 active:opacity-75"
+                        >
+                          <Text class="text-[12px] font-medium text-[#14161A]">重试播放器</Text>
+                        </View>
+                        <View
+                          onPress={() => {
+                            const vid = det()?.episode.videoId;
+                            if (vid) void loadNativeVideoStream(vid, "proxy-hls", true);
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg border border-white/25 px-3 py-1.5 hover:bg-white/10 active:opacity-75"
+                        >
+                          <Text class="text-[12px] font-medium text-white">尝试原生直连流</Text>
+                        </View>
+                        <View
+                          onPress={() => {
+                            const vid = det()?.episode.videoId;
+                            if (!vid) return;
+                            const s = Math.floor(currentTime());
+                            void openUrl(`https://www.youtube.com/watch?v=${vid}${s > 5 ? `&t=${s}s` : ""}`);
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg border border-white/25 px-3 py-1.5 hover:bg-white/10 active:opacity-75"
+                        >
+                          <Text class="text-[12px] font-medium text-white">在浏览器打开</Text>
+                        </View>
+                      </View>
+                    </View>
+                  )}
+                </If>
+              </View>
             }
           >
             <If
@@ -1011,6 +1279,7 @@ export function MediaWorkspace() {
                       if (!paused()) videoBuffering.set(true);
                     }}
                     onLoad={(e) => {
+                      clearNativeStallTimer();
                       if (e.duration > 0) duration.set(e.duration);
                       if(resumeVideo>0 && (!e.duration || resumeVideo<e.duration))videoRef?.seek(resumeVideo);
                       resumeVideo=0;
@@ -1029,19 +1298,26 @@ export function MediaWorkspace() {
                         (e.currentTime > prev + 0.01 ||
                           Math.abs(e.currentTime - playAnchorSec) >= 0.05)
                       ) {
+                        clearNativeStallTimer();
                         videoBuffering.set(false);
                       }
                     }}
                     onEnd={() => {
+                      clearNativeStallTimer();
                       videoBuffering.set(false);
                       paused.set(true);
                       listening.end();
                     }}
                     onError={() => {
+                      clearNativeStallTimer();
+                      const vid = det()?.episode.videoId;
+                      if (vid && videoMode() === "native") {
+                        void failoverNativeVideo(vid);
+                        return;
+                      }
                       videoBuffering.set(false);
                       paused.set(true);
-                      videoMode.set("embed");
-                      notify("原生流播放受限，已自动切换为 YouTube 内嵌播放器");
+                      switchToEmbedMode("原生流播放受限，已自动切换为 YouTube 官方播放器");
                     }}
                     class="w-full h-full"
                   />
@@ -1301,14 +1577,22 @@ export function MediaWorkspace() {
                       <View
                         onPress={() => {
                           moreMenuOpen.set(false);
-                          videoMode.update((m) => (m === "native" ? "embed" : "native"));
+                          const vid = det().episode.videoId!;
+                          if (videoMode() === "native") {
+                            switchToEmbedMode();
+                          } else {
+                            embedReady.set(false);
+                            embedError.set(null);
+                            videoMode.set("native");
+                            void loadNativeVideoStream(vid, "native-hls", false);
+                          }
                         }}
                         role="button"
                         class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-muted"
                       >
                         <Ico icon={Tv} size={13} class="text-muted-foreground" />
                         <Text class="text-[12px] text-foreground">
-                          {videoMode() === "native" ? "切换为 YouTube 网页播放" : "使用内置播放器"}
+                          {videoMode() === "native" ? "切换为 YouTube 官方播放器" : "使用内置原生播放器"}
                         </Text>
                       </View>
                     </If>
@@ -1476,7 +1760,7 @@ export function MediaWorkspace() {
                 setEnginePickerOpen={(v) => enginePickerOpen.set(v)}
                 onSeek={listening.jump}
                 stopReading={readingStop}
-                beforeReading={()=>{listening.cancel();if(!paused())togglePlay();if(videoMode()==="embed")videoMode.set("native");}}
+                beforeReading={()=>{listening.cancel();if(!paused()){if(videoMode()==="embed"){paused.set(true);videoBuffering.set(false);sendEmbedCmd({type:"pause"});}else togglePlay();}}}
                 onCollapse={() => panelOpen.set(false)}
               />
             </If>

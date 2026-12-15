@@ -704,7 +704,7 @@ where F: Fn(Vec<String>) -> Fut, Fut: std::future::Future<Output = Result<T>> {
 
     match job(vec![]).await {
         Err(e) if bot_check(&e.to_string()) => {
-            let alt = vec!["--extractor-args".to_string(), "youtube:player_client=tv,web_safari,mweb".to_string()];
+            let alt = vec!["--extractor-args".to_string(), "youtube:player_client=android_vr,ios,tv,web_safari,mweb".to_string()];
             match job(alt).await {
                 Err(e2) if bot_check(&e2.to_string()) => {
                     YT_NEEDS_COOKIES.store(true, Ordering::Relaxed);

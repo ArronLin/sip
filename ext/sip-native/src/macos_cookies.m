@@ -261,7 +261,14 @@ char *sip_wk_fetch_page_json(const char *url_cstr, const char *js_expr_cstr, int
             wv.navigationDelegate = fetcher;
 
             NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:targetUrl];
-            [req setValue:@"https://www.xiaohongshu.com/" forHTTPHeaderField:@"Referer"];
+            NSString *hostLower = targetUrl.host.lowercaseString ?: @"";
+            if ([hostLower containsString:@"zhihu.com"]) {
+                [req setValue:@"https://www.zhihu.com/" forHTTPHeaderField:@"Referer"];
+            } else if ([hostLower containsString:@"xiaohongshu.com"]) {
+                [req setValue:@"https://www.xiaohongshu.com/" forHTTPHeaderField:@"Referer"];
+            } else if (hostLower.length > 0) {
+                [req setValue:[NSString stringWithFormat:@"https://%@/", hostLower] forHTTPHeaderField:@"Referer"];
+            }
             [wv loadRequest:req];
         }
     });

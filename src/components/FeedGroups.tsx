@@ -1,6 +1,6 @@
 /**
  * [INPUT]: appStore 提供分组顺序、跨模态订阅索引和修改操作。sipApi 把顺序写入书库。
- * [OUTPUT]: FeedGroups 编辑分组。SubscriptionMark 用首字占位，原生头像加载完成后覆盖。SubscriptionActionDialog 提供全类型统一重命名与新建分组并移入弹窗。
+ * [OUTPUT]: FeedGroups 编辑分组。SubscriptionMark 用首字占位，原生头像加载完成后覆盖。SubscriptionActionDialog 提供全类型统一重命名与新建分组并移入弹窗。导出 openSubscriptionManager 与预设状态供侧栏/命令面板直达订阅整理台。
  * [POS]: 设置页和侧栏弹窗共用。排序不改变分组成员。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -45,6 +45,47 @@ export function SubscriptionMark(p:{id:string; title:string; cover?:string|null;
 }
 
 export const groupDialogOpen=signal(false);
+
+export type SubscriptionFilterKind =
+  | "all"
+  | "qiaomu"
+  | "rss"
+  | "social"
+  | "show"
+  | "obsidian"
+  | "unsubscribed";
+
+export interface SubscriptionManagerPreset {
+  tab: "subscriptions" | "groups";
+  kind?: SubscriptionFilterKind;
+  platform?: string;
+  group?: string;
+  nonce: number;
+}
+
+export const subscriptionManagerPreset = signal<SubscriptionManagerPreset>({
+  tab: "groups",
+  kind: "all",
+  platform: "",
+  group: "",
+  nonce: 0,
+});
+
+export function openSubscriptionManager(preset?: {
+  tab?: "subscriptions" | "groups";
+  kind?: SubscriptionFilterKind;
+  platform?: string;
+  group?: string;
+}) {
+  subscriptionManagerPreset.update((prev) => ({
+    tab: preset?.tab ?? "subscriptions",
+    kind: preset?.kind ?? "all",
+    platform: preset?.platform ?? "",
+    group: preset?.group ?? "",
+    nonce: prev.nonce + 1,
+  }));
+  groupDialogOpen.set(true);
+}
 export type SubscriptionActionTarget =
   | { kind: "qiaomu"; id: string; title: string; originalName?: string; groupName?: string }
   | { kind: "rss" | "social"; id: string; title: string; groupName?: string }

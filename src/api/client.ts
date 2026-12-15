@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on SipEngine from "sip-native" and domain interfaces from ../types
- * [OUTPUT]: study 连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。节目接口提供偏移量和后续页标识。 独立保存 Cohere 选择。分组移动返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
+ * [OUTPUT]: 新增 listSystemFonts 与 deleteBookFont 字体接口（importBookFont 支持 applyToBook）。study 连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。节目接口提供偏移量和后续页标识。 独立保存 Cohere 选择。分组移动返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译、restorePersonalFeeds 与 batchMarkSourcesRead 订阅批量整理接口。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
  * [POS]: Single IPC gateway between TSX store/components and the Rust ext/sip-native engine
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -27,6 +27,7 @@ import type {
   BrainSearchHit,
   CalibreBookItem,
   ChatTurn,
+  CustomFontEntry,
   DiscoveryItem,
   DiscoveredVault,
   EpisodeDetail,
@@ -61,6 +62,7 @@ import type {
   SocialSearchPerson,
   StatsOverviewPayload,
   StatsRange,
+  SystemFontEntry,
   TaskStatus,
   Transcript,
   UnifiedSettings,
@@ -72,6 +74,7 @@ import type {
   XBookmarksStatus,
   XSyncSettings,
   XTombstone,
+  ZhihuFollowingResult,
 } from "../types";
 
 async function rpc<T>(route: string, body: Record<string, unknown> = {}): Promise<T> {
@@ -188,6 +191,18 @@ export const sipApi = {
   }) =>
     rpc<{ personalFeeds: PersonalFeed[]; folders: string[] }>("/rss/personal/batch", payload),
 
+  restorePersonalFeeds: (feeds: PersonalFeed[]) =>
+    rpc<{ restored: number; personalFeeds: PersonalFeed[]; folders: string[] }>(
+      "/rss/personal/restore",
+      { feeds }
+    ),
+
+  batchMarkSourcesRead: (sourceIds: string[]) =>
+    rpc<{ count: number; personalFeeds: PersonalFeed[]; obsidianSources?: ObsidianSource[] }>(
+      "/rss/sources/batch-read",
+      { sourceIds }
+    ),
+
   deletePersonalFeed: (id: string) =>
     rpc<{ personalFeeds: PersonalFeed[] }>("/rss/personal/delete", { id }),
 
@@ -287,8 +302,18 @@ export const sipApi = {
   restoreTranscript: (id: string, token: string) => rpc<EpisodeDetail>("/media/transcription/restore", { id, token }),
   getEpisodeDetail: (id: string) => rpc<EpisodeDetail>("/media/episode", { id }),
 
-  resolveVideoStream: (videoId: string, fresh = false) =>
-    rpc<{ url: string; hls: boolean; duration?: number }>("/media/video-stream", { videoId, fresh }),
+  resolveVideoStream: (
+    videoId: string,
+    fresh = false,
+    mode?: "native-hls" | "proxy-hls" | "mp4"
+  ) =>
+    rpc<{
+      url: string;
+      kind?: "hls" | "mp4";
+      hls?: boolean;
+      duration?: number;
+      expiresAt?: number;
+    }>("/media/video-stream", { videoId, fresh, ...(mode ? { mode } : {}) }),
 
   fetchTranscript: (id: string) =>
     rpc<{ transcript: Transcript | null; source: string }>("/media/transcript/fetch", { id }),
@@ -654,8 +679,18 @@ export const sipApi = {
   saveBookAppearance: (appearance: BookAppearance) =>
     rpc<{ appearance: BookAppearance }>("/books/appearance/save", appearance as unknown as Record<string, unknown>),
 
-  importBookFont: (fileName: string, base64: string) =>
-    rpc<{ appearance: BookAppearance }>("/books/font/import", { fileName, base64 }),
+  listSystemFonts: (refresh = false) =>
+    rpc<{ fonts: SystemFontEntry[] }>("/fonts/system", { refresh }),
+
+  importBookFont: (fileName: string, base64: string, applyToBook = true) =>
+    rpc<{ appearance: BookAppearance; font?: CustomFontEntry }>("/books/font/import", {
+      fileName,
+      base64,
+      applyToBook,
+    }),
+
+  deleteBookFont: (id: string) =>
+    rpc<{ appearance: BookAppearance }>("/books/font/delete", { id }),
 
   addBookBookmark: (payload: {
     bookId: string;
@@ -1167,6 +1202,7 @@ export const sipApi = {
     zhihuCookie?: string;
     xhsCookie?: string;
     rsshubKey?: string;
+    xTimelinePreferOfficialApi?: boolean;
   }) => rpc<SocialConfigStatus>("/social/config/save", patch),
 
   resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
@@ -1180,6 +1216,9 @@ export const sipApi = {
       { platform }
     ),
 
+  clearSocialWebview: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu") =>
+    rpc<{ ok: boolean; clearedCookies: number }>("/social/clear-webview", { platform }),
+
   testSocialConnection: (
     platform: "weibo" | "x" | "jike" | "zhihu" | "xiaohongshu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub"
   ) =>
@@ -1188,19 +1227,21 @@ export const sipApi = {
       { platform }
     ),
 
-  searchSocialPeople: (query: string, platform = "all") =>
+  searchSocialPeople: (query: string, platform = "all", limit?: number) =>
     rpc<{
       results: SocialSearchPerson[];
+      total?: number;
       curatedOnly: boolean;
       xLiveAvailable?: boolean;
       jikeLiveAvailable?: boolean;
       jikeAuthExpired?: boolean;
+      weiboLiveAvailable?: boolean;
+      weiboAuthExpired?: boolean;
+      zhihuLiveAvailable?: boolean;
+      zhihuAuthExpired?: boolean;
     }>(
       "/social/search",
-      {
-        query,
-        platform,
-      }
+      limit === undefined ? { query, platform } : { query, platform, limit }
     ),
 
   getJikeFollowing: (opts: { query?: string; refresh?: boolean } = {}) =>
@@ -1208,6 +1249,15 @@ export const sipApi = {
 
   resolveJikeVideo: (input: string, postType?: string) =>
     rpc<{ url: string; rawUrl?: string }>("/social/jike-video", { input, postType }),
+
+  getWeiboFollowing: (opts: { query?: string; refresh?: boolean } = {}) =>
+    rpc<JikeFollowingResult>("/social/weibo-following", opts),
+
+  resolveWeiboVideo: (input: string) =>
+    rpc<{ url: string; rawUrl?: string }>("/social/weibo-video", { input }),
+
+  getZhihuFollowing: (opts: { query?: string; refresh?: boolean } = {}) =>
+    rpc<ZhihuFollowingResult>("/social/zhihu-following", opts),
 
   getReadwiseLeaderboard: (
     opts: { mode?: "threads" | "tweets"; query?: string; limit?: number; refresh?: boolean } = {}

@@ -1210,7 +1210,7 @@ pub async fn youtube_stream(
     };
     emit("resolve", 0.0);
 
-    // Fast InnerTube HLS path (~0.5s) before paying yt-dlp cold-start latency.
+    // Fast InnerTube HLS or progressive MP4 path (~0.5s) before paying yt-dlp cold-start latency.
     let mut fast_headers: Vec<(String, String)> = Vec::new();
     let mut fast_duration: Option<f64> = None;
     let raw_url = if hls && !fresh {
@@ -1218,6 +1218,28 @@ pub async fn youtube_stream(
             cached
         } else if let Some((u, dur, hdrs)) = youtube::hls_stream(video_id).await {
             asr::streams::put(&format!("{video_id}|true"), &u);
+            if let Some(d) = dur { let _ = db::fill_video_duration(&ctx.db.lock(), video_id, d); }
+            fast_headers = hdrs;
+            fast_duration = dur;
+            u
+        } else {
+            String::new()
+        }
+    } else if !hls {
+        if !fresh {
+            if let Some(cached) = asr::streams::get(&format!("{video_id}|false")) {
+                cached
+            } else if let Some((u, dur, hdrs)) = youtube::progressive_mp4(video_id).await {
+                asr::streams::put(&format!("{video_id}|false"), &u);
+                if let Some(d) = dur { let _ = db::fill_video_duration(&ctx.db.lock(), video_id, d); }
+                fast_headers = hdrs;
+                fast_duration = dur;
+                u
+            } else {
+                String::new()
+            }
+        } else if let Some((u, dur, hdrs)) = youtube::progressive_mp4(video_id).await {
+            asr::streams::put(&format!("{video_id}|false"), &u);
             if let Some(d) = dur { let _ = db::fill_video_duration(&ctx.db.lock(), video_id, d); }
             fast_headers = hdrs;
             fast_duration = dur;
@@ -1266,7 +1288,7 @@ pub async fn youtube_stream(
     let duration = fast_duration.or_else(|| asr::video_duration(video_id));
     if let Some(d) = duration { let _ = db::fill_video_duration(&ctx.db.lock(), video_id, d); }
     let is_hls = url.contains("m3u8") || url.contains("/manifest/hls");
-    if is_hls && mode == "proxy-hls" {
+    if is_hls && (mode == "proxy-hls" || !net::effective_proxy().is_empty()) {
         return Ok(VideoStream {
             url: hlsproxy::proxied_with_headers(&url, &fast_headers).await?,
             kind: "hls",
@@ -1288,7 +1310,7 @@ pub async fn youtube_stream(
         && url.starts_with("https://")
         && url.contains("googlevideo.com")
     {
-        hlsproxy::proxied(&url).await.unwrap_or(url)
+        hlsproxy::proxied_with_headers(&url, &fast_headers).await.unwrap_or(url)
     } else {
         url
     };

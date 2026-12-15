@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on types (DiscoverPreviewTarget, DiscoveryItem, HackerBookEntry, MediaSearchResult, MediaShow, PersonalFeed, QiaomuSource, SocialSearchPerson), classifyClipboardUrl/isLikelyMediaUrl/isLikelySocialUrl from ./format, platformBadgeMeta from ./socialMeta
- * [OUTPUT]: exports DiscoverCandidate, normDiscoverUrl, isDiscoverSubscribed, buildLocalDiscoverCandidates, mergeRemoteDiscoverCandidates, and buildLinkDirectSpec
+ * [OUTPUT]: exports DiscoverCandidate, CommandSearchScope, normDiscoverUrl, isDiscoverSubscribed, buildLocalDiscoverCandidates, mergeRemoteDiscoverCandidates, buildLinkDirectSpec, isPersonSearchIntent, countSocialByPlatform, socialTrustTag
  * [POS]: Shared discovery normalization, deduplication, and link classification helper used by Cmd+K Spotlight and Discover flows
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -332,4 +332,50 @@ export function buildLinkDirectSpec(rawInput: string, showSocial: boolean): Link
     previewLabel,
     subscribeLabel,
   };
+}
+
+export type CommandSearchScope = "all" | "social" | "media" | "local" | "rss" | "books";
+
+export function isPersonSearchIntent(query: string, socialResults: SocialSearchPerson[]): boolean {
+  const q = query.trim().replace(/^@/, "").toLowerCase();
+  if (!q || socialResults.length === 0) return false;
+  return socialResults.slice(0, 3).some((p) => {
+    const cleanHandle = p.handle.trim().replace(/^@/, "").toLowerCase();
+    return (
+      p.curated ||
+      p.category.includes("认证") ||
+      p.name.trim().toLowerCase() === q ||
+      cleanHandle === q
+    );
+  });
+}
+
+export function countSocialByPlatform(
+  socialResults: SocialSearchPerson[]
+): Array<{ platform: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const p of socialResults) {
+    const pf = p.platform.toLowerCase();
+    counts.set(pf, (counts.get(pf) ?? 0) + 1);
+  }
+  const canonical = ["x", "weibo", "jike", "bluesky", "rsshub"];
+  const ordered: Array<{ platform: string; count: number }> = [];
+  for (const pf of canonical) {
+    const n = counts.get(pf) ?? 0;
+    if (n > 0) ordered.push({ platform: pf, count: n });
+    counts.delete(pf);
+  }
+  for (const [pf, count] of counts.entries()) {
+    if (count > 0) ordered.push({ platform: pf, count });
+  }
+  return ordered;
+}
+
+export function socialTrustTag(
+  p: SocialSearchPerson
+): { label: string; tone: "curated" | "verified" | "mirror" } | null {
+  if (p.curated) return { label: "精选", tone: "curated" };
+  if (p.category.includes("认证")) return { label: "认证", tone: "verified" };
+  if (p.category === "搬运/粉丝") return { label: "搬运/粉丝", tone: "mirror" };
+  return null;
 }

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on state::SipState, rss_db::RssArticle, social::{clean_social_text, domain_from_url, normalize_social_media_url, plain_social_text_to_html, KEY_X_COOKIE, SocialLinkCard, SocialPostMeta, SocialQuotedPost, SocialVideoMeta}, x_bookmarks::{XBookmarkInput, XExternalUrl, XMediaItem, XMetrics, XQuotedTweet}, reqwest, regex, serde_json, chrono, tokio
+ * [INPUT]: depends on state::SipState, rss_db::RssArticle, social::{clean_social_text, domain_from_url, normalize_social_media_url, plain_social_text_to_html, KEY_X_COOKIE, SocialLinkCard, SocialPostMeta, SocialQuotedPost, SocialVideoMeta}, social_filter::{is_nsfw_post_text, is_x_tweet_sensitive, is_x_user_sensitive}, x_bookmarks::{XBookmarkInput, XExternalUrl, XMediaItem, XMetrics, XQuotedTweet}, reqwest, regex, serde_json, chrono, tokio
  * [OUTPUT]: exports X Cookie direct GraphQL client (UserByScreenName, UserTweets, Bookmarks, DeleteBookmark, native typeahead user search), self-healing queryId discovery, and 4-layer account safety guardrails (per-handle cooldown, serial jitter pacing, 429/401/403 circuit breaker)
  * [POS]: Dedicated X authenticated timeline & bookmarks engine in ext/sip-native isolating GraphQL protocol and anti-rate-limit protections
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -933,6 +933,11 @@ pub fn parse_graphql_user_tweets(
         }
 
         let user_res = tw.pointer("/core/user_results/result").unwrap_or(&Value::Null);
+        if crate::social_filter::is_x_tweet_sensitive(tw, legacy)
+            || crate::social_filter::is_x_user_sensitive(user_res)
+        {
+            continue;
+        }
         let (name, uname, av) = extract_x_user_profile(user_res, handle, fallback_name);
 
         if !is_repost && uname.eq_ignore_ascii_case(handle) {
@@ -997,6 +1002,10 @@ pub fn parse_graphql_user_tweets(
             &expanded_text,
             !images.is_empty() || video.is_some() || quoted.is_some(),
         );
+        let link_urls: Vec<String> = links.iter().map(|l| l.url.clone()).collect();
+        if crate::social_filter::is_nsfw_post_text(&clean_text, &link_urls) {
+            continue;
+        }
         let meta = SocialPostMeta {
             platform: "x".to_string(),
             author: if is_repost {
@@ -1591,6 +1600,8 @@ pub struct XSearchUser {
     pub avatar: Option<String>,
     pub followers: Option<i64>,
     pub verified: bool,
+    pub has_real_bio: bool,
+    pub possibly_sensitive: bool,
 }
 
 pub fn has_x_cookie_configured(state: &SipState) -> bool {
@@ -1636,25 +1647,27 @@ pub fn parse_x_typeahead_users(v: &Value) -> Vec<XSearchUser> {
                 .and_then(Value::as_bool)
                 .or_else(|| u.get("verified").and_then(Value::as_bool))
                 .unwrap_or(false);
-            let bio = u
+            let raw_bio = u
                 .get("description")
                 .and_then(Value::as_str)
                 .or_else(|| u.pointer("/result_context/display_string").and_then(Value::as_str))
                 .or_else(|| u.pointer("/social_context/text").and_then(Value::as_str))
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or_else(|| {
-                    if verified {
-                        "X 蓝V认证账号".to_string()
-                    } else {
-                        format!("X 用户 @{screen_name}")
-                    }
-                });
+                .map(String::from);
+            let has_real_bio = raw_bio.is_some();
+            let bio = raw_bio.unwrap_or_else(|| {
+                if verified {
+                    "X 蓝V认证账号".to_string()
+                } else {
+                    format!("X 用户 @{screen_name}")
+                }
+            });
             let followers = u
                 .get("followers_count")
                 .or_else(|| u.get("followers"))
                 .and_then(Value::as_i64);
+            let possibly_sensitive = crate::social_filter::is_x_user_sensitive(u);
             Some(XSearchUser {
                 screen_name: screen_name.to_string(),
                 name: name.to_string(),
@@ -1662,6 +1675,8 @@ pub fn parse_x_typeahead_users(v: &Value) -> Vec<XSearchUser> {
                 avatar,
                 followers,
                 verified,
+                has_real_bio,
+                possibly_sensitive,
             })
         })
         .collect()
@@ -1966,7 +1981,8 @@ mod tests {
                     "screen_name": "vista8",
                     "name": "向阳乔木",
                     "profile_image_url_https": "https://pbs.twimg.com/profile_images/999/xyz_normal.png",
-                    "verified": false
+                    "verified": false,
+                    "possibly_sensitive": true
                 }
             ]
         });
@@ -1979,8 +1995,92 @@ mod tests {
             Some("https://pbs.twimg.com/profile_images/12345/abc_400x400.jpg")
         );
         assert!(users[0].verified);
+        assert!(users[0].has_real_bio);
+        assert!(!users[0].possibly_sensitive);
         assert_eq!(users[0].bio, "语雀 / YouMind");
         assert_eq!(users[0].followers, Some(52000));
         assert_eq!(users[1].bio, "X 用户 @vista8");
+        assert!(!users[1].has_real_bio);
+        assert!(users[1].possibly_sensitive);
+    }
+
+    #[test]
+    fn filters_sensitive_tweets_in_graphql_user_tweets() {
+        let sample = json!({
+            "data": {
+                "user": {
+                    "result": {
+                        "timeline_v2": {
+                            "timeline": {
+                                "instructions": [{
+                                    "entries": [
+                                        {
+                                            "content": {
+                                                "itemContent": {
+                                                    "tweet_results": {
+                                                        "result": {
+                                                            "__typename": "Tweet",
+                                                            "rest_id": "101",
+                                                            "core": {
+                                                                "user_results": {
+                                                                    "result": {
+                                                                        "legacy": {
+                                                                            "name": "Demo",
+                                                                            "screen_name": "demo"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                            "legacy": {
+                                                                "id_str": "101",
+                                                                "created_at": "Sun Dec 13 10:00:00 +0000 2026",
+                                                                "full_text": "Adult sensitive tweet",
+                                                                "possibly_sensitive": true
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "content": {
+                                                "itemContent": {
+                                                    "tweet_results": {
+                                                        "result": {
+                                                            "__typename": "Tweet",
+                                                            "rest_id": "102",
+                                                            "core": {
+                                                                "user_results": {
+                                                                    "result": {
+                                                                        "legacy": {
+                                                                            "name": "Demo",
+                                                                            "screen_name": "demo"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                            "legacy": {
+                                                                "id_str": "102",
+                                                                "created_at": "Sun Dec 13 11:00:00 +0000 2026",
+                                                                "full_text": "Clean engineering update",
+                                                                "possibly_sensitive_editable": true
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }]
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let (_, _, arts) =
+            parse_graphql_user_tweets(normalize_social_media_url, "social:demo", "demo", "@demo", None, &sample);
+        assert_eq!(arts.len(), 1);
+        assert_eq!(arts[0].id, "social:x:102");
     }
 }

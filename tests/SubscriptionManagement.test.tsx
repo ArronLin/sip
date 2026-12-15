@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SubscriptionManagement.tsx 提供离线全模态订阅宿主。
- * [OUTPUT]: 验证目录与已订阅源分离、探索发现书店式浏览/预览/Readwise榜单/返回、Cmd+K 回车直接搜索、X 书签显隐开关，以及设置页全类型订阅筛选、退订与恢复订阅。
+ * [OUTPUT]: 验证目录与已订阅源分离、探索发现书店式浏览/预览/Readwise榜单/返回、Cmd+K 回车直接搜索、X 书签显隐开关、设置页全类型订阅筛选/退订/恢复，以及侧栏直达订阅整理台（平台/状态筛选、反选、批量静默/标已读/确认退订与一键撤销）。
  * [POS]: 订阅管理工作流自动化 UI 回归。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -112,5 +112,105 @@ test("目录与侧栏订阅分离，探索发现和设置页支持统一管理�
   await app.waitFor("id:cmd-link-single");
   await app.waitFor("id:cmd-link-preview");
   await app.waitFor("id:cmd-link-subscribe");
+  await app.keyboard.press("escape");
+});
+
+test("侧栏一键打开订阅整理台：平台与状态筛选、反选、批量静默、标已读、确认退订与一键撤销", async () => {
+  using app = await open("./SubscriptionManagement.tsx", { platform: "macos" });
+  await app.setViewport(1180, 820);
+  await app.waitFor("id:sidebar-social-manage-btn");
+
+  // 1. 点击「动态 → 整理」直接以动态标签打开订阅整理台
+  await app.press("id:sidebar-social-manage-btn");
+  await app.waitFor("id:feed-groups-dialog");
+  await app.waitFor("id:subscription-search");
+  await app.waitFor("text:Dickie Bush");
+  await app.waitFor("text:AndyXu");
+  await app.waitFor("text:FridaS");
+
+  // 2. 平台筛选（X）与状态筛选（异常/沉寂）
+  await app.press("id:sub-platform-x");
+  await app.waitFor("text:Dickie Bush");
+  expect(app.shows("text:FridaS")).toBe(false);
+
+  await app.press("id:sub-platform-all");
+  await app.waitFor("id:sub-health-unhealthy");
+  await app.press("id:sub-health-unhealthy");
+  await app.waitFor("text:FridaS");
+  expect(app.shows("text:Dickie Bush")).toBe(false);
+
+  await app.press("id:sub-health-all");
+  await app.waitFor("text:Dickie Bush");
+
+  // 3. 勾选一项后点「反选」，应选中其余动态源并出现批量操作坞
+  await app.press("id:sub-check-social:soc-x-quiet");
+  await app.waitFor("id:sub-invert-select");
+  await app.press("id:sub-invert-select");
+  await app.waitFor("id:sub-batch-mute");
+
+  // 4. 批量静默与批量标为已读（就近反馈 + 未读数真实清零）
+  expect(app.shows("id:sub-health-noisy")).toBe(true);
+  await app.press("id:sub-batch-mute");
+  await app.waitFor("text:已静默");
+  await app.press("id:sub-batch-mark-read");
+  await app.waitFor("id:sub-inline-feedback");
+  expect(app.shows("id:sub-health-noisy")).toBe(false);
+
+  // 5. 批量取消订阅需在坞内二次确认，确认后支持一键撤销恢复
+  await app.press("id:sub-batch-unsubscribe");
+  await app.waitFor("id:sub-batch-confirm-unsubscribe");
+  await app.press("id:sub-batch-confirm-unsubscribe");
+  await app.waitFor("id:sub-undo-banner");
+  expect(app.shows("text:Dickie Bush")).toBe(false);
+
+  await app.press("id:sub-undo-btn");
+  await app.waitFor("text:Dickie Bush");
+  await app.waitFor("text:FridaS");
+  expect(app.shows("id:sub-undo-banner")).toBe(false);
+
+  await app.keyboard.press("escape");
+  await app.wait(200);
+  expect(app.shows("id:feed-groups-dialog")).toBe(false);
+});
+
+test("Cmd+K 搜人名优先展示账号、范围胶囊切换、二级平台筛选与 6→10→20→搜索更多 渐进展开", async () => {
+  using app = await open("./SubscriptionManagement.tsx", { platform: "macos" });
+  await app.setViewport(1180, 820);
+  await app.waitFor("id:sidebar-cmd-btn");
+
+  await app.press("id:sidebar-cmd-btn");
+  await app.waitFor("id:command-input");
+  await app.type("id:command-input", "雷军");
+
+  // 1. 顶部范围胶囊与「社交博主与账号」在全部视图默认先展示 6 个，可原地展开到 10 个
+  await app.waitFor("id:cmd-scope-all");
+  await app.waitFor("id:cmd-scope-social");
+  await app.waitFor("text:社交博主与账号（24）");
+  await app.waitFor("text:雷军");
+  await app.waitFor("text:认证");
+  await app.waitFor("id:cmd-section-expand-social");
+  expect(app.shows("text:雷军科技观察 6")).toBe(false);
+
+  await app.press("id:cmd-section-expand-social");
+  await app.waitFor("text:雷军科技观察 6");
+  await app.waitFor("id:cmd-section-more-scope-social");
+
+  // 2. 切入「博主账号」单分类视图：默认展示 10 个，点击展开到 20 个，并验证「搜索更多结果」深搜追加
+  await app.press("id:cmd-scope-social");
+  await app.waitFor("id:cmd-social-pf-all");
+  await app.waitFor("id:cmd-social-pf-weibo");
+  await app.waitFor("id:cmd-social-pf-x");
+  await app.waitFor("id:cmd-scope-expand-more");
+  expect(app.shows("text:雷军语录精选 1")).toBe(false);
+
+  await app.press("id:cmd-scope-expand-more");
+  await app.waitFor("text:雷军语录精选 1");
+  await app.waitFor("id:cmd-scope-search-more");
+
+  await app.press("id:cmd-scope-search-more");
+  await app.waitFor("id:cmd-social-pf-jike");
+  await app.press("id:cmd-social-pf-jike");
+  await app.waitFor("text:雷军深度动态追踪");
+
   await app.keyboard.press("escape");
 });

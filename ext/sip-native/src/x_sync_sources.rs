@@ -4,6 +4,11 @@
  * [POS]: Native synchronization engine powering X Bookmarks in ext/sip-native with zero external CLI dependencies
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+use crate::rss_db::RssArticle;
+use crate::social::{
+    domain_from_url, make_post_title, normalize_social_media_url, plain_social_text_to_html,
+    SocialLinkCard, SocialPostMeta, SocialQuotedPost, SocialVideoMeta,
+};
 use crate::state::SipState;
 use crate::x_bookmarks::{
     self, ensure_x_tables, ingest_bookmarks, load_x_sync_settings, mark_unbookmark_done,
@@ -340,7 +345,15 @@ pub fn disconnect_x_oauth(state: &SipState) -> Result<()> {
     Ok(())
 }
 
-async fn ensure_fresh_x_api_token(state: &SipState) -> Result<(String, String, String)> {
+pub(crate) fn is_official_x_api_connected(state: &SipState) -> bool {
+    state
+        .local_keys
+        .lock()
+        .get("x_oauth_access_token")
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+pub(crate) async fn ensure_fresh_x_api_token(state: &SipState) -> Result<(String, String, String)> {
     let settings = load_x_sync_settings(state);
     let (access, refresh, exp) = {
         let keys = state.local_keys.lock();
@@ -415,6 +428,255 @@ async fn ensure_fresh_x_api_token(state: &SipState) -> Result<(String, String, S
         id
     };
     Ok((token, uid, settings.api_username))
+}
+
+pub(crate) fn x_inputs_to_social_articles(
+    feed_id: &str,
+    handle: &str,
+    display_name: &str,
+    avatar: Option<&str>,
+    items: &[XBookmarkInput],
+) -> Vec<RssArticle> {
+    let clean_handle = handle.trim().trim_start_matches('@');
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if item.tweet_id.trim().is_empty() {
+            continue;
+        }
+        let author = if item.author_name.trim().is_empty() {
+            display_name.to_string()
+        } else {
+            item.author_name.clone()
+        };
+        let uname = if item.author_handle.trim().is_empty() {
+            clean_handle.to_string()
+        } else {
+            item.author_handle.trim().trim_start_matches('@').to_string()
+        };
+        let item_avatar = item
+            .author_avatar
+            .as_deref()
+            .map(|u| normalize_social_media_url(&u.replace("_normal", "_400x400")))
+            .filter(|s| !s.is_empty())
+            .or_else(|| avatar.map(str::to_string));
+
+        let mut images = Vec::new();
+        let mut video: Option<SocialVideoMeta> = None;
+        for m in &item.media {
+            if m.kind == "video" || m.kind == "animated_gif" {
+                if video.is_none() && !m.url.trim().is_empty() {
+                    video = Some(SocialVideoMeta {
+                        url: normalize_social_media_url(&m.url),
+                        poster: m
+                            .preview_url
+                            .as_deref()
+                            .map(normalize_social_media_url)
+                            .filter(|s| !s.is_empty()),
+                        duration_ms: None,
+                        is_gif: m.kind == "animated_gif",
+                    });
+                }
+            } else if !m.url.trim().is_empty() {
+                images.push(normalize_social_media_url(&m.url));
+            }
+        }
+
+        let links: Vec<SocialLinkCard> = item
+            .external_urls
+            .iter()
+            .filter(|u| {
+                !u.url.trim().is_empty()
+                    && !u.url.contains("x.com/")
+                    && !u.url.contains("twitter.com/")
+            })
+            .map(|u| {
+                let dom = domain_from_url(&u.url);
+                let title = u
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        u.display_url
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(dom.as_str())
+                    })
+                    .to_string();
+                SocialLinkCard {
+                    url: u.url.clone(),
+                    title,
+                    description: u.description.clone().unwrap_or_default(),
+                    thumb: None,
+                    domain: dom,
+                }
+            })
+            .collect();
+
+        let quoted = item.quoted.as_ref().map(|q| SocialQuotedPost {
+            author: if q.author_name.is_empty() {
+                "Quoted".to_string()
+            } else {
+                q.author_name.clone()
+            },
+            handle: if q.author_handle.is_empty() {
+                String::new()
+            } else {
+                format!("@{}", q.author_handle.trim_start_matches('@'))
+            },
+            text: q.text.clone(),
+            url: if q.url.is_empty() {
+                None
+            } else {
+                Some(q.url.clone())
+            },
+            images: q
+                .media
+                .iter()
+                .filter(|m| m.kind == "photo" && !m.url.trim().is_empty())
+                .map(|m| normalize_social_media_url(&m.url))
+                .collect(),
+            video: None,
+        });
+
+        let text = item.text.trim().to_string();
+        let meta = SocialPostMeta {
+            platform: "x".to_string(),
+            author: author.clone(),
+            handle: format!("@{uname}"),
+            avatar: item_avatar,
+            images: images.clone(),
+            video: video.clone(),
+            quoted: quoted.clone(),
+            link_card: links.first().cloned(),
+            links: links.clone(),
+            repost_by: None,
+            likes: item.metrics.as_ref().map(|m| m.likes).unwrap_or(0),
+            reposts: item.metrics.as_ref().map(|m| m.retweets).unwrap_or(0),
+            replies: item.metrics.as_ref().map(|m| m.replies).unwrap_or(0),
+            is_repost: false,
+            ..Default::default()
+        };
+
+        let summary_text = if !text.is_empty() {
+            text.chars().take(280).collect()
+        } else if let Some(ref q) = quoted {
+            format!("引用 {}：{}", q.author, q.text.chars().take(180).collect::<String>())
+        } else {
+            String::new()
+        };
+        let cover_img = images
+            .first()
+            .cloned()
+            .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
+            .or_else(|| links.first().and_then(|c| c.thumb.clone()));
+
+        out.push(RssArticle {
+            id: format!("social:x:{}", item.tweet_id),
+            source_id: feed_id.to_string(),
+            source_name: author.clone(),
+            origin: "social".to_string(),
+            title: make_post_title(&text, &author),
+            title_zh: None,
+            summary: summary_text,
+            link: item.url.clone(),
+            image: cover_img,
+            audio_url: None,
+            video_url: video.as_ref().map(|v| v.url.clone()),
+            published: item.created_at.clone(),
+            published_ts: item.published_ts,
+            content_html: Some(plain_social_text_to_html(&text)),
+            rewrite_title: None,
+            rewrite_body: None,
+            translation_md: None,
+            is_read: false,
+            is_bookmarked: false,
+            has_rewrite: false,
+            has_translation: false,
+            local_path: None,
+            labels: vec!["X".to_string()],
+            doc_note: None,
+            triage_status: String::new(),
+            reading_minutes: 1,
+            highlight_count: 0,
+            social_meta_json: serde_json::to_string(&meta).ok(),
+        });
+    }
+    out.sort_by(|a, b| b.published_ts.cmp(&a.published_ts));
+    out
+}
+
+pub(crate) async fn fetch_x_user_via_official_api(
+    state: &SipState,
+    feed_id: &str,
+    handle: &str,
+) -> Result<(String, Option<String>, Vec<RssArticle>)> {
+    let (token, _, _) = ensure_fresh_x_api_token(state).await?;
+    let clean = handle.trim().trim_start_matches('@');
+    if clean.is_empty() {
+        return Err(anyhow!("无效的 X 用户名"));
+    }
+
+    let user_url = format!(
+        "https://api.x.com/2/users/by/username/{}?user.fields=name,username,profile_image_url",
+        urlencoding::encode(clean)
+    );
+    let user_resp = state.http.get(&user_url).bearer_auth(&token).send().await?;
+    let user_status = user_resp.status();
+    let user_body: Value = user_resp.json().await.unwrap_or_else(|_| json!({}));
+    if !user_status.is_success() {
+        let detail = user_body
+            .get("detail")
+            .or_else(|| user_body.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("查询用户失败");
+        return Err(anyhow!("官方 X API HTTP {user_status}: {detail}"));
+    }
+    let user_data = user_body
+        .get("data")
+        .ok_or_else(|| anyhow!("官方 X API 未找到 @{clean}"))?;
+    let user_id = user_data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("官方 X API 未返回用户 ID"))?;
+    let display_name = user_data
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("@{clean}"));
+    let avatar = user_data
+        .get("profile_image_url")
+        .and_then(Value::as_str)
+        .map(|u| normalize_social_media_url(&u.replace("_normal", "_400x400")))
+        .filter(|s| !s.is_empty());
+
+    let tweets_url = format!(
+        "https://api.x.com/2/users/{}/tweets?max_results=20&exclude=replies&tweet.fields=id,text,note_tweet,created_at,author_id,entities,attachments,referenced_tweets,public_metrics&expansions=author_id,attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id&user.fields=name,username,profile_image_url&media.fields=url,preview_image_url,type,alt_text,variants",
+        urlencoding::encode(user_id)
+    );
+    let tweets_resp = state.http.get(&tweets_url).bearer_auth(&token).send().await?;
+    let tweets_status = tweets_resp.status();
+    let tweets_body: Value = tweets_resp.json().await.unwrap_or_else(|_| json!({}));
+    if !tweets_status.is_success() {
+        let detail = tweets_body
+            .get("detail")
+            .or_else(|| tweets_body.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or("拉取推文失败");
+        return Err(anyhow!("官方 X API HTTP {tweets_status}: {detail}"));
+    }
+
+    let parsed = parse_x_api_v2_response(&tweets_body, None, "x_api_v2");
+    let articles = x_inputs_to_social_articles(
+        feed_id,
+        clean,
+        &display_name,
+        avatar.as_deref(),
+        &parsed,
+    );
+    Ok((display_name, avatar, articles))
 }
 
 pub async fn sync_via_x_api_v2(state: &SipState, max_pages: usize) -> Result<Value> {
@@ -707,4 +969,66 @@ pub async fn enrich_x_bookmark_external_link(state: &SipState, article_id: &str)
         "archive": archive,
         "article": updated,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x_bookmarks::{XMediaItem, XMetrics, XQuotedTweet};
+
+    #[test]
+    fn converts_official_x_api_inputs_to_social_articles() {
+        let items = vec![
+            XBookmarkInput {
+                tweet_id: "2001".to_string(),
+                account_handle: "default".to_string(),
+                author_name: "OpenAI".to_string(),
+                author_handle: "OpenAI".to_string(),
+                author_avatar: Some("https://pbs.twimg.com/a_normal.jpg".to_string()),
+                text: "Hello official X API v2".to_string(),
+                article_title: None,
+                article_html: None,
+                url: "https://x.com/OpenAI/status/2001".to_string(),
+                created_at: Some("2026-12-14T10:00:00Z".to_string()),
+                published_ts: 1797242400000,
+                bookmarked_at: 0,
+                folder_id: None,
+                folder_name: None,
+                media: vec![XMediaItem {
+                    kind: "photo".to_string(),
+                    url: "https://pbs.twimg.com/media/abc.jpg".to_string(),
+                    preview_url: None,
+                    alt_text: None,
+                }],
+                quoted: Some(XQuotedTweet {
+                    tweet_id: "1999".to_string(),
+                    author_name: "Sam".to_string(),
+                    author_handle: "sama".to_string(),
+                    text: "Quoted post".to_string(),
+                    url: "https://x.com/sama/status/1999".to_string(),
+                    media: Vec::new(),
+                }),
+                external_urls: Vec::new(),
+                metrics: Some(XMetrics {
+                    likes: 42,
+                    retweets: 7,
+                    replies: 3,
+                    views: 1000,
+                }),
+                is_partial: false,
+                source_channel: "x_api_v2".to_string(),
+            },
+        ];
+        let arts = x_inputs_to_social_articles("social:x:OpenAI", "OpenAI", "OpenAI", None, &items);
+        assert_eq!(arts.len(), 1);
+        assert_eq!(arts[0].id, "social:x:2001");
+        assert_eq!(arts[0].origin, "social");
+        let meta: SocialPostMeta =
+            serde_json::from_str(arts[0].social_meta_json.as_deref().unwrap()).unwrap();
+        assert_eq!(meta.platform, "x");
+        assert_eq!(meta.likes, 42);
+        assert_eq!(meta.images.len(), 1);
+        assert_eq!(meta.quoted.as_ref().unwrap().handle, "@sama");
+        assert!(meta.avatar.as_deref().unwrap().contains("_400x400"));
+    }
 }

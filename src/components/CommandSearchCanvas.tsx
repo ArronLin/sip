@@ -1,11 +1,11 @@
 /**
- * [INPUT]: depends on nsh primitives (Image, Scroll, Text, View), appStore (mediaShows, personalFeeds, sipSettings), discoverSearch (buildLinkDirectSpec, isDiscoverSubscribed, normDiscoverUrl), socialMeta (platformBadgeMeta), SipArt (SipSpinner), SipButton, Icons, types
- * [OUTPUT]: exports CommandSearchCanvas rendering Discover-style bookstore cards inside the wide Cmd+K Spotlight overlay for local knowledge hits (articles, episodes, books, highlights, notes), Apple Podcasts/YouTube, X/Weibo creators, Qiaomu columns, RSS/independent blogs, Hacker Books, and smart link actions
+ * [INPUT]: depends on nsh primitives (computed, effect, Scroll, signal, Text, View), appStore (sipSettings), discoverSearch (buildLinkDirectSpec, countSocialByPlatform, isPersonSearchIntent, CommandSearchScope), socialMeta (platformBadgeMeta), CommandSearchCards, SipArt (SipSpinner), SipButton, Icons, types
+ * [OUTPUT]: exports CommandSearchCanvas rendering sticky Scope Pills, secondary platform sub-filter, intent-ordered overview (4–6 → 10), and single-category progressive expansion (10 → 20 → 搜索更多结果) inside Cmd+K Spotlight
  * [POS]: Wide search result canvas rendered inside CommandModal when searching keywords or pasting links
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, Image, Scroll, Text, View } from "nsh";
-import { mediaShows, personalFeeds, sipSettings } from "../store/appStore";
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { sipSettings } from "../store/appStore";
 import type {
   BrainSearchHit,
   DiscoverPreviewTarget,
@@ -15,24 +15,25 @@ import type {
   QiaomuSource,
   SocialSearchPerson,
 } from "../types";
-import { buildLinkDirectSpec, isDiscoverSubscribed, normDiscoverUrl } from "../utils/discoverSearch";
+import {
+  buildLinkDirectSpec,
+  type CommandSearchScope,
+  countSocialByPlatform,
+  isPersonSearchIntent,
+} from "../utils/discoverSearch";
 import { platformBadgeMeta } from "../utils/socialMeta";
 import {
-  BookOpen,
-  Compass,
-  Eye,
-  FileText,
-  FolderSync,
-  Globe,
-  Headphones,
-  Highlighter,
-  Ico,
-  Mail,
-  MessageCircle,
-  Plus,
-  Rss,
-  Tv,
-} from "./Icons";
+  BooksGrid,
+  LinkDirectView,
+  LocalHitsGrid,
+  MediaList,
+  type OpenSubscribedArgs,
+  QiaomuGrid,
+  RssGrid,
+  SocialGrid,
+  type SubscribeSourceArgs,
+} from "./CommandSearchCards";
+import { Compass, Ico, Search } from "./Icons";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 
@@ -41,6 +42,11 @@ export interface CommandSearchCanvasProps {
   isLinkMode: () => boolean;
   searchingLocal: () => boolean;
   searchingDiscover: () => boolean;
+  searchingSocial: () => boolean;
+  searchingMedia: () => boolean;
+  searchingRss: () => boolean;
+  loadingMoreScope: () => string | null;
+  deepFetchedKeys: () => Record<string, boolean>;
   knowledgeHits: () => BrainSearchHit[];
   knowledgeTotal: () => number;
   mediaResults: () => MediaSearchResult[];
@@ -52,749 +58,694 @@ export interface CommandSearchCanvasProps {
   subscribingKey: () => string | null;
   onOpenLocalHit: (hit: BrainSearchHit) => void;
   onPreviewTarget: (target: DiscoverPreviewTarget) => void;
-  onSubscribeSource: (opts: {
-    key: string;
-    kind: "media" | "rss" | "social" | "qiaomu";
-    url: string;
-    label: string;
-    group?: string;
-    qiaomuSourceId?: string;
-  }) => void;
-  onOpenSubscribedChannel: (opts: {
-    kind: "media" | "rss" | "social" | "qiaomu";
-    url: string;
-    qiaomuSourceId?: string;
-    title: string;
-  }) => void;
+  onSubscribeSource: (opts: SubscribeSourceArgs) => void;
+  onOpenSubscribedChannel: (opts: OpenSubscribedArgs) => void;
+  onLoadMore: (scope: CommandSearchScope, socialPlatform: string) => void;
   onOpenBookDiscover: (bookQuery: string) => void;
   onOpenFullDiscover: (q: string) => void;
   onLinkSingleRead: (raw: string) => void;
   onLinkSubscribe: (normalizedUrl: string, kind: "media" | "rss" | "social") => void;
 }
 
-function chunkRows<T>(list: T[], cols: number): T[][] {
-  const rows: T[][] = [];
-  for (let i = 0; i < list.length; i += cols) {
-    rows.push(list.slice(i, i + cols));
-  }
-  return rows;
-}
-
-function hitMeta(h: BrainSearchHit): { icon: string; badge: string } {
-  switch (h.kind) {
-    case "episode":
-      return { icon: h.sourceKind === "youtube" ? Tv : Headphones, badge: "单集" };
-    case "highlight":
-      return { icon: Highlighter, badge: "金句" };
-    case "book":
-      return { icon: BookOpen, badge: "电子书" };
-    case "obsidian":
-      return { icon: FolderSync, badge: "笔记" };
-    default:
-      return { icon: FileText, badge: "文章" };
-  }
-}
-
-function dividerIcon(div: string): string {
-  switch (div) {
-    case "微信公众号":
-      return MessageCircle;
-    case "播客":
-      return Headphones;
-    case "Newsletter":
-      return Mail;
-    default:
-      return Globe;
-  }
-}
+type AllSectionKey = "social" | "media" | "local" | "qiaomu" | "rss" | "books";
 
 export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
+  const activeScope = signal<CommandSearchScope>("all");
+  const activeSocialPlatform = signal<string>("all");
+  const allExpanded = signal<Record<string, boolean>>({});
+  const scopeVisibleLimit = signal<number>(10);
+
+  let prevQuery = "";
+  effect(() => {
+    const q = props.query().trim();
+    if (q !== prevQuery) {
+      prevQuery = q;
+      activeScope.set("all");
+      activeSocialPlatform.set("all");
+      allExpanded.set({});
+      scopeVisibleLimit.set(10);
+    }
+  });
+
   const trimmedQ = () => props.query().trim();
-  const linkSpec = computed(() =>
-    buildLinkDirectSpec(trimmedQ(), sipSettings().showSocial !== false)
-  );
+  const socialVisible = () => sipSettings().showSocial !== false;
+  const linkSpec = computed(() => buildLinkDirectSpec(trimmedQ(), socialVisible()));
+  const rssCombinedTotal = () => props.qiaomuMatches().length + props.rssResults().length;
+
   const hasAnyResults = () =>
     props.knowledgeHits().length > 0 ||
     props.mediaResults().length > 0 ||
-    (sipSettings().showSocial !== false && props.socialResults().length > 0) ||
+    (socialVisible() && props.socialResults().length > 0) ||
     props.qiaomuMatches().length > 0 ||
     props.rssResults().length > 0 ||
     props.bookMatches().length > 0;
 
+  const platformCounts = computed(() => countSocialByPlatform(props.socialResults()));
+  const filteredSocialResults = computed(() => {
+    const pf = activeSocialPlatform();
+    const list = props.socialResults();
+    if (pf === "all") return list;
+    return list.filter((p) => p.platform.toLowerCase() === pf);
+  });
+
+  const personIntent = computed(() =>
+    socialVisible() && isPersonSearchIntent(trimmedQ(), props.socialResults())
+  );
+  const allSectionOrder = computed<AllSectionKey[]>(() =>
+    personIntent()
+      ? ["social", "media", "local", "qiaomu", "rss", "books"]
+      : ["local", "media", "social", "qiaomu", "rss", "books"]
+  );
+
+  function switchScope(next: CommandSearchScope) {
+    activeScope.set(next);
+    scopeVisibleLimit.set(10);
+    if (next !== "social") activeSocialPlatform.set("all");
+  }
+
+  function switchSocialPlatform(pf: string) {
+    activeSocialPlatform.set(pf);
+    scopeVisibleLimit.set(10);
+  }
+
+  function toggleSectionExpand(key: AllSectionKey) {
+    allExpanded.set({ ...allExpanded(), [key]: true });
+  }
+
+  function sectionCap(key: AllSectionKey, defaultCap: number): number {
+    return allExpanded()[key] ? 10 : defaultCap;
+  }
+
+  function ScopePill(p: {
+    id: string;
+    label: string;
+    active: () => boolean;
+    loading?: () => boolean;
+    onPress: () => void;
+  }) {
+    return (
+      <View
+        testID={p.id}
+        onPress={p.onPress}
+        role="button"
+        style={{ cursor: "pointer", flexShrink: 0 }}
+        class={
+          p.active()
+            ? "flex-row items-center gap-1.5 rounded-full bg-foreground px-3 py-1 active:opacity-80"
+            : "flex-row items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 hover:bg-accent active:opacity-75"
+        }
+      >
+        <Text
+          class={
+            p.active()
+              ? "text-[12px] font-medium text-background"
+              : "text-[12px] font-medium text-muted-foreground"
+          }
+        >
+          {p.label}
+        </Text>
+        <If when={Boolean(p.loading?.())}>
+          <SipSpinner size={10} color={p.active() ? "#F5F3EE" : "#E96F1A"} />
+        </If>
+      </View>
+    );
+  }
+
+  function SectionHeader(p: {
+    title: () => string;
+    loading?: () => boolean;
+    loadingLabel?: string;
+    warning?: () => string | null;
+    viewAllId?: string;
+    totalCount?: () => number;
+    onViewAll?: () => void;
+  }) {
+    return (
+      <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-2 min-w-0 flex-1">
+          <Text class="text-[13px] font-semibold text-foreground">{p.title()}</Text>
+          <If when={Boolean(p.loading?.())}>
+            <View class="flex-row items-center gap-1.5">
+              <SipSpinner size={11} color="#E96F1A" />
+              <Text class="text-[11px] text-muted-foreground">
+                {p.loadingLabel || "检索中…"}
+              </Text>
+            </View>
+          </If>
+        </View>
+        <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
+          <If when={Boolean(p.warning?.())}>
+            <Text class="text-[11.5px] text-[#B91C1C] dark:text-[#F87171]">
+              {p.warning?.() ?? ""}
+            </Text>
+          </If>
+          <If when={Boolean(p.onViewAll && (p.totalCount?.() ?? 0) > 0)}>
+            <View
+              testID={p.viewAllId}
+              onPress={p.onViewAll}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="rounded-md px-2 py-0.5 hover:bg-accent active:opacity-75"
+            >
+              <Text class="text-[11.5px] font-medium text-muted-foreground">
+                {`查看全部 (${p.totalCount?.() ?? 0}) →`}
+              </Text>
+            </View>
+          </If>
+        </View>
+      </View>
+    );
+  }
+
+  function SectionFooter(p: {
+    sectionKey: AllSectionKey;
+    defaultCap: number;
+    total: () => number;
+    targetScope: CommandSearchScope;
+  }) {
+    const expanded = () => Boolean(allExpanded()[p.sectionKey]);
+    return (
+      <If when={p.total() > p.defaultCap}>
+        <View class="flex-row items-center justify-start pt-0.5">
+          <If
+            when={!expanded()}
+            else={
+              <If when={p.total() > 10}>
+                <SipButton
+                  size="xs"
+                  variant="secondary"
+                  label={`查看全部 ${p.total()} 个结果 →`}
+                  testID={`cmd-section-more-scope-${p.sectionKey}`}
+                  onPress={() => switchScope(p.targetScope)}
+                />
+              </If>
+            }
+          >
+            <SipButton
+              size="xs"
+              variant="secondary"
+              label={`展开更多（显示 ${Math.min(10, p.total())} / ${p.total()}）`}
+              testID={`cmd-section-expand-${p.sectionKey}`}
+              onPress={() => toggleSectionExpand(p.sectionKey)}
+            />
+          </If>
+        </View>
+      </If>
+    );
+  }
+
+  function SingleScopeFooter(p: {
+    scope: CommandSearchScope;
+    totalInMemory: () => number;
+    deepKey?: string;
+  }) {
+    const visible = () => Math.min(scopeVisibleLimit(), p.totalInMemory());
+    const hasMoreLocal = () => p.totalInMemory() > scopeVisibleLimit();
+    const canSearchRemote = () =>
+      Boolean(p.deepKey) && !props.deepFetchedKeys()[p.deepKey ?? ""];
+    return (
+      <If when={hasMoreLocal() || canSearchRemote()}>
+        <View class="flex-row items-center gap-2.5 pt-1">
+          <If when={hasMoreLocal()}>
+            <SipButton
+              size="xs"
+              variant="secondary"
+              label={`展开更多（显示 ${Math.min(visible() + 10, p.totalInMemory())} / ${p.totalInMemory()}）`}
+              testID="cmd-scope-expand-more"
+              onPress={() => scopeVisibleLimit.set(scopeVisibleLimit() + 10)}
+            />
+          </If>
+          <If when={canSearchRemote()}>
+            <SipButton
+              size="xs"
+              variant="secondary"
+              icon={Search}
+              label="搜索更多结果"
+              loading={() => Boolean(p.deepKey && props.loadingMoreScope() === p.deepKey)}
+              loadingLabel="搜索更多中…"
+              testID="cmd-scope-search-more"
+              onPress={() => props.onLoadMore(p.scope, activeSocialPlatform())}
+            />
+          </If>
+        </View>
+      </If>
+    );
+  }
+
+  function renderAllSection(key: AllSectionKey) {
+    if (key === "local") {
+      return (
+        <If when={props.knowledgeHits().length > 0 || props.searchingLocal()}>
+          <View class="flex-col gap-2.5">
+            <SectionHeader
+              title={() =>
+                props.knowledgeHits().length > 0
+                  ? `站内已有（${props.knowledgeHits().length}${
+                      props.knowledgeTotal() > props.knowledgeHits().length
+                        ? ` / ${props.knowledgeTotal()}`
+                        : ""
+                    }）`
+                  : "站内已有"
+              }
+              loading={props.searchingLocal}
+              loadingLabel="检索中…"
+              viewAllId="cmd-section-view-all-local"
+              totalCount={() => (props.knowledgeHits().length > 4 ? props.knowledgeHits().length : 0)}
+              onViewAll={() => switchScope("local")}
+            />
+            <If when={props.knowledgeHits().length > 0}>
+              <LocalHitsGrid
+                items={() => props.knowledgeHits().slice(0, sectionCap("local", 4))}
+                onOpenLocalHit={props.onOpenLocalHit}
+              />
+              <SectionFooter
+                sectionKey="local"
+                defaultCap={4}
+                total={() => props.knowledgeHits().length}
+                targetScope="local"
+              />
+            </If>
+          </View>
+        </If>
+      );
+    }
+
+    if (key === "media") {
+      return (
+        <If when={props.mediaResults().length > 0 || props.searchingMedia()}>
+          <View class="flex-col gap-2.5">
+            <SectionHeader
+              title={() => `视频与播客（${props.mediaResults().length}）`}
+              loading={props.searchingMedia}
+              loadingLabel="搜索播客与视频…"
+              warning={props.mediaWarning}
+              viewAllId="cmd-section-view-all-media"
+              totalCount={() => (props.mediaResults().length > 4 ? props.mediaResults().length : 0)}
+              onViewAll={() => switchScope("media")}
+            />
+            <If when={props.mediaResults().length > 0}>
+              <MediaList
+                items={() => props.mediaResults().slice(0, sectionCap("media", 4))}
+                subscribingKey={props.subscribingKey}
+                onPreviewTarget={props.onPreviewTarget}
+                onSubscribeSource={props.onSubscribeSource}
+                onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+              />
+              <SectionFooter
+                sectionKey="media"
+                defaultCap={4}
+                total={() => props.mediaResults().length}
+                targetScope="media"
+              />
+            </If>
+          </View>
+        </If>
+      );
+    }
+
+    if (key === "social") {
+      return (
+        <If when={socialVisible() && (props.socialResults().length > 0 || props.searchingSocial())}>
+          <View class="flex-col gap-2.5">
+            <SectionHeader
+              title={() => `社交博主与账号（${props.socialResults().length}）`}
+              loading={props.searchingSocial}
+              loadingLabel="跨平台搜索账号…"
+              viewAllId="cmd-section-view-all-social"
+              totalCount={() => (props.socialResults().length > 6 ? props.socialResults().length : 0)}
+              onViewAll={() => switchScope("social")}
+            />
+            <If when={props.socialResults().length > 0}>
+              <SocialGrid
+                items={() => props.socialResults().slice(0, sectionCap("social", 6))}
+                subscribingKey={props.subscribingKey}
+                onPreviewTarget={props.onPreviewTarget}
+                onSubscribeSource={props.onSubscribeSource}
+                onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+              />
+              <SectionFooter
+                sectionKey="social"
+                defaultCap={6}
+                total={() => props.socialResults().length}
+                targetScope="social"
+              />
+            </If>
+          </View>
+        </If>
+      );
+    }
+
+    if (key === "qiaomu") {
+      return (
+        <If when={props.qiaomuMatches().length > 0}>
+          <View class="flex-col gap-2.5">
+            <SectionHeader
+              title={() => `乔木精选栏目（${props.qiaomuMatches().length}）`}
+              viewAllId="cmd-section-view-all-qiaomu"
+              totalCount={() => (props.qiaomuMatches().length > 4 ? props.qiaomuMatches().length : 0)}
+              onViewAll={() => switchScope("rss")}
+            />
+            <QiaomuGrid
+              items={() => props.qiaomuMatches().slice(0, sectionCap("qiaomu", 4))}
+              subscribingKey={props.subscribingKey}
+              onPreviewTarget={props.onPreviewTarget}
+              onSubscribeSource={props.onSubscribeSource}
+              onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+            />
+            <SectionFooter
+              sectionKey="qiaomu"
+              defaultCap={4}
+              total={() => props.qiaomuMatches().length}
+              targetScope="rss"
+            />
+          </View>
+        </If>
+      );
+    }
+
+    if (key === "rss") {
+      return (
+        <If when={props.rssResults().length > 0}>
+          <View class="flex-col gap-2.5">
+            <SectionHeader
+              title={() => `RSS 与独立博客（${props.rssResults().length}）`}
+              loading={props.searchingRss}
+              viewAllId="cmd-section-view-all-rss"
+              totalCount={() => (props.rssResults().length > 4 ? props.rssResults().length : 0)}
+              onViewAll={() => switchScope("rss")}
+            />
+            <RssGrid
+              items={() => props.rssResults().slice(0, sectionCap("rss", 4))}
+              subscribingKey={props.subscribingKey}
+              onPreviewTarget={props.onPreviewTarget}
+              onSubscribeSource={props.onSubscribeSource}
+              onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+            />
+            <SectionFooter
+              sectionKey="rss"
+              defaultCap={4}
+              total={() => props.rssResults().length}
+              targetScope="rss"
+            />
+          </View>
+        </If>
+      );
+    }
+
+    return (
+      <If when={props.bookMatches().length > 0}>
+        <View class="flex-col gap-2.5">
+          <SectionHeader
+            title={() => `发现图书 · Hacker Books（${props.bookMatches().length}）`}
+            viewAllId="cmd-section-view-all-books"
+            totalCount={() => (props.bookMatches().length > 4 ? props.bookMatches().length : 0)}
+            onViewAll={() => switchScope("books")}
+          />
+          <BooksGrid
+            items={() => props.bookMatches().slice(0, sectionCap("books", 4))}
+            onOpenBookDiscover={props.onOpenBookDiscover}
+          />
+          <SectionFooter
+            sectionKey="books"
+            defaultCap={4}
+            total={() => props.bookMatches().length}
+            targetScope="books"
+          />
+        </View>
+      </If>
+    );
+  }
+
   return (
-    <Scroll class="flex-1" contentClass="px-5 py-4 gap-6">
-      <If
-        when={!props.isLinkMode()}
-        else={
-          <View class="flex-col gap-3">
-            <Text class="text-[12px] font-semibold text-muted-foreground">链接直达</Text>
-            <If when={linkSpec().isSinglePost}>
-              <View
-                testID="cmd-link-single"
-                onPress={() => props.onLinkSingleRead(trimmedQ())}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
-              >
-                <View class="flex-row items-center gap-3 flex-1 min-w-0">
-                  <View class="w-9 h-9 rounded-lg bg-[#FFF3E6] dark:bg-[#322315] items-center justify-center">
-                    <Ico icon={BookOpen} size={16} class="text-[#E96F1A]" />
-                  </View>
-                  <View class="flex-1 min-w-0 flex-col gap-0.5">
-                    <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
-                      {linkSpec().singleLabel}
-                    </Text>
-                    <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                      立即抓取正文并在阅读器中打开
-                    </Text>
-                  </View>
+    <View class="flex-1 flex-col min-h-0">
+      {/* Sticky Scope Pills & Secondary Platform Filter */}
+      <If when={!props.isLinkMode()}>
+        <View class="flex-col gap-2 px-5 py-2.5 border-b border-border bg-background/95">
+          <View class="flex-row items-center gap-1.5 flex-wrap">
+            <ScopePill
+              id="cmd-scope-all"
+              label="全部"
+              active={() => activeScope() === "all"}
+              onPress={() => switchScope("all")}
+            />
+            <If when={socialVisible() && (props.socialResults().length > 0 || props.searchingSocial())}>
+              <ScopePill
+                id="cmd-scope-social"
+                label={`博主账号 (${props.socialResults().length})`}
+                active={() => activeScope() === "social"}
+                loading={props.searchingSocial}
+                onPress={() => switchScope("social")}
+              />
+            </If>
+            <If when={props.mediaResults().length > 0 || props.searchingMedia()}>
+              <ScopePill
+                id="cmd-scope-media"
+                label={`播客与视频 (${props.mediaResults().length})`}
+                active={() => activeScope() === "media"}
+                loading={props.searchingMedia}
+                onPress={() => switchScope("media")}
+              />
+            </If>
+            <If when={props.knowledgeHits().length > 0 || props.searchingLocal()}>
+              <ScopePill
+                id="cmd-scope-local"
+                label={`站内已有 (${props.knowledgeHits().length})`}
+                active={() => activeScope() === "local"}
+                loading={props.searchingLocal}
+                onPress={() => switchScope("local")}
+              />
+            </If>
+            <If when={rssCombinedTotal() > 0 || props.searchingRss()}>
+              <ScopePill
+                id="cmd-scope-rss"
+                label={`RSS 与精选 (${rssCombinedTotal()})`}
+                active={() => activeScope() === "rss"}
+                loading={props.searchingRss}
+                onPress={() => switchScope("rss")}
+              />
+            </If>
+            <If when={props.bookMatches().length > 0}>
+              <ScopePill
+                id="cmd-scope-books"
+                label={`图书 (${props.bookMatches().length})`}
+                active={() => activeScope() === "books"}
+                onPress={() => switchScope("books")}
+              />
+            </If>
+          </View>
+
+          <If when={activeScope() === "social" && socialVisible() && platformCounts().length > 0}>
+            <View class="flex-row items-center gap-1.5 flex-wrap">
+              <ScopePill
+                id="cmd-social-pf-all"
+                label={`全部平台 (${props.socialResults().length})`}
+                active={() => activeSocialPlatform() === "all"}
+                onPress={() => switchSocialPlatform("all")}
+              />
+              <Each of={platformCounts()} key={(it) => it.platform}>
+                {(it) => {
+                  const badge = platformBadgeMeta(it().platform);
+                  return (
+                    <ScopePill
+                      id={`cmd-social-pf-${it().platform}`}
+                      label={`${badge.label} (${it().count})`}
+                      active={() => activeSocialPlatform() === it().platform}
+                      onPress={() => switchSocialPlatform(it().platform)}
+                    />
+                  );
+                }}
+              </Each>
+            </View>
+          </If>
+        </View>
+      </If>
+
+      <Scroll class="flex-1" contentClass="px-5 py-4 gap-6">
+        <If
+          when={!props.isLinkMode()}
+          else={
+            <LinkDirectView
+              trimmedQuery={trimmedQ}
+              linkSpec={linkSpec}
+              onLinkSingleRead={props.onLinkSingleRead}
+              onPreviewTarget={props.onPreviewTarget}
+              onLinkSubscribe={props.onLinkSubscribe}
+            />
+          }
+        >
+          <View class="flex-col gap-6">
+            <If
+              when={activeScope() === "all"}
+              else={
+                <View class="flex-col gap-4">
+                  <If when={activeScope() === "social"}>
+                    <View class="flex-col gap-2.5">
+                      <SectionHeader
+                        title={() => `社交博主与账号（${filteredSocialResults().length}）`}
+                        loading={props.searchingSocial}
+                        loadingLabel="跨平台搜索账号…"
+                      />
+                      <If when={filteredSocialResults().length > 0}>
+                        <SocialGrid
+                          items={() => filteredSocialResults().slice(0, scopeVisibleLimit())}
+                          subscribingKey={props.subscribingKey}
+                          onPreviewTarget={props.onPreviewTarget}
+                          onSubscribeSource={props.onSubscribeSource}
+                          onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                        />
+                      </If>
+                      <SingleScopeFooter
+                        scope="social"
+                        totalInMemory={() => filteredSocialResults().length}
+                        deepKey={`social:${activeSocialPlatform()}`}
+                      />
+                    </View>
+                  </If>
+
+                  <If when={activeScope() === "media"}>
+                    <View class="flex-col gap-2.5">
+                      <SectionHeader
+                        title={() => `视频与播客（${props.mediaResults().length}）`}
+                        loading={props.searchingMedia}
+                        loadingLabel="搜索播客与视频…"
+                        warning={props.mediaWarning}
+                      />
+                      <If when={props.mediaResults().length > 0}>
+                        <MediaList
+                          items={() => props.mediaResults().slice(0, scopeVisibleLimit())}
+                          subscribingKey={props.subscribingKey}
+                          onPreviewTarget={props.onPreviewTarget}
+                          onSubscribeSource={props.onSubscribeSource}
+                          onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                        />
+                      </If>
+                      <SingleScopeFooter
+                        scope="media"
+                        totalInMemory={() => props.mediaResults().length}
+                      />
+                    </View>
+                  </If>
+
+                  <If when={activeScope() === "local"}>
+                    <View class="flex-col gap-2.5">
+                      <SectionHeader
+                        title={() =>
+                          props.knowledgeHits().length > 0
+                            ? `站内已有（${props.knowledgeHits().length}${
+                                props.knowledgeTotal() > props.knowledgeHits().length
+                                  ? ` / ${props.knowledgeTotal()}`
+                                  : ""
+                              }）`
+                            : "站内已有"
+                        }
+                        loading={props.searchingLocal}
+                        loadingLabel="检索中…"
+                      />
+                      <If when={props.knowledgeHits().length > 0}>
+                        <LocalHitsGrid
+                          items={() => props.knowledgeHits().slice(0, scopeVisibleLimit())}
+                          onOpenLocalHit={props.onOpenLocalHit}
+                        />
+                      </If>
+                      <SingleScopeFooter
+                        scope="local"
+                        totalInMemory={() => props.knowledgeHits().length}
+                        deepKey="local"
+                      />
+                    </View>
+                  </If>
+
+                  <If when={activeScope() === "rss"}>
+                    <View class="flex-col gap-4">
+                      <If when={props.qiaomuMatches().length > 0}>
+                        <View class="flex-col gap-2.5">
+                          <SectionHeader title={() => `乔木精选栏目（${props.qiaomuMatches().length}）`} />
+                          <QiaomuGrid
+                            items={() => props.qiaomuMatches().slice(0, scopeVisibleLimit())}
+                            subscribingKey={props.subscribingKey}
+                            onPreviewTarget={props.onPreviewTarget}
+                            onSubscribeSource={props.onSubscribeSource}
+                            onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                          />
+                        </View>
+                      </If>
+                      <If when={props.rssResults().length > 0}>
+                        <View class="flex-col gap-2.5">
+                          <SectionHeader
+                            title={() => `RSS 与独立博客（${props.rssResults().length}）`}
+                            loading={props.searchingRss}
+                          />
+                          <RssGrid
+                            items={() => {
+                              const rem = Math.max(0, scopeVisibleLimit() - props.qiaomuMatches().length);
+                              return props.rssResults().slice(0, rem);
+                            }}
+                            subscribingKey={props.subscribingKey}
+                            onPreviewTarget={props.onPreviewTarget}
+                            onSubscribeSource={props.onSubscribeSource}
+                            onOpenSubscribedChannel={props.onOpenSubscribedChannel}
+                          />
+                        </View>
+                      </If>
+                      <SingleScopeFooter
+                        scope="rss"
+                        totalInMemory={rssCombinedTotal}
+                        deepKey="rss"
+                      />
+                    </View>
+                  </If>
+
+                  <If when={activeScope() === "books"}>
+                    <View class="flex-col gap-2.5">
+                      <SectionHeader title={() => `发现图书 · Hacker Books（${props.bookMatches().length}）`} />
+                      <BooksGrid
+                        items={() => props.bookMatches().slice(0, scopeVisibleLimit())}
+                        onOpenBookDiscover={props.onOpenBookDiscover}
+                      />
+                      <SingleScopeFooter
+                        scope="books"
+                        totalInMemory={() => props.bookMatches().length}
+                      />
+                    </View>
+                  </If>
                 </View>
-                <Text class="text-[11px] font-medium text-[#E96F1A]">精读 →</Text>
+              }
+            >
+              <Each of={allSectionOrder()}>
+                {(secKey) => renderAllSection(secKey())}
+              </Each>
+            </If>
+
+            {/* Empty state */}
+            <If when={!props.searchingLocal() && !props.searchingDiscover() && !hasAnyResults()}>
+              <View class="py-10 items-center px-6">
+                <Text class="text-[13px] text-muted-foreground text-center">
+                  {`未找到与「${trimmedQ()}」相关的站内内容或全网源，可以换个词、粘贴链接，或输入 > 搜索命令`}
+                </Text>
               </View>
             </If>
 
+            {/* Subtle footer link to full Discover */}
             <View
-              testID="cmd-link-preview"
-              onPress={() => props.onPreviewTarget(linkSpec().previewTarget)}
+              testID="cmd-search-discover"
+              onPress={() => props.onOpenFullDiscover(trimmedQ())}
               role="button"
               style={{ cursor: "pointer" }}
-              class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
+              class="flex-row items-center justify-between rounded-xl border border-border bg-muted/60 px-4 py-2.5 hover:bg-accent active:opacity-80"
             >
-              <View class="flex-row items-center gap-3 flex-1 min-w-0">
-                <View class="w-9 h-9 rounded-lg bg-muted items-center justify-center">
-                  <Ico icon={Eye} size={16} class="text-muted-foreground" />
-                </View>
-                <View class="flex-1 min-w-0 flex-col gap-0.5">
-                  <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
-                    {linkSpec().previewLabel}
-                  </Text>
-                  <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                    {linkSpec().normalizedUrl}
-                  </Text>
-                </View>
+              <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                <Ico icon={Compass} size={14} class="text-muted-foreground" />
+                <Text class="line-clamp-1 text-[12px] text-muted-foreground">
+                  想去完整「探索发现」或搜在线书库（Gutenberg / 乔木书库）？
+                </Text>
               </View>
-              <Text class="text-[11px] font-medium text-muted-foreground">浮层内预览 →</Text>
-            </View>
-
-            <View
-              testID="cmd-link-subscribe"
-              onPress={() => props.onLinkSubscribe(linkSpec().normalizedUrl, linkSpec().kind)}
-              role="button"
-              style={{ cursor: "pointer" }}
-              class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent active:opacity-80"
-            >
-              <View class="flex-row items-center gap-3 flex-1 min-w-0">
-                <View class="w-9 h-9 rounded-lg bg-muted items-center justify-center">
-                  <Ico icon={Plus} size={16} class="text-foreground" />
-                </View>
-                <View class="flex-1 min-w-0 flex-col gap-0.5">
-                  <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
-                    {linkSpec().subscribeLabel}
-                  </Text>
-                  <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                    订阅后自动拉取最新内容并打开频道
-                  </Text>
-                </View>
-              </View>
-              <Text class="text-[11px] font-medium text-foreground">订阅</Text>
+              <Text class="text-[12px] font-medium text-foreground" style={{ flexShrink: 0 }}>
+                前往探索发现 →
+              </Text>
             </View>
           </View>
-        }
-      >
-        <View class="flex-col gap-6">
-          {/* 1. Local Knowledge Hits */}
-          <If when={props.knowledgeHits().length > 0 || props.searchingLocal()}>
-            <View class="flex-col gap-2.5">
-              <View class="flex-row items-center justify-between">
-                <Text class="text-[13px] font-semibold text-foreground">
-                  {props.knowledgeHits().length > 0
-                    ? `站内已有（${props.knowledgeHits().length}${
-                        props.knowledgeTotal() > props.knowledgeHits().length
-                          ? ` / ${props.knowledgeTotal()}`
-                          : ""
-                      }）`
-                    : "站内已有"}
-                </Text>
-                <If when={props.searchingLocal()}>
-                  <View class="flex-row items-center gap-1.5">
-                    <SipSpinner size={11} color="#E96F1A" />
-                    <Text class="text-[11px] text-muted-foreground">检索中…</Text>
-                  </View>
-                </If>
-              </View>
-              <If when={props.knowledgeHits().length > 0}>
-                <View class="flex-col gap-2.5">
-                  <Each of={chunkRows(props.knowledgeHits(), 2)}>
-                    {(row) => (
-                      <View class="flex-row gap-3">
-                        <Each of={row()}>
-                          {(h) => {
-                            const meta = hitMeta(h());
-                            return (
-                              <View
-                                testID={`cmd-hit-${h().kind}-${h().id}`}
-                                onPress={() => props.onOpenLocalHit(h())}
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                                class="flex-1 min-w-0 flex-row items-start gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent active:opacity-80"
-                              >
-                                <View class="w-7 h-7 rounded-lg bg-muted items-center justify-center mt-0.5" style={{ flexShrink: 0 }}>
-                                  <Ico icon={meta.icon} size={13} class="text-muted-foreground" />
-                                </View>
-                                <View class="flex-1 min-w-0 flex-col gap-0.5">
-                                  <View class="flex-row items-center gap-1.5">
-                                    <Text class="line-clamp-1 text-[13px] font-semibold text-foreground flex-1">
-                                      {h().title || h().snippet}
-                                    </Text>
-                                    <View class="rounded bg-muted px-1.5 py-0.5" style={{ flexShrink: 0 }}>
-                                      <Text class="text-[10px] font-medium text-muted-foreground">
-                                        {meta.badge}
-                                      </Text>
-                                    </View>
-                                  </View>
-                                  <If when={Boolean(h().subtitle)}>
-                                    <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                                      {h().subtitle}
-                                    </Text>
-                                  </If>
-                                  <If when={Boolean(h().snippet) && h().snippet !== h().title}>
-                                    <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                                      {h().snippet}
-                                    </Text>
-                                  </If>
-                                </View>
-                              </View>
-                            );
-                          }}
-                        </Each>
-                        <If when={row().length < 2}>
-                          <View class="flex-1" />
-                        </If>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </If>
-            </View>
-          </If>
-
-          {/* 2. Video & Podcasts (Apple Podcasts / YouTube) */}
-          <If when={props.mediaResults().length > 0 || props.searchingDiscover()}>
-            <View class="flex-col gap-2.5">
-              <View class="flex-row items-center justify-between">
-                <Text class="text-[13px] font-semibold text-foreground">
-                  {`视频与播客（${props.mediaResults().length}）`}
-                </Text>
-                <View class="flex-row items-center gap-2">
-                  <If when={props.mediaWarning()}>
-                    <Text class="text-[11.5px] text-[#B91C1C] dark:text-[#F87171]">
-                      {props.mediaWarning()}
-                    </Text>
-                  </If>
-                  <If when={props.searchingDiscover()}>
-                    <View class="flex-row items-center gap-1.5">
-                      <SipSpinner size={11} color="#E96F1A" />
-                      <Text class="text-[11px] text-muted-foreground">搜索全网中…</Text>
-                    </View>
-                  </If>
-                </View>
-              </View>
-              <If when={props.mediaResults().length > 0}>
-                <View class="flex-col gap-2">
-                  <Each of={props.mediaResults()}>
-                    {(r) => {
-                      const sub = () =>
-                        isDiscoverSubscribed(r().feedUrl, "media", mediaShows(), personalFeeds());
-                      const uKey = normDiscoverUrl(r().feedUrl);
-                      const key = `media:${uKey}`;
-                      const previewTarget: DiscoverPreviewTarget = {
-                        kind: "media",
-                        input: r().feedUrl,
-                        title: r().title,
-                        subtitle: r().author,
-                        intro: r().intro,
-                        cover: r().cover,
-                        isVideo: r().isVideo,
-                        hasDeep: r().hasDeep,
-                      };
-                      return (
-                        <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
-                          <View
-                            onPress={() => props.onPreviewTarget(previewTarget)}
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="flex-1 min-w-0 flex-row items-center gap-3 overflow-hidden"
-                          >
-                            <If
-                              when={r().cover}
-                              else={
-                                <View class="w-11 h-11 rounded-lg bg-muted items-center justify-center border border-border" style={{ flexShrink: 0 }}>
-                                  <Ico
-                                    icon={r().isVideo ? Tv : Headphones}
-                                    size={17}
-                                    class="text-muted-foreground"
-                                  />
-                                </View>
-                              }
-                            >
-                              {(img) => (
-                                <Image
-                                  src={img()}
-                                  class="rounded-lg border border-black/5 bg-muted"
-                                  style={{ width: 44, height: 44, flexShrink: 0 }}
-                                />
-                              )}
-                            </If>
-                            <View class="flex-1 min-w-0 flex-col gap-0.5">
-                              <View class="flex-row items-center gap-1.5">
-                                <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
-                                  {r().title}
-                                </Text>
-                                <Text class="text-[11px] text-muted-foreground" style={{ flexShrink: 0 }}>
-                                  {r().isVideo ? "· 视频" : "· 播客"}
-                                </Text>
-                              </View>
-                              <Text class="line-clamp-1 text-[12px] text-muted-foreground">
-                                {r().episodes
-                                  ? `${r().author || "播客"} · ${r().episodes} 期`
-                                  : r().author || (r().isVideo ? "YouTube 频道" : "播客")}
-                              </Text>
-                            </View>
-                          </View>
-                          <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-                            <SipButton
-                              size="xs"
-                              variant="secondary"
-                              icon={Eye}
-                              label="预览"
-                              testID={`cmd-discover-preview-media-${uKey}`}
-                              onPress={() => props.onPreviewTarget(previewTarget)}
-                            />
-                            <SipButton
-                              size="xs"
-                              variant="primary"
-                              icon={Plus}
-                              label="订阅"
-                              loading={() => props.subscribingKey() === key}
-                              loadingLabel="订阅中…"
-                              done={sub}
-                              doneLabel="已订阅"
-                              testID={`cmd-discover-sub-media-${uKey}`}
-                              onPress={() => {
-                                if (sub()) {
-                                  props.onOpenSubscribedChannel({
-                                    kind: "media",
-                                    url: r().feedUrl,
-                                    title: r().title,
-                                  });
-                                } else {
-                                  props.onSubscribeSource({
-                                    key,
-                                    kind: "media",
-                                    url: r().feedUrl,
-                                    label: r().title,
-                                  });
-                                }
-                              }}
-                            />
-                          </View>
-                        </View>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </If>
-            </View>
-          </If>
-
-          {/* 3. X & Weibo Creators */}
-          <If when={sipSettings().showSocial !== false && props.socialResults().length > 0}>
-            <View class="flex-col gap-2.5">
-              <Text class="text-[13px] font-semibold text-foreground">
-                {`X 与微博博主（${props.socialResults().length}）`}
-              </Text>
-              <View class="flex-col gap-2.5">
-                <Each of={chunkRows(props.socialResults(), 2)}>
-                  {(row) => (
-                    <View class="flex-row gap-3">
-                      <Each of={row()}>
-                        {(p) => {
-                          const sub = () =>
-                            isDiscoverSubscribed(p().inputUrl, "social", mediaShows(), personalFeeds());
-                          const badge = platformBadgeMeta(p().platform);
-                          const key = `soc:${p().platform}:${p().id}`;
-                          const previewTarget: DiscoverPreviewTarget = {
-                            kind: "social",
-                            input: p().inputUrl,
-                            title: p().name,
-                            platform: p().platform,
-                            handle: p().handle,
-                            avatar: p().avatar,
-                            bio: p().bio,
-                          };
-                          return (
-                            <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
-                              <View
-                                onPress={() => props.onPreviewTarget(previewTarget)}
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                                class="flex-1 min-w-0 flex-row items-center gap-2.5 overflow-hidden"
-                              >
-                                <If
-                                  when={p().avatar}
-                                  else={
-                                    <View class="w-9 h-9 rounded-full bg-muted items-center justify-center border border-border" style={{ flexShrink: 0 }}>
-                                      <Text class="text-[12.5px] font-semibold text-sip-accent">
-                                        {p().name.slice(0, 1).toUpperCase()}
-                                      </Text>
-                                    </View>
-                                  }
-                                >
-                                  {(av) => (
-                                    <Image
-                                      src={av()}
-                                      class="rounded-full bg-[#F5F1EA]"
-                                      style={{ width: 36, height: 36, flexShrink: 0 }}
-                                    />
-                                  )}
-                                </If>
-                                <View class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden">
-                                  <View class="flex-row items-center gap-1.5">
-                                    <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
-                                      {p().name}
-                                    </Text>
-                                    <View class={`rounded px-1.5 py-0.5 ${badge.pillClass}`} style={{ flexShrink: 0 }}>
-                                      <Text class={`text-[10px] font-medium ${badge.textClass}`}>
-                                        {badge.label}
-                                      </Text>
-                                    </View>
-                                  </View>
-                                  <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                                    {[p().handle, p().followers].filter(Boolean).join(" · ")}
-                                  </Text>
-                                  <If when={p().bio !== ""}>
-                                    <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                                      {p().bio}
-                                    </Text>
-                                  </If>
-                                </View>
-                              </View>
-                              <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-                                <SipButton
-                                  size="xs"
-                                  variant="secondary"
-                                  label="预览"
-                                  testID={`cmd-discover-preview-soc-${p().platform}-${p().id}`}
-                                  onPress={() => props.onPreviewTarget(previewTarget)}
-                                />
-                                <SipButton
-                                  size="xs"
-                                  variant="primary"
-                                  icon={Plus}
-                                  label="订阅"
-                                  loading={() => props.subscribingKey() === key}
-                                  loadingLabel="订阅中…"
-                                  done={sub}
-                                  doneLabel="已订阅"
-                                  testID={`cmd-discover-sub-soc-${p().platform}-${p().id}`}
-                                  onPress={() => {
-                                    if (sub()) {
-                                      props.onOpenSubscribedChannel({
-                                        kind: "social",
-                                        url: p().inputUrl,
-                                        title: p().name,
-                                      });
-                                    } else {
-                                      props.onSubscribeSource({
-                                        key,
-                                        kind: "social",
-                                        url: p().inputUrl,
-                                        label: p().name,
-                                      });
-                                    }
-                                  }}
-                                />
-                              </View>
-                            </View>
-                          );
-                        }}
-                      </Each>
-                      <If when={row().length < 2}>
-                        <View class="flex-1" />
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </View>
-          </If>
-
-          {/* 4. Qiaomu Curated Columns */}
-          <If when={props.qiaomuMatches().length > 0}>
-            <View class="flex-col gap-2.5">
-              <Text class="text-[13px] font-semibold text-foreground">
-                {`乔木精选栏目（${props.qiaomuMatches().length}）`}
-              </Text>
-              <View class="flex-col gap-2.5">
-                <Each of={chunkRows(props.qiaomuMatches(), 2)}>
-                  {(row) => (
-                    <View class="flex-row gap-3">
-                      <Each of={row()}>
-                        {(src) => {
-                          const sub = () => src().subscribed !== false;
-                          const key = `qm:${src().id}`;
-                          const previewTarget: DiscoverPreviewTarget = {
-                            kind: "qiaomu",
-                            sourceId: src().id,
-                            title: src().name,
-                            divider: src().divider,
-                            siteUrl: src().siteUrl,
-                          };
-                          return (
-                            <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
-                              <View
-                                onPress={() => props.onPreviewTarget(previewTarget)}
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                                class="flex-1 min-w-0 flex-row items-center gap-2.5 overflow-hidden"
-                              >
-                                <View class="w-8 h-8 rounded-lg bg-muted items-center justify-center" style={{ flexShrink: 0 }}>
-                                  <Ico icon={dividerIcon(src().divider)} size={14} class="text-sip-accent" />
-                                </View>
-                                <View class="flex-1 min-w-0 flex-col gap-0.5">
-                                  <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
-                                    {src().name}
-                                  </Text>
-                                  <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                                    {`乔木精选 · ${src().divider}`}
-                                  </Text>
-                                </View>
-                              </View>
-                              <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-                                <SipButton
-                                  size="xs"
-                                  variant="secondary"
-                                  label="预览"
-                                  testID={`cmd-discover-preview-qm-${src().id}`}
-                                  onPress={() => props.onPreviewTarget(previewTarget)}
-                                />
-                                <SipButton
-                                  size="xs"
-                                  variant="primary"
-                                  icon={Plus}
-                                  label="订阅"
-                                  loading={() => props.subscribingKey() === key}
-                                  loadingLabel="订阅中…"
-                                  done={sub}
-                                  doneLabel="已订阅"
-                                  testID={`cmd-discover-sub-qm-${src().id}`}
-                                  onPress={() => {
-                                    if (sub()) {
-                                      props.onOpenSubscribedChannel({
-                                        kind: "qiaomu",
-                                        url: src().siteUrl || "",
-                                        qiaomuSourceId: src().id,
-                                        title: src().name,
-                                      });
-                                    } else {
-                                      props.onSubscribeSource({
-                                        key,
-                                        kind: "qiaomu",
-                                        url: src().siteUrl || "",
-                                        qiaomuSourceId: src().id,
-                                        label: src().name,
-                                      });
-                                    }
-                                  }}
-                                />
-                              </View>
-                            </View>
-                          );
-                        }}
-                      </Each>
-                      <If when={row().length < 2}>
-                        <View class="flex-1" />
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </View>
-          </If>
-
-          {/* 5. RSS & Independent Blogs */}
-          <If when={props.rssResults().length > 0}>
-            <View class="flex-col gap-2.5">
-              <Text class="text-[13px] font-semibold text-foreground">
-                {`RSS 与独立博客（${props.rssResults().length}）`}
-              </Text>
-              <View class="flex-col gap-2.5">
-                <Each of={chunkRows(props.rssResults(), 2)}>
-                  {(row) => (
-                    <View class="flex-row gap-3">
-                      <Each of={row()}>
-                        {(item) => {
-                          const sub = () =>
-                            isDiscoverSubscribed(item().url, "rss", mediaShows(), personalFeeds());
-                          const key = `rss:${normDiscoverUrl(item().url)}`;
-                          const previewTarget: DiscoverPreviewTarget = {
-                            kind: "rss",
-                            url: item().url,
-                            title: item().name,
-                            subtitle: item().subtitle,
-                            description: item().description,
-                          };
-                          return (
-                            <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
-                              <View
-                                onPress={() => props.onPreviewTarget(previewTarget)}
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                                class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden"
-                              >
-                                <View class="flex-row items-center gap-1.5">
-                                  <Ico icon={Rss} size={13} class="text-muted-foreground" />
-                                  <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground flex-1">
-                                    {item().name}
-                                  </Text>
-                                </View>
-                                <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                                  {[item().subtitle, item().description].filter(Boolean).join(" · ")}
-                                </Text>
-                              </View>
-                              <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-                                <SipButton
-                                  size="xs"
-                                  variant="secondary"
-                                  label="预览"
-                                  testID={`cmd-discover-preview-rss-${item().id}`}
-                                  onPress={() => props.onPreviewTarget(previewTarget)}
-                                />
-                                <SipButton
-                                  size="xs"
-                                  variant="primary"
-                                  icon={Plus}
-                                  label="订阅"
-                                  loading={() => props.subscribingKey() === key}
-                                  loadingLabel="订阅中…"
-                                  done={sub}
-                                  doneLabel="已订阅"
-                                  testID={`cmd-discover-sub-rss-${item().id}`}
-                                  onPress={() => {
-                                    if (sub()) {
-                                      props.onOpenSubscribedChannel({
-                                        kind: "rss",
-                                        url: item().url,
-                                        title: item().name,
-                                      });
-                                    } else {
-                                      props.onSubscribeSource({
-                                        key,
-                                        kind: "rss",
-                                        url: item().url,
-                                        label: item().name,
-                                        group: item().subtitle,
-                                      });
-                                    }
-                                  }}
-                                />
-                              </View>
-                            </View>
-                          );
-                        }}
-                      </Each>
-                      <If when={row().length < 2}>
-                        <View class="flex-1" />
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </View>
-          </If>
-
-          {/* 6. Hacker Books */}
-          <If when={props.bookMatches().length > 0}>
-            <View class="flex-col gap-2.5">
-              <Text class="text-[13px] font-semibold text-foreground">
-                {`发现图书 · Hacker Books（${props.bookMatches().length}）`}
-              </Text>
-              <View class="flex-col gap-2.5">
-                <Each of={chunkRows(props.bookMatches(), 2)}>
-                  {(row) => (
-                    <View class="flex-row gap-3">
-                      <Each of={row()}>
-                        {(b) => {
-                          const title = b().tz ? `${b().tz} · ${b().t}` : b().t;
-                          const meta = [(b().a || []).slice(0, 2).join(", "), b().y ? String(b().y) : ""]
-                            .filter(Boolean)
-                            .join(" · ");
-                          return (
-                            <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 hover:bg-accent">
-                              <View
-                                onPress={() => props.onOpenBookDiscover(b().tz || b().t)}
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                                class="flex-1 min-w-0 flex-col gap-0.5 overflow-hidden"
-                              >
-                                <Text class="line-clamp-1 text-[13.5px] font-semibold text-foreground">
-                                  {title}
-                                </Text>
-                                <If when={Boolean(meta)}>
-                                  <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                                    {meta}
-                                  </Text>
-                                </If>
-                              </View>
-                              <SipButton
-                                size="xs"
-                                variant="secondary"
-                                label="查看"
-                                onPress={() => props.onOpenBookDiscover(b().tz || b().t)}
-                              />
-                            </View>
-                          );
-                        }}
-                      </Each>
-                      <If when={row().length < 2}>
-                        <View class="flex-1" />
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </View>
-          </If>
-
-          {/* Empty state */}
-          <If when={!props.searchingLocal() && !props.searchingDiscover() && !hasAnyResults()}>
-            <View class="py-10 items-center px-6">
-              <Text class="text-[13px] text-muted-foreground text-center">
-                {`未找到与「${trimmedQ()}」相关的站内内容或全网源，可以换个词、粘贴链接，或输入 > 搜索命令`}
-              </Text>
-            </View>
-          </If>
-
-          {/* Subtle footer link to full Discover */}
-          <View
-            testID="cmd-search-discover"
-            onPress={() => props.onOpenFullDiscover(trimmedQ())}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="flex-row items-center justify-between rounded-xl border border-border bg-muted/60 px-4 py-2.5 hover:bg-accent active:opacity-80"
-          >
-            <View class="flex-row items-center gap-2 flex-1 min-w-0">
-              <Ico icon={Compass} size={14} class="text-muted-foreground" />
-              <Text class="line-clamp-1 text-[12px] text-muted-foreground">
-                想去完整「探索发现」或搜在线书库（Gutenberg / 乔木书库）？
-              </Text>
-            </View>
-            <Text class="text-[12px] font-medium text-foreground" style={{ flexShrink: 0 }}>
-              前往探索发现 →
-            </Text>
-          </View>
-        </View>
-      </If>
-    </Scroll>
+        </If>
+      </Scroll>
+    </View>
   );
 }

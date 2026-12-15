@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on nsh primitives (computed, effect, Image, ScrollView, signal, Text, View), nsh/base (Input), sipApi, appStore (notify, personalFeeds, socialLoginPrompt, subscribeSmart), SipDialog, SipButton, SipSpinner, and Icons
- * [OUTPUT]: exports JikeFollowsDialog modal for browsing and batch-importing a logged-in Jike user's followed creators and subscribed topics
- * [POS]: Shared Jike import modal invoked from DiscoverView and SocialSettingsCard
+ * [OUTPUT]: exports JikeFollowsDialog, WeiboFollowsDialog, and ZhihuFollowsDialog modals sharing SocialFollowsDialog for browsing and batch-importing a logged-in user's followed creators and subscribed topics/SuperTopics/columns
+ * [POS]: Shared Jike, Weibo & Zhihu import modals invoked from DiscoverView and SocialSettingsCard
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { computed, effect, Image, Scroll, signal, Text, View } from "nsh";
@@ -13,26 +13,141 @@ import {
   socialLoginPrompt,
   subscribeSmart,
 } from "../store/appStore";
-import type { JikeFollowingResult, SocialSearchPerson } from "../types";
+import type { SocialFollowingResult, SocialSearchPerson } from "../types";
 import { normDiscoverUrl } from "../utils/discoverSearch";
 import { Check, Eye, Ico, RefreshCw, Search } from "./Icons";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
 
-export function JikeFollowsDialog(props: {
+interface FollowsDialogCopy {
+  platform: "jike" | "weibo" | "zhihu";
+  prefix: string;
+  platformName: string;
+  userUnit: string;
+  topicUnit: string;
+  topicIdPrefix: string;
+  title: string;
+  defaultAccount: string;
+  loggedOutSubtitle: string;
+  emptySelectHint: string;
+  tabUsers: string;
+  tabTopics: string;
+  filterPlaceholder: string;
+  loadingText: string;
+  expiredDesc: string;
+  loggedOutDesc: string;
+  loginBtn: string;
+  emptyFilter: string;
+  emptyUsers: string;
+  emptyTopics: string;
+  loadErrorPrefix: string;
+  loginReason: string;
+}
+
+const FOLLOWS_COPY: Record<"jike" | "weibo" | "zhihu", FollowsDialogCopy> = {
+  jike: {
+    platform: "jike",
+    prefix: "jike-follows",
+    platformName: "即刻",
+    userUnit: "即友",
+    topicUnit: "圈子",
+    topicIdPrefix: "jike:topic:",
+    title: "导入即刻关注与圈子",
+    defaultAccount: "已登录即友",
+    loggedOutSubtitle: "扫码登录后可同步你关注的即友与加入的圈子",
+    emptySelectHint: "勾选你想订阅的即友或圈子",
+    tabUsers: "关注的即友",
+    tabTopics: "加入的圈子",
+    filterPlaceholder: "筛选昵称 / 圈子名…",
+    loadingText: "正在拉取即刻关注列表与圈子…",
+    expiredDesc: "请重新扫码登录即刻，完成后将自动同步你关注的即友与圈子。",
+    loggedOutDesc: "使用即刻 App 扫码登录，即可把关注列表和加入的圈子批量导入 Sip。",
+    loginBtn: "扫码登录即刻",
+    emptyFilter: "没有匹配当前关键词的即友或圈子",
+    emptyUsers: "当前账号暂无已关注的即友",
+    emptyTopics: "当前账号暂无已加入的圈子",
+    loadErrorPrefix: "读取即刻关注列表失败",
+    loginReason: "扫码登录即刻后，即可读取并批量导入你关注的即友与圈子",
+  },
+  weibo: {
+    platform: "weibo",
+    prefix: "weibo-follows",
+    platformName: "微博",
+    userUnit: "博主",
+    topicUnit: "超话",
+    topicIdPrefix: "wb:topic:",
+    title: "导入微博关注与超话",
+    defaultAccount: "已登录微博账号",
+    loggedOutSubtitle: "登录后可同步你关注的微博博主与超话",
+    emptySelectHint: "勾选你想订阅的博主或超话",
+    tabUsers: "关注的博主",
+    tabTopics: "关注的超话",
+    filterPlaceholder: "筛选博主昵称 / 超话名…",
+    loadingText: "正在拉取微博关注列表与超话…",
+    expiredDesc: "请重新登录微博，完成后将自动同步你关注的博主与超话。",
+    loggedOutDesc: "扫码或密码登录微博后，即可把关注博主和超话批量导入 Sip。",
+    loginBtn: "登录微博",
+    emptyFilter: "没有匹配当前关键词的博主或超话",
+    emptyUsers: "当前账号暂无已关注的微博博主",
+    emptyTopics: "当前账号暂无已关注的超话",
+    loadErrorPrefix: "读取微博关注列表失败",
+    loginReason: "登录微博后，即可读取并批量导入你关注的博主与超话",
+  },
+  zhihu: {
+    platform: "zhihu",
+    prefix: "zhihu-follows",
+    platformName: "知乎",
+    userUnit: "答主",
+    topicUnit: "专栏",
+    topicIdPrefix: "zhihu:column:",
+    title: "导入知乎关注与专栏",
+    defaultAccount: "已登录知乎账号",
+    loggedOutSubtitle: "登录后可同步你关注的知乎答主与专栏",
+    emptySelectHint: "勾选你想订阅的答主或专栏",
+    tabUsers: "关注的答主",
+    tabTopics: "关注的专栏",
+    filterPlaceholder: "筛选答主昵称 / 专栏名…",
+    loadingText: "正在拉取知乎关注列表与专栏…",
+    expiredDesc: "请重新扫码登录知乎，完成后将自动同步你关注的答主与专栏。",
+    loggedOutDesc: "扫码或登录知乎后，即可把关注的答主和专栏批量导入 Sip。",
+    loginBtn: "登录知乎",
+    emptyFilter: "没有匹配当前关键词的答主或专栏",
+    emptyUsers: "当前账号暂无已关注的知乎答主",
+    emptyTopics: "当前账号暂无已关注的知乎专栏",
+    loadErrorPrefix: "读取知乎关注列表失败",
+    loginReason: "登录知乎后，即可读取并批量导入你关注的答主与专栏",
+  },
+};
+
+export interface FollowsDialogProps {
   open: () => boolean;
   onClose: () => void;
   onPreview?: (person: SocialSearchPerson) => void;
   onImported?: () => void;
-}) {
+}
+
+export function JikeFollowsDialog(props: FollowsDialogProps) {
+  return <SocialFollowsDialog {...props} platform="jike" />;
+}
+
+export function WeiboFollowsDialog(props: FollowsDialogProps) {
+  return <SocialFollowsDialog {...props} platform="weibo" />;
+}
+
+export function ZhihuFollowsDialog(props: FollowsDialogProps) {
+  return <SocialFollowsDialog {...props} platform="zhihu" />;
+}
+
+function SocialFollowsDialog(props: FollowsDialogProps & { platform: "jike" | "weibo" | "zhihu" }) {
+  const c = FOLLOWS_COPY[props.platform];
   const activeTab = signal<"users" | "topics">("users");
   const filterQuery = signal("");
   const loading = signal(false);
   let loadInFlight = false;
   let wasOpen = false;
   const errorText = signal("");
-  const payload = signal<JikeFollowingResult | null>(null);
+  const payload = signal<SocialFollowingResult | null>(null);
   const selectedUrls = signal<Set<string>>(new Set());
   const importing = signal(false);
   const importDone = signal(0);
@@ -56,13 +171,18 @@ export function JikeFollowsDialog(props: {
     loading.set(true);
     errorText.set("");
     try {
-      const res = await sipApi.getJikeFollowing({ refresh });
+      const res =
+        props.platform === "weibo"
+          ? await sipApi.getWeiboFollowing({ refresh })
+          : props.platform === "zhihu"
+            ? await sipApi.getZhihuFollowing({ refresh })
+            : await sipApi.getJikeFollowing({ refresh });
       payload.set(res);
       if (refresh) {
         selectedUrls.set(new Set());
       }
     } catch (e) {
-      errorText.set(`读取即刻关注列表失败：${String(e)}`);
+      errorText.set(`${c.loadErrorPrefix}：${String(e)}`);
     } finally {
       loadInFlight = false;
       loading.set(false);
@@ -180,7 +300,7 @@ export function JikeFollowsDialog(props: {
       }
 
       if (failCount === 0) {
-        notify(`已导入 ${okCount} 个即刻订阅`);
+        notify(`已导入 ${okCount} 个${c.platformName}订阅`);
       } else {
         notify(`已导入 ${okCount} 个，${failCount} 个失败`, okCount > 0 ? "info" : "error");
       }
@@ -189,10 +309,10 @@ export function JikeFollowsDialog(props: {
     }
   }
 
-  function openJikeLogin() {
+  function openPlatformLogin() {
     socialLoginPrompt.set({
-      platform: "jike",
-      reason: "扫码登录即刻后，即可读取并批量导入你关注的即友与圈子",
+      platform: c.platform,
+      reason: c.loginReason,
       onSuccess: () => {
         void load(true);
       },
@@ -203,26 +323,26 @@ export function JikeFollowsDialog(props: {
     <If when={props.open()}>
       <SipDialog
         open={true}
-        testID="jike-follows-dialog"
+        testID={`${c.prefix}-dialog`}
         width={720}
         height={600}
         onClose={() => {
           if (!importing()) props.onClose();
         }}
-        title="导入即刻关注与圈子"
+        title={c.title}
         subtitle={() => {
           const p = payload();
           if (p?.loggedIn) {
-            return `账号：${p.accountName || "已登录即友"} · 勾选后批量加入动态订阅`;
+            return `账号：${p.accountName || c.defaultAccount} · 勾选后批量加入动态订阅`;
           }
-          return "扫码登录后可同步你关注的即友与加入的圈子";
+          return c.loggedOutSubtitle;
         }}
         bodyClass="flex-1 flex-col overflow-hidden bg-background"
         footerLeft={
           <View class="flex-row items-center gap-2.5">
             <If when={Boolean(payload()?.loggedIn) && unsubscribedInView().length > 0}>
               <SipButton
-                testID="jike-follows-select-all"
+                testID={`${c.prefix}-select-all`}
                 size="xs"
                 variant="secondary"
                 disabled={() => importing()}
@@ -236,7 +356,7 @@ export function JikeFollowsDialog(props: {
                 : selectedCount() > 0
                   ? `已选 ${selectedCount()} 项`
                   : payload()?.loggedIn
-                    ? "勾选你想订阅的即友或圈子"
+                    ? c.emptySelectHint
                     : ""}
             </Text>
           </View>
@@ -252,7 +372,7 @@ export function JikeFollowsDialog(props: {
             />
             <If when={Boolean(payload()?.loggedIn)}>
               <SipButton
-                testID="jike-follows-import-submit"
+                testID={`${c.prefix}-import-submit`}
                 size="sm"
                 variant="primary"
                 loading={() => importing()}
@@ -270,7 +390,7 @@ export function JikeFollowsDialog(props: {
         <View class="px-5 py-3 border-b border-border bg-card flex-row flex-wrap items-center justify-between gap-2.5">
           <View class="flex-row items-center gap-1.5">
             <View
-              testID="jike-follows-tab-users"
+              testID={`${c.prefix}-tab-users`}
               onPress={() => activeTab.set("users")}
               role="button"
               style={{ cursor: "pointer" }}
@@ -287,11 +407,11 @@ export function JikeFollowsDialog(props: {
                     : "text-[12px] text-muted-foreground"
                 }
               >
-                {`关注的即友 (${payload()?.totalUsers ?? 0})`}
+                {`${c.tabUsers} (${payload()?.totalUsers ?? 0})`}
               </Text>
             </View>
             <View
-              testID="jike-follows-tab-topics"
+              testID={`${c.prefix}-tab-topics`}
               onPress={() => activeTab.set("topics")}
               role="button"
               style={{ cursor: "pointer" }}
@@ -308,7 +428,7 @@ export function JikeFollowsDialog(props: {
                     : "text-[12px] text-muted-foreground"
                 }
               >
-                {`加入的圈子 (${payload()?.totalTopics ?? 0})`}
+                {`${c.tabTopics} (${payload()?.totalTopics ?? 0})`}
               </Text>
             </View>
           </View>
@@ -321,16 +441,16 @@ export function JikeFollowsDialog(props: {
               <Ico icon={Search} size={13} class="text-muted-foreground" />
               <View class="flex-1">
                 <Input
-                  testID="jike-follows-filter-input"
+                  testID={`${c.prefix}-filter-input`}
                   value={filterQuery()}
-                  placeholder="筛选昵称 / 圈子名…"
+                  placeholder={c.filterPlaceholder}
                   onChange={(e) => filterQuery.set(e.value)}
                   class="text-[12px] text-foreground"
                 />
               </View>
             </View>
             <SipButton
-              testID="jike-follows-refresh-btn"
+              testID={`${c.prefix}-refresh-btn`}
               size="xs"
               variant="secondary"
               icon={RefreshCw}
@@ -346,7 +466,7 @@ export function JikeFollowsDialog(props: {
           <If when={loading() && !payload()}>
             <View class="py-16 items-center justify-center gap-2.5">
               <SipSpinner size={18} />
-              <Text class="text-[12.5px] text-muted-foreground">正在拉取即刻关注列表与圈子…</Text>
+              <Text class="text-[12.5px] text-muted-foreground">{c.loadingText}</Text>
             </View>
           </If>
 
@@ -367,19 +487,17 @@ export function JikeFollowsDialog(props: {
           <If when={!loading() && payload() !== null && !payload()?.loggedIn}>
             <View class="py-14 items-center justify-center gap-3">
               <Text class="text-[14px] font-semibold text-foreground">
-                {payload()?.authExpired ? "即刻登录态已失效" : "尚未登录即刻账号"}
+                {payload()?.authExpired ? `${c.platformName}登录态已失效` : `尚未登录${c.platformName}账号`}
               </Text>
               <Text class="text-[12.5px] text-muted-foreground text-center">
-                {payload()?.authExpired
-                  ? "请重新扫码登录即刻，完成后将自动同步你关注的即友与圈子。"
-                  : "使用即刻 App 扫码登录，即可把关注列表和加入的圈子批量导入 Sip。"}
+                {payload()?.authExpired ? c.expiredDesc : c.loggedOutDesc}
               </Text>
               <SipButton
-                testID="jike-follows-login-btn"
+                testID={`${c.prefix}-login-btn`}
                 size="sm"
                 variant="primary"
-                label={payload()?.authExpired ? "重新扫码登录" : "扫码登录即刻"}
-                onPress={openJikeLogin}
+                label={payload()?.authExpired ? "重新扫码登录" : c.loginBtn}
+                onPress={openPlatformLogin}
               />
             </View>
           </If>
@@ -391,10 +509,10 @@ export function JikeFollowsDialog(props: {
                 <View class="py-14 items-center justify-center gap-2">
                   <Text class="text-[13px] text-muted-foreground">
                     {filterQuery().trim()
-                      ? "没有匹配当前关键词的即友或圈子"
+                      ? c.emptyFilter
                       : activeTab() === "users"
-                        ? "当前账号暂无已关注的即友"
-                        : "当前账号暂无已加入的圈子"}
+                        ? c.emptyUsers
+                        : c.emptyTopics}
                   </Text>
                 </View>
               }
@@ -404,11 +522,17 @@ export function JikeFollowsDialog(props: {
                   {(item) => {
                     const done = () => isItemSubscribed(item());
                     const checked = () => selectedUrls().has(item().inputUrl);
-                    const isTopic = () => item().id.startsWith("jike:topic:");
+                    const isTopic = () => item().id.startsWith(c.topicIdPrefix);
                     return (
                       <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card hover:bg-accent px-3.5 py-2.5">
                         <View
-                          testID={`jike-follow-row-${item().id}`}
+                          testID={
+                            props.platform === "jike"
+                              ? `jike-follow-row-${item().id}`
+                              : props.platform === "weibo"
+                                ? `weibo-follow-row-${item().id}`
+                                : `zhihu-follow-row-${item().id}`
+                          }
                           onPress={() => toggleOne(item())}
                           role="button"
                           style={{ cursor: done() || importing() ? "default" : "pointer" }}
@@ -466,7 +590,7 @@ export function JikeFollowsDialog(props: {
                               </Text>
                               <View class="rounded bg-secondary px-1.5 py-0.5">
                                 <Text class="text-[10px] font-medium text-muted-foreground">
-                                  {isTopic() ? "圈子" : "即友"}
+                                  {isTopic() ? c.topicUnit : c.userUnit}
                                 </Text>
                               </View>
                               <If when={Boolean(item().followers)}>

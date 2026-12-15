@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on state::SipState, book_db, book_discovery, rusqlite, base64, std::process::Command, assets/book-engine/kindle-converter.cjs
- * [OUTPUT]: exports local book/font/cover importers, native rusqlite Calibre library search & importer, Kindle wireless (KOReader & Native AZW3) transfer, and macOS native / extended TTS engines
+ * [OUTPUT]: exports local book/font/cover importers & font removal, native rusqlite Calibre library search & importer, Kindle wireless (KOReader & Native AZW3) transfer, and macOS native / extended TTS engines
  * [POS]: Desktop power-tool backend bringing full Qiaomu Reader Calibre, Kindle, Font, and TTS parity into Sip
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
@@ -122,7 +122,12 @@ pub fn save_book_cover_data_url(state: &SipState, book_id: &str, data_url: &str)
     Ok(json!({ "ok": true, "coverUrl": state.book_server.cover_url(book_id) }))
 }
 
-pub fn import_custom_font(state: &SipState, file_name: &str, data_b64: &str) -> Result<Value> {
+pub fn import_custom_font(
+    state: &SipState,
+    file_name: &str,
+    data_b64: &str,
+    apply_to_book: bool,
+) -> Result<Value> {
     let ext = Path::new(file_name)
         .extension()
         .and_then(|e| e.to_str())
@@ -143,14 +148,32 @@ pub fn import_custom_font(state: &SipState, file_name: &str, data_b64: &str) -> 
         .unwrap_or("自定义字体")
         .to_string();
 
-    let mut app = db.get_appearance();
-    app.custom_fonts.retain(|f| f.id != id);
-    app.custom_fonts.push(CustomFontEntry {
+    let entry = CustomFontEntry {
         id: id.clone(),
         name: name.clone(),
         file_path: target.to_string_lossy().to_string(),
-    });
-    app.font_family = name;
+    };
+    let mut app = db.get_appearance();
+    app.custom_fonts.retain(|f| f.id != id);
+    app.custom_fonts.push(entry.clone());
+    if apply_to_book {
+        app.font_family = name;
+    }
+    db.save_appearance(&app)?;
+    Ok(json!({ "appearance": app, "font": entry }))
+}
+
+pub fn delete_custom_font(state: &SipState, id: &str) -> Result<Value> {
+    let db = state.book_db.lock();
+    let mut app = db.get_appearance();
+    let removed = app.custom_fonts.iter().find(|f| f.id == id).cloned();
+    app.custom_fonts.retain(|f| f.id != id);
+    if let Some(ref entry) = removed {
+        let _ = std::fs::remove_file(&entry.file_path);
+        if app.font_family == entry.name {
+            app.font_family = "LXGW WenKai".to_string();
+        }
+    }
     db.save_appearance(&app)?;
     Ok(json!({ "appearance": app }))
 }

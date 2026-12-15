@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on nsh primitives (cleanup, effect, signal, Text, View, WebView, WebViewRef), SipDialog, SipButton, sipApi, appStore (notify), Icons
  * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account), Weibo, Zhihu, Xiaohongshu, and Jike (640px desktop viewport + automatic cookie / localStorage token capture)
- * [POS]: Shared one-click social login modal invoked by SocialSettingsCard and PreviewDrawer
+ * [POS]: Shared one-click social login modal invoked by SettingsSocialPanel and PreviewDrawer
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { cleanup, effect, signal, Text, View, WebView, type WebViewRef } from "nsh";
@@ -11,6 +11,7 @@ import type { SocialConfigStatus } from "../types";
 import { MAC_SAFARI_UA } from "../utils/socialMeta";
 import { RefreshCw } from "./Icons";
 import { SipButton } from "./SipButton";
+import { SipSpinner } from "./SipArt";
 import { SipDialog } from "./SipDialog";
 
 const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu", string> = {
@@ -29,6 +30,7 @@ export function SocialLoginDialog(props: {
   onSuccess: (config: SocialConfigStatus) => void;
 }) {
   const checking = signal(false);
+  const webviewReady = signal(false);
   const statusText = signal("等待登录完成，成功后将自动读取并关闭");
   const loadError = signal<string | null>(null);
   let webViewRef: WebViewRef | null = null;
@@ -36,7 +38,7 @@ export function SocialLoginDialog(props: {
 
   async function tryCapture(manual: boolean) {
     const p = props.platform();
-    if (!p || capturedOnce || checking()) return;
+    if (!p || !webviewReady() || capturedOnce || checking()) return;
     checking.set(true);
     if (manual) {
       statusText.set("正在读取登录凭证…");
@@ -115,6 +117,32 @@ export function SocialLoginDialog(props: {
           return;
         }
       }
+      if (p === "weibo" && !manual && webViewRef) {
+        try {
+          const loc = await webViewRef.evaluate(
+            `(() => ({ host: location.hostname || "", path: location.pathname || "" }))()`,
+            { timeout: 2000 }
+          );
+          const v = loc?.value;
+          if (v && typeof v === "object" && !Array.isArray(v)) {
+            const rec = v as Record<string, unknown>;
+            const host = typeof rec.host === "string" ? rec.host.toLowerCase() : "";
+            const path = typeof rec.path === "string" ? rec.path.toLowerCase() : "";
+            if (
+              host.includes("passport.weibo.com") ||
+              host.includes("login.sina.com.cn") ||
+              path.startsWith("/newlogin") ||
+              path.startsWith("/login") ||
+              path.startsWith("/visitor")
+            ) {
+              return;
+            }
+          }
+        } catch {
+          // Navigating between passport and weibo.com; wait for next poll.
+          return;
+        }
+      }
       const res = await sipApi.captureSocialCookie(p);
       if (res.captured) {
         capturedOnce = true;
@@ -149,12 +177,21 @@ export function SocialLoginDialog(props: {
     const p = props.platform();
     capturedOnce = false;
     loadError.set(null);
+    webviewReady.set(false);
     statusText.set(
       p === "x"
         ? "等待登录完成，成功后将自动读取并关闭（建议用账号密码登录小号）"
         : "等待登录完成，成功后将自动读取并关闭"
     );
     if (!p) return;
+    void sipApi
+      .clearSocialWebview(p)
+      .catch(() => {})
+      .finally(() => {
+        if (props.platform() === p) {
+          webviewReady.set(true);
+        }
+      });
     const timer = setInterval(() => {
       void tryCapture(false);
     }, 1800);
@@ -240,24 +277,34 @@ export function SocialLoginDialog(props: {
             </View>
           </If>
           <View class="flex-1 w-full bg-white dark:bg-[#141311]">
-            <WebView
-              ref={(el) => {
-                webViewRef = el;
-              }}
-              src={LOGIN_URL[plat()]}
-              userAgent={MAC_SAFARI_UA}
-              class="flex-1 w-full h-full"
-              onLoad={() => {
-                loadError.set(null);
-                void tryCapture(false);
-              }}
-              onNavigationStateChange={() => {
-                void tryCapture(false);
-              }}
-              onError={(e) => {
-                loadError.set(e.message || "网络错误");
-              }}
-            />
+            <If
+              when={webviewReady()}
+              else={
+                <View class="flex-1 items-center justify-center gap-2">
+                  <SipSpinner size={20} />
+                  <Text class="text-[12px] text-muted-foreground">正在准备干净的登录环境…</Text>
+                </View>
+              }
+            >
+              <WebView
+                ref={(el) => {
+                  webViewRef = el;
+                }}
+                src={LOGIN_URL[plat()]}
+                userAgent={MAC_SAFARI_UA}
+                class="flex-1 w-full h-full"
+                onLoad={() => {
+                  loadError.set(null);
+                  void tryCapture(false);
+                }}
+                onNavigationStateChange={() => {
+                  void tryCapture(false);
+                }}
+                onError={(e) => {
+                  loadError.set(e.message || "网络错误");
+                }}
+              />
+            </If>
           </View>
         </SipDialog>
       )}

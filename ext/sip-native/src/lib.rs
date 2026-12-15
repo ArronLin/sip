@@ -1,5 +1,5 @@
 /**
- * [INPUT]: study 接入精听。transcript_history 保存上一版。cohere_worker 读取暂停标记。SubCast worker_main 解码音频并执行 Whisper。depends on nsh_core::prelude::*, router::dispatch
+ * [INPUT]: system_fonts 扫描并缓存本机已安装字体供原生界面与电子书安全加载。study 接入精听。transcript_history 保存上一版。cohere_worker 读取暂停标记。SubCast worker_main 解码音频并执行 Whisper。social_filter 提供非 AI NSFW 与垃圾小号过滤。weibo 提供微博登录校验、长文展开、超话、关注导入、搜索与单条剪藏。zhihu 提供知乎登录校验、懒图/外链归一、答主与专栏混排、关注与专栏导入、全站搜索及单篇剪藏。depends on nsh_core::prelude::*, router::dispatch
  * [OUTPUT]: 转写子进程在窗口创建前退出。exports SipEngine NSH native module (`request(route, body)`) to TSX
  * [POS]: Crate root of ext/sip-native registered via #[native_module("sip-native")]
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -41,9 +41,12 @@ mod router;
 mod rss_api;
 mod rss_db;
 mod social;
+mod social_filter;
 mod stats;
+mod weibo;
 mod weread_policy;
 mod state;
+mod system_fonts;
 mod walk_translation;
 mod web_archive;
 mod webdav_client;
@@ -52,6 +55,7 @@ mod wk_cookies;
 mod x_bookmarks;
 mod x_client;
 mod x_sync_sources;
+mod zhihu;
 
 use nsh_core::prelude::*;
 
