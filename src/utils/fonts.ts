@@ -1,34 +1,111 @@
 /**
- * [INPUT]: depends on bundled WOFF2 font assets in assets/fonts/ (auto-registered before first frame by NSH), registerFont/signal from "nsh", sipApi from ../api/client, and font types from ../types
- * [OUTPUT]: exports FONT_OPTIONS, systemFonts/loading signals, loadSystemFonts(), registerCustomFontNative(), syncCustomFontsToNative(), isBuiltInFont(), resolveFontFamily(), fontDisplayLabel(), and resolveBookWebFont()
- * [POS]: Unified typography registry powering Sip's bundled, imported custom, and macOS local system fonts across native Text and WKWebView book surfaces
+ * [INPUT]: depends on bundled default LXGW WenKai WOFF2 asset in assets/fonts/ (auto-registered before first frame by NSH), registerFont/signal from "nsh", sipApi from ../api/client, and font types from ../types
+ * [OUTPUT]: exports FONT_OPTIONS, ENGLISH_FONT_OPTIONS, FOLLOW_ZH_FONT, optional built-in font on-demand download/registration (ensureBuiltInFont/hydrateBuiltInFonts/builtinFontCached/builtinFontLoading), systemFonts/loading signals, loadSystemFonts(), registerCustomFontNative(), syncCustomFontsToNative(), isBuiltInFont(), resolveFontFamily(), resolveEnglishFontFamily(), resolveEnglishFontSize(), clampEnglishSizeOffset(), formatEnglishSizeOffset(), resolveEffectiveBookEnglishFont(), fontDisplayLabel(), englishFontDisplayLabel(), resolveBookWebFont(), and resolveBookEnglishWebFont()
+ * [POS]: Unified typography registry powering Sip's bundled default, on-demand built-in, imported custom, and macOS local system fonts across native Text and WKWebView book surfaces
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { registerFont, signal } from "nsh";
 import { sipApi } from "../api/client";
 import type { BookAppearance, CustomFontEntry, SystemFontEntry } from "../types";
 import WENKAI_FAMILY from "../../assets/fonts/wenkai.woff2";
-import NOTO_SERIF_FAMILY from "../../assets/fonts/notoserif.woff2";
-import NOTO_SANS_FAMILY from "../../assets/fonts/notosans.woff2";
-import ZHUQUE_FAMILY from "../../assets/fonts/zhuque.woff2";
 
 export const FONT_OPTIONS = [
-  { id: "LXGW WenKai", label: "霞鹜文楷", family: WENKAI_FAMILY },
-  { id: "Noto Serif SC", label: "思源宋体", family: NOTO_SERIF_FAMILY },
-  { id: "Noto Sans SC", label: "思源黑体", family: NOTO_SANS_FAMILY },
-  { id: "Zhuque Fangsong", label: "朱雀仿宋", family: ZHUQUE_FAMILY },
-  { id: "PingFang SC", label: "苹方系统", family: "PingFang SC" },
+  { id: "LXGW WenKai", label: "霞鹜文楷", family: WENKAI_FAMILY, alwaysBundled: true },
+  { id: "Noto Serif SC", label: "思源宋体", family: "Songti SC", alwaysBundled: false },
+  { id: "Noto Sans SC", label: "思源黑体", family: "PingFang SC", alwaysBundled: false },
+  { id: "Zhuque Fangsong", label: "朱雀仿宋", family: "STFangsong", alwaysBundled: false },
+  { id: "PingFang SC", label: "苹方系统", family: "PingFang SC", alwaysBundled: true },
+] as const;
+
+export const FOLLOW_ZH_FONT = "__follow_zh__";
+
+export const ENGLISH_FONT_OPTIONS = [
+  { id: "", label: "跟随中文", family: "" },
+  { id: "Charter", label: "Charter", family: "Charter" },
+  { id: "Georgia", label: "Georgia", family: "Georgia" },
+  { id: "Iowan Old Style", label: "Iowan Old Style", family: "Iowan Old Style" },
+  { id: "Baskerville", label: "Baskerville", family: "Baskerville" },
+  { id: "Helvetica Neue", label: "Helvetica Neue", family: "Helvetica Neue" },
 ] as const;
 
 export const systemFonts = signal<SystemFontEntry[]>([]);
 export const systemFontsLoaded = signal(false);
 export const systemFontsLoading = signal(false);
 export const registeredCustomFamilies = signal<Record<string, string>>({});
+export const builtinFontFamilies = signal<Record<string, string>>({});
+export const builtinFontCached = signal<Record<string, boolean>>({});
+export const builtinFontLoading = signal<Record<string, boolean>>({});
 
 let inFlightScan: Promise<SystemFontEntry[]> | null = null;
+const inFlightBuiltin = new Map<string, Promise<boolean>>();
 
 export function isBuiltInFont(id: string): boolean {
   return FONT_OPTIONS.some((f) => f.id === id);
+}
+
+export function isOptionalBuiltInFont(id: string): boolean {
+  const f = FONT_OPTIONS.find((x) => x.id === id);
+  return Boolean(f && !f.alwaysBundled);
+}
+
+export async function ensureBuiltInFont(id: string): Promise<boolean> {
+  if (!isOptionalBuiltInFont(id)) return true;
+  if (builtinFontFamilies()[id]) return true;
+  const existing = inFlightBuiltin.get(id);
+  if (existing) return existing;
+
+  builtinFontLoading.update((prev) => ({ ...prev, [id]: true }));
+  const job = (async () => {
+    try {
+      const res = await sipApi.ensureBuiltinFont(id);
+      if (res?.cached) {
+        builtinFontCached.update((prev) => ({ ...prev, [id]: true }));
+        if (res.url) {
+          try {
+            const reg = await registerFont(res.url);
+            if (reg?.family) {
+              builtinFontFamilies.update((prev) => ({ ...prev, [id]: reg.family }));
+            }
+          } catch {
+            // Headless test runners or formats handled by WebView still mark cached
+          }
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      builtinFontLoading.update((prev) => ({ ...prev, [id]: false }));
+      inFlightBuiltin.delete(id);
+    }
+  })();
+  inFlightBuiltin.set(id, job);
+  return job;
+}
+
+export async function hydrateBuiltInFonts(activeIds: string[] = []): Promise<void> {
+  try {
+    const res = await sipApi.builtinFontsStatus();
+    const statusMap = res?.fonts ?? {};
+    const cached: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(statusMap)) {
+      cached[k] = Boolean(v?.cached);
+    }
+    builtinFontCached.set(cached);
+    const wanted = new Set<string>();
+    for (const f of FONT_OPTIONS) {
+      if (!f.alwaysBundled && cached[f.id]) wanted.add(f.id);
+    }
+    for (const id of activeIds) {
+      if (isOptionalBuiltInFont(id)) wanted.add(id);
+    }
+    for (const id of wanted) {
+      void ensureBuiltInFont(id);
+    }
+  } catch {
+    // Offline or mocked test environment
+  }
 }
 
 export async function loadSystemFonts(refresh = false): Promise<SystemFontEntry[]> {
@@ -92,13 +169,58 @@ export async function syncCustomFontsToNative(
 }
 
 export function resolveFontFamily(id: string): string {
+  const builtinReg = builtinFontFamilies()[id];
+  if (builtinReg) return builtinReg;
   const found = FONT_OPTIONS.find((f) => f.id === id);
   if (found) return found.family;
   const custom = registeredCustomFamilies()[id];
   if (custom) return custom;
   const trimmed = (id || "").trim();
-  if (trimmed && trimmed !== "system") return trimmed;
+  if (trimmed && trimmed !== "system" && trimmed !== FOLLOW_ZH_FONT) return trimmed;
   return WENKAI_FAMILY;
+}
+
+export function clampEnglishSizeOffset(offset?: number): number {
+  if (typeof offset !== "number" || !Number.isFinite(offset)) return 0;
+  return Math.max(-3, Math.min(3, Math.round(offset)));
+}
+
+export function formatEnglishSizeOffset(offset?: number): string {
+  const n = clampEnglishSizeOffset(offset);
+  return n > 0 ? `+${n}px` : `${n}px`;
+}
+
+export function resolveEnglishFontFamily(
+  englishId: string | undefined,
+  fallbackChineseId: string
+): string {
+  const en = (englishId || "").trim();
+  if (!en || en === FOLLOW_ZH_FONT) {
+    return resolveFontFamily(fallbackChineseId);
+  }
+  return resolveFontFamily(en);
+}
+
+export function resolveEnglishFontSize(
+  baseSize: number,
+  offset?: number,
+  minSize = 11,
+  maxSize = 36
+): number {
+  return Math.max(
+    minSize,
+    Math.min(maxSize, Math.round(baseSize + clampEnglishSizeOffset(offset)))
+  );
+}
+
+export function resolveEffectiveBookEnglishFont(
+  bookApp: Pick<BookAppearance, "englishFontFamily">,
+  globalEnglishId?: string
+): string {
+  const local = (bookApp.englishFontFamily || "").trim();
+  if (local === FOLLOW_ZH_FONT) return "";
+  if (local) return local;
+  return (globalEnglishId || "").trim();
 }
 
 export function fontDisplayLabel(id: string, customFonts: CustomFontEntry[] = []): string {
@@ -109,6 +231,25 @@ export function fontDisplayLabel(id: string, customFonts: CustomFontEntry[] = []
   const cf = customFonts.find((f) => f.name === id || f.id === id);
   if (cf) return cf.name;
   return id;
+}
+
+export function englishFontDisplayLabel(
+  id: string | undefined,
+  customFonts: CustomFontEntry[] = [],
+  scope: "global" | "book" = "global",
+  globalEnglishId?: string
+): string {
+  const val = (id || "").trim();
+  if (scope === "book") {
+    if (!val) {
+      const g = (globalEnglishId || "").trim();
+      return g ? `跟随全局 (${fontDisplayLabel(g, customFonts)})` : "跟随全局";
+    }
+    if (val === FOLLOW_ZH_FONT) return "跟随中文";
+    return fontDisplayLabel(val, customFonts);
+  }
+  if (!val || val === FOLLOW_ZH_FONT) return "跟随中文";
+  return fontDisplayLabel(val, customFonts);
 }
 
 export function resolveBookWebFont(
@@ -126,7 +267,9 @@ export function resolveBookWebFont(
       customFontUrl: `${baseUrl}/fonts/custom/${encodeURIComponent(cf.id)}`,
     };
   }
-  const sf = systemFonts().find((f) => f.family === fontFamily && f.webServable);
+  const sf = systemFonts().find(
+    (f) => f.family === fontFamily && f.source === "user" && f.webServable
+  );
   if (sf) {
     return {
       customFontName: sf.family,
@@ -134,4 +277,34 @@ export function resolveBookWebFont(
     };
   }
   return {};
+}
+
+export function resolveBookEnglishWebFont(
+  effectiveEnglishFamily: string,
+  appearance: BookAppearance,
+  baseUrl?: string
+): { englishFontFamily?: string; englishFontUrl?: string } {
+  const fam = (effectiveEnglishFamily || "").trim();
+  if (!fam || fam === FOLLOW_ZH_FONT) return {};
+  if (baseUrl) {
+    const cf = (appearance.customFonts || []).find(
+      (f) => f.name === fam || f.id === fam
+    );
+    if (cf) {
+      return {
+        englishFontFamily: cf.name,
+        englishFontUrl: `${baseUrl}/fonts/custom/${encodeURIComponent(cf.id)}`,
+      };
+    }
+    const sf = systemFonts().find(
+      (f) => f.family === fam && f.source === "user" && f.webServable
+    );
+    if (sf) {
+      return {
+        englishFontFamily: sf.family,
+        englishFontUrl: `${baseUrl}/fonts/system/${encodeURIComponent(sf.id)}`,
+      };
+    }
+  }
+  return { englishFontFamily: fam };
 }

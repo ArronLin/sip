@@ -1,5 +1,5 @@
 /**
- * [INPUT]: SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
+ * [INPUT]: FontChipStrip 提供字幕/精读/问答本机与内置字体切换。SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
  * [OUTPUT]: 精读正文与朗读模式互切。exports MediaCompanionPanel SubCast-style right panel (.ep-right) with clean underline tabs (字幕/导读/问答), Aa popover, and collapse toggle
  * [POS]: Resizable right companion column of MediaWorkspace paired with MediaWorkspace's left player stage via Splitter
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -37,7 +37,7 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import type { EpisodeDetail } from "../types";
-import { FONT_OPTIONS, resolveFontFamily } from "../utils/fonts";
+import { resolveFontFamily } from "../utils/fonts";
 import { formatDuration } from "../utils/format";
 import {
   BookOpen,
@@ -57,6 +57,7 @@ import {
 } from "./Icons";
 import { AiChatEmptyIntro, AiQuickPromptMenu, AiStreamCaret } from "./AiChatEmptyIntro";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { FontChipStrip } from "./FontPicker";
 import { MediaCardDeckPanel } from "./MediaCardDeckPanel";
 import { MediaTranscriptBody } from "./MediaTranscriptBody";
 import { SipAiCraftStage } from "./SipAiCraftStage";
@@ -547,35 +548,14 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   </View>
                 </View>
 
-                <View class="gap-1.5">
-                  <Text class="text-[11px] font-medium text-muted-foreground">字幕字体</Text>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    <Each of={FONT_OPTIONS}>
-                      {(f) => (
-                        <View
-                          onPress={() => void updateCompanionPrefs({ subtitleFont: f().id })}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class={
-                            companionPrefs().subtitleFont === f().id
-                              ? "rounded-lg border border-transparent bg-primary px-2.5 py-1 items-center justify-center"
-                              : "rounded-lg border border-border hover:bg-accent px-2.5 py-1 items-center justify-center"
-                          }
-                        >
-                          <Text
-                            class={
-                              companionPrefs().subtitleFont === f().id
-                                ? "text-[11.5px] font-medium text-primary-foreground"
-                                : "text-[11.5px] text-muted-foreground"
-                            }
-                          >
-                            {f().label}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
+                <FontChipStrip
+                  title="字幕字体"
+                  modalTitle="播客与视频字幕字体"
+                  compact={true}
+                  value={() => companionPrefs().subtitleFont}
+                  onChange={(subtitleFont) => void updateCompanionPrefs({ subtitleFont })}
+                  onBeforeOpenModal={() => aaOpen.set(false)}
+                />
 
                 <View class="flex-row items-center justify-between">
                   <Text class="text-[11px] font-medium text-muted-foreground">字幕字号</Text>
@@ -658,35 +638,14 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   </View>
                 </View>
 
-                <View class="gap-1.5">
-                  <Text class="text-[11px] font-medium text-muted-foreground">字体</Text>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    <Each of={FONT_OPTIONS}>
-                      {(f) => (
-                        <View
-                          onPress={() => void updateCompanionPrefs({ readFont: f().id })}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class={
-                            companionPrefs().readFont === f().id
-                              ? "rounded-lg border border-transparent bg-primary px-2.5 py-1 items-center justify-center"
-                              : "rounded-lg border border-border hover:bg-accent px-2.5 py-1 items-center justify-center"
-                          }
-                        >
-                          <Text
-                            class={
-                              companionPrefs().readFont === f().id
-                                ? "text-[11.5px] font-medium text-primary-foreground"
-                                : "text-[11.5px] text-muted-foreground"
-                            }
-                          >
-                            {f().label}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
+                <FontChipStrip
+                  title="字体"
+                  modalTitle="精读与导读字体"
+                  compact={true}
+                  value={() => companionPrefs().readFont}
+                  onChange={(readFont) => void updateCompanionPrefs({ readFont })}
+                  onBeforeOpenModal={() => aaOpen.set(false)}
+                />
 
                 <View class="flex-row items-center justify-between">
                   <Text class="text-[11px] font-medium text-muted-foreground">字号</Text>
@@ -895,35 +854,14 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   </View>
                 </View>
 
-                <View class="gap-1.5">
-                  <Text class="text-[11px] font-medium text-muted-foreground">问答字体</Text>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    <Each of={FONT_OPTIONS}>
-                      {(f) => (
-                        <View
-                          onPress={() => void updateCompanionPrefs({ chatFont: f().id })}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class={
-                            companionPrefs().chatFont === f().id
-                              ? "rounded-lg border border-transparent bg-primary px-2.5 py-1 items-center justify-center"
-                              : "rounded-lg border border-border hover:bg-accent px-2.5 py-1 items-center justify-center"
-                          }
-                        >
-                          <Text
-                            class={
-                              companionPrefs().chatFont === f().id
-                                ? "text-[11.5px] font-medium text-primary-foreground"
-                                : "text-[11.5px] text-muted-foreground"
-                            }
-                          >
-                            {f().label}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
+                <FontChipStrip
+                  title="问答字体"
+                  modalTitle="AI 问答字体"
+                  compact={true}
+                  value={() => companionPrefs().chatFont}
+                  onChange={(chatFont) => void updateCompanionPrefs({ chatFont })}
+                  onBeforeOpenModal={() => aaOpen.set(false)}
+                />
 
                 <View class="flex-row items-center justify-between">
                   <Text class="text-[11px] font-medium text-muted-foreground">问答字号</Text>

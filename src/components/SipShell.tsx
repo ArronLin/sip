@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
+ * [INPUT]: FontPicker 提供全局本机字体选择器。自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
  * [OUTPUT]: L 仅在媒体页快进。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with global keyboard shortcuts and zero redundant top TitleBar
  * [POS]: Top-level UI shell orchestrating full-height 3-pane layout, Knowledge Studio views, global keymap, and modals
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -53,6 +53,7 @@ import { walk } from "../store/walk";
 import { isFromWalk, WalkView } from "./WalkView";
 import { ArticleReader } from "./ArticleReader";
 import { BookMetaScraperModal } from "./BookMetaScraperModal";
+import { SystemFontModal } from "./FontPicker";
 import { BookReaderWorkspace } from "./BookReaderWorkspace";
 import { BookshelfView } from "./BookshelfView";
 import { CalibreImportModal, KindleSendModal } from "./CalibreKindleModals";
@@ -60,7 +61,7 @@ import { WebDavBrowserModal } from "./WebDavBrowserModal";
 import { CommandModal } from "./CommandModal";
 import { DiscoverView } from "./DiscoverView";
 import { ForYouView } from "./ForYouView";
-import { HighlightsView } from "./HighlightsView";
+import { KnowledgeHub } from "./KnowledgeHub";
 import { MediaWorkspace } from "./MediaWorkspace";
 import { OnboardingOverlay } from "./OnboardingOverlay";
 import { XBookmarkDeleteDialog } from "./XBookmarkDeleteDialog";
@@ -79,9 +80,7 @@ import { Sidebar } from "./Sidebar";
 import { SocialLoginDialog } from "./SocialLoginDialog";
 import { SocialStreamView } from "./SocialStreamView";
 import { Splitter } from "./Splitter";
-import { StatsView } from "./StatsView";
 import { StreamList } from "./StreamList";
-import { VocabView } from "./VocabView";
 
 let booted = false;
 
@@ -478,20 +477,14 @@ export function SipShell(props: PosterOptions = {}) {
         <If when={activeChannel().mode === "recommend"}>
           <ForYouView />
         </If>
-        <If when={activeChannel().mode === "stats"}>
-          <StatsView />
-        </If>
         <If when={activeChannel().mode === "social"}>
           <SocialStreamView />
         </If>
         <If when={activeChannel().mode === "settings"}>
           <SettingsView />
         </If>
-        <If when={activeChannel().mode === "highlights"}>
-          <HighlightsView />
-        </If>
-        <If when={activeChannel().mode === "vocab"}>
-          <VocabView />
+        <If when={activeChannel().mode === "highlights" || activeChannel().mode === "vocab" || activeChannel().mode === "stats"}>
+          <KnowledgeHub />
         </If>
         <If when={activeChannel().mode === "books"}>
           <BookshelfView />
@@ -513,6 +506,7 @@ export function SipShell(props: PosterOptions = {}) {
       <KindleSendModal />
       <WebDavBrowserModal />
       <BookMetaScraperModal />
+      <SystemFontModal />
       <XBookmarkDeleteDialog />
       <OnboardingOverlay />
       <SocialLoginDialog

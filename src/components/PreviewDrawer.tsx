@@ -60,7 +60,7 @@ function normUrl(u: string): string {
 export function PreviewDrawer(props: {
   target: () => DiscoverPreviewTarget;
   onBack: () => void;
-  backLabel?: string;
+  backLabel?: string | (() => string);
   embedded?: boolean;
   onOpenContent?: () => void;
 }) {
@@ -335,7 +335,7 @@ export function PreviewDrawer(props: {
         >
           <Ico icon={ArrowLeft} size={14} class="text-muted-foreground" />
           <Text class="text-[13px] font-medium text-foreground">
-            {props.backLabel || "返回探索发现"}
+            {typeof props.backLabel === "function" ? props.backLabel() : props.backLabel || "返回探索发现"}
           </Text>
         </View>
         <View class="flex-row items-center gap-2">

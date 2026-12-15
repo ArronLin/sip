@@ -1,6 +1,6 @@
 /**
- * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。PlatformIcon、SocialAvatar、extractArticleThumbnail 与 extractArticleMediaFlags 渲染统一平台品牌图标、媒体微标与多级缩略图。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState
- * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页，动态条目以矢量品牌图标、媒体微标、兼容紧凑/舒适模式的缩略图与轻文本附件呈现；Hacker News 频道展示话题切换芯片（首页精选/升温榜/产品雷达/Show/Launch/AI）与点数/评论热度。exports StreamList quiet Readwise-style triage column with 3-button header, self-evident view customization drawer, and conditional filter bar
+ * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。PlatformIcon、SocialAvatar、extractArticleThumbnail、extractArticleMediaFlags 与 dedupeSocialSummary 渲染统一平台品牌图标、媒体微标、摘要去重与多级缩略图。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState, SipSpinner
+ * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页，动态条目以矢量品牌图标、媒体微标、去重摘要、兼容紧凑/舒适模式的缩略图与轻文本附件呈现，仅在聚合「全部动态」顶栏轻量化展示发现博主按钮；Hacker News 频道展示话题切换芯片与点数/评论热度。exports StreamList quiet Readwise-style triage column with custom icon tooltips, self-evident view customization drawer, and conditional filter bar
  * [POS]: Middle column of SipShell providing calm scannable reading/listening triage with progressive disclosure
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -43,6 +43,7 @@ import { sipApi } from "../api/client";
 import type { HnTopicId } from "../types";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
+  dedupeSocialSummary,
   extractArticleMediaFlags,
   extractArticleThumbnail,
   extractSocialPlainText,
@@ -53,6 +54,7 @@ import {
 } from "../utils/socialMeta";
 import { PlatformIcon } from "./PlatformIcon";
 import { SocialAvatar } from "./SocialAvatar";
+import { SipTooltip } from "./SipTooltip";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
   Bookmark,
@@ -78,7 +80,7 @@ import {
 } from "./Icons";
 import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipEmptyState } from "./SipEmptyState";
-import { xDeleteDialogTarget, xFolders } from "../store/xBookmarks";
+import { xBookmarkCount, xDeleteDialogTarget, xFolders } from "../store/xBookmarks";
 
 const HN_TOPICS: { id: HnTopicId; label: string }[] = [
   { id: "frontpage", label: "首页精选" },
@@ -110,6 +112,10 @@ export function StreamList() {
 
   const isMedia = computed(() => activeChannel().mode === "media");
   const isSocial = computed(() => activeChannel().mode === "social");
+  const isSocialAggregate = computed(() => {
+    const ch = activeChannel();
+    return ch.mode === "social" && !ch.feedId && !ch.platform;
+  });
   const isCompact = computed(() => sipSettings().listDensity === "compact");
 
   const activeHnFeed = computed(() => {
@@ -286,21 +292,24 @@ export function StreamList() {
             {activeChannel().label}
           </Text>
           <View class="flex-row items-center gap-0.5">
-            <If when={isSocial()}>
+            <If when={isSocialAggregate()}>
               <View
                 testID="social-add-btn"
                 onPress={() => openDiscoverPage("social")}
                 role="button"
-                style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
-                class="flex-row items-center gap-1 rounded-md bg-primary hover:opacity-90 active:opacity-75 px-2 mr-1"
+                tooltip={<SipTooltip label="发现与订阅博主" />}
+                style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+                class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
               >
-                <Ico icon={Plus} size={12} class="text-primary-foreground" />
-                <Text class="text-[11px] font-medium text-primary-foreground">找博主</Text>
+                <Ico icon={Plus} size={14} class="text-muted-foreground" />
               </View>
+            </If>
+            <If when={isSocial()}>
               <View
                 testID="social-view-cards-btn"
                 onPress={() => void updateSipTypography({ socialViewMode: "cards" })}
                 role="button"
+                tooltip={<SipTooltip label="切换卡片速览" />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
               >
@@ -317,6 +326,7 @@ export function StreamList() {
                 }
               }}
               role="button"
+              tooltip={<SipTooltip label={() => (searchOpen() ? "关闭搜索" : "搜索当前列表")} />}
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
             >
@@ -327,16 +337,26 @@ export function StreamList() {
               />
             </View>
             <View
-              onPress={() => void loadCurrentStream(true)}
+              onPress={() => {
+                if (streamLoading()) return;
+                void loadCurrentStream(true);
+              }}
               role="button"
-              style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+              tooltip={<SipTooltip label={() => (streamLoading() ? "正在刷新…" : "刷新当前列表")} />}
+              style={{ cursor: streamLoading() ? "default" : "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
             >
-              <Ico icon={RefreshCw} size={14} class="text-muted-foreground" />
+              <If
+                when={streamLoading()}
+                else={<Ico icon={RefreshCw} size={14} class="text-muted-foreground" />}
+              >
+                <SipSpinner size={13} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.22)" />
+              </If>
             </View>
             <View ref={menuOpenAnchor.ref} testID="stream-options"
               onPress={() => menuOpen.update((v) => !v)}
               role="button"
+              tooltip={<SipTooltip label="列表视图与批量操作" disabled={menuOpen} />}
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class={
                 menuOpen()
@@ -430,19 +450,75 @@ export function StreamList() {
                 <View
                   onPress={() => {
                     menuOpen.set(false);
-                    openDiscoverPage();
+                    openDiscoverPage(isSocial() ? "social" : undefined);
                   }}
                   role="button"
-                  class="flex-row items-center gap-2 rounded-md px-2 py-1.5 active:bg-muted"
+                  style={{ cursor: "pointer" }}
+                  class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent active:bg-muted"
                 >
                   <Ico icon={Plus} size={13} class="text-muted-foreground" />
                   <Text class="text-[12px] text-foreground">
-                    添加新订阅源或视频频道
+                    {isSocial() ? "发现更多博主…" : "添加新订阅源或视频频道"}
                   </Text>
                 </View>
               </View>
             </View>
           </Popup>
+        </If>
+
+        {/* Saved Hub Tabs (站内收藏 | X 书签) */}
+        <If when={(activeChannel().mode === "bookmarks" || activeChannel().mode === "x_bookmarks") && sipSettings().showXBookmarks !== false}>
+          <View class="px-3 py-1.5 border-b border-border bg-sidebar/50">
+            <View class="flex-row items-center gap-0.5 rounded-lg bg-muted/75 p-0.5 border border-border/60">
+              <View
+                testID="saved-tab-bookmarks"
+                onPress={() => void selectChannel({ mode: "bookmarks", label: "收藏" })}
+                role="button"
+                style={{ cursor: "pointer", minHeight: 25 }}
+                class={
+                  activeChannel().mode === "bookmarks"
+                    ? "flex-1 flex-row items-center justify-center gap-1 rounded-md bg-card border border-border/80 px-2 py-0.5 shadow-xs"
+                    : "flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent px-2 py-0.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-75"
+                }
+              >
+                <Text
+                  class={
+                    activeChannel().mode === "bookmarks"
+                      ? "text-[11.5px] font-medium text-foreground"
+                      : "text-[11.5px] text-muted-foreground"
+                  }
+                >
+                  站内收藏
+                </Text>
+              </View>
+              <View
+                testID="saved-tab-x-bookmarks"
+                onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
+                role="button"
+                style={{ cursor: "pointer", minHeight: 25 }}
+                class={
+                  activeChannel().mode === "x_bookmarks"
+                    ? "flex-1 flex-row items-center justify-center gap-1 rounded-md bg-card border border-border/80 px-2 py-0.5 shadow-xs"
+                    : "flex-1 flex-row items-center justify-center gap-1 rounded-md border border-transparent px-2 py-0.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-75"
+                }
+              >
+                <Text
+                  class={
+                    activeChannel().mode === "x_bookmarks"
+                      ? "text-[11.5px] font-medium text-foreground"
+                      : "text-[11.5px] text-muted-foreground"
+                  }
+                >
+                  X 书签
+                </Text>
+                <If when={xBookmarkCount() > 0}>
+                  <Text class="text-[10.5px] text-muted-foreground/80">
+                    {String(xBookmarkCount())}
+                  </Text>
+                </If>
+              </View>
+            </View>
+          </View>
         </If>
 
         {/* 按需展开搜索框 */}
@@ -708,7 +784,9 @@ export function StreamList() {
                         activeChannel().mode === "x_bookmarks"
                           ? "连接乔木剪藏扩展、本机 CLI 或 X API v2 自动导入"
                           : activeChannel().mode === "social"
-                            ? "点击右上角「找博主」订阅 X / 微博 / Bluesky / 即刻"
+                            ? "feedId" in activeChannel() && (activeChannel() as { feedId?: string }).feedId
+                              ? "该博主暂时还没有可显示的动态"
+                              : "前往「探索发现」订阅 X / 微博 / Bluesky / 即刻"
                             : activeChannel().mode === "bookmarks"
                               ? "阅读时按 S 收藏好文"
                               : "换个筛选或去「探索发现」订阅"
@@ -744,9 +822,14 @@ export function StreamList() {
                   const cleanSummary = () => {
                     const m = sMeta();
                     if (m) {
-                      return extractSocialPlainText(
+                      const rawPlain = extractSocialPlainText(
                         stripLegacyQuotedTail(item().summary || item().contentHtml || "", Boolean(m.quoted))
                       );
+                      const deduped = dedupeSocialSummary(item().title, rawPlain);
+                      const zhTitle = item().titleZh || translatedTitles()[item().id];
+                      return zhTitle && zhTitle !== item().title
+                        ? dedupeSocialSummary(zhTitle, deduped)
+                        : deduped;
                     }
                     return item().origin === "obsidian"
                       ? item().summary.replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, "$1").replace(/<\/?mark\b[^>]*>/gi, "")
@@ -979,6 +1062,7 @@ export function StreamList() {
                                   <If when={sMeta()?.platform === "hn" && Boolean(item().link)}>
                                     <View
                                       role="button"
+                                      tooltip={<SipTooltip label="在浏览器打开原文" placement="top" />}
                                       style={{ cursor: "pointer", flexShrink: 0 }}
                                       onPress={() => {
                                         void openUrl(item().link);

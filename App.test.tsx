@@ -1,11 +1,19 @@
 /**
- * [INPUT]: depends on open/expect/test from "nsh/test" and App.tsx / tests/Subscriptions.tsx, PixelFriends scene data, Hacker Books 完整或示例快照、相对模块定位的 EPUB
- * [OUTPUT]: 检查侧栏和阅读设置中的选文工具位置。 验证启动直达阅读、手动指南和弹层拦截。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
+ * [INPUT]: depends on open/expect/test from "nsh/test" and App.tsx / tests/Subscriptions.tsx, PixelFriends scene data, Hacker Books 完整或示例快照、相对模块定位的 EPUB、resolveFontFamily
+ * [OUTPUT]: 检查侧栏和阅读设置中的选文工具位置。 验证启动直达阅读、手动指南和弹层拦截、本机字体选择弹窗与搜索。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
  * [POS]: Automated regression suite run via `nsh test`
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { expect, open, test } from "nsh/test";
 import { friends, blinkEyes } from "./src/components/PixelFriends";
+import {
+  clampEnglishSizeOffset,
+  FOLLOW_ZH_FONT,
+  resolveEffectiveBookEnglishFont,
+  resolveEnglishFontFamily,
+  resolveEnglishFontSize,
+  resolveFontFamily,
+} from "./src/utils/fonts";
 
 test("18 个空状态分别取图，闭眼帧只覆盖两处复习角色的眼睛", () => {
   const regions = Object.values(friends);
@@ -42,8 +50,10 @@ test("Sip (细品) E2E 1: Icon-Only Sidebar Chrome, WeChat Channel & Full-Page D
   for(const label of ["稍后再读","每日回忆","信息食谱","回顾"]){
     expect(app.shows("text:"+label)).toBe(false);
   }
-  await app.waitFor("text:收藏夹");
+  await app.waitFor("id:sidebar-saved-btn");
   expect(app.texts().includes("电子书架")).toBe(true);
+  expect(app.texts().includes("收藏")).toBe(true);
+  expect(app.texts().includes("知识本")).toBe(true);
   expect(app.texts().includes("书架")).toBe(false);
   expect(app.texts().includes("探索发现")).toBe(true);
 
@@ -145,8 +155,8 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   await app.keyboard.press("mod+,");
   await app.waitFor("id:settings-nav-ai");
   await app.press("id:settings-nav-appearance");
-  await app.waitFor("text:侧栏功能模块");
-  await app.waitFor("text:显示「生词本」");
+  await app.waitFor("text:侧栏与书房栏目");
+  await app.waitFor("text:「知识本」显示「生词本」标签页");
   expect(app.shows("text:显示「稍后再读」")).toBe(false);
   await app.press("id:settings-nav-reading");
   await app.waitFor("text:双语对照与划词翻译");
@@ -203,26 +213,35 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   await app.press("id:onboarding-skip-btn");
   await app.waitFor("text:检查增量更新");
 
-  // Open Knowledge Studio views via Sidebar (if visible) or Cmd+K (always accessible)
-  if (app.shows("text:金句")) {
-    await app.press("text:金句");
-  } else {
+  // Open Knowledge Hub views via Sidebar「知识本」tabs (if visible) or Cmd+K (always accessible)
+  if (app.shows("id:sidebar-knowledge-btn")) {
+    await app.press("id:sidebar-knowledge-btn");
+    await app.waitFor("id:knowledge-hub");
+    if (app.shows("id:knowledge-tab-highlights")) {
+      await app.press("id:knowledge-tab-highlights");
+    }
+  }
+  if (!app.shows("id:highlights-view")) {
     await app.press("id:sidebar-cmd-btn");
     await app.waitFor("text:打开金句笔记库与海报工坊");
     await app.press("text:打开金句笔记库与海报工坊");
   }
-  await app.waitFor("text:金句与海报 · 笔记库");
-  expect(app.shows("text:导出 Markdown")).toBe(true);
+  await app.waitFor("id:highlights-view");
+  await app.press("id:highlights-export-btn");
+  await app.waitFor("text:导出 Markdown");
+  await app.press("id:popup-dismiss");
 
-  if (app.shows("text:生词本")) {
-    await app.press("text:生词本");
+  if (app.shows("id:knowledge-tab-vocab")) {
+    await app.press("id:knowledge-tab-vocab");
   } else {
     await app.press("id:sidebar-cmd-btn");
     await app.waitFor("text:打开生词本与间隔复习闪卡");
     await app.press("text:打开生词本与间隔复习闪卡");
   }
-  await app.waitFor("text:生词与闪卡 · 间隔复习");
-  expect(app.shows("text:导出 Anki (.apkg)")).toBe(true);
+  await app.waitFor("id:vocab-view");
+  await app.press("id:vocab-export-btn");
+  await app.waitFor("text:导出 Anki (.apkg)");
+  await app.press("id:popup-dismiss");
 
   await app.press("id:sidebar-cmd-btn");
   await app.waitFor("text:前往今日精选（收件箱）");
@@ -303,22 +322,80 @@ test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Insp
   await app.press("id:settings-tab-weread");
   await app.waitFor("id:weread-options");
 
-  // 5. Verify Highlights book filter & Vocab AnkiConnect sync button (via Sidebar or Cmd+K)
-  if (app.shows("text:金句")) {
-    await app.press("text:金句");
-  } else {
+  // 5. Verify Highlights book filter & Vocab AnkiConnect sync button (via KnowledgeHub tabs or Cmd+K)
+  if (app.shows("id:sidebar-knowledge-btn")) {
+    await app.press("id:sidebar-knowledge-btn");
+    await app.waitFor("id:knowledge-hub");
+    if (app.shows("id:knowledge-tab-highlights")) {
+      await app.press("id:knowledge-tab-highlights");
+    }
+  }
+  if (!app.shows("text:书籍划线")) {
     await app.press("id:sidebar-cmd-btn");
     await app.waitFor("text:打开金句笔记库与海报工坊");
     await app.press("text:打开金句笔记库与海报工坊");
   }
   await app.waitFor("text:书籍划线");
 
-  if (app.shows("text:生词本")) {
-    await app.press("text:生词本");
+  if (app.shows("id:knowledge-tab-vocab")) {
+    await app.press("id:knowledge-tab-vocab");
   } else {
     await app.press("id:sidebar-cmd-btn");
     await app.waitFor("text:打开生词本与间隔复习闪卡");
     await app.press("text:打开生词本与间隔复习闪卡");
   }
+  await app.waitFor("id:vocab-export-btn");
+  await app.press("id:vocab-export-btn");
   await app.waitFor("text:同步 AnkiConnect");
+  await app.press("id:popup-dismiss");
+});
+
+test("本机字体与中英分设：resolveFontFamily 透传且中英字体/偏移解析正确，设置页可检索本机字体", async () => {
+  expect(resolveFontFamily("TsangerJinKai02")).toBe("TsangerJinKai02");
+  expect(resolveFontFamily("Songti SC")).toBe("Songti SC");
+  expect(resolveFontFamily("LXGW WenKai").length > 0).toBe(true);
+
+  expect(resolveEnglishFontFamily("", "LXGW WenKai")).toBe(resolveFontFamily("LXGW WenKai"));
+  expect(resolveEnglishFontFamily(FOLLOW_ZH_FONT, "LXGW WenKai")).toBe(resolveFontFamily("LXGW WenKai"));
+  expect(resolveEnglishFontFamily("Georgia", "LXGW WenKai")).toBe("Georgia");
+
+  expect(resolveEffectiveBookEnglishFont({ englishFontFamily: "" }, "Charter")).toBe("Charter");
+  expect(resolveEffectiveBookEnglishFont({ englishFontFamily: "Georgia" }, "Charter")).toBe("Georgia");
+  expect(resolveEffectiveBookEnglishFont({ englishFontFamily: FOLLOW_ZH_FONT }, "Charter")).toBe("");
+
+  expect(clampEnglishSizeOffset(-9)).toBe(-3);
+  expect(clampEnglishSizeOffset(9)).toBe(3);
+  expect(clampEnglishSizeOffset(1.4)).toBe(1);
+  expect(resolveEnglishFontSize(17, -2)).toBe(15);
+  expect(resolveEnglishFontSize(17, 2)).toBe(19);
+
+  using app = await open("./tests/Subscriptions.tsx", { locale: "zh-CN" });
+  await app.setViewport(1380, 860);
+
+  await app.waitFor("text:设置");
+  await app.press("text:设置");
+  await app.waitFor("id:settings-nav-reading");
+  await app.press("id:settings-nav-reading");
+  await app.waitFor("text:中文字体");
+  await app.waitFor("text:英文字体");
+  await app.waitFor("text:英文字号偏移");
+  await app.waitFor("id:open-system-font-picker");
+  await app.press("id:open-system-font-picker");
+
+  await app.waitFor("id:system-font-modal");
+  await app.waitFor("id:system-font-search");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("款本机字体")), {
+    timeout: 10000,
+  });
+  await app.type("id:system-font-search", "Songti");
+  await app.waitFor("id:font-row-Songti SC");
+  await app.press("id:system-font-done");
+  await app.waitUntil(() => !app.shows("id:system-font-modal"));
+
+  await app.waitFor("id:open-english-font-picker");
+  await app.press("id:open-english-font-picker");
+  await app.waitFor("id:system-font-modal");
+  await app.waitFor("text:The quick brown fox jumps over 123 · Read Slowly");
+  await app.press("id:system-font-done");
+  await app.waitUntil(() => !app.shows("id:system-font-modal"));
 });

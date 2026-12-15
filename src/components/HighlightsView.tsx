@@ -1,7 +1,7 @@
 /**
- * [INPUT]: study 校准节目时间。SIP_ACCENT 提供品牌橙。depends on nsh primitives (Clipboard, openUrl), Input from "nsh/base", sipApi, appStore, fonts, Icons
- * [OUTPUT]: 金句页提供返回节目、原书、原文、导出和海报操作。 exports HighlightsView unified knowledge notebook for RSS article highlights and SubCast media quotes with one-click Poster Studio launch
- * [POS]: Dedicated Knowledge Studio view rendered when activeChannel.mode === "highlights"
+ * [INPUT]: study 校准节目时间。SIP_ACCENT 提供品牌橙。Popup/popupAnchor 提供统一导出浮层菜单。depends on nsh primitives (Clipboard, openUrl), Input from "nsh/base", sipApi, appStore, fonts, Icons
+ * [OUTPUT]: 金句页提供单行整合工具栏、导出菜单、分批展开及返回节目/原书/原文/海报操作。exports HighlightsView unified knowledge notebook for RSS article highlights and SubCast media quotes with one-click Poster Studio launch
+ * [POS]: Dedicated Knowledge Studio view rendered inside KnowledgeHub (or standalone when sole tab) when activeChannel.mode === "highlights"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
@@ -33,7 +33,9 @@ import { parseHighlightColor, stripHighlightColorTag } from "../utils/textHighli
 import { formatRelativeTime } from "../utils/format";
 import {
   BookMarked,
+  ChevronDown,
   Copy,
+  Download,
   ExternalLink,
   FolderSync,
   Highlighter,
@@ -42,48 +44,55 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
-  Quote,
   Search,
   Trash2,
+  X,
 } from "./Icons";
+import { Popup, popupAnchor } from "./Popup";
 import { SipEmptyState } from "./SipEmptyState";
 
-export function HighlightsView() {
-  let request=0;
-  async function openSource(h:HighlightItem){
-    const ticket=++request,origin=activeChannel();
-    const stillHere=()=>ticket===request&&activeChannel()===origin;
-    if(openBookFromDeepLink(h.sourceUrl))return;
-    if(h.sourceKind==="media"&&h.sourceId){
-      try{
-        const d=await sipApi.getEpisodeDetail(h.sourceId);
-        if(!stillHere())return;
-        let progress=h.timestampSec??d.episode.progress;
-        try{
-          const raw=JSON.parse(h.anchorJson||"{}").start;
-          if(Number.isFinite(raw))progress=playbackTime(raw,d.study);
-        }catch{ /* 旧版摘录只保存播放时间。 */ }
-        const episode={...d.episode,progress};
+const PAGE_SIZE = 40;
+
+export function HighlightsView(props: { embedded?: boolean } = {}) {
+  let request = 0;
+  async function openSource(h: HighlightItem) {
+    const ticket = ++request, origin = activeChannel();
+    const stillHere = () => ticket === request && activeChannel() === origin;
+    if (openBookFromDeepLink(h.sourceUrl)) return;
+    if (h.sourceKind === "media" && h.sourceId) {
+      try {
+        const d = await sipApi.getEpisodeDetail(h.sourceId);
+        if (!stillHere()) return;
+        let progress = h.timestampSec ?? d.episode.progress;
+        try {
+          const raw = JSON.parse(h.anchorJson || "{}").start;
+          if (Number.isFinite(raw)) progress = playbackTime(raw, d.study);
+        } catch { /* 旧版摘录只保存播放时间。 */ }
+        const episode = { ...d.episode, progress };
         episodes.set([episode]);
         selectedEpisodeId.set(episode.id);
-        activeEpisodeDetail.set({...d,episode});
-        activeChannel.set({mode:"media",label:h.sourceAuthor||"音视频"});
+        activeEpisodeDetail.set({ ...d, episode });
+        activeChannel.set({ mode: "media", label: h.sourceAuthor || "音视频" });
         return;
-      }catch{
-        if(!stillHere())return;
-        if(!h.sourceUrl){notify("找不到这期节目","error");return;}
+      } catch {
+        if (!stillHere()) return;
+        if (!h.sourceUrl) { notify("找不到这期节目", "error"); return; }
       }
     }
-    if(h.sourceKind==="obsidian"&&!h.sourceUrl&&h.sourceId){
-      activeChannel.set({mode:"obsidian",label:h.sourceAuthor||"本地文件夹"});
+    if (h.sourceKind === "obsidian" && !h.sourceUrl && h.sourceId) {
+      activeChannel.set({ mode: "obsidian", label: h.sourceAuthor || "本地文件夹" });
       await openArticle(h.sourceId);
       return;
     }
-    if(h.sourceUrl)void openUrl(h.sourceUrl);
+    if (h.sourceUrl) void openUrl(h.sourceUrl);
   }
+
   const filterKind = signal<"all" | "article" | "media" | "book" | "obsidian" | "weread">("all");
   const query = signal("");
+  const displayLimit = signal(PAGE_SIZE);
   const composeOpen = signal(false);
+  const exportMenuOpen = signal(false);
+  const exportAnchor = popupAnchor();
   const newQuote = signal("");
   const newZh = signal("");
   const newSource = signal("");
@@ -103,6 +112,9 @@ export function HighlightsView() {
       return true;
     });
   });
+
+  const pagedHighlights = computed(() => visibleHighlights().slice(0, displayLimit()));
+  const remainingCount = computed(() => Math.max(0, visibleHighlights().length - pagedHighlights().length));
 
   async function handleAddManual() {
     if (!newQuote().trim() && !newZh().trim()) return;
@@ -126,6 +138,7 @@ export function HighlightsView() {
   }
 
   async function handleExportMarkdown() {
+    exportMenuOpen.set(false);
     try {
       const { markdown } = await sipApi.exportHighlightsMarkdown();
       await Clipboard.write({ text: markdown });
@@ -136,172 +149,233 @@ export function HighlightsView() {
   }
 
   return (
-    <View class="flex-1 bg-background flex-col">
-      {/* Header */}
-      <View
-        desktop={{ windowDrag: true }}
-        class="flex-row items-center justify-between px-5 border-b border-border"
-        style={{ height: 46 }}
-      >
-        <View class="flex-row items-center gap-2.5">
-          <View
-            onPress={() => sidebarVisible.update((v) => !v)}
-            role="button"
-            class="p-1.5 rounded-md active:bg-muted"
-          >
-            <Ico
-              icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
-              size={15}
-              class="text-muted-foreground"
-            />
-          </View>
-          <Ico icon={Highlighter} size={16} class={SIP_ACCENT.icon} />
-          <Text class="text-[15px] font-semibold text-foreground">
-            金句与海报 · 笔记库
-          </Text>
-          <Text class="text-[12px] text-muted-foreground">({visibleHighlights().length})</Text>
-        </View>
-
-        <View class="flex-row items-center gap-2">
-          <View
-            onPress={() => openSettingsPage("weread")}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
-          >
-            <Ico icon={BookMarked} size={13} class="text-muted-foreground" />
-            <Text class="text-[12px] text-foreground">微信读书</Text>
-          </View>
-          <View
-            onPress={() => openSettingsPage("feeds")}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
-          >
-            <Ico icon={FolderSync} size={13} class={SIP_ACCENT.icon} />
-            <Text class="text-[12px] text-foreground">导出到文件夹</Text>
-          </View>
-          <View
-            onPress={() => void handleExportMarkdown()}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-[#F5F3EE] dark:hover:bg-[#25231F] px-3 py-1.5 active:opacity-75"
-          >
-            <Ico icon={Copy} size={13} class="text-muted-foreground" />
-            <Text class="text-[12px] text-foreground">导出 Markdown</Text>
-          </View>
-          <View
-            onPress={() => composeOpen.update((v) => !v)}
-            role="button"
-            class="flex-row items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5"
-          >
-            <Ico icon={Plus} size={13} class="text-primary-foreground" />
-            <Text class="text-[12px] font-medium text-primary-foreground">
-              新增摘录
-            </Text>
-          </View>
-        </View>
-      </View>
-
-      {/* Filter & Search Bar */}
-      <View class="flex-row items-center justify-between px-6 py-3 border-b border-[#E7E5DF]/70 dark:border-[#262420] bg-muted gap-3">
-        <View class="flex-row items-center gap-1.5">
-          <Each
-            of={[
-              { id: "all" as const, label: "全部摘录" },
-              { id: "article" as const, label: "文章摘录" },
-              { id: "obsidian" as const, label: "本地文件夹" },
-              { id: "weread" as const, label: "微信读书" },
-              { id: "media" as const, label: "音视频金句" },
-              { id: "book" as const, label: "书籍划线" },
-            ]}
-          >
-            {(f) => (
-              <View
-                onPress={() => filterKind.set(f().id)}
-                role="button"
-                class={
-                  filterKind() === f().id
-                    ? "rounded-md bg-primary px-3 py-1"
-                    : "rounded-md px-3 py-1 active:bg-[#EAE7DF] dark:active:bg-[#24231F]"
-                }
-              >
-                <Text
-                  class={
-                    filterKind() === f().id
-                      ? "text-[12px] font-medium text-primary-foreground"
-                      : "text-[12px] text-muted-foreground"
-                  }
-                >
-                  {f().label}
-                </Text>
-              </View>
-            )}
-          </Each>
-        </View>
-
+    <View testID="highlights-view" class="flex-1 bg-background flex-col overflow-hidden">
+      {/* Standalone Header (only when not inside KnowledgeHub) */}
+      <If when={!props.embedded}>
         <View
-          class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1"
-          style={{ width: 260 }}
+          desktop={{ windowDrag: true }}
+          class="flex-row items-center justify-between px-5 border-b border-border bg-sidebar/65"
+          style={{ height: 46 }}
         >
-          <Ico icon={Search} size={13} class="text-muted-foreground" />
-          <Input
-            value={query()}
-            placeholder="搜索金句、译文、笔记或出处…"
-            onChange={(e) => query.set(e.value)}
-            class="flex-1 text-[12px] text-foreground"
-          />
+          <View class="flex-row items-center gap-2.5">
+            <View
+              onPress={() => sidebarVisible.update((v) => !v)}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="p-1.5 rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
+            >
+              <Ico
+                icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
+                size={15}
+                class="text-muted-foreground"
+              />
+            </View>
+            <Ico icon={Highlighter} size={15} class={SIP_ACCENT.icon} />
+            <Text class="text-[14px] font-semibold text-foreground">金句与海报</Text>
+          </View>
+        </View>
+      </If>
+
+      {/* Single Unified Contextual Toolbar */}
+      <View class="border-b border-border/60 bg-background px-8 py-2.5 items-center">
+        <View class="w-full flex-row flex-wrap items-center justify-between gap-2.5" style={{ maxWidth: 880 }}>
+          {/* Source Filter Pills */}
+          <View class="flex-row items-center gap-1">
+            <Each
+              of={[
+                { id: "all" as const, label: "全部" },
+                { id: "article" as const, label: "文章" },
+                { id: "obsidian" as const, label: "本地" },
+                { id: "weread" as const, label: "微信读书" },
+                { id: "media" as const, label: "音视频" },
+                { id: "book" as const, label: "书籍划线" },
+              ]}
+            >
+              {(f) => {
+                const active = () => filterKind() === f().id;
+                return (
+                  <View
+                    onPress={() => {
+                      filterKind.set(f().id);
+                      displayLimit.set(PAGE_SIZE);
+                    }}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-lg bg-foreground/10 px-2.5 py-1 flex-row items-center gap-1"
+                        : "rounded-lg px-2.5 py-1 hover:bg-muted/60 active:opacity-75 flex-row items-center gap-1"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[12px] font-medium text-foreground"
+                          : "text-[12px] text-muted-foreground"
+                      }
+                    >
+                      {f().label}
+                    </Text>
+                    <If when={f().id === "all"}>
+                      <Text class="text-[11px] font-mono text-muted-foreground/80">
+                        {visibleHighlights().length}
+                      </Text>
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+
+          {/* Search + Add + Overflow Export Menu */}
+          <View class="flex-row items-center gap-2">
+            <View
+              class="flex-row items-center gap-1.5 rounded-lg border border-border/60 bg-muted/45 px-2.5 py-1"
+              style={{ width: 196 }}
+            >
+              <Ico icon={Search} size={12.5} class="text-muted-foreground" />
+              <Input
+                value={query()}
+                placeholder="搜索金句或出处…"
+                onChange={(e) => {
+                  query.set(e.value);
+                  displayLimit.set(PAGE_SIZE);
+                }}
+                class="flex-1 text-[12px] text-foreground"
+              />
+            </View>
+
+            <View
+              testID="highlights-add-btn"
+              onPress={() => composeOpen.update((v) => !v)}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 hover:opacity-90 active:opacity-80"
+            >
+              <Ico icon={composeOpen() ? X : Plus} size={12.5} class="text-primary-foreground" />
+              <Text class="text-[12px] font-medium text-primary-foreground">
+                {composeOpen() ? "收起" : "新增摘录"}
+              </Text>
+            </View>
+
+            <View
+              ref={exportAnchor.ref}
+              testID="highlights-export-btn"
+              onPress={() => exportMenuOpen.update((v) => !v)}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-1 rounded-lg border border-border/75 bg-card px-2.5 py-1.5 hover:bg-muted/60 active:opacity-75"
+            >
+              <Ico icon={Download} size={12.5} class="text-muted-foreground" />
+              <Text class="text-[12px] text-foreground">导出</Text>
+              <Ico icon={ChevronDown} size={11.5} class="text-muted-foreground" />
+            </View>
+          </View>
         </View>
       </View>
 
-      {/* Manual Quote Composer */}
-      <If when={composeOpen()}>
-        <View class="px-6 py-4 border-b border-border bg-[#F5F4F2]/50 dark:bg-[#1E1A16] gap-2.5">
-          <View class="flex-row gap-2.5">
-            <View class="flex-1 rounded-lg border border-border bg-background px-3 py-2">
-              <Input
-                value={newQuote()}
-                multiline
-                placeholder="输入原文金句（中文或英文）…"
-                onChange={(e) => newQuote.set(e.value)}
-                style={{ height: 56 }}
-                class="text-[13px] text-foreground"
-              />
-            </View>
-            <View class="flex-1 rounded-lg border border-border bg-background px-3 py-2">
-              <Input
-                value={newZh()}
-                multiline
-                placeholder="中文对照译文（可选，用于双语海报）…"
-                onChange={(e) => newZh.set(e.value)}
-                style={{ height: 56 }}
-                class="text-[13px] text-foreground"
-              />
-            </View>
-          </View>
-          <View class="flex-row items-center gap-2.5">
-            <View class="flex-1 rounded-lg border border-border bg-background px-3 py-1.5">
-              <Input
-                value={newSource()}
-                placeholder="出处标题（例如书名、文章或播客名）"
-                onChange={(e) => newSource.set(e.value)}
-                class="text-[12px] text-foreground"
-              />
-            </View>
-            <View class="flex-1 rounded-lg border border-border bg-background px-3 py-1.5">
-              <Input
-                value={newNote()}
-                placeholder="你的思考批注…"
-                onChange={(e) => newNote.set(e.value)}
-                class="text-[12px] text-foreground"
-              />
+      <If when={exportMenuOpen()}>
+        <Popup anchor={exportAnchor} align="end" close={() => exportMenuOpen.set(false)}>
+          <View
+            class="rounded-xl border border-border bg-popover p-1.5 shadow-lg gap-0.5"
+            style={{ width: 176 }}
+          >
+            <View
+              onPress={() => void handleExportMarkdown()}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-muted/70 active:opacity-75"
+            >
+              <Ico icon={Copy} size={13} class="text-muted-foreground" />
+              <Text class="text-[12.5px] text-foreground">导出 Markdown</Text>
             </View>
             <View
-              onPress={() => void handleAddManual()}
+              onPress={() => {
+                exportMenuOpen.set(false);
+                openSettingsPage("feeds");
+              }}
               role="button"
-              class="rounded-lg bg-[#B74C09] px-4 py-1.5"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-muted/70 active:opacity-75"
             >
-              <Text class="text-[12px] font-medium text-white">保存金句</Text>
+              <Ico icon={FolderSync} size={13} class={SIP_ACCENT.icon} />
+              <Text class="text-[12.5px] text-foreground">导出到文件夹</Text>
+            </View>
+            <View
+              onPress={() => {
+                exportMenuOpen.set(false);
+                openSettingsPage("weread");
+              }}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-muted/70 active:opacity-75"
+            >
+              <Ico icon={BookMarked} size={13} class="text-muted-foreground" />
+              <Text class="text-[12.5px] text-foreground">微信读书同步</Text>
+            </View>
+          </View>
+        </Popup>
+      </If>
+
+      {/* Collapsible Manual Quote Composer */}
+      <If when={composeOpen()}>
+        <View class="border-b border-border/60 bg-muted/35 px-8 py-4 items-center">
+          <View class="w-full gap-2.5" style={{ maxWidth: 880 }}>
+            <View class="flex-row gap-2.5">
+              <View class="flex-1 rounded-lg border border-border/75 bg-card px-3 py-2">
+                <Input
+                  value={newQuote()}
+                  multiline
+                  placeholder="输入原文金句（中文或英文）…"
+                  onChange={(e) => newQuote.set(e.value)}
+                  style={{ height: 54 }}
+                  class="text-[13px] text-foreground"
+                />
+              </View>
+              <View class="flex-1 rounded-lg border border-border/75 bg-card px-3 py-2">
+                <Input
+                  value={newZh()}
+                  multiline
+                  placeholder="中文对照译文（可选，用于双语海报）…"
+                  onChange={(e) => newZh.set(e.value)}
+                  style={{ height: 54 }}
+                  class="text-[13px] text-foreground"
+                />
+              </View>
+            </View>
+            <View class="flex-row items-center gap-2.5">
+              <View class="flex-1 rounded-lg border border-border/75 bg-card px-3 py-1.5">
+                <Input
+                  value={newSource()}
+                  placeholder="出处标题（例如书名、文章或播客名）"
+                  onChange={(e) => newSource.set(e.value)}
+                  class="text-[12px] text-foreground"
+                />
+              </View>
+              <View class="flex-1 rounded-lg border border-border/75 bg-card px-3 py-1.5">
+                <Input
+                  value={newNote()}
+                  placeholder="你的思考批注…"
+                  onChange={(e) => newNote.set(e.value)}
+                  class="text-[12px] text-foreground"
+                />
+              </View>
+              <View
+                onPress={() => composeOpen.set(false)}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg border border-border/75 bg-card px-3 py-1.5 hover:bg-muted/60 active:opacity-75"
+              >
+                <Text class="text-[12px] text-muted-foreground">取消</Text>
+              </View>
+              <View
+                onPress={() => void handleAddManual()}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg bg-primary px-4 py-1.5 hover:opacity-90 active:opacity-80"
+              >
+                <Text class="text-[12px] font-medium text-primary-foreground">保存金句</Text>
+              </View>
             </View>
           </View>
         </View>
@@ -309,7 +383,7 @@ export function HighlightsView() {
 
       {/* Highlights Gallery */}
       <Scroll class="flex-1" contentClass="px-8 py-6 items-center">
-        <View class="w-full gap-4" style={{ maxWidth: 820 }}>
+        <View class="w-full gap-3" style={{ maxWidth: 880 }}>
           <If
             when={visibleHighlights().length > 0}
             else={
@@ -322,14 +396,14 @@ export function HighlightsView() {
                   onPress={() => void loadHighlights()}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3.5 py-1.5"
+                  class="rounded-lg border border-border hover:bg-muted/60 active:opacity-75 px-3.5 py-1.5"
                 >
                   <Text class="text-[12px] text-muted-foreground">刷新</Text>
                 </View>
               </SipEmptyState>
             }
           >
-            <Each of={visibleHighlights()}>
+            <Each of={pagedHighlights()}>
               {(h) => {
                 const pal = () => parseHighlightColor(h().color, h().note || "");
                 const cleanNote = () => stripHighlightColorTag(h().note || "");
@@ -350,124 +424,151 @@ export function HighlightsView() {
                   }
                 };
                 return (
-                <View class="rounded-2xl border border-border bg-card p-5 gap-3">
-                  <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-row items-center gap-2 flex-1 overflow-hidden">
-                      <View
-                        class="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: pal().dot }}
-                      />
-                      <View class="rounded-full bg-muted px-2 py-0.5">
-                        <Text class="text-[10px] font-medium text-sip-accent">
-                          {kindLabel()}
-                        </Text>
-                      </View>
-                      <Text class="line-clamp-1 text-[12px] font-medium text-muted-foreground flex-1">
-                        {h().sourceAuthor ? `${h().sourceAuthor} · ` : ""}
-                        {h().sourceTitle}
-                      </Text>
-                    </View>
-                    <View class="flex-row items-center gap-2">
-                      <If when={h().timeLabel !== ""}>
-                        <Text class="text-[11px] font-mono text-sip-accent">
-                          {h().timeLabel}
-                        </Text>
-                      </If>
-                      <Text class="text-[11px] text-muted-foreground">
-                        {formatRelativeTime(h().createdAt)}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View class={`rounded-xl px-4 py-3 gap-1.5 ${pal().cardClass}`}>
-                    <If when={h().quoteOrig !== ""}>
-                      <Text
-                        class="text-[16px] leading-[27px] text-foreground"
-                        style={{ fontFamily: activeFontFamily() }}
-                      >
-                        {h().quoteOrig}
-                      </Text>
-                    </If>
-                    <If when={h().quoteZh !== ""}>
-                      <Text
-                        class="text-[14px] leading-[24px] text-muted-foreground"
-                        style={{ fontFamily: activeFontFamily() }}
-                      >
-                        {h().quoteZh}
-                      </Text>
-                    </If>
-                  </View>
-
-                  <If when={cleanNote() !== ""}>
-                    <View class="rounded-lg bg-muted px-3 py-2">
-                      <Text class="text-[12px] leading-[19px] text-muted-foreground">
-                        思考：{cleanNote()}
-                      </Text>
-                    </View>
-                  </If>
-
-                  <View class="flex-row items-center justify-between pt-1">
-                    <View class="flex-row items-center gap-2">
-                      <View
-                        onPress={() =>
-                          openPosterForQuote({
-                            quoteOrig: h().quoteOrig,
-                            quoteZh: h().quoteZh,
-                            showTitle: h().sourceAuthor || "Sip · 细品",
-                            episodeTitle: h().sourceTitle,
-                            timeLabel: h().timeLabel,
-                            shareUrl: h().sourceUrl,
-                          })
-                        }
-                        role="button"
-                        class="flex-row items-center gap-1.5 rounded-lg bg-primary px-3 py-1"
-                      >
-                        <Ico icon={ImageIcon} size={12} class="text-primary-foreground" />
-                        <Text class="text-[11px] font-medium text-primary-foreground">
-                          生成金句海报
-                        </Text>
-                      </View>
-                      <View
-                        onPress={() => {
-                          const cn = cleanNote();
-                          const text = [h().quoteOrig, h().quoteZh, cn ? `—— ${cn}` : ""]
-                            .filter(Boolean)
-                            .join("\n");
-                          void Clipboard.write({ text });
-                          notify("已复制金句文本");
-                        }}
-                        role="button"
-                        class="flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1"
-                      >
-                        <Ico icon={Copy} size={11} class="text-muted-foreground" />
-                        <Text class="text-[11px] text-muted-foreground">复制</Text>
-                      </View>
-                      <If when={!!h().sourceUrl || (!!h().sourceId && ["media","obsidian"].includes(h().sourceKind))}>
-                        <View testID={"quote-source-"+h().id}
-                          onPress={()=>void openSource(h())}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1 hover:bg-accent"
-                        >
-                          <Ico icon={ExternalLink} size={11} class="text-muted-foreground" />
-                          <Text class="text-[11px] text-muted-foreground">
-                            {h().sourceKind==="media"&&h().sourceId?"回到节目":h().sourceUrl.startsWith("sip://book/")?"返回原书":"查看出处"}
+                  <View class="rounded-xl border border-border/75 bg-card px-5 py-4 gap-2.5">
+                    {/* Meta Header */}
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                        <View
+                          class="rounded-full"
+                          style={{ width: 6, height: 6, backgroundColor: pal().dot, flexShrink: 0 }}
+                        />
+                        <View class="rounded-md bg-muted/65 px-2 py-0.5">
+                          <Text class="text-[10.5px] font-medium text-muted-foreground">
+                            {kindLabel()}
                           </Text>
                         </View>
+                        <Text class="line-clamp-1 text-[12px] text-muted-foreground flex-1">
+                          {h().sourceAuthor ? `${h().sourceAuthor} · ` : ""}
+                          {h().sourceTitle}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-2 shrink-0">
+                        <If when={h().timeLabel !== ""}>
+                          <Text class="text-[11px] font-mono text-sip-accent">
+                            {h().timeLabel}
+                          </Text>
+                        </If>
+                        <Text class="text-[11px] text-muted-foreground/80">
+                          {formatRelativeTime(h().createdAt)}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Direct Editorial Quote Body (No box-in-box nesting) */}
+                    <View class="gap-1.5">
+                      <If when={h().quoteOrig !== ""}>
+                        <Text
+                          class="text-[15.5px] leading-[27px] text-foreground"
+                          style={{ fontFamily: activeFontFamily() }}
+                        >
+                          {h().quoteOrig}
+                        </Text>
+                      </If>
+                      <If when={h().quoteZh !== ""}>
+                        <Text
+                          class="text-[13.5px] leading-[23px] text-muted-foreground"
+                          style={{ fontFamily: activeFontFamily() }}
+                        >
+                          {h().quoteZh}
+                        </Text>
                       </If>
                     </View>
-                    <View
-                      onPress={() => void deleteHighlightById(h().id)}
-                      role="button"
-                      class="p-1.5 rounded-md opacity-60 active:opacity-100"
-                    >
-                      <Ico icon={Trash2} size={13} class="text-muted-foreground" />
+
+                    <If when={cleanNote() !== ""}>
+                      <View class="rounded-lg bg-muted/45 px-3 py-2">
+                        <Text class="text-[12px] leading-[19px] text-muted-foreground">
+                          批注：{cleanNote()}
+                        </Text>
+                      </View>
+                    </If>
+
+                    {/* Quiet Ghost Action Footer */}
+                    <View class="flex-row items-center justify-between pt-2 border-t border-border/45">
+                      <View class="flex-row items-center gap-1">
+                        <View
+                          onPress={() =>
+                            openPosterForQuote({
+                              quoteOrig: h().quoteOrig,
+                              quoteZh: h().quoteZh,
+                              showTitle: h().sourceAuthor || "Sip · 细品",
+                              episodeTitle: h().sourceTitle,
+                              timeLabel: h().timeLabel,
+                              shareUrl: h().sourceUrl,
+                            })
+                          }
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-muted active:opacity-75"
+                        >
+                          <Ico icon={ImageIcon} size={12} class={SIP_ACCENT.icon} />
+                          <Text class="text-[11.5px] font-medium text-foreground">
+                            生成金句海报
+                          </Text>
+                        </View>
+                        <View
+                          onPress={() => {
+                            const cn = cleanNote();
+                            const text = [h().quoteOrig, h().quoteZh, cn ? `—— ${cn}` : ""]
+                              .filter(Boolean)
+                              .join("\n");
+                            void Clipboard.write({ text });
+                            notify("已复制金句文本");
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-muted active:opacity-75"
+                        >
+                          <Ico icon={Copy} size={11.5} class="text-muted-foreground" />
+                          <Text class="text-[11.5px] text-muted-foreground">复制</Text>
+                        </View>
+                        <If when={!!h().sourceUrl || (!!h().sourceId && ["media", "obsidian"].includes(h().sourceKind))}>
+                          <View
+                            testID={"quote-source-" + h().id}
+                            onPress={() => void openSource(h())}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-muted active:opacity-75"
+                          >
+                            <Ico icon={ExternalLink} size={11.5} class="text-muted-foreground" />
+                            <Text class="text-[11.5px] text-muted-foreground">
+                              {h().sourceKind === "media" && h().sourceId
+                                ? "回到节目"
+                                : h().sourceUrl.startsWith("sip://book/")
+                                  ? "返回原书"
+                                  : "查看出处"}
+                            </Text>
+                          </View>
+                        </If>
+                      </View>
+                      <View
+                        onPress={() => void deleteHighlightById(h().id)}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="p-1.5 rounded-md opacity-55 hover:opacity-100 hover:bg-destructive/10 active:opacity-75"
+                      >
+                        <Ico icon={Trash2} size={13} class="text-muted-foreground" />
+                      </View>
                     </View>
                   </View>
-                </View>
                 );
               }}
             </Each>
+
+            <If when={remainingCount() > 0}>
+              <View class="items-center pt-2 pb-4">
+                <View
+                  testID="highlights-load-more-btn"
+                  onPress={() => displayLimit.update((n) => n + PAGE_SIZE)}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="rounded-lg border border-border/75 bg-card px-4 py-1.5 hover:bg-muted/60 active:opacity-75"
+                >
+                  <Text class="text-[12px] text-muted-foreground">
+                    显示更多（还有 {remainingCount()} 条）
+                  </Text>
+                </View>
+              </View>
+            </If>
           </If>
         </View>
       </Scroll>

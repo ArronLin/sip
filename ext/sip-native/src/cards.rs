@@ -157,23 +157,25 @@ pub async fn generate_xhs_slides(
 ) -> Result<Value> {
     let (ep, transcript, zh, deep_article, cached_slides, cached_title_zh) = {
         let conn = state.subcast.db.lock();
-        let ep = db::get_episode(&conn, episode_id)?
+        let ep = db::get_episode_resolved(&conn, episode_id)?
             .ok_or_else(|| anyhow!("单集不存在：{episode_id}"))?;
-        let t = db::get_transcript(&conn, episode_id)?;
-        let zh: Option<Vec<Option<String>>> = db::get_blob(&conn, episode_id, "zh")?
+        let eid = ep.id.as_str();
+        let t = db::get_transcript(&conn, eid)?;
+        let zh: Option<Vec<Option<String>>> = db::get_blob(&conn, eid, "zh")?
             .and_then(|raw| serde_json::from_str(&raw).ok());
-        let deep = db::get_blob(&conn, episode_id, "qiaomu-deep")?
-            .or_else(|| db::get_blob(&conn, episode_id, "article").ok().flatten())
+        let deep = db::get_blob(&conn, eid, "qiaomu-deep")?
+            .or_else(|| db::get_blob(&conn, eid, "article").ok().flatten())
             .filter(|s| s.trim().len() >= 200);
         let cached: Option<Vec<XhsSlide>> = if regenerate {
             None
         } else {
-            db::get_blob(&conn, episode_id, "xhs-slides-v2")?
+            db::get_blob(&conn, eid, "xhs-slides-v2")?
                 .and_then(|raw| serde_json::from_str(&raw).ok())
         };
-        let title_zh = db::get_blob(&conn, episode_id, "title-zh")?;
+        let title_zh = db::get_blob(&conn, eid, "title-zh")?;
         (ep, t, zh, deep, cached, title_zh)
     };
+    let episode_id = ep.id.as_str();
 
     let show_title = ep.show_title.clone().unwrap_or_default();
     let display_title = cached_title_zh

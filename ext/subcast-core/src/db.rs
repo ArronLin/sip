@@ -160,6 +160,7 @@ fn migrate_episode_pairs(
         for kind in skip_blob_kinds {
             tx.execute("DELETE FROM blobs WHERE episode_id IN (?1, ?2) AND kind = ?3", params![new_ep.id, old.id, kind])?;
         }
+        tx.execute("DELETE FROM blobs WHERE episode_id IN (?1, ?2) AND kind = 'migrated-to'", params![new_ep.id, old.id])?;
         tx.execute("UPDATE OR IGNORE blobs SET episode_id = ?1 WHERE episode_id = ?2", params![new_ep.id, old.id])?;
         tx.execute("DELETE FROM blobs WHERE episode_id = ?1", [&old.id])?;
         // Migrate per-episode translation memory (`tm:<id>`) along with the episode's own blobs.
@@ -178,6 +179,7 @@ fn migrate_episode_pairs(
         tx.execute("UPDATE OR IGNORE sync_blobs SET episode_id = ?1 WHERE episode_id = ?2", params![new_tm, old_tm])?;
         tx.execute("DELETE FROM sync_blobs WHERE episode_id = ?1", [&old_tm])?;
         tx.execute("DELETE FROM episodes WHERE id = ?1", [&old.id])?;
+        set_blob(&tx, &old.id, "migrated-to", &new_ep.id)?;
         remapped.push((old.id.clone(), new_ep.id.clone()));
     }
 
@@ -396,6 +398,56 @@ pub fn recent_episodes(conn: &Connection, limit: i64) -> Result<Vec<Episode>> {
 pub fn get_episode(conn: &Connection, id: &str) -> Result<Option<Episode>> {
     let sql = format!("SELECT {EPISODE_COLS} FROM episodes e LEFT JOIN shows s ON s.id=e.show_id WHERE e.id=?1");
     Ok(conn.query_row(&sql, [id], episode_from).optional()?)
+}
+
+pub fn episode_exists(conn: &Connection, id: &str) -> Result<bool> {
+    let exists: i64 = conn.query_row("SELECT EXISTS(SELECT 1 FROM episodes WHERE id=?1)", [id], |r| r.get(0))?;
+    Ok(exists != 0)
+}
+
+/// Resolves an episode ID through any recorded `migrated-to` redirects (up to 4 hops, cycle-safe).
+pub fn resolve_episode_id(conn: &Connection, id: &str) -> Result<String> {
+    if episode_exists(conn, id)? {
+        return Ok(id.to_string());
+    }
+    let mut cur = id.to_string();
+    let mut seen = std::collections::HashSet::from([cur.clone()]);
+    for _ in 0..4 {
+        let Some(next) = get_blob(conn, &cur, "migrated-to")? else {
+            break;
+        };
+        let next = next.trim().to_string();
+        if next.is_empty() || !seen.insert(next.clone()) {
+            break;
+        }
+        cur = next;
+        if episode_exists(conn, &cur)? {
+            return Ok(cur);
+        }
+    }
+    Ok(cur)
+}
+
+/// Resolves an episode ID and returns `Some(id)` only if that episode currently exists in `episodes`.
+pub fn live_episode_id(conn: &Connection, id: &str) -> Result<Option<String>> {
+    let resolved = resolve_episode_id(conn, id)?;
+    if episode_exists(conn, &resolved)? {
+        Ok(Some(resolved))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Fetches an episode by ID, transparently following any recorded `migrated-to` redirect if missing.
+pub fn get_episode_resolved(conn: &Connection, id: &str) -> Result<Option<Episode>> {
+    if let Some(ep) = get_episode(conn, id)? {
+        return Ok(Some(ep));
+    }
+    let resolved = resolve_episode_id(conn, id)?;
+    if resolved == id {
+        return Ok(None);
+    }
+    get_episode(conn, &resolved)
 }
 
 pub fn find_subscribed_episode_by_video(conn: &Connection, video_id: &str) -> Result<Option<Episode>> {
@@ -1040,6 +1092,9 @@ mod tests {
 
         assert!(get_episode(&conn, "ep_up").unwrap().is_none());
         assert!(get_episode(&conn, "ep_up_261").unwrap().is_some());
+        assert_eq!(resolve_episode_id(&conn, "ep_up").unwrap(), "ep_static");
+        assert_eq!(live_episode_id(&conn, "ep_up").unwrap().as_deref(), Some("ep_static"));
+        assert_eq!(get_episode_resolved(&conn, "ep_up").unwrap().unwrap().id, "ep_static");
 
         let migrated = get_episode(&conn, "ep_static").unwrap().unwrap();
         assert_eq!(migrated.progress, 420.0);
@@ -1215,5 +1270,60 @@ mod tests {
         assert_eq!(list_shows(&conn).unwrap()[0].new_count, 0);
         assert_eq!(list_shows(&conn).unwrap()[0].unplayed, 2);
         mark_show_seen(&conn, "s").unwrap();
+    }
+
+    #[test]
+    fn migrated_episode_resolution_handles_chains_cycles_and_deletes() {
+        let mut conn = open(Path::new(":memory:")).unwrap();
+        let show = Show { id: "s".into(), kind: "qiaomu".into(), title: "S".into(), feed_url: "https://x/feed".into(), ..Default::default() };
+        upsert_show(&conn, &show).unwrap();
+
+        let ep_single = Episode {
+            id: "ep_single".into(),
+            show_id: "single".into(),
+            guid: "g1".into(),
+            video_id: Some("vid1".into()),
+            title: "Test Episode".into(),
+            published: Some(1_795_800_000_000),
+            ..Default::default()
+        };
+        let ep_up = Episode {
+            id: "ep_up".into(),
+            show_id: "s".into(),
+            guid: "upstream:g1".into(),
+            video_id: Some("vid1".into()),
+            title: "Test Episode".into(),
+            published: Some(1_795_800_000_000),
+            ..Default::default()
+        };
+        let ep_canon = Episode {
+            id: "ep_canon".into(),
+            show_id: "s".into(),
+            guid: "g1".into(),
+            title: "Test Episode".into(),
+            published: Some(1_795_800_000_000),
+            ..Default::default()
+        };
+
+        // 2-hop chained migration: ep_single -> ep_up -> ep_canon
+        upsert_episodes(&mut conn, &[ep_single, ep_up.clone()]).unwrap();
+        assert_eq!(reconcile_single_episodes(&mut conn, std::slice::from_ref(&ep_up)).unwrap(), 1);
+        upsert_episodes(&mut conn, std::slice::from_ref(&ep_canon)).unwrap();
+        assert_eq!(reconcile_upstream_episodes(&mut conn, "s", std::slice::from_ref(&ep_canon)).unwrap(), 1);
+
+        assert_eq!(resolve_episode_id(&conn, "ep_single").unwrap(), "ep_canon");
+        assert_eq!(live_episode_id(&conn, "ep_single").unwrap().as_deref(), Some("ep_canon"));
+        assert_eq!(get_episode_resolved(&conn, "ep_single").unwrap().unwrap().id, "ep_canon");
+        assert_eq!(get_blob(&conn, "ep_canon", "migrated-to").unwrap(), None);
+
+        // Cycle safety: a -> b -> a
+        set_blob(&conn, "cyc_a", "migrated-to", "cyc_b").unwrap();
+        set_blob(&conn, "cyc_b", "migrated-to", "cyc_a").unwrap();
+        assert_eq!(live_episode_id(&conn, "cyc_a").unwrap(), None);
+        assert!(get_episode_resolved(&conn, "cyc_a").unwrap().is_none());
+
+        // Deleted episode with no redirect
+        assert_eq!(live_episode_id(&conn, "missing_id").unwrap(), None);
+        assert!(get_episode_resolved(&conn, "missing_id").unwrap().is_none());
     }
 }

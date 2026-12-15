@@ -576,6 +576,7 @@ sipApi.previewSocial = async (input, title) => ({
   articles: [socialPost],
 });
 sipApi.getStatsOverview = async (r = "month") => ({ ...statsData, range: r });
+sipApi.listHighlights = async () => ({ highlights: [] });
 sipApi.recordLearningHeartbeat = async () => ({ ok: true });
 sipApi.translateTitles = async () => ({ titles: {} });
 sipApi.getReadwiseLeaderboard = async () => ({

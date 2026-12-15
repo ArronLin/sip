@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on nsh primitives (computed, signal, Scroll, Text, View), nsh/base (Input), nsh/desktop (Menu), appStore (deletePersonalFeedById, feedFolders, notify, personalFeeds, sipSettings, subscribeSmart, toggleMuteSocialFeed, updatePersonalFeedMeta), FeedGroups (openSubscriptionManager), SocialAvatar, SipButton, and Icons
+ * [INPUT]: depends on nsh primitives (computed, signal, Scroll, Text, View), nsh/base (Input), nsh/desktop (Menu), appStore (deletePersonalFeedById, feedFolders, notify, personalFeeds, sipSettings, subscribeSmart, toggleMuteSocialFeed, updatePersonalFeedMeta), socialMeta (formatDisplaySocialHandle, platformBadgeMeta), FeedGroups (openSubscriptionManager), SocialAvatar, SipButton, and Icons
  * [OUTPUT]: exports SocialPlatformSubsCard inline per-platform subscription manager with instant add, search filter, group switching, mute toggle, unsubscribe, and jump to SubscriptionManager
  * [POS]: Shared inline subscription management card mounted inside each platform tab of SettingsSocialPanel
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -18,7 +18,7 @@ import {
   updatePersonalFeedMeta,
 } from "../store/appStore";
 import type { PersonalFeed } from "../types";
-import { platformBadgeMeta } from "../utils/socialMeta";
+import { formatDisplaySocialHandle, platformBadgeMeta } from "../utils/socialMeta";
 import { openSubscriptionManager } from "./FeedGroups";
 import {
   ChevronDown,
@@ -287,7 +287,7 @@ export function SocialPlatformSubsCard(props: SocialPlatformSubsCardProps) {
                           <Text class="text-[11px] text-muted-foreground line-clamp-1">
                             {[
                               props.showPlatformBadge ? platMeta().label : "",
-                              feed().handle ? feed().handle : "",
+                              formatDisplaySocialHandle(feed().handle, feed().title),
                               feed().unreadCount > 0 ? `${feed().unreadCount} 条未读` : "",
                             ]
                               .filter(Boolean)

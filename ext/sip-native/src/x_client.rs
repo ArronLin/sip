@@ -1146,6 +1146,7 @@ pub async fn fetch_x_user_via_cookie(
     let mut resolved_avatar: Option<String> = None;
 
     let mut unavailable_msg: Option<String> = None;
+    let mut user_protected = false;
     if rest_id.is_none() {
         let vars = json!({
             "screen_name": clean,
@@ -1173,6 +1174,10 @@ pub async fn fetch_x_user_via_cookie(
                 if let Some(user_res) = v.pointer("/data/user/result") {
                     if let Some(id) = user_res.get("rest_id").and_then(Value::as_str) {
                         rest_id = Some(id.to_string());
+                        user_protected = user_res
+                            .pointer("/legacy/protected")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         let (n, _, av) = extract_x_user_profile(user_res, clean, &resolved_name);
                         if !n.is_empty() {
                             resolved_name = n;
@@ -1186,6 +1191,12 @@ pub async fn fetch_x_user_via_cookie(
                     if user_res.get("__typename").and_then(Value::as_str) == Some("UserUnavailable") {
                         unavailable_msg = Some(format!(
                             "该 X 账号 @{clean} 已被封禁或注销（账号本身不可用）"
+                        ));
+                        break;
+                    }
+                    if user_res.is_null() || user_res.as_object().is_some_and(|o| o.is_empty()) {
+                        unavailable_msg = Some(format!(
+                            "该 X 账号 @{clean} 不存在或已改名（账号本身不可用）"
                         ));
                         break;
                     }
@@ -1220,6 +1231,7 @@ pub async fn fetch_x_user_via_cookie(
     let tweet_toggles = json!({ "withArticlePlainText": false }).to_string();
     let tweet_feats = tweets_features_json();
     let mut last_err = String::new();
+    let mut saw_clean_empty_200 = false;
 
     for qid in &t_qids {
         let url = format!(
@@ -1242,11 +1254,26 @@ pub async fn fetch_x_user_via_cookie(
                 GUARD.lock().handle_last_fetch.insert(key_low, Instant::now());
                 return Ok((name, avatar, arts));
             }
+            if v.get("errors").and_then(Value::as_array).is_none_or(|a| a.is_empty()) {
+                saw_clean_empty_200 = true;
+                break;
+            }
         }
         last_err = summarize_gql_error(status, &v);
         if matches!(status, 400 | 404 | 422) {
             continue;
         }
+    }
+
+    if user_protected {
+        return Err(anyhow!(
+            "该 X 账号 @{clean} 已设为私密保护，无法读取公开推文（账号本身不可用）"
+        ));
+    }
+    if saw_clean_empty_200 {
+        return Err(anyhow!(
+            "该 X 账号 @{clean} 暂无公开推文（可能已改名或停更，账号本身不可用）"
+        ));
     }
 
     Err(anyhow!(

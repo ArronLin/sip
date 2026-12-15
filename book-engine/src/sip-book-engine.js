@@ -134,10 +134,39 @@ function resolveFontStack(fontFamily) {
   return `"${f.replace(/"/g, "")}", "LXGW WenKai", "PingFang SC", serif`;
 }
 
+const LATIN_UNICODE_RANGE = "U+0020-007E, U+00A0-00FF, U+0100-024F, U+1E00-1EFF";
+
 function buildSectionCss(appearance) {
   const theme = resolveTheme(appearance.theme);
   const stack = resolveFontStack(appearance.fontFamily);
-  const size = Math.max(12, Math.min(42, Number(appearance.fontSize) || 18));
+  const baseSize = Math.max(12, Math.min(42, Number(appearance.fontSize) || 18));
+  const enOffset = Math.max(-3, Math.min(3, Math.round(Number(appearance.englishFontSizeOffset) || 0)));
+  const rawEn = String(appearance.englishFontFamily || "").trim();
+  const safeEn = rawEn.replace(/"/g, "");
+  const isLatinBook = Boolean(appearance.isLatinBook);
+  const enRatioPct = Math.round(((baseSize + enOffset) / baseSize) * 1000) / 10;
+
+  let size = baseSize;
+  let latinFaceCss = "";
+  let finalStack = stack;
+
+  if (safeEn && appearance.englishFontUrl) {
+    latinFaceCss = `@font-face { font-family: "SipLatinCustom"; src: url("${appearance.englishFontUrl}"); unicode-range: ${LATIN_UNICODE_RANGE}; ${enOffset !== 0 ? `size-adjust: ${enRatioPct}%; ` : ""}font-display: swap; }\n`;
+    finalStack = `"SipLatinCustom", ${stack}`;
+  } else if (safeEn) {
+    if (enOffset !== 0 && isLatinBook) {
+      size = Math.max(12, Math.min(42, baseSize + enOffset));
+      finalStack = `"${safeEn}", ${stack}`;
+    } else if (enOffset !== 0) {
+      latinFaceCss = `@font-face { font-family: "SipLatinScaled"; src: local("${safeEn}"); unicode-range: ${LATIN_UNICODE_RANGE}; size-adjust: ${enRatioPct}%; }\n`;
+      finalStack = `"SipLatinScaled", "${safeEn}", ${stack}`;
+    } else {
+      finalStack = `"${safeEn}", ${stack}`;
+    }
+  } else if (enOffset !== 0 && isLatinBook) {
+    size = Math.max(12, Math.min(42, baseSize + enOffset));
+  }
+
   const lh = Math.max(1.2, Math.min(2.6, Number(appearance.lineHeight) || 1.85));
   const align = ["left", "justify", "center", "right"].includes(appearance.textAlign)
     ? appearance.textAlign
@@ -153,7 +182,7 @@ function buildSectionCss(appearance) {
     : "";
   const imgCss = appearance.showImages === false ? "img,svg,picture{display:none!important;}\n" : "";
 
-  return `${BUNDLED_FONT_FACES}${customFace}
+  return `${BUNDLED_FONT_FACES}${customFace}${latinFaceCss}
 html {
   --theme-bg-color: ${theme.bg};
   background: ${theme.bg} !important;
@@ -165,7 +194,7 @@ body {
   padding-bottom: 24px;
 }
 body, body p, body li, body blockquote, body dd, body dt {
-  font-family: ${stack} !important;
+  font-family: ${finalStack} !important;
   font-size: ${size}px !important;
   line-height: ${lh} !important;
   text-align: ${align} !important;

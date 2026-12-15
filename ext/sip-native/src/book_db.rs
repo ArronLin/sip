@@ -153,6 +153,10 @@ pub struct BookAppearance {
     pub theme: String,
     #[serde(default = "default_book_font")]
     pub font_family: String,
+    #[serde(default)]
+    pub english_font_family: String,
+    #[serde(default)]
+    pub english_font_size_offset: i32,
     #[serde(default = "default_font_size")]
     pub font_size: i32,
     #[serde(default = "default_line_height")]
@@ -214,6 +218,8 @@ impl Default for BookAppearance {
         Self {
             theme: default_theme(),
             font_family: default_book_font(),
+            english_font_family: String::new(),
+            english_font_size_offset: 0,
             font_size: default_font_size(),
             line_height: default_line_height(),
             text_align: default_align(),
@@ -317,6 +323,9 @@ impl BookDb {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -16000_i64)?;
+        conn.pragma_update(None, "mmap_size", 67_108_864_i64)?;
         conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS books (

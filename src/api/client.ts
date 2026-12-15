@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on SipEngine from "sip-native" and domain interfaces from ../types
- * [OUTPUT]: 新增 listSystemFonts 与 deleteBookFont 字体接口（importBookFont 支持 applyToBook）。study 连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。节目接口提供偏移量和后续页标识。 独立保存 Cohere 选择。分组移动返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译、restorePersonalFeeds 与 batchMarkSourcesRead 订阅批量整理接口。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
+ * [OUTPUT]: 新增 listSystemFonts 与 deleteBookFont 字体接口（importBookFont 支持 applyToBook）。study 连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。节目接口提供偏移量和后续页标识。 独立保存 Cohere 选择。分组移动/拖拽排序与订阅桶排序（`reorderFolders`/`saveSubscriptionOrder`）返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译、restorePersonalFeeds 与 batchMarkSourcesRead 订阅批量整理接口。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
  * [POS]: Single IPC gateway between TSX store/components and the Rust ext/sip-native engine
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -100,6 +100,7 @@ export const sipApi = {
       bookPrompts?: BookQuickPrompt[];
       bookServer?: BookServerInfo;
       obsidianSources?: ObsidianSource[];
+      subscriptionOrder?: Record<string, string[]>;
       allLabels?: string[];
       vaultRevision?: number;
       xBookmarkCount?: number;
@@ -107,7 +108,14 @@ export const sipApi = {
 
   tasks: () => rpc<{ tasks: TaskStatus[] }>("/tasks"),
 
-  readAiStream: (key: string) => rpc<{ text: string; status?: string }>("/ai/stream", { key }),
+  readAiStream: (key: string, offset?: number) =>
+    rpc<{
+      text?: string;
+      delta?: string;
+      offset?: number;
+      reset?: boolean;
+      status?: string;
+    }>("/ai/stream", offset === undefined ? { key } : { key, offset }),
 
   cancelAiJob: (payload: { requestId?: string; taskId?: string }) =>
     rpc<{ ok: boolean }>("/ai/cancel", payload),
@@ -211,6 +219,13 @@ export const sipApi = {
 
   moveFolder: (name: string, up: boolean) => rpc<{ folders: string[] }>("/rss/folders/move", { name, up }),
 
+  reorderFolders: (folders: string[]) =>
+    rpc<{ folders: string[] }>("/rss/folders/reorder", { folders }),
+
+  saveSubscriptionOrder: (
+    payload: { bucket: string; keys: string[] } | { orders: Record<string, string[]> }
+  ) => rpc<{ subscriptionOrder: Record<string, string[]> }>("/rss/subscriptions/order", payload),
+
   createFolder: (name: string) => rpc<{ folders: string[] }>("/rss/folders/create", { name }),
 
   renameFolder: (oldName: string, newName: string) =>
@@ -220,6 +235,7 @@ export const sipApi = {
       showGroups: Record<string, string>;
       qiaomuSources?: QiaomuSource[];
       obsidianSources?: ObsidianSource[];
+      subscriptionOrder?: Record<string, string[]>;
     }>("/rss/folders/rename", { oldName, newName }),
 
   deleteFolder: (name: string, deleteFeeds = false) =>
@@ -229,6 +245,7 @@ export const sipApi = {
       showGroups: Record<string, string>;
       qiaomuSources?: QiaomuSource[];
       obsidianSources?: ObsidianSource[];
+      subscriptionOrder?: Record<string, string[]>;
     }>("/rss/folders/delete", { name, deleteFeeds }),
 
   setMediaShowGroup: (id: string, group: string) =>
@@ -316,7 +333,13 @@ export const sipApi = {
     }>("/media/video-stream", { videoId, fresh, ...(mode ? { mode } : {}) }),
 
   fetchTranscript: (id: string) =>
-    rpc<{ transcript: Transcript | null; source: string }>("/media/transcript/fetch", { id }),
+    rpc<{
+      episodeId?: string;
+      transcript: Transcript | null;
+      source: string;
+      hasSharedGuide?: boolean;
+      hasSharedArticle?: boolean;
+    }>("/media/transcript/fetch", { id }),
 
   startTranscribe: (opts: {
     id: string;
@@ -681,6 +704,14 @@ export const sipApi = {
 
   listSystemFonts: (refresh = false) =>
     rpc<{ fonts: SystemFontEntry[] }>("/fonts/system", { refresh }),
+
+  builtinFontsStatus: () =>
+    rpc<{ fonts: Record<string, { cached: boolean; file: string; urlPath: string }> }>(
+      "/fonts/builtin/status"
+    ),
+
+  ensureBuiltinFont: (id: string) =>
+    rpc<{ id: string; url: string; cached: boolean }>("/fonts/builtin/ensure", { id }),
 
   importBookFont: (fileName: string, base64: string, applyToBook = true) =>
     rpc<{ appearance: BookAppearance; font?: CustomFontEntry }>("/books/font/import", {
@@ -1239,6 +1270,9 @@ export const sipApi = {
       weiboAuthExpired?: boolean;
       zhihuLiveAvailable?: boolean;
       zhihuAuthExpired?: boolean;
+      xhsLiveAvailable?: boolean;
+      xhsAuthExpired?: boolean;
+      xhsCircuitOpen?: boolean;
     }>(
       "/social/search",
       limit === undefined ? { query, platform } : { query, platform, limit }
@@ -1272,6 +1306,9 @@ export const sipApi = {
 
   previewSocial: (input: string, title?: string) =>
     rpc<SocialPreviewResult>("/social/preview", { input, title }),
+
+  hydrateXhsArticle: (id: string) =>
+    rpc<{ article: import("../types").RssArticle }>("/social/xhs-hydrate", { id }),
 
   clipSocialUrl: (url: string) =>
     rpc<{

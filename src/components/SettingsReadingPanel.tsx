@@ -1,5 +1,5 @@
 /**
- * [INPUT]: SelectionSettings 配置常用、更多和隐藏。ArtRatio/ArtToggle 配置金句海报。FONT_OPTIONS 提供中文字体。depends on nsh primitives (signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
+ * [INPUT]: SelectionSettings 配置常用、更多和隐藏。ArtRatio/ArtToggle 配置金句海报。FontChipStrip/EnglishFontChipStrip/EnglishSizeOffsetControl 提供中英阅读字体与英文字号偏移切换。depends on nsh primitives (signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
  * [OUTPUT]: exports SettingsReadingSection unifying Typography & Layout, Bilingual & Selection Translation Defaults, Selection Toolbar, and Poster/Card Export Directories
  * [POS]: Mounted as Settings › 阅读、双语与输出 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -14,7 +14,11 @@ import {
   updateSipTypography,
 } from "../store/appStore";
 import { bookAppearance, updateBookAppearance } from "../store/bookStore";
-import { FONT_OPTIONS } from "../utils/fonts";
+import {
+  EnglishFontChipStrip,
+  EnglishSizeOffsetControl,
+  FontChipStrip,
+} from "./FontPicker";
 import { SIP_ACCENT } from "../utils/tokens";
 import { ArtRatio, ArtToggle } from "./ArtControls";
 import {
@@ -99,35 +103,21 @@ export function SettingsReadingSection() {
           <Text class="text-[14px] font-semibold text-foreground">正文与字幕排版</Text>
         </View>
 
-        <View class="flex-row flex-wrap gap-2">
-          <Each of={FONT_OPTIONS}>
-            {(f) => {
-              const active = () => s().fontFamily === f().id;
-              return (
-                <View
-                  onPress={() => void updateSipTypography({ fontFamily: f().id })}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class={
-                    active()
-                      ? "rounded-xl border border-transparent bg-primary hover:opacity-90 px-3.5 py-2 items-center justify-center active:opacity-75"
-                      : "rounded-xl border border-border bg-sidebar hover:bg-accent px-3.5 py-2 items-center justify-center active:opacity-75"
-                  }
-                >
-                  <Text
-                    class={
-                      active()
-                        ? "text-[12px] font-medium text-primary-foreground"
-                        : "text-[12px] text-muted-foreground"
-                    }
-                  >
-                    {f().label}
-                  </Text>
-                </View>
-              );
-            }}
-          </Each>
-        </View>
+        <FontChipStrip
+          title="中文字体"
+          value={() => s().fontFamily}
+          onChange={(fontFamily) => void updateSipTypography({ fontFamily })}
+          modalTitle="正文与字幕中文字体"
+          showImportButton={true}
+          applyImportToBook={false}
+        />
+
+        <EnglishFontChipStrip
+          title="英文字体"
+          scope="global"
+          value={() => s().englishFontFamily ?? ""}
+          onChange={(englishFontFamily) => void updateSipTypography({ englishFontFamily })}
+        />
 
         <View class="flex-row flex-wrap items-end gap-6 pt-1">
           <View class="gap-1.5">
@@ -151,6 +141,17 @@ export function SettingsReadingSection() {
                 <Text class="text-[12px] text-foreground">A+</Text>
               </View>
             </View>
+          </View>
+
+          <View class="gap-1.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">英文字号偏移</Text>
+            <EnglishSizeOffsetControl
+              testIDPrefix="settings-en-offset"
+              value={() => s().englishFontSizeOffset ?? 0}
+              onChange={(englishFontSizeOffset) =>
+                void updateSipTypography({ englishFontSizeOffset })
+              }
+            />
           </View>
 
           <View class="gap-1.5">

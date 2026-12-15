@@ -28,6 +28,107 @@ const SIZE: u64 = 527797280;
 const HASH: &str = "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89";
 const SUPPORTED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
+const RUNTIME_FILES: &[(&str, &str)] = &[
+    ("libggml-base.dylib", "cb6b901263b342f9240f76f004cb4a010809bbcf4b0eecaea3b072142de3f099"),
+    ("libggml.dylib", "0a795047538f24e5e4b65595fbf4832067445172eb3c97787cd1030956e1719c"),
+    ("libggml-cpu.dylib", "adb23034ad451d8faff8a2628fba5a0aaf1ee636699436b8af88261af1d83053"),
+    ("libggml-metal.dylib", "be7b53346d49643f406c58d893f050968f5270e79a6a245aa1c1727103c39811"),
+    ("libtranscribe.dylib", "d10282ef3621b4eb210afa0548a9f5a353c0f6c4f51b9a89e59eef8c241cd6cf"),
+    ("NOTICES.txt", "ad4daaeb00bcf649bdb2bed78078b0d69b639b1f1ea94e6594b32d0583746e89"),
+];
+
+static RUNTIME_LOCK: once_cell::sync::Lazy<tokio::sync::Mutex<()>> =
+    once_cell::sync::Lazy::new(|| tokio::sync::Mutex::new(()));
+
+pub fn runtime_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("engines").join("cohere-macos-arm64-v0.6.0")
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut file, &mut digest)?;
+    Ok(hex::encode(digest.finalize()))
+}
+
+pub async fn ensure_runtime(state: &SipState, sink: &dyn ProgressSink) -> Result<PathBuf> {
+    ensure!(SUPPORTED, "此模型需要 Apple 芯片的 Mac");
+    let _guard = RUNTIME_LOCK.lock().await;
+    let dir = runtime_dir(&state.data_dir);
+    tokio::fs::create_dir_all(&dir).await?;
+
+    for &(file_name, expected_sha) in RUNTIME_FILES {
+        let dest = dir.join(file_name);
+        if dest.is_file() {
+            let check_path = dest.clone();
+            let valid = tokio::task::spawn_blocking(move || {
+                sha256_file_hex(&check_path).is_ok_and(|h| h == expected_sha)
+            })
+            .await
+            .unwrap_or(false);
+            if valid {
+                continue;
+            }
+        }
+        sink.emit(ProgressEvent::Asr {
+            episode_id: String::new(),
+            stage: "runtime".into(),
+            progress: 0.0,
+            message: Some("正在准备 Cohere 加速组件…".into()),
+            segment: None,
+        });
+        let mirrors = [
+            format!(
+                "https://cdn.jsdelivr.net/gh/joeseesun/sip@v0.3.1/ext/sip-native/assets/transcribe-macos-arm64/{file_name}"
+            ),
+            format!(
+                "https://raw.githubusercontent.com/joeseesun/sip/v0.3.1/ext/sip-native/assets/transcribe-macos-arm64/{file_name}"
+            ),
+        ];
+        let mut downloaded = false;
+        let mut last_err = anyhow::anyhow!("下载 Cohere 运行时组件失败");
+        for url in mirrors {
+            let resp = match state
+                .http
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(45))
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => r,
+                Ok(r) => {
+                    last_err = anyhow::anyhow!("下载 {file_name} 返回 HTTP {}", r.status());
+                    continue;
+                }
+                Err(e) => {
+                    last_err = anyhow::anyhow!("下载 {file_name} 网络失败：{e}");
+                    continue;
+                }
+            };
+            let bytes = match resp.bytes().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last_err = anyhow::anyhow!("读取 {file_name} 失败：{e}");
+                    continue;
+                }
+            };
+            let mut digest = Sha256::new();
+            digest.update(&bytes);
+            if hex::encode(digest.finalize()) != expected_sha {
+                last_err = anyhow::anyhow!("{file_name} 校验值不匹配");
+                continue;
+            }
+            let tmp = dir.join(format!("{file_name}.{}.tmp", std::process::id()));
+            tokio::fs::write(&tmp, &bytes).await?;
+            tokio::fs::rename(&tmp, &dest).await?;
+            downloaded = true;
+            break;
+        }
+        ensure!(downloaded, "{last_err}");
+    }
+    Ok(dir)
+}
+
 fn destination(state: &SipState) -> PathBuf {
     state.data_dir.join("models").join(FILE)
 }
@@ -129,9 +230,11 @@ pub async fn download(state: &SipState, sink: &dyn ProgressSink) -> Result<()> {
     let _guard = Guard;
     if let Some(p) = installed(state) {
         if verify(p).await.is_ok() {
+            ensure_runtime(state, sink).await?;
             return Ok(());
         }
     }
+    ensure_runtime(state, sink).await?;
     download_to(&destination(state), sink, || {
         state.update_task(
             &format!("model:{ID}"),
@@ -279,6 +382,7 @@ async fn recognize(
             }
         }
         progress(sink, id, 0., "正在准备 Cohere…");
+        ensure_runtime(state, sink).await?;
         if !asr::can_decode(&src) {
             let ff = subcast_core::videoclip::ensure_ffmpeg(&ctx.data, &cancel, |_, _| {}).await?;
             let wav = work.path().join("decoded.wav");
@@ -328,7 +432,7 @@ pub async fn episode(
     sink: &dyn ProgressSink,
 ) -> Result<Transcript> {
     let ctx = &state.subcast;
-    let ep = db::get_episode(&ctx.db.lock(), id)?.context("找不到这期节目")?;
+    let ep = db::get_episode_resolved(&ctx.db.lock(), id)?.context("找不到这期节目")?;
     if !skip_shared {
         if let Some(t) = ops::take_shared(ctx, &ep, None).await {
             return Ok(t);

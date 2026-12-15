@@ -136,7 +136,14 @@ export function LocalFolderDialog() {
           <Text class={hint}>文章将从 Sip 移除。已保存的划线和电脑上的文件会保留。</Text>
         </If>
         <If when={!path()}>
-          <Text class={hint}>选择保存 Markdown 文章或笔记的文件夹，例如乔木剪藏的保存位置。Sip 会自动读取其中的文章和划线。</Text>
+          <Text class={hint}>选择保存 Markdown 文章或笔记的文件夹，例如乔木剪藏的保存位置。支持添加多个仓库或子目录，Sip 会自动读取其中的文章和划线。</Text>
+          <If when={obsidianSources().length > 0}>
+            <View class="rounded-lg bg-muted/60 px-3 py-1.5">
+              <Text class="text-[11.5px] text-muted-foreground">
+                已添加 {obsidianSources().length} 个本地文件夹 · 支持同时订阅多个 Obsidian 仓库或子目录
+              </Text>
+            </View>
+          </If>
           <View class="items-start">
             <SipButton label="浏览文件夹…" testID="folder-browse" icon={FolderOpen} onPress={browse} variant="primary"/>
           </View>
@@ -202,7 +209,7 @@ export function SettingsObsidianSection(props:{compact?:boolean}={}) {
       <View class="flex-row items-center gap-2">
         <View class="flex-1 gap-1">
           <Text class={title}>本地文件夹</Text>
-          <If when={!props.compact}><Text class={hint}>在「订阅」里阅读电脑上的 Markdown 文章和划线。</Text></If>
+          <If when={!props.compact}><Text class={hint}>支持添加多个 Obsidian 仓库或本地 Markdown 文件夹，可在左侧「本地文件夹」随时新增。</Text></If>
         </View>
         <SipButton label="添加文件夹" testID="folder-add" icon={Plus} variant="secondary" onPress={()=>showFolderDialog()} />
       </View>

@@ -2975,6 +2975,7 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "whisper-rs",
+ "windows-registry",
  "zip",
 ]
 

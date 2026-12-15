@@ -452,7 +452,7 @@ pub fn get_stats_overview(state: &SipState, range: &str) -> Result<Value> {
     // ── 2. Sip Learning Sessions (book / article / social / vocab heartbeats) ─
     let mut tracked_book_ids: HashSet<String> = HashSet::new();
     {
-        let rss_db = state.rss_db.lock();
+        let rss_db = state.rss_read();
         if let Ok(mut stmt) = rss_db.conn().prepare(
             "SELECT day, hour, modality, item_id, source_id, source_title, item_title, seconds, foreign_flag
              FROM study_pulse WHERE day >= ?1",
@@ -614,7 +614,7 @@ pub fn get_stats_overview(state: &SipState, range: &str) -> Result<Value> {
     let mut highlights_by_kind: HashMap<String, i64> = HashMap::new();
 
     {
-        let rss_db = state.rss_db.lock();
+        let rss_db = state.rss_read();
         if let Ok(cnt) = rss_db
             .conn()
             .query_row("SELECT COUNT(*) FROM weread_books", [], |r| r.get::<_, i64>(0))

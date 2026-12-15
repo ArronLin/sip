@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta, AdaptiveMediaGrid, SocialVideoPlayer, MediaLightbox, Icons, format, fonts, SipArt, SipButton, SipPixelFriend
+ * [INPUT]: depends on nsh primitives (computed, effect, Image, openUrl, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, bilingual, socialMeta (incl. formatDisplaySocialHandle), AdaptiveMediaGrid, SocialVideoPlayer, MediaLightbox, Icons, format, fonts, SipArt, SipButton, SipPixelFriend, SipTooltip
  * [OUTPUT]: exports SocialStreamView centered 640pt warm paper card stream for X, Weibo, Bluesky, 即刻, and RSSHub micro-posts with automatic bilingual translation, inline video playback, multi-link cards, fullscreen lightbox gallery, quote/poster bridge, and deep-read handoff
  * [POS]: Full-width calm social stream workspace inside SipShell when activeChannel().mode === "social"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -34,6 +34,7 @@ import { formatRelativeTime } from "../utils/format";
 import { isNonChineseText } from "../utils/bilingual";
 import {
   extractSocialPlainText,
+  formatDisplaySocialHandle,
   parseSocialMeta,
   PLATFORM_ORDER,
   platformBadgeMeta,
@@ -63,6 +64,7 @@ import {
 import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipPixelFriend } from "./SipPixelFriend";
+import { SipTooltip } from "./SipTooltip";
 import { MediaLightbox } from "./MediaLightbox";
 import { SocialVideoPlayer } from "./SocialVideoPlayer";
 import { AdaptiveMediaGrid } from "./AdaptiveMediaGrid";
@@ -289,8 +291,10 @@ export function SocialStreamView() {
           <Text class="line-clamp-1 text-[14.5px] font-semibold text-foreground">
             {activeChannel().label || "全部动态"}
           </Text>
-          <If when={Boolean(activeFeed()?.handle)}>
-            <Text class="text-[12px] text-muted-foreground">{activeFeed()?.handle}</Text>
+          <If when={Boolean(formatDisplaySocialHandle(activeFeed()?.handle, activeFeed()?.title))}>
+            <Text class="text-[12px] text-muted-foreground">
+              {formatDisplaySocialHandle(activeFeed()?.handle, activeFeed()?.title)}
+            </Text>
           </If>
           <Text class="text-[11.5px] text-muted-foreground">{`${filteredPosts().length} 条`}</Text>
         </View>
@@ -337,6 +341,7 @@ export function SocialStreamView() {
           <SipButton
             testID="social-view-split-btn"
             label="分栏精读"
+            tooltip="切回三栏分栏精读"
             icon={Columns2}
             size="sm"
             variant="secondary"
@@ -352,17 +357,21 @@ export function SocialStreamView() {
             loading={refreshing}
             onPress={() => void handleRefresh()}
           />
-          <SipButton
-            testID="social-add-btn"
-            label="找博主"
-            icon={Plus}
-            size="sm"
-            variant="primary"
-            onPress={() => openDiscoverPage("social")}
-          />
+          <If when={!activeFeed()}>
+            <SipButton
+              testID="social-add-btn"
+              label="找博主"
+              tooltip="发现与订阅博主"
+              icon={Plus}
+              size="sm"
+              variant="secondary"
+              onPress={() => openDiscoverPage("social")}
+            />
+          </If>
           <View
             onPress={() => openSettingsPage("social")}
             role="button"
+            tooltip={<SipTooltip label="社交平台与账号设置" />}
             style={{ cursor: "pointer" }}
             class="p-1.5 rounded-lg border border-border bg-card hover:bg-accent active:opacity-75"
           >
@@ -597,18 +606,28 @@ export function SocialStreamView() {
                                 </Text>
                               </View>
                             </View>
-                            <View class="flex-row items-center gap-1.5">
-                              <If when={meta().handle !== ""}>
-                                <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
-                                  {meta().handle}
-                                </Text>
-                              </If>
-                              <If when={art().publishedTs > 0}>
-                                <Text class="text-[11px] text-muted-foreground">
-                                  {`· ${formatRelativeTime(art().publishedTs)}`}
-                                </Text>
-                              </If>
-                            </View>
+                            {(() => {
+                              const displayHandle = formatDisplaySocialHandle(
+                                meta().handle,
+                                meta().author,
+                              );
+                              return (
+                                <View class="flex-row items-center gap-1.5">
+                                  <If when={displayHandle !== ""}>
+                                    <Text class="line-clamp-1 text-[11.5px] text-muted-foreground">
+                                      {displayHandle}
+                                    </Text>
+                                  </If>
+                                  <If when={art().publishedTs > 0}>
+                                    <Text class="text-[11px] text-muted-foreground">
+                                      {displayHandle
+                                        ? `· ${formatRelativeTime(art().publishedTs)}`
+                                        : formatRelativeTime(art().publishedTs)}
+                                    </Text>
+                                  </If>
+                                </View>
+                              );
+                            })()}
                           </View>
                         </View>
                       </View>

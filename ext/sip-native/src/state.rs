@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use subcast_core::ctx::{CoreCtx, ProgressEvent, ProgressSink};
 
@@ -34,6 +35,8 @@ pub struct TaskStatus {
 pub struct SipState {
     pub rt: tokio::runtime::Runtime,
     pub rss_db: Mutex<RssDb>,
+    pub rss_readers: Vec<Mutex<RssDb>>,
+    pub rss_read_cursor: AtomicUsize,
     pub book_db: Arc<Mutex<BookDb>>,
     pub book_server: BookAssetServer,
     pub subcast: Arc<CoreCtx>,
@@ -157,7 +160,14 @@ impl SipState {
                         }
                     }
                 }
-                let rss_db = RssDb::open(&data_dir.join("sip-rss.db"))?;
+                let rss_db_path = data_dir.join("sip-rss.db");
+                let rss_db = RssDb::open(&rss_db_path)?;
+                let mut rss_readers = Vec::with_capacity(3);
+                for _ in 0..3 {
+                    if let Ok(reader) = RssDb::open_readonly(&rss_db_path) {
+                        rss_readers.push(Mutex::new(reader));
+                    }
+                }
                 let book_db = Arc::new(Mutex::new(BookDb::open(
                     &data_dir.join("sip-books.db"),
                     &data_dir,
@@ -173,7 +183,12 @@ impl SipState {
                     .gzip(true)
                     .no_brotli()
                     .build()?;
-                let book_server = BookAssetServer::start(&rt, Arc::clone(&book_db), http.clone())?;
+                let book_server = BookAssetServer::start(
+                    &rt,
+                    Arc::clone(&book_db),
+                    http.clone(),
+                    data_dir.clone(),
+                )?;
                 // Reuse SubCast's default data directory so existing subscriptions,
                 // downloaded ASR models, and transcripts work seamlessly without Keychain prompts.
                 let subcast = Arc::new(CoreCtx::open(None)?);
@@ -186,6 +201,8 @@ impl SipState {
                 let arc = Arc::new(SipState {
                     rt,
                     rss_db: Mutex::new(rss_db),
+                    rss_readers,
+                    rss_read_cursor: AtomicUsize::new(0),
                     book_db,
                     book_server,
                     subcast,
@@ -206,8 +223,30 @@ impl SipState {
             .map(Arc::clone)
     }
 
+    pub fn rss_read(&self) -> parking_lot::MutexGuard<'_, RssDb> {
+        if self.rss_readers.is_empty() {
+            return self.rss_db.lock();
+        }
+        let idx = self.rss_read_cursor.fetch_add(1, Ordering::Relaxed) % self.rss_readers.len();
+        self.rss_readers[idx].lock()
+    }
+
     pub fn read_stream(&self, key: &str) -> String {
         self.streams.lock().get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn read_stream_from(&self, key: &str, offset: usize) -> (String, usize, bool) {
+        let guard = self.streams.lock();
+        let Some(s) = guard.get(key) else {
+            return (String::new(), 0, offset > 0);
+        };
+        if offset == 0 {
+            return (s.clone(), s.len(), false);
+        }
+        if offset > s.len() || !s.is_char_boundary(offset) {
+            return (s.clone(), s.len(), true);
+        }
+        (s[offset..].to_string(), s.len(), false)
     }
 
     pub fn read_stream_status(&self, key: &str) -> String {
@@ -576,5 +615,37 @@ mod tests {
         assert_eq!(art.origin, "social");
         assert_eq!(art.summary, "");
         assert!(!art.is_read);
+    }
+
+    #[test]
+    fn read_stream_from_handles_utf8_and_reset() {
+        let streams = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+        let key = "k1";
+        let read = |off: usize| -> (String, usize, bool) {
+            let guard = streams.lock();
+            let Some(s) = guard.get(key) else {
+                return (String::new(), 0, off > 0);
+            };
+            if off == 0 {
+                return (s.clone(), s.len(), false);
+            }
+            if off > s.len() || !s.is_char_boundary(off) {
+                return (s.clone(), s.len(), true);
+            }
+            (s[off..].to_string(), s.len(), false)
+        };
+
+        assert_eq!(read(0), ("".to_string(), 0, false));
+        streams.lock().insert(key.to_string(), "你好".to_string());
+        let (d1, off1, r1) = read(0);
+        assert_eq!((d1.as_str(), off1, r1), ("你好", 6, false));
+
+        // Mid-character UTF-8 boundary triggers safe reset
+        let (d_bad, off_bad, r_bad) = read(1);
+        assert_eq!((d_bad.as_str(), off_bad, r_bad), ("你好", 6, true));
+
+        streams.lock().get_mut(key).unwrap().push_str("世界!");
+        let (d2, off2, r2) = read(off1);
+        assert_eq!((d2.as_str(), off2, r2), ("世界!", 13, false));
     }
 }

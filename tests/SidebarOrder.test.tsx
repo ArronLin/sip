@@ -1,0 +1,244 @@
+/**
+ * [INPUT]: SidebarOrder.tsx 提供隔离侧栏测试窗口。sidebarOrder.ts 提供纯排序与拖拽命中计算函数。
+ * [OUTPUT]: 验证侧栏分组默认折叠、四维排序切换、本地多文件夹添加，以及拖拽排序/跨组移入/移出分组纯函数。
+ * [POS]: 侧栏「订阅」层级重构、排序与多本地 Obsidian 文件夹回归测试。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { expect, open, test } from "nsh/test";
+import {
+  branchBucketKey,
+  computeReorderedKeys,
+  folderBucketKey,
+  resolveSidebarDrop,
+  sortSidebarFolders,
+  sortSidebarItems,
+  type MeasuredDropTarget,
+} from "../src/utils/sidebarOrder";
+
+test("sidebarOrder 纯排序与拖拽命中计算正确处理同组重排、跨模态混排、跨组移入与非法拦截", () => {
+  const items = [
+    { subKey: "rss:1", title: "Beta", unread: 2, updatedAt: 100 },
+    { subKey: "qiaomu:2", title: "Alpha", unread: 9, updatedAt: 50 },
+    { subKey: "show:3", title: "Gamma", unread: 5, updatedAt: 300 },
+  ];
+
+  expect(sortSidebarItems(items, "manual", ["show:3", "rss:1"]).map((i) => i.subKey)).toEqual([
+    "show:3",
+    "rss:1",
+    "qiaomu:2",
+  ]);
+  expect(sortSidebarItems(items, "unread").map((i) => i.subKey)).toEqual([
+    "qiaomu:2",
+    "show:3",
+    "rss:1",
+  ]);
+  expect(sortSidebarItems(items, "name").map((i) => i.subKey)).toEqual([
+    "qiaomu:2",
+    "rss:1",
+    "show:3",
+  ]);
+  expect(sortSidebarItems(items, "recent").map((i) => i.subKey)).toEqual([
+    "show:3",
+    "rss:1",
+    "qiaomu:2",
+  ]);
+
+  const stats = new Map([
+    ["A", { unread: 1, latestTs: 50 }],
+    ["B", { unread: 10, latestTs: 200 }],
+  ]);
+  expect(sortSidebarFolders(["A", "B"], stats, "unread")).toEqual(["B", "A"]);
+  expect(sortSidebarFolders(["A", "B"], stats, "manual")).toEqual(["A", "B"]);
+
+  expect(computeReorderedKeys(["a", "b", "c"], "c", "a", "before")).toEqual(["c", "a", "b"]);
+  expect(computeReorderedKeys(["a", "b", "c"], "a", "b", "after")).toEqual(["b", "a", "c"]);
+
+  const targets: MeasuredDropTarget[] = [
+    { id: "f1", targetKind: "folder", folderName: "AI", bucket: folderBucketKey("AI"), top: 100, bottom: 128 },
+    { id: "s1", targetKind: "sub", folderName: "AI", bucket: folderBucketKey("AI"), subKey: "rss:1", subKind: "rss", top: 130, bottom: 156 },
+    { id: "f2", targetKind: "folder", folderName: "设计", bucket: folderBucketKey("设计"), top: 160, bottom: 188 },
+    { id: "br-rss", targetKind: "branch", subKind: "rss", bucket: branchBucketKey("rss"), top: 220, bottom: 248 },
+    { id: "br-show", targetKind: "branch", subKind: "show", bucket: branchBucketKey("show"), top: 260, bottom: 288 },
+    { id: "sh1", targetKind: "sub", folderName: "", bucket: branchBucketKey("show"), subKey: "show:9", subKind: "show", top: 290, bottom: 316 },
+  ];
+
+  // Folder reorder
+  expect(
+    resolveSidebarDrop({ dragKind: "folder", folderName: "设计", label: "设计" }, 108, targets)
+  ).toEqual({ action: "reorder-folder", targetFolder: "AI", position: "before" });
+
+  // Drag podcast show into AI folder header (cross-modal!)
+  expect(
+    resolveSidebarDrop(
+      {
+        dragKind: "sub",
+        subKey: "show:9",
+        subKind: "show",
+        id: "9",
+        title: "播客",
+        sourceBucket: branchBucketKey("show"),
+        currentGroup: "",
+        label: "播客",
+      },
+      114,
+      targets
+    )
+  ).toEqual({ action: "move-into-folder", folderName: "AI" });
+
+  // Drag podcast show directly after rss:1 inside AI folder
+  expect(
+    resolveSidebarDrop(
+      {
+        dragKind: "sub",
+        subKey: "show:9",
+        subKind: "show",
+        id: "9",
+        title: "播客",
+        sourceBucket: branchBucketKey("show"),
+        currentGroup: "",
+        label: "播客",
+      },
+      150,
+      targets
+    )
+  ).toEqual({
+    action: "insert-sub",
+    bucket: folderBucketKey("AI"),
+    folderName: "AI",
+    targetSubKey: "rss:1",
+    position: "after",
+  });
+
+  // Reject dropping an RSS feed into the Podcast branch
+  expect(
+    resolveSidebarDrop(
+      {
+        dragKind: "sub",
+        subKey: "rss:1",
+        subKind: "rss",
+        id: "1",
+        title: "RSS",
+        sourceBucket: folderBucketKey("AI"),
+        currentGroup: "AI",
+        label: "RSS",
+      },
+      295,
+      targets
+    )
+  ).toBeNull();
+
+  // Allow ungrouping an RSS feed by dropping onto "我的 RSS" branch header
+  expect(
+    resolveSidebarDrop(
+      {
+        dragKind: "sub",
+        subKey: "rss:1",
+        subKind: "rss",
+        id: "1",
+        title: "RSS",
+        sourceBucket: folderBucketKey("AI"),
+        currentGroup: "AI",
+        label: "RSS",
+      },
+      235,
+      targets
+    )
+  ).toEqual({ action: "ungroup-sub", bucket: branchBucketKey("rss") });
+});
+
+test("侧栏分组默认折叠、四维排序切换生效且本地文件夹支持添加多个目录", async () => {
+  using app = await open("./SidebarOrder.tsx", { platform: "macos" });
+  await app.setViewport(1180, 820);
+
+  await app.waitFor("id:sidebar-folder-0");
+  await app.waitFor("id:sidebar-folder-1");
+  await app.waitFor("id:sidebar-local-branch");
+  await app.waitFor("text:来源");
+
+  // 1. 自定义分组默认折叠，避免侧栏杂乱占地方
+  expect(app.shows("text:阮一峰的网络日志")).toBe(false);
+  expect(app.shows("text:张鑫旭博客")).toBe(false);
+
+  // 2. 点击折叠箭头展开第一个分组，验证默认手动顺序
+  await app.press("id:sidebar-folder-toggle-0");
+  await app.waitFor("text:阮一峰的网络日志");
+  await app.waitFor("text:BestBlogs 精选");
+  expect(app.texts().indexOf("阮一峰的网络日志") < app.texts().indexOf("BestBlogs 精选")).toBe(true);
+
+  // 3. 通过侧栏排序菜单切换为「未读数优先」，验证组内和分组顺位均重排
+  await app.press("id:sidebar-sort-btn");
+  await app.wait(120);
+  await app.chooseMenuItem("未读数优先");
+  await app.waitFor("text:未读");
+  expect(app.texts().indexOf("BestBlogs 精选") < app.texts().indexOf("阮一峰的网络日志")).toBe(true);
+
+  // 切回手动排序
+  await app.press("id:sidebar-sort-btn");
+  await app.wait(120);
+  await app.chooseMenuItem("手动排序（支持拖拽）");
+  await app.wait(150);
+  expect(app.texts().indexOf("阮一峰的网络日志") < app.texts().indexOf("BestBlogs 精选")).toBe(true);
+
+  // 4. 在「本地文件夹」直接点击 + 连续添加两个本地 Obsidian 目录
+  await app.press("id:sidebar-add-local-folder-btn");
+  await app.waitFor("id:folder-suggestion-0");
+  await app.press("id:folder-suggestion-0");
+  await app.waitFor("id:folder-confirm");
+  await app.press("id:folder-confirm");
+  await app.waitFor("text:Clip");
+
+  await app.press("id:sidebar-add-local-folder-btn");
+  await app.waitFor("id:folder-suggestion-0");
+  await app.press("id:folder-suggestion-0");
+  await app.waitFor("id:folder-confirm");
+  await app.press("id:folder-confirm");
+  await app.waitFor("text:ReadingNotes");
+  expect(app.shows("text:Clip")).toBe(true);
+});
+
+test("书房聚合为三项，支持收藏/知识本内部分页切换，设置关闭全部子项时自动隐藏", async () => {
+  using app = await open("./SidebarOrder.tsx", { platform: "macos" });
+  await app.setViewport(1380, 960);
+
+  await app.waitFor("id:sidebar-saved-btn");
+  await app.waitFor("id:sidebar-knowledge-btn");
+
+  // 1. 「收藏」内部可在 站内收藏 与 X 书签 间切换
+  await app.press("id:sidebar-saved-btn");
+  await app.waitFor("id:saved-tab-bookmarks");
+  await app.waitFor("id:saved-tab-x-bookmarks");
+  await app.press("id:saved-tab-x-bookmarks");
+  await app.wait(120);
+  await app.press("id:saved-tab-bookmarks");
+  await app.wait(120);
+
+  // 2. 「知识本」内部可在 金句 / 生词本 / 学习统计 间切换
+  await app.press("id:sidebar-knowledge-btn");
+  await app.waitFor("id:knowledge-hub");
+  await app.waitFor("id:knowledge-tab-highlights");
+  await app.waitFor("id:knowledge-tab-vocab");
+  await app.waitFor("id:knowledge-tab-stats");
+  await app.press("id:knowledge-tab-vocab");
+  await app.waitFor("id:vocab-view");
+  await app.waitFor("id:vocab-lookup-toggle");
+  await app.press("id:knowledge-tab-stats");
+  await app.waitFor("id:stats-view");
+  await app.press("id:knowledge-tab-highlights");
+  await app.waitFor("id:highlights-view");
+  await app.waitFor("id:highlights-export-btn");
+
+  // 3. 在设置关闭全部三个「知识本」子标签页后，侧栏隐藏「知识本」；重新开启任一项恢复显示
+  await app.keyboard.press("mod+,");
+  await app.press("id:settings-nav-appearance");
+  await app.waitFor("id:toggle-show-highlights");
+  await app.press("id:toggle-show-highlights");
+  await app.wait(80);
+  await app.press("id:toggle-show-vocab");
+  await app.wait(80);
+  await app.press("id:toggle-show-stats");
+  await app.wait(250);
+  expect(app.shows("id:sidebar-knowledge-btn")).toBe(false);
+
+  await app.press("id:toggle-show-highlights");
+  await app.waitFor("id:sidebar-knowledge-btn");
+});

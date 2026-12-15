@@ -31,7 +31,12 @@ import {
   unifiedSettings,
 } from "../store/appStore";
 import type { EpisodeDetail } from "../types";
-import { resolveFontFamily } from "../utils/fonts";
+import { isNonChineseText } from "../utils/bilingual";
+import {
+  resolveEnglishFontFamily,
+  resolveEnglishFontSize,
+  resolveFontFamily,
+} from "../utils/fonts";
 import { formatClock } from "../utils/format";
 import {
   Copy,
@@ -92,9 +97,20 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   }
 
   const activeFontFamily = computed(() => resolveFontFamily(companionPrefs().subtitleFont));
+  const activeEnglishFontFamily = computed(() =>
+    resolveEnglishFontFamily(sipSettings().englishFontFamily, companionPrefs().subtitleFont)
+  );
   const subMode = computed(() => sipSettings().subtitleMode || "bilingual");
   const zhFirst = computed(() => (sipSettings().subtitleOrder || "zh-first") === "zh-first");
   const subFontSize = computed(() => sipSettings().subtitleFontSize || 15);
+  const origFontForLine = (txt: string) =>
+    isNonChineseText(txt) ? activeEnglishFontFamily() : activeFontFamily();
+  const origSizeForLine = (txt: string, hasZh: boolean) => {
+    const base = hasZh ? Math.max(12, subFontSize() - 2) : subFontSize();
+    return isNonChineseText(txt)
+      ? resolveEnglishFontSize(base, sipSettings().englishFontSizeOffset, 11, 28)
+      : base;
+  };
 
   const translateTask = computed(() => {
     const id = props.detail().episode.id;
@@ -135,13 +151,14 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   }
 
   let list:ListRef|undefined;
+  let lastFollowedKey = "";
   const query=signal(""),hit=signal(0),follow=signal(true);
   const results=computed(()=>matches(props.detail().transcript?.segments??[],props.detail().zh,query()));
   const lacks=computed(()=>hasZhTranslation()?missing(props.detail()).length:0);
   const timeAt=(v:number)=>playbackTime(v,props.detail().study);
   const target=()=>finding()&&query().trim()?results()[hit()]:-1;
-  function focusLine(i:number){
-    if(i>=0 && i<(props.detail().transcript?.segments.length??0))list?.scrollToIndex({index:i,animated:false,viewPosition:0.38});
+  function focusLine(i:number, animated = false){
+    if(i>=0 && i<(props.detail().transcript?.segments.length??0))list?.scrollToIndex({index:i,animated,viewPosition:0.38});
   }
   function step(dir:number){
     const count=results().length;
@@ -150,25 +167,34 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
   effect(()=>{
     const tick=findTick();
     if(tick && finding())untracked(()=>{query.set("");hit.set(0);});
+    if(finding()){lastFollowedKey="";}
     if(!finding()){query.set("");hit.set(0);}
   });
   effect(()=>{
     const i=props.activeSegmentIndex(),j=target();
-    if(j!==undefined&&j>=0)untracked(()=>focusLine(j));
-    else if(!finding() && follow() && i>=0)focusLine(i);
+    if(j!==undefined&&j>=0){lastFollowedKey="";untracked(()=>focusLine(j, false));}
+    else if(!finding() && follow() && i>=0)untracked(()=>{
+      const epId = props.detail().episode.id;
+      const fk = epId + ":" + i;
+      if (fk !== lastFollowedKey) {
+        const smooth = lastFollowedKey.startsWith(epId + ":");
+        lastFollowedKey = fk;
+        focusLine(i, smooth);
+      }
+    });
   });
   let key="";
   effect(()=>{
     const d=props.detail(),next=d.episode.id+":"+d.study?.revision;
     if(next===key)return;
-    key=next;anchor.set(null);query.set("");hit.set(0);selectedLineIdx.set(null);excerpt.set(null);loopLine.set(null);follow.set(true);
+    key=next;lastFollowedKey="";anchor.set(null);query.set("");hit.set(0);selectedLineIdx.set(null);excerpt.set(null);loopLine.set(null);follow.set(true);
   });
   function renderSegments() {
     const det = props.detail;
     return (
       <List class="flex-1" testID="subtitle-list" contentClass="px-2 py-2 gap-1" ref={r=>{list=r;}}
         each={det().transcript?.segments??[]} estimatedItemSize={86} keyExtractor={(_,i)=>String(i)}
-        onScrollDragStart={()=>{follow.set(false);anchor.set(null);}} onWheel={()=>{follow.set(false);anchor.set(null);}}>
+        onScrollDragStart={()=>{follow.set(false);lastFollowedKey="";anchor.set(null);}} onWheel={()=>{follow.set(false);lastFollowedKey="";anchor.set(null);}}>
           {(seg, idx) => {
             const zhLine = () => det().zh?.[idx()] ?? null;
             const isPlayingLine = () => props.activeSegmentIndex() === idx();
@@ -198,11 +224,13 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
             return (
               <View
                 class={
-                  target()===idx() ? "rounded-xl bg-[#FFF1C7] dark:bg-[#494029] px-3 py-2 gap-2" : isPlayingLine()
-                    ? "rounded-xl bg-sip-dot/10 px-3 py-2.5 border border-sip-dot/30 gap-2"
-                    : isFocused()
-                      ? "rounded-xl bg-card border border-border px-3 py-2.5 gap-2"
-                      : "rounded-xl border border-transparent px-3 py-2 hover:bg-accent gap-1"
+                  target()===idx()
+                    ? "rounded-xl border border-amber-300/60 dark:border-amber-700/60 bg-[#FFF1C7] dark:bg-[#494029] px-3 py-2.5 gap-2"
+                    : isPlayingLine()
+                      ? "rounded-xl border border-sip-dot/30 bg-sip-dot/10 px-3 py-2.5 gap-2"
+                      : isFocused()
+                        ? "rounded-xl border border-border bg-card px-3 py-2.5 gap-2"
+                        : "rounded-xl border border-transparent px-3 py-2.5 hover:bg-accent gap-2"
                 }
               >
                 <View class="flex-row gap-2.5 items-start">
@@ -256,14 +284,10 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                             : "text-foreground"
                         }
                         style={{
-                          fontSize:
-                            zhFirst() && Boolean(zhLine())
-                              ? Math.max(12, subFontSize() - 2)
-                              : subFontSize(),
+                          fontFamily: origFontForLine(seg().text),
+                          fontSize: origSizeForLine(seg().text, zhFirst() && Boolean(zhLine())),
                           lineHeight: Math.round(
-                            (zhFirst() && Boolean(zhLine())
-                              ? Math.max(12, subFontSize() - 2)
-                              : subFontSize()) * 1.55
+                            origSizeForLine(seg().text, zhFirst() && Boolean(zhLine())) * 1.55
                           ),
                         }}
                       >
@@ -271,7 +295,7 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
                       </Text>
                       </View>}>
                         <LookupSentence testID={"subtitle-words-"+idx()} text={seg().text} source={source()}
-                          family={activeFontFamily()} fontSize={zhFirst()&&!!zhLine()?Math.max(12,subFontSize()-2):subFontSize()}
+                          family={origFontForLine(seg().text)} fontSize={origSizeForLine(seg().text, zhFirst() && Boolean(zhLine()))}
                           onSelecting={()=>follow.set(false)} onSelected={select}/>
                       </If>
                     </If>

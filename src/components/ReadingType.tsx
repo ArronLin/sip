@@ -1,11 +1,15 @@
 /**
- * [INPUT]: 字体注册表、SIP_THEMES、appStore 明暗与主题动作、宿主传入的排版值、双语排印偏好和更新函数。
- * [OUTPUT]: ReadingType 提供明暗与五套界面主题快捷切换、五种字体、六项基础排版控制以及可选的「双语排印」（顺序与 4 套译文样式）。
+ * [INPUT]: FontChipStrip/EnglishFontChipStrip/EnglishSizeOffsetControl、SIP_THEMES、appStore 明暗与主题动作、宿主传入的排版值、双语排印偏好和更新函数。
+ * [OUTPUT]: ReadingType 提供明暗与五套界面主题快捷切换、内置与本机中英字体及英文字号偏移选择、六项基础排版控制以及可选的「双语排印」（顺序与 4 套译文样式）。
  * [POS]: 文章与书摘共用 Popup 内的排版面板。各自负责保存和恢复设置。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { colorScheme, Text, View } from "nsh";
-import { FONT_OPTIONS } from "../utils/fonts";
+import {
+  EnglishFontChipStrip,
+  EnglishSizeOffsetControl,
+  FontChipStrip,
+} from "./FontPicker";
 import { SIP_THEMES } from "../utils/tokens";
 import type { BilingualOrder, BilingualStyle, SipColorMode, SipSettings } from "../types";
 import {
@@ -19,6 +23,7 @@ import {
 type TypePrefs = Pick<SipSettings, "fontFamily" | "fontSize" | "lineHeight" | "maxWidth">;
 type SpacingPrefs = Pick<CompanionTypographyPrefs, "articlePaper" | "articleParaSpacing" | "articleLetterSpacing">;
 export type BilingualPrefs = { bilingualOrder?: BilingualOrder; bilingualStyle?: BilingualStyle };
+export type EnglishTypePrefs = { englishFontFamily?: string; englishFontSizeOffset?: number };
 export type ReadingPrefs = TypePrefs & SpacingPrefs;
 export function ReadingType(p: {
   title: string;
@@ -29,6 +34,9 @@ export function ReadingType(p: {
   onSpacing: (v: Partial<SpacingPrefs>) => void;
   bilingual?: () => BilingualPrefs;
   onBilingual?: (v: Partial<BilingualPrefs>) => void;
+  english?: () => EnglishTypePrefs;
+  onEnglish?: (v: Partial<EnglishTypePrefs>) => void;
+  onBeforeOpenFontPicker?: () => void;
   reset: () => void;
 }) {
   return (
@@ -112,35 +120,39 @@ export function ReadingType(p: {
           </Each>
         </View>
       </View>
-      <View class="gap-1.5">
-        <Text class="text-[11px] font-medium text-muted-foreground">阅读字体</Text>
-        <View class="flex-row flex-wrap gap-1.5">
-          <Each of={FONT_OPTIONS}>
-            {(f) => (
-              <View
-                onPress={() => void p.onType({ fontFamily: f().id })}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class={
-                  p.type().fontFamily === f().id
-                    ? "rounded-lg border border-transparent bg-primary px-2.5 py-1 items-center justify-center"
-                    : "rounded-lg border border-border bg-background hover:bg-secondary px-2.5 py-1 items-center justify-center"
-                }
-              >
-                <Text
-                  class={
-                    p.type().fontFamily === f().id
-                      ? "text-[12px] font-medium text-primary-foreground"
-                      : "text-[12px] text-muted-foreground"
-                  }
-                >
-                  {f().label}
-                </Text>
-              </View>
-            )}
-          </Each>
+      <FontChipStrip
+        title={p.english ? "中文字体" : "阅读字体"}
+        modalTitle={p.title || "阅读字体"}
+        compact={true}
+        value={() => p.type().fontFamily}
+        onChange={(fontFamily) => void p.onType({ fontFamily })}
+        onBeforeOpenModal={p.onBeforeOpenFontPicker}
+      />
+
+      <If when={Boolean(p.english && p.onEnglish)}>
+        <View class="gap-2.5">
+          <EnglishFontChipStrip
+            title="英文字体"
+            scope="global"
+            compact={true}
+            collapsible={true}
+            value={() => p.english!().englishFontFamily ?? ""}
+            onChange={(englishFontFamily) => void p.onEnglish!({ englishFontFamily })}
+            onBeforeOpenModal={p.onBeforeOpenFontPicker}
+          />
+          <View class="flex-row items-center justify-between">
+            <Text class="text-[11px] font-medium text-muted-foreground">英文字号偏移</Text>
+            <EnglishSizeOffsetControl
+              compact={true}
+              testIDPrefix="aa-en-offset"
+              value={() => p.english!().englishFontSizeOffset ?? 0}
+              onChange={(englishFontSizeOffset) =>
+                void p.onEnglish!({ englishFontSizeOffset })
+              }
+            />
+          </View>
         </View>
-      </View>
+      </If>
 
       <View class="flex-row items-center justify-between">
         <Text class="text-[11px] font-medium text-muted-foreground">字号</Text>

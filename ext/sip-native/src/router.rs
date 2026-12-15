@@ -1,6 +1,6 @@
 /**
  * [INPUT]: system_fonts 提供本机字体列表查询。study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, hn, hn_discussion, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
- * [OUTPUT]: 提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
+ * [OUTPUT]: 提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）、分组拖拽排序（`/rss/folders/reorder`）与订阅桶手动排序（`/rss/subscriptions/order`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
  * [POS]: Single unified IPC router bridging TSX UI requests to Rust RSS/SubCast/AI modules
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -33,31 +33,33 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
     let result: Value = match route {
         // ── Bootstrap & Tasks ────────────────────────────────────────────────
         "/bootstrap" => {
-            let db = state.rss_db.lock();
+            let _ = x_bookmarks::ensure_x_tables(&state);
+            let db = state.rss_read();
             let sources = db.list_qiaomu_sources()?;
             let personal_feeds = db.list_personal_feeds()?;
             let folders = db.list_feed_folders();
             let show_groups = db.get_media_show_groups();
             let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
+            let subscription_order = db.get_subscription_order();
             let all_labels = db.list_all_labels();
-            let mut shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
-            apply_media_show_names(&db, &mut shows);
-            drop(db);
-            let settings = media::get_unified_settings(&state)?;
-            let mut books = state.book_db.lock().list_books()?;
-            let book_hls = state.rss_db.lock().list_highlights(Some("book"), None).unwrap_or_default();
-            for b in &mut books {
-                b.highlight_count = book_hls.iter().filter(|h| h.source_id == b.id).count() as i64;
-            }
-            let book_appearance = state.book_db.lock().get_appearance();
-            let book_prompts = state.book_db.lock().get_quick_prompts();
-            let _ = x_bookmarks::ensure_x_tables(&state);
-            let x_bookmark_count: i64 = state
-                .rss_db
-                .lock()
+            let book_hl_counts = db.count_highlights_by_kind("book").unwrap_or_default();
+            let x_bookmark_count: i64 = db
                 .conn()
                 .query_row("SELECT COUNT(*) FROM x_bookmarks_meta", [], |r| r.get(0))
                 .unwrap_or(0);
+            drop(db);
+            let mut shows = subcast_core::db::list_shows(&state.subcast.db.lock())?;
+            {
+                let db = state.rss_read();
+                apply_media_show_names(&db, &mut shows);
+            }
+            let settings = media::get_unified_settings(&state)?;
+            let mut books = state.book_db.lock().list_books()?;
+            for b in &mut books {
+                b.highlight_count = book_hl_counts.get(&b.id).copied().unwrap_or(0);
+            }
+            let book_appearance = state.book_db.lock().get_appearance();
+            let book_prompts = state.book_db.lock().get_quick_prompts();
             json!({
                 "qiaomuSources": sources,
                 "personalFeeds": personal_feeds,
@@ -74,6 +76,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                     "token": state.book_server.token,
                 },
                 "obsidianSources": obsidian_sources,
+                "subscriptionOrder": subscription_order,
                 "allLabels": all_labels,
                 "vaultRevision": obsidian_source::current_vault_revision(),
                 "xBookmarkCount": x_bookmark_count,
@@ -82,14 +85,15 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/media/study" => state.rt.block_on(crate::study::action(&state,&payload))?,
         "/tasks" => json!({ "tasks": crate::transcription::tasks(&state) }),
         "/media/transcription/restore" => {
-            let id = payload["id"].as_str().ok_or_else(|| anyhow!("请先打开节目"))?;
+            let raw_id = payload["id"].as_str().ok_or_else(|| anyhow!("请先打开节目"))?;
+            let id = media::resolve_episode_id(&state, raw_id)?;
             let token = payload["token"].as_str().ok_or_else(|| anyhow!("没有上一版字幕"))?;
-            let _guard = crate::transcription::Job::start(id)?;
+            let _guard = crate::transcription::Job::start(&id)?;
             if state.list_tasks().iter().any(|t|t.id==format!("translate:{id}")&&!t.done) {
                 return Err(anyhow!("请等字幕翻译完成后再恢复"));
             }
-            crate::transcript_history::swap(&mut state.subcast.db.lock(),id,token)?;
-            media::get_episode_detail(&state,id)?
+            crate::transcript_history::swap(&mut state.subcast.db.lock(),&id,token)?;
+            media::get_episode_detail(&state,&id)?
         }
         "/media/transcription/control" => {
             crate::transcription::command(payload["id"].as_str().unwrap_or_default(),payload["action"].as_str().unwrap_or_default())?;
@@ -97,10 +101,21 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         }
         "/ai/stream" => {
             let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
-            json!({
-                "text": state.read_stream(key),
-                "status": state.read_stream_status(key),
-            })
+            let status = state.read_stream_status(key);
+            if let Some(offset) = payload.get("offset").and_then(Value::as_u64) {
+                let (delta, next_offset, reset) = state.read_stream_from(key, offset as usize);
+                json!({
+                    "delta": delta,
+                    "offset": next_offset,
+                    "reset": reset,
+                    "status": status,
+                })
+            } else {
+                json!({
+                    "text": state.read_stream(key),
+                    "status": status,
+                })
+            }
         }
         "/ai/cancel" => {
             let request_id = payload.get("requestId").and_then(Value::as_str);
@@ -152,7 +167,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .unwrap_or(false);
             let query = payload.get("query").and_then(Value::as_str);
             let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(120);
-            let articles = state.rss_db.lock().list_articles(
+            let articles = state.rss_read().list_articles(
                 origin,
                 source_id,
                 divider,
@@ -169,10 +184,10 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("缺少文章 id"))?;
-            let cached = state.rss_db.lock().get_article(id)?;
+            let cached = state.rss_read().get_article(id)?;
             if cached.is_none() {
                 if let Some(preview_art) = state.get_preview_article(id) {
-                    let chat = state.rss_db.lock().get_article_chat(id);
+                    let chat = state.rss_read().get_article_chat(id);
                     return Ok(serde_json::to_string(&json!({
                         "article": preview_art,
                         "chat": chat,
@@ -197,6 +212,15 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                     a.content_html.as_deref().map(str::len).unwrap_or(0) < 260
                 }
                 _ => false,
+            };
+            let needs_xhs_hydration = match &cached {
+                Some(a) => {
+                    a.origin == "social"
+                        && a.content_html.is_none()
+                        && crate::xiaohongshu::is_xiaohongshu_note_url(&a.link)
+                        && crate::social::get_secret(&state, crate::social::KEY_XHS_COOKIE).is_some()
+                }
+                None => false,
             };
             let article = if needs_remote {
                 match state
@@ -224,13 +248,24 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 db.set_read(id, true)?;
                 db.get_article(id)?
                     .ok_or_else(|| anyhow!("文章不存在：{id}"))?
+            } else if needs_xhs_hydration {
+                let existing = cached.unwrap();
+                let hydrated = match state
+                    .rt
+                    .block_on(crate::xiaohongshu::hydrate_xiaohongshu_article(&state, &existing))
+                {
+                    Ok(h) => h,
+                    Err(_) => existing,
+                };
+                let _ = state.rss_db.lock().set_read(id, true);
+                hydrated
             } else {
                 let db = state.rss_db.lock();
                 db.set_read(id, true)?;
                 db.get_article(id)?
                     .ok_or_else(|| anyhow!("文章不存在：{id}"))?
             };
-            let chat = state.rss_db.lock().get_article_chat(id);
+            let chat = state.rss_read().get_article_chat(id);
             json!({ "article": article, "chat": chat })
         }
         "/rss/read" => {
@@ -723,6 +758,43 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let folders = state.rss_db.lock().move_feed_folder(name, up)?;
             json!({ "folders": folders })
         }
+        "/rss/folders/reorder" => {
+            let ordered: Vec<String> = payload
+                .get("folders")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .ok_or_else(|| anyhow!("缺少分组排序列表"))?;
+            let folders = state.rss_db.lock().reorder_feed_folders(&ordered)?;
+            json!({ "folders": folders })
+        }
+        "/rss/subscriptions/order" => {
+            let db = state.rss_db.lock();
+            let subscription_order = if let Some(orders_val) = payload.get("orders").filter(|v| v.is_object()) {
+                let orders: std::collections::BTreeMap<String, Vec<String>> =
+                    serde_json::from_value(orders_val.clone())?;
+                db.set_subscription_order(&orders)?
+            } else {
+                let bucket = payload
+                    .get("bucket")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("缺少排序桶名称"))?;
+                let keys: Vec<String> = payload
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .ok_or_else(|| anyhow!("缺少排序键值列表"))?;
+                db.patch_subscription_order_bucket(bucket, &keys)?
+            };
+            json!({ "subscriptionOrder": subscription_order })
+        }
         "/rss/folders/create" => {
             let name = payload
                 .get("name")
@@ -746,12 +818,14 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let show_groups = db.get_media_show_groups();
             let qiaomu_sources = db.list_qiaomu_sources()?;
             let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
+            let subscription_order = db.get_subscription_order();
             json!({
                 "folders": folders,
                 "personalFeeds": feeds,
                 "showGroups": show_groups,
                 "qiaomuSources": qiaomu_sources,
                 "obsidianSources": obsidian_sources,
+                "subscriptionOrder": subscription_order,
             })
         }
         "/rss/folders/delete" => {
@@ -769,12 +843,14 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let show_groups = db.get_media_show_groups();
             let qiaomu_sources = db.list_qiaomu_sources()?;
             let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
+            let subscription_order = db.get_subscription_order();
             json!({
                 "folders": folders,
                 "personalFeeds": feeds,
                 "showGroups": show_groups,
                 "qiaomuSources": qiaomu_sources,
                 "obsidianSources": obsidian_sources,
+                "subscriptionOrder": subscription_order,
             })
         }
         "/media/show/group" => {
@@ -1596,6 +1672,28 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .unwrap_or(false);
             json!({ "fonts": system_fonts::list_system_fonts(refresh) })
         }
+        "/fonts/builtin/status" => {
+            json!({ "fonts": crate::font_assets::status_json(&state.data_dir) })
+        }
+        "/fonts/builtin/ensure" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少字体标识"))?;
+            let (path, spec) = state.rt.block_on(crate::font_assets::ensure_font(
+                &state.data_dir,
+                &state.http,
+                id,
+            ))?;
+            if spec.is_sfnt {
+                crate::card_art::load_cached_font_into_system(&path);
+            }
+            json!({
+                "id": spec.id,
+                "url": format!("{}/fonts/{}", state.book_server.base_url(), spec.file_name),
+                "cached": true,
+            })
+        }
         "/books/font/import" => {
             let file_name = payload
                 .get("fileName")
@@ -1695,7 +1793,11 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("books");
             let book_id = payload.get("bookId").and_then(Value::as_str);
             let mut response = json!({});
-            response["data"] = crate::hackerbooks::fetch(kind, book_id)?;
+            response["data"] = if kind == "detail" {
+                state.rt.block_on(crate::hackerbooks::fetch_detail(&state, book_id))?
+            } else {
+                crate::hackerbooks::fetch(kind, book_id)?
+            };
             response
         }
         "/books/discovery/lists" => book_discovery::hackerbooks_get_lists(&state),
@@ -2005,6 +2107,20 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state
                 .rt
                 .block_on(social::clip_single_url(&state, url))?
+        }
+        "/social/xhs-hydrate" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 id"))?;
+            let existing = state
+                .rss_read()
+                .get_article(id)?
+                .ok_or_else(|| anyhow!("文章不存在：{id}"))?;
+            let hydrated = state
+                .rt
+                .block_on(crate::xiaohongshu::hydrate_xiaohongshu_article(&state, &existing))?;
+            json!({ "article": hydrated })
         }
         "/social/subscribe" => {
             let input = payload

@@ -451,6 +451,7 @@ export function ShelfNotes(p: {
               spacing={prefs}
               onType={persist}
               onSpacing={persist}
+              onBeforeOpenFontPicker={() => showType.set(false)}
               reset={() => persist(defaultType)}
             />
           </Popup>

@@ -76,7 +76,6 @@ struct Decoder {
     language: Read,
     init: unsafe extern "C" fn(*mut Run),
     _library: Library,
-    _dir: tempfile::TempDir,
 }
 impl Drop for Decoder {
     fn drop(&mut self) {
@@ -87,27 +86,18 @@ impl Drop for Decoder {
 
 impl Decoder {
     fn open(model: &Path) -> Result<Self> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        // 只加载随 Sip 签名的版本。独立目录避免加载其他插件。
-        macro_rules! extract {
-            ($($name:literal),*)=>{$(
-                std::fs::write(root.join($name),include_bytes!(concat!("../assets/transcribe-macos-arm64/",$name)))?;
-            )*};
-        }
-        extract!(
-            "libggml-base.dylib",
-            "libggml.dylib",
-            "libggml-cpu.dylib",
-            "libggml-metal.dylib",
-            "libtranscribe.dylib",
-            "NOTICES.txt"
+        let data_dir = crate::state::sip_data_dir()?;
+        let root = crate::cohere::runtime_dir(&data_dir);
+        let dylib_path = root.join("libtranscribe.dylib");
+        ensure!(
+            dylib_path.is_file(),
+            "缺少 Cohere 引擎组件，请在设置中重新下载或联网转写以自动补全"
         );
         let path = CString::new(root.as_os_str().as_encoded_bytes())?;
         let weights = CString::new(model.as_os_str().as_encoded_bytes())?;
-        // 所有符号都来自内置版本。参数在调用期间存活。成功后才接管会话。
+        // 所有符号都来自按需校验缓存的签名版本。参数在调用期间存活。成功后才接管会话。
         unsafe {
-            let lib = Library::new(root.join("libtranscribe.dylib"))?;
+            let lib = Library::new(&dylib_path)?;
             let size =
                 lib.get::<unsafe extern "C" fn(i32) -> usize>(b"transcribe_abi_struct_size")?;
             ensure!(
@@ -151,7 +141,6 @@ impl Decoder {
                 text,
                 language,
                 _library: lib,
-                _dir: dir,
             })
         }
     }

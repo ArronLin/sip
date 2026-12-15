@@ -46,18 +46,27 @@ test("目录与侧栏订阅分离，探索发现和设置页支持统一管理�
   await app.press("id:cmd-hit-article-art-1");
   await app.waitFor("text:AI 信息源怎么只留高信噪比");
 
-  // 3. 验证设置页「显示 X 书签」开关能立即控制侧栏显隐
+  // 3. 验证设置页「在收藏中显示 X 书签标签页」开关能立即控制收藏内 Tab 显隐
+  await app.press("id:sidebar-saved-btn");
+  await app.waitFor("id:saved-tab-x-bookmarks");
   await app.keyboard.press("mod+,");
   await app.press("id:settings-nav-appearance");
   await app.waitFor("id:toggle-show-x-bookmarks");
-  expect(app.shows("id:sidebar-x-bookmarks-btn")).toBe(true);
   await app.press("id:toggle-show-x-bookmarks");
   await app.wait(150);
-  expect(app.shows("id:sidebar-x-bookmarks-btn")).toBe(false);
+  await app.press("id:sidebar-saved-btn");
+  await app.wait(150);
+  expect(app.shows("id:saved-tab-x-bookmarks")).toBe(false);
+  await app.keyboard.press("mod+,");
+  await app.press("id:settings-nav-appearance");
+  await app.waitFor("id:toggle-show-x-bookmarks");
   await app.press("id:toggle-show-x-bookmarks");
-  await app.waitFor("id:sidebar-x-bookmarks-btn");
+  await app.wait(150);
+  await app.press("id:sidebar-saved-btn");
+  await app.waitFor("id:saved-tab-x-bookmarks");
 
   // 4. 打开设置 → 订阅与分组，验证全类型筛选与退订/恢复闭环
+  await app.keyboard.press("mod+,");
   await app.press("id:settings-nav-feeds");
   await app.waitFor("id:sub-filter-qiaomu");
   await app.press("id:sub-filter-qiaomu");

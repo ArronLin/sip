@@ -43,12 +43,15 @@ struct BlogRaw {
     tags: Vec<String>,
 }
 
-const BLOGS_JSON: &str = include_str!("../assets/independent-blogs.json");
+const BLOGS_JSON_GZ: &[u8] = include_bytes!("../assets/independent-blogs.json.gz");
 
 static INDEPENDENT_BLOGS: Lazy<Vec<DiscoveryItem>> = Lazy::new(|| {
-    let parsed: BlogCatalogFile = serde_json::from_str(BLOGS_JSON).unwrap_or(BlogCatalogFile {
-        items: Vec::new(),
-    });
+    let parsed: BlogCatalogFile =
+        serde_json::from_reader(flate2::read::GzDecoder::new(BLOGS_JSON_GZ)).unwrap_or(
+            BlogCatalogFile {
+                items: Vec::new(),
+            },
+        );
     parsed
         .items
         .into_iter()

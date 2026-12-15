@@ -1,6 +1,6 @@
 /**
- * [INPUT]: listeningSession 控制精听与队列。StudyDialog 操作字幕和时间轴。subtitleAt 定位当前句。Popup 在根层显示菜单。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。youtubePlayer 提供 YouTube 内嵌桥接与原生流容灾。depends on nsh primitives (AudioPlayer, Video, WebView, Clipboard, openUrl), mediaSurface 与 PlaybackControls, appStore, bookStore (bookServer), Splitter, MediaCompanionPanel, MediaTranscriptBody, Icons, SipPixelFriend
- * [OUTPUT]: exports MediaWorkspace 视频点按、全屏、节目倍速与逐句跳转 with in-video bilingual subtitle overlay, zero-reload native fullscreen, draggable split ratio, and collapsible companion panel
+ * [INPUT]: listeningSession 控制精听与队列。StudyDialog 操作字幕和时间轴。subtitleAt 定位当前句。Popup 在根层显示菜单。SipTooltip 提供播放器与顶栏按钮自定义悬停提示。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。youtubePlayer 提供 YouTube 内嵌桥接与原生流容灾。depends on nsh primitives (AudioPlayer, Video, WebView, Clipboard, openUrl), mediaSurface 与 PlaybackControls, appStore, bookStore (bookServer), Splitter, MediaCompanionPanel, MediaTranscriptBody, Icons, SipPixelFriend
+ * [OUTPUT]: exports MediaWorkspace 视频点按、全屏、节目倍速与逐句跳转 with official YouTube embed-first playback (6s prewarm, 20s start/buffer watchdogs, chrome-free shield), 3-tier native stream failover with mid-play stall watchdog & pre-expiry renewal, in-video bilingual subtitle overlay, zero-reload native fullscreen, draggable split ratio, and collapsible companion panel
  * [POS]: Right main pane of SipShell when browsing Video & Podcast (SubCast) channels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -33,15 +33,17 @@ import {
   buildYoutubeCmdScript,
   buildYoutubeEmbedHtml,
   buildYoutubeEmbedUrl,
+  isValidYoutubeId,
   isYoutubeBotCheckError,
   nextNativeStreamMode,
   parseYoutubeEmbedMessage,
+  shouldPreferEmbed,
   YOUTUBE_EMBED_FALLBACK_ORIGIN,
   youtubeErrorMessage,
   type YoutubeEmbedCmd,
   type YoutubeStreamMode,
 } from "../utils/youtubePlayer";
-import { mediaSurface, subtitleAt } from "../store/playback";
+import { mediaSurface, playerAction, subtitleAt } from "../store/playback";
 import { MEDIA_RATES, RateMenu, SeekBar, VolumeMenu } from "./PlaybackControls";
 import { sipApi } from "../api/client";
 import {
@@ -62,7 +64,12 @@ import {
   translatedTitles,
   updateSipTypography,
 } from "../store/appStore";
-import { resolveFontFamily } from "../utils/fonts";
+import { isNonChineseText } from "../utils/bilingual";
+import {
+  resolveEnglishFontFamily,
+  resolveEnglishFontSize,
+  resolveFontFamily,
+} from "../utils/fonts";
 import { formatClock, formatDuration, formatRelativeTime } from "../utils/format";
 import {
   Bookmark,
@@ -92,12 +99,28 @@ import { type CompanionTab, MediaCompanionPanel } from "./MediaCompanionPanel";
 import { MediaTranscriptBody } from "./MediaTranscriptBody";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipLiveEq, SipSpinner } from "./SipArt";
+import { SipTooltip } from "./SipTooltip";
 import { Splitter } from "./Splitter";
 import { isFromWalk, WalkReturn } from "./WalkView";
 
 const MIN_STAGE_WIDTH = 380;
 const MIN_PANEL_WIDTH = 290;
-const sessionPreferEmbed = new Set<string>();
+const EMBED_BLOCK_TTL_MS = 5 * 60_000;
+const sessionEmbedBlocked = new Set<string>();
+const sessionPreferNative = new Set<string>();
+let embedFailCount = 0;
+let embedBlockedUntil = 0;
+
+function markEmbedUnreachable(hard = false) {
+  embedFailCount += 1;
+  if (hard || embedFailCount >= 2) {
+    embedBlockedUntil = Date.now() + EMBED_BLOCK_TTL_MS;
+  }
+}
+
+function isEmbedUnreachable(): boolean {
+  return Date.now() < embedBlockedUntil;
+}
 
 export function MediaWorkspace() {
   const activeTab = signal<CompanionTab>("transcript");
@@ -147,8 +170,21 @@ export function MediaWorkspace() {
   let videoRef: VideoRef | undefined;
   let embedWebViewRef: WebViewRef | undefined;
   let nativeStallTimer: ReturnType<typeof setTimeout> | undefined;
+  let nativeWatchTimer: ReturnType<typeof setInterval> | undefined;
+  let nativeExpiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let embedWarmTimer: ReturnType<typeof setTimeout> | undefined;
+  let embedStartTimer: ReturnType<typeof setTimeout> | undefined;
+  let embedBufferTimer: ReturnType<typeof setTimeout> | undefined;
   let audioPlayer: AudioPlayer | null = null;
   let lastLoadedId: string | null = null;
+  let lastLoadedVideoId: string | null = null;
+  let nativeStuckAt = 0;
+  let nativeNudged = false;
+  let nativeWatchLastT = 0;
+  let nativeLoadedOnce = false;
+  let lastNativeRefreshAt = 0;
+  let embedStarted = false;
+  let embedFallbackAttempted = false;
   const volume=signal(1), muted=signal(false);
   const level=()=>muted()?0:volume();
   const dragTime=signal<number|null>(null);
@@ -212,22 +248,89 @@ export function MediaWorkspace() {
       nativeStallTimer=undefined;
     }
   }
+  function clearNativeWatchTimer(){
+    if(nativeWatchTimer!==undefined){
+      clearInterval(nativeWatchTimer);
+      nativeWatchTimer=undefined;
+    }
+    nativeStuckAt=0;
+    nativeNudged=false;
+  }
+  function clearNativeExpiryTimer(){
+    if(nativeExpiryTimer!==undefined){
+      clearTimeout(nativeExpiryTimer);
+      nativeExpiryTimer=undefined;
+    }
+  }
+  function clearEmbedTimers(){
+    if(embedWarmTimer!==undefined){
+      clearTimeout(embedWarmTimer);
+      embedWarmTimer=undefined;
+    }
+    if(embedStartTimer!==undefined){
+      clearTimeout(embedStartTimer);
+      embedStartTimer=undefined;
+    }
+    if(embedBufferTimer!==undefined){
+      clearTimeout(embedBufferTimer);
+      embedBufferTimer=undefined;
+    }
+  }
+  function clearAllMediaTimers(){
+    clearNativeStallTimer();
+    clearNativeWatchTimer();
+    clearNativeExpiryTimer();
+    clearEmbedTimers();
+  }
+  function preferEmbedFor(videoId:string):boolean{
+    const sub=unifiedSettings()?.subcast;
+    const customProxy=typeof sub?.proxy==="string"?String(sub.proxy):"";
+    return shouldPreferEmbed(videoId,{
+      embedBlocked:sessionEmbedBlocked.has(videoId),
+      embedUnreachable:isEmbedUnreachable(),
+      customProxy,
+      preferNative:sessionPreferNative.has(videoId),
+    });
+  }
+  function startEmbedTimers(videoId:string){
+    clearEmbedTimers();
+    embedWarmTimer=setTimeout(()=>{
+      embedWarmTimer=undefined;
+      if(videoMode()!=="embed" || paused() || embedStarted)return;
+      if(activeEpisodeDetail()?.episode.videoId!==videoId)return;
+      void sipApi.resolveVideoStream(videoId,false,"native-hls").catch(()=>{});
+    },6_000);
+    embedStartTimer=setTimeout(()=>{
+      embedStartTimer=undefined;
+      if(videoMode()!=="embed" || paused() || embedStarted)return;
+      if(activeEpisodeDetail()?.episode.videoId!==videoId)return;
+      markEmbedUnreachable(true);
+      embedFallbackAttempted=true;
+      sessionPreferNative.add(videoId);
+      notify("YouTube 官方播放器加载超时，已自动切换为原生直连流");
+      void loadNativeVideoStream(videoId,"native-hls",false);
+    },20_000);
+  }
   function sendEmbedCmd(cmd:YoutubeEmbedCmd){
     if(videoMode()!=="embed" || !embedReady() || !embedWebViewRef)return;
     embedWebViewRef.injectJavaScript(buildYoutubeCmdScript(cmd));
   }
   function switchToEmbedMode(message?:string){
-    clearNativeStallTimer();
+    clearAllMediaTimers();
     playRequestId++;
     resolvingStream.set(false);
     videoStreamUrl.set(null);
     nativeStreamMode.set(null);
+    nativeLoadedOnce=false;
     embedError.set(null);
     embedReady.set(false);
+    embedStarted=false;
     embedStartSec.set(Math.floor(currentTime()));
     videoBuffering.set(true);
     paused.set(false);
     videoMode.set("embed");
+    const vid=activeEpisodeDetail()?.episode.videoId;
+    if(vid)startEmbedTimers(vid);
     if(message)notify(message);
   }
   let playRequestId = 0;
@@ -291,6 +394,9 @@ export function MediaWorkspace() {
   });
 
   const activeFontFamily = computed(() => resolveFontFamily(companionPrefs().subtitleFont));
+  const activeEnglishFontFamily = computed(() =>
+    resolveEnglishFontFamily(sipSettings().englishFontFamily, companionPrefs().subtitleFont)
+  );
   const subMode = computed(() => sipSettings().subtitleMode || "bilingual");
   const zhFirst = computed(() => (sipSettings().subtitleOrder || "zh-first") === "zh-first");
   const isSideLayout = computed(() => (sipSettings().mediaLayout || "side") === "side");
@@ -310,7 +416,10 @@ export function MediaWorkspace() {
   }
 
   cleanup(() => {
-    clearNativeStallTimer();
+    clearAllMediaTimers();
+    if (lastLoadedVideoId && resolvingStream()) {
+      void sipApi.cancelAiJob({ requestId: `yt-stream:${lastLoadedVideoId}` }).catch(() => {});
+    }
     persistPosition(true);
     disposeAudio();
     playRequestId++;
@@ -322,7 +431,11 @@ export function MediaWorkspace() {
     const id = det?.episode.id ?? null;
     if (id !== lastLoadedId) {
       untracked(()=>persistPosition(true));
+      if (lastLoadedVideoId && untracked(() => resolvingStream())) {
+        void sipApi.cancelAiJob({ requestId: `yt-stream:${lastLoadedVideoId}` }).catch(() => {});
+      }
       lastLoadedId = id;
+      lastLoadedVideoId = det?.episode.videoId ?? null;
       listening.reset();
       if(id)untracked(()=>upNext.set(upNext().filter(item=>item.id!==id)));
       surface.cancelClick();
@@ -333,8 +446,12 @@ export function MediaWorkspace() {
         rate.set(MEDIA_RATES.includes(Number(stored))?Number(stored):1);
       });
       playRequestId++;
-      clearNativeStallTimer();
+      clearAllMediaTimers();
       disposeAudio();
+      nativeLoadedOnce = false;
+      lastNativeRefreshAt = 0;
+      embedStarted = false;
+      embedFallbackAttempted = false;
       paused.set(true);
       resolvingStream.set(false);
       audioBuffering.set(false);
@@ -352,33 +469,36 @@ export function MediaWorkspace() {
       notesOpen.set(false);
       enginePickerOpen.set(false);
       moreMenuOpen.set(false);
+    }
 
-      if (
-        det &&
-        !det.transcript &&
-        sipSettings().autoFetchSubtitles !== false &&
-        !autoFetchedIds.has(det.episode.id)
-      ) {
-        autoFetchedIds.add(det.episode.id);
-        autoFetchingSub.set(true);
-        void sipApi
-          .fetchTranscript(det.episode.id)
-          .then((res) => {
-            const extra = res as { hasSharedGuide?: boolean; hasSharedArticle?: boolean };
-            if (
-              (res.transcript || extra.hasSharedGuide || extra.hasSharedArticle) &&
-              activeEpisodeDetail()?.episode.id === det.episode.id
-            ) {
-              void openEpisode(det.episode.id);
-            }
-          })
-          .catch(() => {
-            // Quiet fallback; user sees single "开始识别字幕" CTA
-          })
-          .finally(() => {
-            autoFetchingSub.set(false);
-          });
-      }
+    if (
+      det &&
+      !episodeLoading() &&
+      !det.transcript &&
+      sipSettings().autoFetchSubtitles !== false &&
+      !autoFetchedIds.has(det.episode.id)
+    ) {
+      const targetId = det.episode.id;
+      autoFetchedIds.add(targetId);
+      autoFetchingSub.set(true);
+      void sipApi
+        .fetchTranscript(targetId)
+        .then((res) => {
+          const nextId = res.episodeId || targetId;
+          const curId = activeEpisodeDetail()?.episode.id;
+          if (
+            (res.transcript || res.hasSharedGuide || res.hasSharedArticle) &&
+            (curId === targetId || curId === nextId)
+          ) {
+            void openEpisode(nextId);
+          }
+        })
+        .catch(() => {
+          // Quiet fallback; user sees single "开始识别字幕" CTA
+        })
+        .finally(() => {
+          autoFetchingSub.set(false);
+        });
     }
 
     // SubCast-style automatic streaming translation when a foreign transcript is ready in bilingual/Chinese mode
@@ -434,6 +554,19 @@ export function MediaWorkspace() {
     };
   });
 
+  function withStreamTimeout<T>(promise:Promise<T>,videoId:string,ms=35_000):Promise<T>{
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{
+        void sipApi.cancelAiJob({requestId:`yt-stream:${videoId}`}).catch(()=>{});
+        reject(new Error("获取视频地址超时，请检查网络或代理"));
+      },ms);
+      promise.then(
+        val=>{clearTimeout(timer);resolve(val);},
+        err=>{clearTimeout(timer);reject(err);}
+      );
+    });
+  }
+
   function scheduleNativeStallWatch(videoId:string,mode:YoutubeStreamMode,req:number){
     clearNativeStallTimer();
     nativeStallTimer=setTimeout(()=>{
@@ -444,6 +577,86 @@ export function MediaWorkspace() {
     },14_000);
   }
 
+  function startNativeWatchdog(videoId:string,req:number){
+    clearNativeWatchTimer();
+    nativeStuckAt=0;
+    nativeNudged=false;
+    nativeWatchLastT=currentTime();
+    nativeWatchTimer=setInterval(()=>{
+      if(req!==playRequestId || videoMode()!=="native" || !videoStreamUrl()){
+        clearNativeWatchTimer();
+        return;
+      }
+      if(paused() || resolvingStream()){
+        nativeStuckAt=0;
+        nativeNudged=false;
+        nativeWatchLastT=currentTime();
+        return;
+      }
+      const ct=currentTime();
+      if(Math.abs(ct-nativeWatchLastT)>0.2){
+        nativeWatchLastT=ct;
+        nativeStuckAt=0;
+        nativeNudged=false;
+        return;
+      }
+      if(nativeStuckAt===0){
+        nativeStuckAt=Date.now();
+        return;
+      }
+      const elapsed=Date.now()-nativeStuckAt;
+      if(elapsed>=22_000){
+        clearNativeWatchTimer();
+        void recoverNativeVideo(videoId);
+      }else if(elapsed>=10_000 && !nativeNudged){
+        nativeNudged=true;
+        videoBuffering.set(true);
+        videoRef?.seek(Math.max(0,ct+0.05));
+      }
+    },2_000);
+  }
+
+  function scheduleNativeExpiryRefresh(
+    videoId:string,
+    mode:YoutubeStreamMode,
+    expiresAt:number|undefined,
+    req:number
+  ){
+    clearNativeExpiryTimer();
+    if(!expiresAt || !Number.isFinite(expiresAt))return;
+    const delay=expiresAt*1000-Date.now()-15*60_000;
+    if(delay<=5_000)return;
+    nativeExpiryTimer=setTimeout(()=>{
+      nativeExpiryTimer=undefined;
+      if(req!==playRequestId || videoMode()!=="native")return;
+      if(activeEpisodeDetail()?.episode.videoId!==videoId)return;
+      void sipApi.resolveVideoStream(videoId,true,mode).then(freshRes=>{
+        if(req!==playRequestId || videoMode()!=="native")return;
+        if(activeEpisodeDetail()?.episode.videoId!==videoId)return;
+        if(paused() && freshRes.url){
+          resumeVideo=currentTime();
+          videoStreamUrl.set(freshRes.url);
+          scheduleNativeExpiryRefresh(videoId,mode,freshRes.expiresAt,req);
+        }
+      }).catch(()=>{});
+    },Math.min(delay,2_000_000_000));
+  }
+
+  async function recoverNativeVideo(videoId:string){
+    if(activeEpisodeDetail()?.episode.videoId!==videoId)return;
+    const curMode=nativeStreamMode();
+    const canRefreshSame=
+      nativeLoadedOnce &&
+      curMode!==null &&
+      Date.now()-lastNativeRefreshAt>45_000;
+    if(canRefreshSame){
+      lastNativeRefreshAt=Date.now();
+      await loadNativeVideoStream(videoId,curMode,true);
+      return;
+    }
+    await failoverNativeVideo(videoId,curMode);
+  }
+
   async function failoverNativeVideo(videoId:string,failedMode?:YoutubeStreamMode|null){
     const curMode=failedMode!==undefined?failedMode:nativeStreamMode();
     const next=nextNativeStreamMode(curMode);
@@ -451,7 +664,18 @@ export function MediaWorkspace() {
       await loadNativeVideoStream(videoId,next,true);
       return;
     }
-    switchToEmbedMode("原生流播放受限，已自动切换为 YouTube 官方播放器");
+    if(!embedFallbackAttempted && isValidYoutubeId(videoId) && !sessionEmbedBlocked.has(videoId)){
+      embedFallbackAttempted=true;
+      switchToEmbedMode("原生流播放受限，已自动切换为 YouTube 官方播放器");
+      return;
+    }
+    clearAllMediaTimers();
+    resolvingStream.set(false);
+    videoBuffering.set(false);
+    paused.set(true);
+    videoStreamUrl.set(null);
+    nativeStreamMode.set(null);
+    notify("视频无法播放：请检查网络或代理设置后重试","error");
   }
 
   async function loadNativeVideoStream(
@@ -459,34 +683,43 @@ export function MediaWorkspace() {
     startMode?:YoutubeStreamMode,
     fresh=false
   ){
-    if(!startMode && sessionPreferEmbed.has(videoId)){
+    if(!startMode && preferEmbedFor(videoId)){
       switchToEmbedMode();
       return;
     }
     const mode=startMode ?? "native-hls";
     const req=++playRequestId;
-    clearNativeStallTimer();
+    clearAllMediaTimers();
     playAnchorSec=currentTime();
     videoMode.set("native");
     nativeStreamMode.set(mode);
+    nativeLoadedOnce=false;
     embedError.set(null);
     embedReady.set(false);
     paused.set(false);
     resolvingStream.set(true);
     videoBuffering.set(true);
     try{
-      const res=await sipApi.resolveVideoStream(videoId,fresh,mode);
+      const res=await withStreamTimeout(sipApi.resolveVideoStream(videoId,fresh,mode),videoId);
       if(req!==playRequestId)return;
       resumeVideo=currentTime();
       videoStreamUrl.set(res.url);
       if(res.duration && res.duration>0)duration.set(res.duration);
       scheduleNativeStallWatch(videoId,mode,req);
+      scheduleNativeExpiryRefresh(videoId,mode,res.expiresAt,req);
     }catch(err){
       if(req!==playRequestId)return;
-      clearNativeStallTimer();
+      clearAllMediaTimers();
       if(isYoutubeBotCheckError(err)){
-        sessionPreferEmbed.add(videoId);
-        switchToEmbedMode("已切换为 YouTube 官方播放器播放");
+        if(!embedFallbackAttempted && isValidYoutubeId(videoId) && !sessionEmbedBlocked.has(videoId)){
+          embedFallbackAttempted=true;
+          switchToEmbedMode("已切换为 YouTube 官方播放器播放");
+          return;
+        }
+        resolvingStream.set(false);
+        videoBuffering.set(false);
+        paused.set(true);
+        notify("YouTube 要求验证登录，请在设置中登录 YouTube 或在浏览器打开","error");
         return;
       }
       const next=nextNativeStreamMode(mode);
@@ -494,7 +727,7 @@ export function MediaWorkspace() {
         await loadNativeVideoStream(videoId,next,true);
         return;
       }
-      switchToEmbedMode("原生流播放受限，已自动切换为 YouTube 官方播放器");
+      await failoverNativeVideo(videoId,mode);
     }finally{
       if(req===playRequestId){
         resolvingStream.set(false);
@@ -561,13 +794,23 @@ export function MediaWorkspace() {
       if (embedError()) {
         embedError.set(null);
         embedReady.set(false);
+        embedStarted = false;
         embedStartSec.set(Math.floor(currentTime()));
         videoBuffering.set(true);
         paused.set(false);
+        startEmbedTimers(ep.videoId);
         embedReloadNonce.update((n) => n + 1);
         return;
       }
-      if (!embedReady()) return;
+      if (!embedReady()) {
+        if (!paused()) {
+          clearEmbedTimers();
+          videoBuffering.set(false);
+          paused.set(true);
+          videoMode.set("native");
+        }
+        return;
+      }
       if (paused()) {
         videoBuffering.set(true);
         paused.set(false);
@@ -588,7 +831,10 @@ export function MediaWorkspace() {
     // Clicking while resolving or buffering cancels cleanly (Spotify/SubCast best practice)
     if (!paused() && (resolvingStream() || audioBuffering() || videoBuffering())) {
       playRequestId++;
-      clearNativeStallTimer();
+      clearAllMediaTimers();
+      if (ep.videoId && resolvingStream()) {
+        void sipApi.cancelAiJob({ requestId: `yt-stream:${ep.videoId}` }).catch(() => {});
+      }
       resolvingStream.set(false);
       audioBuffering.set(false);
       videoBuffering.set(false);
@@ -609,7 +855,8 @@ export function MediaWorkspace() {
       return;
     }
     if (ep.videoId) {
-      void loadNativeVideoStream(ep.videoId);
+      if (preferEmbedFor(ep.videoId)) switchToEmbedMode();
+      else void loadNativeVideoStream(ep.videoId);
       return;
     }
     if (ep.audioUrl) {
@@ -667,7 +914,8 @@ export function MediaWorkspace() {
       return;
     }
     if (ep?.videoId) {
-      void loadNativeVideoStream(ep.videoId);
+      if (preferEmbedFor(ep.videoId)) switchToEmbedMode();
+      else void loadNativeVideoStream(ep.videoId);
       return;
     }
     if (ep?.audioUrl) {
@@ -715,16 +963,77 @@ export function MediaWorkspace() {
     notify("已复制完整双语逐字稿");
   }
 
+  function fallbackFromEmbed(vid:string|null|undefined,message:string){
+    clearEmbedTimers();
+    embedReady.set(false);
+    videoBuffering.set(false);
+    if(vid && !embedFallbackAttempted){
+      embedFallbackAttempted=true;
+      sessionPreferNative.add(vid);
+      notify(`${message}，正在切换原生直连流…`);
+      void loadNativeVideoStream(vid,"native-hls",false);
+      return;
+    }
+    paused.set(true);
+    embedError.set(message);
+  }
+
   function handleEmbedMessage(raw: string) {
     const msg = parseYoutubeEmbedMessage(raw);
     if (!msg) return;
+    const vid = activeEpisodeDetail()?.episode.videoId;
     if (msg.type === "ready") {
       embedReady.set(true);
       embedError.set(null);
-      videoBuffering.set(false);
       if (msg.duration > 0) duration.set(msg.duration);
       sendEmbedCmd({ type: "setRate", rate: Math.min(2, rate()) });
       sendEmbedCmd({ type: "setVolume", volume: level(), muted: muted() });
+      if (!paused()) {
+        sendEmbedCmd({ type: "play" });
+      } else {
+        videoBuffering.set(false);
+      }
+      return;
+    }
+    if (msg.type === "surface-click") {
+      surface.press(1);
+      return;
+    }
+    if (msg.type === "surface-dblclick") {
+      surface.press(2);
+      return;
+    }
+    if (msg.type === "surface-move") {
+      surface.wake();
+      return;
+    }
+    if (msg.type === "key") {
+      switch (msg.key) {
+        case " ":
+          playerAction("toggle");
+          break;
+        case "f":
+        case "F":
+          playerAction("full");
+          break;
+        case "Escape":
+          playerAction("exit");
+          break;
+        case "ArrowLeft":
+          playerAction("shortBack");
+          break;
+        case "ArrowRight":
+          playerAction("shortForward");
+          break;
+        case "m":
+        case "M":
+          playerAction("mute");
+          break;
+        case "c":
+        case "C":
+          playerAction("captions");
+          break;
+      }
       return;
     }
     if (msg.type === "state") {
@@ -733,16 +1042,43 @@ export function MediaWorkspace() {
         currentTime.set(msg.currentTime);
         playhead.set(msg.currentTime);
       }
+      if (embedBufferTimer !== undefined) {
+        clearTimeout(embedBufferTimer);
+        embedBufferTimer = undefined;
+      }
       if (msg.state === 1) {
+        embedStarted = true;
+        clearEmbedTimers();
         paused.set(false);
         videoBuffering.set(false);
       } else if (msg.state === 2) {
+        embedStarted = true;
+        clearEmbedTimers();
         paused.set(true);
         videoBuffering.set(false);
         persistPosition(true);
       } else if (msg.state === 3) {
+        embedStarted = true;
+        if (embedStartTimer !== undefined) {
+          clearTimeout(embedStartTimer);
+          embedStartTimer = undefined;
+        }
+        if (embedWarmTimer !== undefined) {
+          clearTimeout(embedWarmTimer);
+          embedWarmTimer = undefined;
+        }
         videoBuffering.set(true);
+        if (vid && !paused()) {
+          embedBufferTimer = setTimeout(() => {
+            embedBufferTimer = undefined;
+            if (videoMode() !== "embed" || paused() || !videoBuffering()) return;
+            if (activeEpisodeDetail()?.episode.videoId !== vid) return;
+            markEmbedUnreachable(true);
+            fallbackFromEmbed(vid, "YouTube 官方播放器缓冲超时");
+          }, 20_000);
+        }
       } else if (msg.state === 0) {
+        clearEmbedTimers();
         paused.set(true);
         videoBuffering.set(false);
         listening.end();
@@ -750,6 +1086,8 @@ export function MediaWorkspace() {
       return;
     }
     if (msg.type === "time") {
+      embedStarted = true;
+      clearEmbedTimers();
       currentTime.set(msg.currentTime);
       listening.progress(msg.currentTime, activeSegmentIndex());
       persistPosition();
@@ -758,16 +1096,13 @@ export function MediaWorkspace() {
       return;
     }
     if (msg.type === "error") {
-      embedReady.set(false);
-      videoBuffering.set(false);
-      paused.set(true);
-      const vid = activeEpisodeDetail()?.episode.videoId;
-      if (vid && (msg.code === 101 || msg.code === 150) && !sessionPreferEmbed.has(vid) && !videoStreamUrl()) {
-        notify("作者限制嵌入播放，正在尝试原生直连流…");
-        void loadNativeVideoStream(vid, "proxy-hls", true);
-        return;
+      if (vid && (msg.code === 101 || msg.code === 150 || msg.code === 152 || msg.code === 153)) {
+        sessionEmbedBlocked.add(vid);
       }
-      embedError.set(youtubeErrorMessage(msg.code));
+      if (msg.code === "timeout" || msg.code === "api-load") {
+        markEmbedUnreachable(msg.code === "api-load");
+      }
+      fallbackFromEmbed(vid, youtubeErrorMessage(msg.code));
     }
   }
 
@@ -782,9 +1117,7 @@ export function MediaWorkspace() {
               ? surface.visible()
                 ? 84
                 : 34
-              : videoMode() === "embed"
-                ? 48
-                : 14,
+              : 14,
             zIndex: 12,
           }}
         >
@@ -810,28 +1143,37 @@ export function MediaWorkspace() {
               </Text>
             </If>
             <If when={subMode() !== "zh" || !liveSubtitle()?.zh}>
-              <Text
-                class={
+              {(() => {
+                const origTxt = liveSubtitle()!.orig;
+                const isEn = isNonChineseText(origTxt);
+                const baseOrigSize =
                   zhFirst() && Boolean(liveSubtitle()?.zh)
-                    ? "text-white/80 text-center"
-                    : "text-white font-medium text-center"
-                }
-                style={{
-                  fontSize:
-                    zhFirst() && Boolean(liveSubtitle()?.zh)
-                      ? mediaFullscreen()
-                        ? subFontSize() + 2
-                        : Math.max(12, subFontSize() - 2)
-                      : mediaFullscreen()
-                        ? subFontSize() + 5
-                        : subFontSize(),
-                  lineHeight: Math.round(
-                    (mediaFullscreen() ? subFontSize() + 4 : subFontSize()) * 1.4
-                  ),
-                }}
-              >
-                {liveSubtitle()!.orig}
-              </Text>
+                    ? mediaFullscreen()
+                      ? subFontSize() + 2
+                      : Math.max(12, subFontSize() - 2)
+                    : mediaFullscreen()
+                      ? subFontSize() + 5
+                      : subFontSize();
+                const finalOrigSize = isEn
+                  ? resolveEnglishFontSize(baseOrigSize, sipSettings().englishFontSizeOffset, 11, 32)
+                  : baseOrigSize;
+                return (
+                  <Text
+                    class={
+                      zhFirst() && Boolean(liveSubtitle()?.zh)
+                        ? "text-white/80 text-center"
+                        : "text-white font-medium text-center"
+                    }
+                    style={{
+                      fontFamily: isEn ? activeEnglishFontFamily() : activeFontFamily(),
+                      fontSize: finalOrigSize,
+                      lineHeight: Math.round(finalOrigSize * 1.4),
+                    }}
+                  >
+                    {origTxt}
+                  </Text>
+                );
+              })()}
             </If>
             <If when={!zhFirst() && subMode() !== "en" && Boolean(liveSubtitle()?.zh)}>
               <Text
@@ -922,7 +1264,8 @@ export function MediaWorkspace() {
             <View
               onPress={() => listening.jump(currentTime() - 15)}
               role="button"
-              style={{ flexShrink: 0 }}
+              tooltip={<SipTooltip label="后退 15 秒" placement="top" />}
+              style={{ flexShrink: 0, cursor: "pointer" }}
               class="flex-row items-center gap-0.5 px-1 py-1 rounded-md active:bg-black/10"
             >
               <Ico
@@ -943,7 +1286,8 @@ export function MediaWorkspace() {
             <View
               onPress={() => listening.jump(currentTime() + 30)}
               role="button"
-              style={{ flexShrink: 0 }}
+              tooltip={<SipTooltip label="前进 30 秒" placement="top" />}
+              style={{ flexShrink: 0, cursor: "pointer" }}
               class="flex-row items-center gap-0.5 px-1 py-1 rounded-md active:bg-black/10"
             >
               <Text
@@ -1145,10 +1489,8 @@ export function MediaWorkspace() {
                       baseUrl={YOUTUBE_EMBED_FALLBACK_ORIGIN}
                       onMessage={(e) => handleEmbedMessage(e.data)}
                       onError={() => {
-                        embedReady.set(false);
-                        videoBuffering.set(false);
-                        paused.set(true);
-                        embedError.set("无法加载 YouTube 播放器，请检查网络或代理");
+                        markEmbedUnreachable(true);
+                        fallbackFromEmbed(det()?.episode.videoId, "无法加载 YouTube 播放器");
                       }}
                       class="w-full h-full"
                     />
@@ -1167,13 +1509,32 @@ export function MediaWorkspace() {
                     )}&r=${embedReloadNonce()}`}
                     onMessage={(e) => handleEmbedMessage(e.data)}
                     onError={() => {
-                      embedReady.set(false);
-                      videoBuffering.set(false);
-                      paused.set(true);
-                      embedError.set("无法加载 YouTube 播放器，请检查网络或代理");
+                      markEmbedUnreachable(true);
+                      fallbackFromEmbed(det()?.episode.videoId, "无法加载 YouTube 播放器");
                     }}
                     class="w-full h-full"
                   />
+                </If>
+                <If when={!embedReady() && !embedError() && !paused()}>
+                  <View
+                    class="pointer-events-none absolute inset-0 items-center justify-center gap-2.5"
+                    style={{ backgroundColor: "rgba(12, 11, 10, 0.45)", zIndex: 11 }}
+                  >
+                    <View
+                      class="w-12 h-12 rounded-full items-center justify-center"
+                      style={{ backgroundColor: "rgba(18, 17, 16, 0.78)" }}
+                    >
+                      <SipSpinner
+                        size={22}
+                        color="#FFFFFF"
+                        trackColor="rgba(255,255,255,0.22)"
+                        strokeWidth={2.4}
+                      />
+                    </View>
+                    <Text class="text-[12px] font-medium text-white/90">
+                      正在连接 YouTube 播放器…
+                    </Text>
+                  </View>
                 </If>
                 <If when={Boolean(embedError())}>
                   {(errMsg) => (
@@ -1189,9 +1550,13 @@ export function MediaWorkspace() {
                           onPress={() => {
                             embedError.set(null);
                             embedReady.set(false);
+                            embedStarted = false;
+                            embedFallbackAttempted = false;
                             embedStartSec.set(Math.floor(currentTime()));
                             videoBuffering.set(true);
                             paused.set(false);
+                            const vid = det()?.episode.videoId;
+                            if (vid) startEmbedTimers(vid);
                             embedReloadNonce.update((n) => n + 1);
                           }}
                           role="button"
@@ -1203,7 +1568,10 @@ export function MediaWorkspace() {
                         <View
                           onPress={() => {
                             const vid = det()?.episode.videoId;
-                            if (vid) void loadNativeVideoStream(vid, "proxy-hls", true);
+                            if (vid) {
+                              sessionPreferNative.add(vid);
+                              void loadNativeVideoStream(vid, "native-hls", true);
+                            }
                           }}
                           role="button"
                           style={{ cursor: "pointer" }}
@@ -1280,9 +1648,14 @@ export function MediaWorkspace() {
                     }}
                     onLoad={(e) => {
                       clearNativeStallTimer();
+                      nativeLoadedOnce = true;
                       if (e.duration > 0) duration.set(e.duration);
                       if(resumeVideo>0 && (!e.duration || resumeVideo<e.duration))videoRef?.seek(resumeVideo);
                       resumeVideo=0;
+                      const vid = det()?.episode.videoId;
+                      if (vid && videoMode() === "native") {
+                        startNativeWatchdog(vid, playRequestId);
+                      }
                     }}
                     onBuffer={(e) => {
                       if (!paused()) videoBuffering.set(e.isBuffering);
@@ -1299,20 +1672,25 @@ export function MediaWorkspace() {
                           Math.abs(e.currentTime - playAnchorSec) >= 0.05)
                       ) {
                         clearNativeStallTimer();
+                        nativeLoadedOnce = true;
+                        nativeStuckAt = 0;
+                        nativeNudged = false;
+                        nativeWatchLastT = e.currentTime;
                         videoBuffering.set(false);
                       }
                     }}
                     onEnd={() => {
-                      clearNativeStallTimer();
+                      clearAllMediaTimers();
                       videoBuffering.set(false);
                       paused.set(true);
                       listening.end();
                     }}
                     onError={() => {
                       clearNativeStallTimer();
+                      clearNativeWatchTimer();
                       const vid = det()?.episode.videoId;
                       if (vid && videoMode() === "native") {
-                        void failoverNativeVideo(vid);
+                        void recoverNativeVideo(vid);
                         return;
                       }
                       videoBuffering.set(false);
@@ -1414,6 +1792,7 @@ export function MediaWorkspace() {
                 <View
                   onPress={() => sidebarVisible.update((v) => !v)}
                   role="button"
+                  tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起侧栏" : "展开侧栏")} />}
                   style={{ cursor: "pointer", flexShrink: 0 }}
                   class="p-1.5 rounded-md hover:bg-muted active:opacity-75"
                 >
@@ -1464,6 +1843,7 @@ export function MediaWorkspace() {
                     <View
                       onPress={() => sidebarVisible.update((v) => !v)}
                       role="button"
+                      tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起侧栏" : "展开侧栏")} />}
                       style={{ cursor: "pointer", flexShrink: 0 }}
                       class="p-1.5 rounded-md hover:bg-muted active:opacity-75"
                     >
@@ -1503,10 +1883,12 @@ export function MediaWorkspace() {
                     <View
                       onPress={() => void toggleFavorite()}
                       role="button"
+                      tooltip={<SipTooltip label={() => (det().isFavorite ? "取消收藏单集" : "收藏单集")} />}
+                      style={{ cursor: "pointer" }}
                       class={
                         det().isFavorite
-                          ? "p-1.5 rounded-md bg-muted"
-                          : "p-1.5 rounded-md active:bg-muted"
+                          ? "p-1.5 rounded-md bg-muted hover:bg-accent active:opacity-75"
+                          : "p-1.5 rounded-md hover:bg-accent active:opacity-75"
                       }
                     >
                       <Ico
@@ -1523,10 +1905,12 @@ export function MediaWorkspace() {
                     <View ref={moreMenuOpenAnchor.ref}
                       onPress={() => moreMenuOpen.update((v) => !v)}
                       role="button"
+                      tooltip={<SipTooltip label="单集更多操作" disabled={moreMenuOpen} />}
+                      style={{ cursor: "pointer" }}
                       class={
                         moreMenuOpen()
                           ? "p-1.5 rounded-md bg-muted"
-                          : "p-1.5 rounded-md active:bg-muted"
+                          : "p-1.5 rounded-md hover:bg-accent active:opacity-75"
                       }
                     >
                       <Ico icon={Ellipsis} size={15} class="text-muted-foreground" />
@@ -1579,8 +1963,13 @@ export function MediaWorkspace() {
                           moreMenuOpen.set(false);
                           const vid = det().episode.videoId!;
                           if (videoMode() === "native") {
+                            sessionPreferNative.delete(vid);
+                            sessionEmbedBlocked.delete(vid);
+                            embedFallbackAttempted = false;
                             switchToEmbedMode();
                           } else {
+                            clearEmbedTimers();
+                            sessionPreferNative.add(vid);
                             embedReady.set(false);
                             embedError.set(null);
                             videoMode.set("native");

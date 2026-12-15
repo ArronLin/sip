@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on nsh primitives (signal, Text, View), sipApi, appStore (notify, settingsSubTab, sipSettings, updateSipTypography), xBookmarks store (refreshXStatus), PlatformIcon, SipButton, SocialXTab, SocialPlatformTab, SocialMorePlatformsTab, SocialLoginDialog, JikeFollowsDialog, and Icons
- * [OUTPUT]: exports SettingsSocialPanel 6-tab social platform center ([X] [微博] [即刻] [知乎] [小红书] [更多平台]) uniting login, inline per-platform subscriptions, X Bookmarks, and collapsed advanced options
+ * [INPUT]: depends on nsh primitives (signal, Text, View), sipApi, appStore (notify, settingsSubTab, sipSettings, updateSipTypography), xBookmarks store (refreshXStatus), socialMeta (SHOW_XHS_UI_ENTRY), PlatformIcon, SipButton, SocialXTab, SocialPlatformTab, SocialMorePlatformsTab, SocialLoginDialog, JikeFollowsDialog, and Icons
+ * [OUTPUT]: exports SettingsSocialPanel social platform center ([X] [微博] [即刻] [知乎] [更多平台], with feature-flagged [小红书]) uniting login, inline per-platform subscriptions, X Bookmarks, and collapsed advanced options
  * [POS]: Mounted as Settings › 社交平台 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -14,6 +14,7 @@ import {
 } from "../store/appStore";
 import { refreshXStatus } from "../store/xBookmarks";
 import type { SocialConfigStatus } from "../types";
+import { SHOW_XHS_UI_ENTRY } from "../utils/socialMeta";
 import { Globe, Ico } from "./Icons";
 import {
   JikeFollowsDialog,
@@ -47,7 +48,7 @@ const SOCIAL_TABS: { id: SocialTabId; label: string }[] = [
   { id: "weibo", label: "微博" },
   { id: "jike", label: "即刻" },
   { id: "zhihu", label: "知乎" },
-  { id: "xiaohongshu", label: "小红书" },
+  ...(SHOW_XHS_UI_ENTRY ? [{ id: "xiaohongshu" as const, label: "小红书" }] : []),
   { id: "more", label: "更多平台" },
 ];
 
@@ -82,7 +83,7 @@ export function SettingsSocialPanel() {
       raw === "weibo" ||
       raw === "jike" ||
       raw === "zhihu" ||
-      raw === "xiaohongshu" ||
+      (SHOW_XHS_UI_ENTRY && raw === "xiaohongshu") ||
       raw === "more"
     ) {
       return raw;

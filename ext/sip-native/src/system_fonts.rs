@@ -42,6 +42,10 @@ const HIDDEN_OR_SYMBOL_FAMILIES: &[&str] = &[
     "Wingdings 3",
     "Zapf Dingbats",
     "Apple Symbols",
+    "Bodoni Ornaments",
+    "Symbol",
+    "System Font",
+    "MT Extra",
 ];
 
 const KNOWN_CJK_FAMILY_KEYWORDS: &[&str] = &[

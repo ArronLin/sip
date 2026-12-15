@@ -1,11 +1,13 @@
 /**
  * [INPUT]: depends on SocialPostMeta, SocialVideoMeta, SocialLinkCard, RssArticle from ../types and bookServer from ../store/bookStore
- * [OUTPUT]: exports MAC_SAFARI_UA, SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, extractSocialThumbnail, extractArticleThumbnail, extractArticleMediaFlags, parseSocialMeta, platformBadgeMeta, inferSocialAuthPlatform, stripLegacyQuotedTail, extractSocialPlainText, and prepareSocialArticleView
+ * [OUTPUT]: exports SHOW_XHS_UI_ENTRY, MAC_SAFARI_UA, SOCIAL_PLATFORM_REGISTRY, resolveSocialMediaUrl, extractSocialThumbnail, extractArticleThumbnail, extractArticleMediaFlags, parseSocialMeta, platformBadgeMeta, inferSocialAuthPlatform, stripLegacyQuotedTail, extractSocialPlainText, prepareSocialArticleView, formatDisplaySocialHandle, and dedupeSocialSummary
  * [POS]: Single source of truth for parsing structured social envelopes, normalizing/re-signing proxy media URLs, inferring auth prompts, cleaning legacy quote pollution, and deduplicating social headlines across StreamList, ArticleReader, SocialStreamView, Sidebar, PreviewDrawer, DiscoverView, and SocialLoginDialog
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { bookServer } from "../store/bookStore";
 import type { RssArticle, SocialLinkCard, SocialPostMeta, SocialVideoMeta } from "../types";
+
+export const SHOW_XHS_UI_ENTRY = false;
 
 export type SocialDisplayHint = "microblog" | "forum" | "visual" | "longform";
 
@@ -332,6 +334,69 @@ export function extractSocialThumbnail(
     }
   }
   return null;
+}
+
+const INTERNAL_SOCIAL_ID_RE =
+  /^(?:(?:uid|id)[:_-]?\d+|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,})$/i;
+
+/**
+ * Formats a social handle for reader/stream UI display, suppressing raw internal user IDs
+ * (such as Weibo `uid:1288345514` or Jike UUIDs) and redundant handles identical to the author name.
+ */
+export function formatDisplaySocialHandle(
+  handle?: string | null,
+  author?: string | null,
+): string {
+  const raw = (handle ?? "").trim();
+  if (!raw) return "";
+  const bare = raw.replace(/^@+/, "").trim();
+  if (!bare) return "";
+  if (INTERNAL_SOCIAL_ID_RE.test(bare) || INTERNAL_SOCIAL_ID_RE.test(raw)) {
+    return "";
+  }
+  const cleanAuthor = (author ?? "").trim().replace(/^@+/, "").toLowerCase();
+  if (cleanAuthor && bare.toLowerCase() === cleanAuthor) {
+    return "";
+  }
+  return raw;
+}
+
+/**
+ * Removes verbatim or ellipsis-truncated headline duplication from social stream summaries
+ * while preserving genuinely additional body lines beneath hashtag/topic headers.
+ */
+export function dedupeSocialSummary(title?: string | null, summary?: string | null): string {
+  const rawSummary = (summary ?? "").trim();
+  if (!rawSummary) return "";
+  const cleanTitle = (title ?? "")
+    .replace(/\s*(?:\u2026|\.{2,})\s*$/u, "")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+  if (!cleanTitle) return rawSummary;
+
+  const lines = rawSummary
+    .split(/\r?\n+/)
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean);
+  if (lines.length >= 2) {
+    const first = lines[0];
+    if (first === cleanTitle || (cleanTitle.length >= 4 && first.startsWith(cleanTitle))) {
+      const rest = lines.slice(1).join(" ").trim();
+      if (!rest) return "";
+      const restClean = rest.replace(/\s+/g, "");
+      const titleClean = cleanTitle.replace(/\s+/g, "");
+      if (restClean === titleClean) return "";
+      return rest;
+    }
+  }
+
+  const flatTitle = cleanTitle.replace(/\s+/g, "");
+  const flatSummary = rawSummary.replace(/\s+/g, "");
+  if (flatSummary === flatTitle) return "";
+  if (flatTitle.length >= 8 && flatSummary.startsWith(flatTitle)) {
+    return "";
+  }
+  return rawSummary;
 }
 
 /** 统一列表缩略图提取（兼容社交动态与普通 RSS/文章 HTML 首图兜底）。 */
@@ -691,7 +756,14 @@ export function inferSocialAuthPlatform(
   hintUrl?: string | null,
 ): "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | null {
   const msg = String(err ?? "").toLowerCase();
-  if (msg.includes("账号本身不可用") || msg.includes("不存在或已改名") || msg.includes("已被封禁")) {
+  if (
+    msg.includes("账号本身不可用") ||
+    msg.includes("不存在或已改名") ||
+    msg.includes("已被封禁") ||
+    msg.includes("已设为私密") ||
+    msg.includes("暂无公开推文") ||
+    msg.includes("安全熔断中")
+  ) {
     return null;
   }
   const hint = (hintUrl ?? "").toLowerCase();

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: SIP_ACCENT 与 SIP_THEMES 提供外观与主题预设。depends on nsh primitives (colorScheme, Text, View), appStore (activeChannel, activeColorMode, activeThemeId, selectChannel, setAppColorMode, setAppTheme, sipSettings, updateSipTypography), SettingsSwitchRow, Icons
- * [OUTPUT]: exports SettingsAppearanceSection managing 5 four-character themes, Light/Dark/System mode, 5 sidebar module visibility switches, and stream list density/thumbnail/summary display
+ * [INPUT]: SIP_ACCENT 与 SIP_THEMES 提供外观与主题预设。depends on nsh primitives (colorScheme, Text, View), appStore (activeChannel, activeColorMode, activeThemeId, openKnowledgeHub, selectChannel, setAppColorMode, setAppTheme, sipSettings, updateSipTypography), SettingsSwitchRow, Icons
+ * [OUTPUT]: exports SettingsAppearanceSection managing 5 four-character themes, Light/Dark/System mode, 书房与侧栏栏目开关（收藏内 X 书签标签页、知识本金句/生词本/学习统计子标签页与动态开关）, and stream list density/thumbnail/summary display
  * [POS]: Mounted as Settings › 外观与界面 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,6 +9,7 @@ import {
   activeChannel,
   activeColorMode,
   activeThemeId,
+  openKnowledgeHub,
   selectChannel,
   setAppColorMode,
   setAppTheme,
@@ -151,11 +152,11 @@ export function SettingsAppearanceSection() {
         </View>
       </View>
 
-      {/* Sidebar Modules Card */}
+      {/* Sidebar & Study Hub Modules Card */}
       <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
         <View class="flex-row items-center gap-2">
           <Ico icon={SlidersHorizontal} size={14} class={SIP_ACCENT.icon} />
-          <Text class="text-[14px] font-semibold text-foreground">侧栏功能模块</Text>
+          <Text class="text-[14px] font-semibold text-foreground">侧栏与书房栏目</Text>
           <Text class="text-[12px] text-muted-foreground">
             · 关闭后仍可通过 ⌘K 命令面板直达
           </Text>
@@ -163,57 +164,69 @@ export function SettingsAppearanceSection() {
 
         <View class="rounded-xl border border-border bg-sidebar overflow-hidden">
           <SettingsSwitchRow
+            testID="toggle-show-x-bookmarks"
+            title="在「收藏」中显示「X 书签」标签页"
+            desc="开启后在书房「收藏」顶部提供 X 书签切换；关闭后仅显示站内收藏"
+            checked={() => s().showXBookmarks !== false}
+            onToggle={() => {
+              const next = !(s().showXBookmarks !== false);
+              void updateSipTypography({ showXBookmarks: next });
+              if (!next && activeChannel().mode === "x_bookmarks") {
+                void selectChannel({ mode: "bookmarks", label: "收藏" });
+              }
+            }}
+          />
+          <SettingsSwitchRow
             testID="toggle-show-highlights"
-            title="显示「金句」"
-            desc="在侧栏展示划线笔记库与海报工坊入口"
+            borderedTop
+            title="「知识本」显示「金句」标签页"
+            desc="展示跨模态划线摘录与海报工坊；三项全关将自动隐藏侧栏「知识本」"
             checked={() => s().showHighlights}
             onToggle={() => {
               const next = !s().showHighlights;
               void updateSipTypography({ showHighlights: next });
               if (!next && activeChannel().mode === "highlights") {
-                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                if (s().showVocab || s().showStats !== false) {
+                  void openKnowledgeHub();
+                } else {
+                  void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                }
               }
             }}
           />
           <SettingsSwitchRow
             testID="toggle-show-vocab"
             borderedTop
-            title="显示「生词本」"
-            desc="在侧栏展示词卡收藏与间隔复习入口"
+            title="「知识本」显示「生词本」标签页"
+            desc="展示词卡收藏、间隔复习与侧栏待复习提醒"
             checked={() => s().showVocab}
             onToggle={() => {
               const next = !s().showVocab;
               void updateSipTypography({ showVocab: next });
               if (!next && activeChannel().mode === "vocab") {
-                void selectChannel({ mode: "qiaomu", label: "今日精选" });
-              }
-            }}
-          />
-          <SettingsSwitchRow
-            testID="toggle-show-x-bookmarks"
-            borderedTop
-            title="显示「X 书签」"
-            desc="在侧栏展示 X 书签与外链文章归档"
-            checked={() => s().showXBookmarks !== false}
-            onToggle={() => {
-              const next = !(s().showXBookmarks !== false);
-              void updateSipTypography({ showXBookmarks: next });
-              if (!next && activeChannel().mode === "x_bookmarks") {
-                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                if (s().showHighlights || s().showStats !== false) {
+                  void openKnowledgeHub();
+                } else {
+                  void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                }
               }
             }}
           />
           <SettingsSwitchRow
             testID="toggle-show-stats"
             borderedTop
-            title="显示「学习统计」"
-            desc="在侧栏展示跨模态阅读时长与热力图工作台"
+            title="「知识本」显示「学习统计」标签页"
+            desc="展示跨模态阅读时长、热力图与 AI 学习画像"
             checked={() => s().showStats !== false}
             onToggle={() => {
               const next = !(s().showStats !== false);
               void updateSipTypography({ showStats: next });
               if (!next && activeChannel().mode === "stats") {
-                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                if (s().showHighlights || s().showVocab) {
+                  void openKnowledgeHub();
+                } else {
+                  void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                }
               }
             }}
           />

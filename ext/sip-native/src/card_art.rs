@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 四款内置字体、cosmic_text、tiny_skia 和 image。
- * [OUTPUT]: 提供 Joka 主题、字体匹配、排版度量、绘图和 PNG 编码。
- * [POS]: 多页卡片和单张海报共用画布。不读网络，不写文件。
+ * [INPUT]: 默认内置霞鹜文楷与按需缓存字体、cosmic_text、tiny_skia 和 image。
+ * [OUTPUT]: 提供 Joka 主题、字体匹配、热加载缓存字体、排版度量、绘图和 PNG 编码。
+ * [POS]: 多页卡片和单张海报共用画布。启动仅载入文楷，其余字体下载后即时热加载。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use anyhow::{Result, anyhow};
@@ -21,12 +21,6 @@ use tiny_skia::{
 
 pub(crate) const CARD_W: u32 = 1080;
 pub(crate) const CARD_H: u32 = 1440;
-
-// Genuine bundled open-source Chinese fonts (priority: LXGW WenKai → Noto Serif SC → Noto Sans SC → Smiley Sans)
-const FONT_WENKAI: &[u8] = include_bytes!("../assets/fonts/wenkai.ttf");
-const FONT_SERIF: &[u8] = include_bytes!("../assets/fonts/notoserif.otf");
-const FONT_SANS: &[u8] = include_bytes!("../assets/fonts/notosans.otf");
-const FONT_SMILEY: &[u8] = include_bytes!("../assets/fonts/smiley.ttf");
 
 pub(crate) const FAM_WENKAI: &str = "LXGW WenKai";
 pub(crate) const FAM_SERIF: &str = "Noto Serif SC";
@@ -248,23 +242,55 @@ const JOKA_THEMES: &[JokaTheme] = &[
 struct CardFontState {
     fonts: FontSystem,
     swash: SwashCache,
+    loaded_paths: std::collections::HashSet<std::path::PathBuf>,
 }
 
 static CARD_FONTS: Lazy<Mutex<CardFontState>> = Lazy::new(|| {
-    // Load ONLY our 4 bundled open-source CJK fonts (skip slow scanning of 400+ macOS system fonts!)
+    // Load bundled LXGW WenKai + any already-cached optional built-in fonts from disk
     let mut db = cosmic_text::fontdb::Database::new();
-    db.load_font_data(FONT_WENKAI.to_vec());
-    db.load_font_data(FONT_SERIF.to_vec());
-    db.load_font_data(FONT_SANS.to_vec());
-    db.load_font_data(FONT_SMILEY.to_vec());
-    db.set_sans_serif_family(FAM_SANS);
-    db.set_serif_family(FAM_SERIF);
+    db.load_font_data(crate::font_assets::wenkai_ttf_bytes().to_vec());
+    db.set_sans_serif_family(FAM_WENKAI);
+    db.set_serif_family(FAM_WENKAI);
+    let mut loaded_paths = std::collections::HashSet::new();
+    if let Ok(dir) = crate::state::sip_data_dir() {
+        for path in crate::font_assets::cached_sfnt_paths(&dir) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                db.load_font_data(bytes);
+                loaded_paths.insert(path);
+            }
+        }
+    }
     let fonts = FontSystem::new_with_locale_and_db("zh-CN".to_string(), db);
     Mutex::new(CardFontState {
         fonts,
         swash: SwashCache::new(),
+        loaded_paths,
     })
 });
+
+pub fn load_cached_font_into_system(path: &std::path::Path) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "ttf" | "otf") {
+        return;
+    }
+    let mut guard = CARD_FONTS.lock();
+    if guard.loaded_paths.contains(path) {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(path) {
+        guard.fonts.db_mut().load_font_data(bytes);
+        guard.loaded_paths.insert(path.to_path_buf());
+    }
+}
+
+fn has_family(db: &cosmic_text::fontdb::Database, family: &str) -> bool {
+    db.faces()
+        .any(|f| f.families.iter().any(|(name, _)| name == family))
+}
 
 pub(crate) fn theme_by_id(id: &str) -> &'static JokaTheme {
     JOKA_THEMES
@@ -563,7 +589,7 @@ pub(crate) fn draw_text(
         return 0.0;
     }
     let mut guard = CARD_FONTS.lock();
-    let CardFontState { fonts, swash } = &mut *guard;
+    let CardFontState { fonts, swash, .. } = &mut *guard;
 
     let buffer = layout(
         fonts,
@@ -653,10 +679,15 @@ fn layout(
     bold: bool,
     align: Align,
 ) -> Buffer {
+    let effective = if has_family(fonts.db(), family_name) {
+        family_name
+    } else {
+        FAM_WENKAI
+    };
     let attrs = Attrs::new()
-        .family(Family::Name(family_name))
+        .family(Family::Name(effective))
         // 得意黑内置文件标注为斜体。指定常规体会回退到文楷。
-        .style(if family_name == FAM_SMILEY {
+        .style(if effective == FAM_SMILEY {
             cosmic_text::Style::Italic
         } else {
             cosmic_text::Style::Normal
@@ -706,22 +737,33 @@ mod tests {
     fn bundled_faces() {
         let mut state = CARD_FONTS.lock();
         let fonts = &mut state.fonts;
-        for family in [FAM_WENKAI, FAM_SERIF, FAM_SANS, FAM_SMILEY] {
-            let buf = layout(
-                fonts,
-                "春风又绿江南岸",
-                family,
-                980.,
-                64.,
-                96.,
-                Rgba(0, 0, 0, 255),
-                false,
-                Align::Left,
-            );
-            for run in buf.layout_runs() {
-                let face = fonts.db().face(run.glyphs[0].font_id).unwrap();
-                assert_eq!(face.families[0].0, family);
-            }
+        let buf = layout(
+            fonts,
+            "春风又绿江南岸",
+            FAM_WENKAI,
+            980.,
+            64.,
+            96.,
+            Rgba(0, 0, 0, 255),
+            false,
+            Align::Left,
+        );
+        for run in buf.layout_runs() {
+            let face = fonts.db().face(run.glyphs[0].font_id).unwrap();
+            assert_eq!(face.families[0].0, FAM_WENKAI);
         }
+        // Optional uncached font smoothly falls back to Wenkai without panic
+        let fb = layout(
+            fonts,
+            "落霞与孤鹜齐飞",
+            "Missing Font Family",
+            980.,
+            48.,
+            72.,
+            Rgba(0, 0, 0, 255),
+            false,
+            Align::Left,
+        );
+        assert!(fb.layout_runs().count() > 0);
     }
 }

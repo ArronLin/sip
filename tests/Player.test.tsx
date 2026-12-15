@@ -13,9 +13,12 @@ import {
   buildYoutubeCmdScript,
   buildYoutubeEmbedHtml,
   buildYoutubeEmbedUrl,
+  isValidYoutubeId,
   isYoutubeBotCheckError,
   nextNativeStreamMode,
   parseYoutubeEmbedMessage,
+  shouldPreferEmbed,
+  toLocalhostUrl,
   youtubeErrorMessage,
 } from "../src/utils/youtubePlayer";
 import type {UnifiedSettings} from "../src/types";
@@ -197,11 +200,68 @@ test("YouTube 内嵌播放器与原生容灾辅助函数覆盖 Error 153 修复�
   expect(isYoutubeBotCheckError("Sign in to confirm you're not a bot")).toBe(true);
   expect(isYoutubeBotCheckError("network timeout")).toBe(false);
 
+  expect(isValidYoutubeId("dQw4w9WgXcQ")).toBe(true);
+  expect(isValidYoutubeId("test")).toBe(false);
+  expect(isValidYoutubeId("bad/id12345")).toBe(false);
+
+  expect(toLocalhostUrl("http://127.0.0.1:4567/")).toBe("http://localhost:4567");
+
+  expect(
+    shouldPreferEmbed("dQw4w9WgXcQ", {
+      embedBlocked: false,
+      embedUnreachable: false,
+      customProxy: "",
+      preferNative: false,
+    }),
+  ).toBe(true);
+  expect(
+    shouldPreferEmbed("test", {
+      embedBlocked: false,
+      embedUnreachable: false,
+      customProxy: "",
+      preferNative: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldPreferEmbed("dQw4w9WgXcQ", {
+      embedBlocked: true,
+      embedUnreachable: false,
+      customProxy: "",
+      preferNative: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldPreferEmbed("dQw4w9WgXcQ", {
+      embedBlocked: false,
+      embedUnreachable: true,
+      customProxy: "",
+      preferNative: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldPreferEmbed("dQw4w9WgXcQ", {
+      embedBlocked: false,
+      embedUnreachable: false,
+      customProxy: "http://127.0.0.1:7890",
+      preferNative: false,
+    }),
+  ).toBe(false);
+  expect(
+    shouldPreferEmbed("dQw4w9WgXcQ", {
+      embedBlocked: false,
+      embedUnreachable: false,
+      customProxy: "",
+      preferNative: true,
+    }),
+  ).toBe(false);
+
   expect(buildYoutubeEmbedUrl("http://127.0.0.1:4567/", "dQw4w9WgXcQ", 42.9, true, 1.5)).toBe(
-    "http://127.0.0.1:4567/yt-embed?v=dQw4w9WgXcQ&start=42&autoplay=1&rate=1.5"
+    "http://localhost:4567/yt-embed?v=dQw4w9WgXcQ&start=42&autoplay=1&rate=1.5"
   );
 
   const html = buildYoutubeEmbedHtml("dQw4w9WgXcQ", 15, true, 1.25);
+  expect(html.includes('controls: "0"')).toBe(true);
+  expect(html.includes('id="yt-shield"')).toBe(true);
   expect(html.includes('<meta name="referrer" content="strict-origin-when-cross-origin" />')).toBe(true);
   expect(html.includes('iframe.referrerPolicy = "strict-origin-when-cross-origin";')).toBe(true);
   expect(html.includes("https://www.youtube-nocookie.com")).toBe(true);
@@ -221,10 +281,26 @@ test("YouTube 内嵌播放器与原生容灾辅助函数覆盖 Error 153 修复�
     type: "error",
     code: 153,
   });
+  expect(parseYoutubeEmbedMessage('{"type":"surface-click"}')).toEqual({
+    type: "surface-click",
+  });
+  expect(parseYoutubeEmbedMessage('{"type":"surface-dblclick"}')).toEqual({
+    type: "surface-dblclick",
+  });
+  expect(parseYoutubeEmbedMessage('{"type":"surface-move"}')).toEqual({
+    type: "surface-move",
+  });
+  expect(parseYoutubeEmbedMessage('{"type":"key","key":" "}')).toEqual({
+    type: "key",
+    key: " ",
+  });
   expect(parseYoutubeEmbedMessage("invalid-json")).toBe(null);
 
   expect(buildYoutubeCmdScript({ type: "seek", seconds: 30 })).toBe(
     'window.__sipYtCmd && window.__sipYtCmd({"type":"seek","seconds":30});'
+  );
+  expect(buildYoutubeCmdScript({ type: "setQuality", quality: "hd1080" })).toBe(
+    'window.__sipYtCmd && window.__sipYtCmd({"type":"setQuality","quality":"hd1080"});'
   );
   expect(youtubeErrorMessage(153).includes("153")).toBe(true);
   expect(youtubeErrorMessage(101).includes("禁止")).toBe(true);

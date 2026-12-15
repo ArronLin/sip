@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on signal/computed/colorScheme/Storage from "nsh", sipApi from ../api/client, types from ../types, theme helpers from ../utils/tokens
- * [OUTPUT]: 管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、单篇预览会话、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [INPUT]: depends on signal/computed/colorScheme/Storage from "nsh", sipApi from ../api/client, types from ../types, theme helpers from ../utils/tokens, font helpers from ../utils/fonts
+ * [OUTPUT]: 管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -23,6 +23,7 @@ import type {
   RssArticle,
   SettingsPrimarySectionId,
   SettingsSectionId,
+  SidebarSortMode,
   SipColorMode,
   SipSettings,
   SipThemeId,
@@ -40,6 +41,13 @@ import {
   normalizeSipThemeId,
 } from "../utils/tokens";
 import { isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
+import {
+  FOLLOW_ZH_FONT,
+  hydrateBuiltInFonts,
+  isBuiltInFont,
+  loadSystemFonts,
+  syncCustomFontsToNative,
+} from "../utils/fonts";
 import { inferSocialAuthPlatform, parseSocialMeta } from "../utils/socialMeta";
 import { hydrateBooksFromBootstrap } from "./bookStore";
 import {
@@ -54,6 +62,8 @@ export const INSPECTOR_DEFAULT_WIDTH = 340;
 const DEFAULT_SIP_SETTINGS: SipSettings = {
   rssOrigin: "https://rss.qiaomu.ai",
   fontFamily: "LXGW WenKai",
+  englishFontFamily: "",
+  englishFontSizeOffset: 0,
   fontSize: 17,
   lineHeight: 1.85,
   maxWidth: 740,
@@ -87,6 +97,8 @@ const DEFAULT_SIP_SETTINGS: SipSettings = {
   colorMode: DEFAULT_SIP_COLOR_MODE,
   hnOrigin: "https://hn.qiaomu.ai",
   hnSourceMode: "hybrid",
+  sidebarSortMode: "manual",
+  sidebarExpandedFolders: [],
 };
 
 // ── Navigation & Readwise Layout State ────────────────────────────────────────
@@ -102,6 +114,8 @@ export const activeChannel = signal<ChannelSelection>({
   mode: "qiaomu",
   label: "今日精选",
 });
+export const lastSavedTab = signal<"bookmarks" | "x_bookmarks">("bookmarks");
+export const lastKnowledgeTab = signal<"highlights" | "vocab" | "stats">("highlights");
 export const settingsOpen = signal(false);
 export const settingsSection = signal<SettingsPrimarySectionId>("ai");
 export const settingsSubTab = signal<string>("engines");
@@ -177,6 +191,7 @@ export const socialFeeds = computed(() =>
   personalFeeds().filter((f) => f.feedKind === "social")
 );
 export const feedFolders = signal<string[]>([]);
+export const subscriptionOrder = signal<Record<string, string[]>>({});
 export const mediaShowGroups = signal<Record<string, string>>({});
 export const mediaShows = signal<MediaShow[]>([]);
 export const subscribedShows = computed(() => mediaShows().filter(show => show.id !== "single"));
@@ -297,10 +312,55 @@ export async function updateCompanionPrefs(patch: Partial<CompanionTypographyPre
   }
 }
 
+export const pinnedSystemFonts = computed<string[]>(() => {
+  const raw = (unifiedSettings()?.subcast as Record<string, unknown> | undefined)?.sipPinnedFonts;
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const f = item.trim();
+    if (!f || f === FOLLOW_ZH_FONT || isBuiltInFont(f) || seen.has(f)) continue;
+    seen.add(f);
+    out.push(f);
+  }
+  return out;
+});
+
+async function savePinnedSystemFonts(nextList: string[]) {
+  const u = unifiedSettings();
+  if (!u) return;
+  const prevSub = (u.subcast ?? {}) as Record<string, unknown>;
+  const nextSub: Record<string, unknown> = { ...prevSub, sipPinnedFonts: nextList };
+  unifiedSettings.set({ ...u, subcast: nextSub });
+  try {
+    const saved = await sipApi.saveSettings({ subcast: nextSub });
+    unifiedSettings.set(saved);
+  } catch (e) {
+    notify(`保存常用字体失败：${String(e)}`, "error");
+  }
+}
+
+export async function pinSystemFont(family: string) {
+  const f = family.trim();
+  if (!f || f === FOLLOW_ZH_FONT || isBuiltInFont(f)) return;
+  const cur = pinnedSystemFonts().filter((x) => x !== f);
+  await savePinnedSystemFonts([f, ...cur].slice(0, 6));
+}
+
+export async function unpinSystemFont(family: string) {
+  const f = family.trim();
+  if (!f) return;
+  const next = pinnedSystemFonts().filter((x) => x !== f);
+  await savePinnedSystemFonts(next);
+}
+
 export async function resetTypographyScope(scope: "article" | "read" | "chat" | "subtitle") {
   if (scope === "article") {
     await updateSipTypography({
       fontFamily: "LXGW WenKai",
+      englishFontFamily: "",
+      englishFontSizeOffset: 0,
       fontSize: 17,
       lineHeight: 1.82,
       maxWidth: 740,
@@ -417,37 +477,51 @@ export const episodeChatStream = signal<{ episodeId: string; text: string } | nu
 export const episodeDeepStream = signal<{ episodeId: string; text: string } | null>(null);
 export const episodeGuideStream = signal<{ episodeId: string; text: string } | null>(null);
 
-function startAiStreamPoll(
+export function startAiStreamPoll(
   key: string,
   onText: (text: string) => void,
-  onStatus?: (status: string) => void
+  onStatus?: (status: string) => void,
+  intervalMs = 100
 ): () => void {
   let stopped = false;
   let inflight = false;
-  let lastLen = 0;
+  let offset = 0;
+  let acc = "";
   let lastStatus = "";
   const timer = setInterval(() => {
     if (stopped || inflight) return;
     inflight = true;
     void sipApi
-      .readAiStream(key)
-      .then(({ text, status }) => {
+      .readAiStream(key, offset)
+      .then((res) => {
         if (stopped) return;
-        const nextStatus = status ?? "";
+        const nextStatus = res.status ?? "";
         if (onStatus && nextStatus !== lastStatus) {
           lastStatus = nextStatus;
           onStatus(nextStatus);
         }
-        if (text && text.length !== lastLen) {
-          lastLen = text.length;
-          onText(text);
+        if (typeof res.delta === "string") {
+          if (res.reset) {
+            acc = res.delta;
+            offset = res.offset ?? acc.length;
+            if (acc) onText(acc);
+          } else if (res.delta.length > 0) {
+            acc += res.delta;
+            offset = res.offset ?? offset + res.delta.length;
+            onText(acc);
+          } else if (typeof res.offset === "number") {
+            offset = res.offset;
+          }
+        } else if (res.text && res.text.length !== acc.length) {
+          acc = res.text;
+          onText(acc);
         }
       })
       .catch(() => {})
       .finally(() => {
         inflight = false;
       });
-  }, 100);
+  }, intervalMs);
   return () => {
     stopped = true;
     clearInterval(timer);
@@ -739,8 +813,17 @@ export interface PreviewSessionState {
   articles?: RssArticle[];
 }
 
+export interface DiscoverReturnState {
+  tab: "overview" | "media" | "social" | "qiaomu" | "wechat" | "blogs" | "books" | "manage";
+  socialPlatform?: string;
+  readwiseMode?: "threads" | "tweets";
+  readwiseLimit?: number;
+  socialBrowseQuery?: string;
+}
+
 export const previewSession = signal<PreviewSessionState | null>(null);
 export const pendingDiscoverPreview = signal<DiscoverPreviewTarget | null>(null);
+export const pendingDiscoverReturn = signal<DiscoverReturnState | null>(null);
 export const pendingDiscoverQiaomuDivider = signal<string | null>(null);
 export const pendingDiscoverQuery = signal<string | null>(null);
 export const pendingDiscoverBookQuery = signal<string | null>(null);
@@ -897,6 +980,7 @@ export async function bootstrapApp() {
     qiaomuSources.set(data.qiaomuSources);
     personalFeeds.set(data.personalFeeds);
     feedFolders.set(data.folders ?? []);
+    subscriptionOrder.set(data.subscriptionOrder ?? {});
     mediaShowGroups.set(data.showGroups ?? {});
     mediaShows.set(data.shows);
     obsidianSources.set(data.obsidianSources ?? []);
@@ -941,18 +1025,37 @@ export async function bootstrapApp() {
       inspectorWidth.set(Math.max(INSPECTOR_MIN_WIDTH, data.settings.sip.inspectorWidth || INSPECTOR_DEFAULT_WIDTH));
     }
 
-    // Preload knowledge counts, local coding agents, and silent OTA update check
-    void loadHighlights();
-    void loadVocabBook();
-    void scanLocalAgents(true);
-    void checkQuietUpdateOnStartup();
-
+    // Wave 0: render primary stream immediately before secondary preloads
     await loadCurrentStream(false);
-    if (articles().length === 0 || data.qiaomuSources.length === 0) {
+    const needsInitialSync = articles().length === 0 || data.qiaomuSources.length === 0;
+    if (needsInitialSync) {
       await syncQiaomuCurrent(true);
-    } else {
-      void syncQiaomuCurrent(false);
     }
+
+    // Wave 1 (+250ms): active fonts, knowledge counts, and background feed sync
+    setTimeout(() => {
+      const activeFonts = [
+        data.settings?.sip?.fontFamily,
+        data.bookAppearance?.fontFamily,
+      ].filter((f): f is string => Boolean(f));
+      void hydrateBuiltInFonts(activeFonts);
+      void syncCustomFontsToNative(
+        data.bookAppearance?.customFonts ?? [],
+        data.bookServer?.baseUrl
+      );
+      void loadHighlights();
+      void loadVocabBook();
+      if (!needsInitialSync) {
+        void syncQiaomuCurrent(false);
+      }
+    }, 250);
+
+    // Wave 2 (+1200ms): slow system font scan, CLI agents, and silent OTA check
+    setTimeout(() => {
+      void loadSystemFonts(false);
+      void scanLocalAgents(true);
+      void checkQuietUpdateOnStartup();
+    }, 1200);
   } catch (e) {
     streamError.set(`初始化失败：${String(e)}`);
   } finally {
@@ -981,9 +1084,44 @@ export async function downloadGuideModel() {
   }
 }
 
+export async function openSavedHub() {
+  const s = sipSettings();
+  if (lastSavedTab() === "x_bookmarks" && s.showXBookmarks !== false) {
+    await selectChannel({ mode: "x_bookmarks", label: "X 书签" });
+  } else {
+    await selectChannel({ mode: "bookmarks", label: "收藏" });
+  }
+}
+
+export async function openKnowledgeHub(preferred?: "highlights" | "vocab" | "stats") {
+  const s = sipSettings();
+  const isEnabled = (tab: "highlights" | "vocab" | "stats") => {
+    if (tab === "highlights") return s.showHighlights !== false;
+    if (tab === "vocab") return s.showVocab !== false;
+    return s.showStats !== false;
+  };
+  const order: ("highlights" | "vocab" | "stats")[] = ["highlights", "vocab", "stats"];
+  const candidate = preferred && isEnabled(preferred)
+    ? preferred
+    : isEnabled(lastKnowledgeTab())
+      ? lastKnowledgeTab()
+      : order.find(isEnabled);
+  if (!candidate) return;
+  if (candidate === "highlights") {
+    await selectChannel({ mode: "highlights", label: "金句与海报" });
+  } else if (candidate === "vocab") {
+    await selectChannel({ mode: "vocab", label: "生词与闪卡" });
+  } else {
+    await selectChannel({ mode: "stats", label: "学习统计" });
+  }
+}
+
 export async function selectChannel(next: ChannelSelection) {
   const current = activeChannel();
   previewSession.set(null);
+  if (next.mode !== "discover" || !pendingDiscoverPreview()) {
+    pendingDiscoverReturn.set(null);
+  }
   if (
     next.mode === "obsidian" ||
     current.mode === "obsidian" ||
@@ -998,6 +1136,11 @@ export async function selectChannel(next: ChannelSelection) {
     articles.set([]);
   }
   activeChannel.set(next);
+  if (next.mode === "bookmarks" || next.mode === "x_bookmarks") {
+    lastSavedTab.set(next.mode);
+  } else if (next.mode === "highlights" || next.mode === "vocab" || next.mode === "stats") {
+    lastKnowledgeTab.set(next.mode);
+  }
   streamFilter.set("all");
   socialPlatformFilter.set("all");
   searchQuery.set("");
@@ -1126,6 +1269,8 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       ensureBilingualTitles(res.episodes.map((e) => ({ id: e.id, text: e.title })));
       if ((!selectedEpisodeId() || (ch.showId && activeEpisodeDetail()?.episode.showId!==ch.showId)) && res.episodes.length > 0) {
         void openEpisode(res.episodes[0].id);
+      } else if (remoteRefresh && selectedEpisodeId() && !res.episodes.some((e) => e.id === selectedEpisodeId())) {
+        void openEpisode(selectedEpisodeId()!);
       }
     } else if (ch.mode === "qiaomu") {
       if (remoteRefresh) {
@@ -1858,8 +2003,9 @@ export function openPosterForQuote(draft: PosterDraft) {
 }
 
 // ── Media / SubCast Actions ───────────────────────────────────────────────────
-export async function openEpisode(id: string) {
+export async function openEpisode(id: string): Promise<string | null> {
   selectedEpisodeId.set(id);
+  episodeLoading.set(true);
   const stub = episodes().find((e) => e.id === id);
   if (stub && activeEpisodeDetail()?.episode.id !== id) {
     const show = mediaShows().find((s) => s.id === stub.showId) ?? null;
@@ -1875,15 +2021,31 @@ export async function openEpisode(id: string) {
       isFavorite: false,
     });
   }
-  episodeLoading.set(true);
+  let resolvedId = id;
   try {
     const detail = await sipApi.getEpisodeDetail(id);
-    if (selectedEpisodeId() !== id) return;
+    if (selectedEpisodeId() !== id) return null;
+    resolvedId = detail.episode.id;
+    if (resolvedId !== id) {
+      selectedEpisodeId.set(resolvedId);
+      episodes.update((list) => {
+        if (list.some((e) => e.id === resolvedId)) {
+          return list
+            .filter((e) => e.id !== id)
+            .map((e) => (e.id === resolvedId ? detail.episode : e));
+        }
+        return list.map((e) => (e.id === id ? detail.episode : e));
+      });
+    }
     activeEpisodeDetail.set(detail);
+    return resolvedId;
   } catch (e) {
     notify(`加载单集失败：${String(e)}`, "error");
+    return null;
   } finally {
-    if (selectedEpisodeId() === id) episodeLoading.set(false);
+    if (selectedEpisodeId() === id || selectedEpisodeId() === resolvedId) {
+      episodeLoading.set(false);
+    }
   }
 }
 
@@ -1980,8 +2142,10 @@ export async function updatePersonalFeedMeta(id: string, title: string, group: s
     } else {
       notify("已更新订阅设置");
     }
+    return true;
   } catch (e) {
     notify(`更新失败：${String(e)}`, "error");
+    return false;
   }
 }
 
@@ -2333,6 +2497,12 @@ export async function renameFeedFolder(oldName: string, newName: string) {
     mediaShowGroups.set(res.showGroups);
     if (res.qiaomuSources) qiaomuSources.set(res.qiaomuSources);
     if (res.obsidianSources) obsidianSources.set(res.obsidianSources);
+    if (res.subscriptionOrder) subscriptionOrder.set(res.subscriptionOrder);
+    const expanded = sipSettings().sidebarExpandedFolders ?? [];
+    if (expanded.includes(oldName)) {
+      const updated = expanded.map((f) => (f === oldName ? next : f));
+      void updateSipTypography({ sidebarExpandedFolders: Array.from(new Set(updated)) });
+    }
     const ch = activeChannel();
     if (ch.mode === "personal" && ch.groupName === oldName) {
       activeChannel.set({ ...ch, groupName: next, label: next });
@@ -2353,6 +2523,11 @@ export async function deleteFeedFolder(name: string, deleteFeeds = false) {
     mediaShowGroups.set(res.showGroups);
     if (res.qiaomuSources) qiaomuSources.set(res.qiaomuSources);
     if (res.obsidianSources) obsidianSources.set(res.obsidianSources);
+    if (res.subscriptionOrder) subscriptionOrder.set(res.subscriptionOrder);
+    const expanded = sipSettings().sidebarExpandedFolders ?? [];
+    if (expanded.includes(name)) {
+      void updateSipTypography({ sidebarExpandedFolders: expanded.filter((f) => f !== name) });
+    }
     const ch = activeChannel();
     if (ch.mode === "personal" && ch.groupName === name) {
       await selectChannel({ mode: "personal", label: "全部个人订阅" });
@@ -2371,9 +2546,85 @@ export async function moveMediaShowToFolder(showId: string, group: string) {
     mediaShowGroups.set(res.showGroups);
     feedFolders.set(res.folders);
     notify(group.trim() ? `已移至分组「${group.trim()}」` : "已移出分组");
+    return true;
   } catch (e) {
     notify(`移动失败：${String(e)}`, "error");
+    return false;
   }
+}
+
+export async function reorderFeedFolders(ordered: string[]) {
+  const prev = feedFolders();
+  feedFolders.set(ordered);
+  try {
+    const res = await sipApi.reorderFolders(ordered);
+    feedFolders.set(res.folders);
+    return true;
+  } catch (e) {
+    feedFolders.set(prev);
+    notify(`排序失败：${String(e)}`, "error");
+    return false;
+  }
+}
+
+export async function saveSubscriptionOrderBucket(bucket: string, keys: string[]) {
+  const prev = subscriptionOrder();
+  const next = { ...prev };
+  if (keys.length === 0) delete next[bucket];
+  else next[bucket] = keys;
+  subscriptionOrder.set(next);
+  try {
+    const res = await sipApi.saveSubscriptionOrder({ bucket, keys });
+    subscriptionOrder.set(res.subscriptionOrder);
+    return true;
+  } catch (e) {
+    subscriptionOrder.set(prev);
+    notify(`保存排序失败：${String(e)}`, "error");
+    return false;
+  }
+}
+
+export async function saveSubscriptionOrderMap(orders: Record<string, string[]>) {
+  const prev = subscriptionOrder();
+  subscriptionOrder.set(orders);
+  try {
+    const res = await sipApi.saveSubscriptionOrder({ orders });
+    subscriptionOrder.set(res.subscriptionOrder);
+    return true;
+  } catch (e) {
+    subscriptionOrder.set(prev);
+    notify(`保存排序失败：${String(e)}`, "error");
+    return false;
+  }
+}
+
+export async function setSidebarSortMode(mode: SidebarSortMode) {
+  await updateSipTypography({ sidebarSortMode: mode });
+}
+
+export async function setSidebarExpandedFolders(folders: string[]) {
+  await updateSipTypography({ sidebarExpandedFolders: Array.from(new Set(folders)) });
+}
+
+export async function moveSubscriptionToFolder(
+  target: {
+    kind: "qiaomu" | "rss" | "social" | "show" | "obsidian";
+    id: string;
+    title: string;
+  },
+  folder: string,
+  silent = false
+): Promise<boolean> {
+  if (target.kind === "qiaomu") {
+    return updateQiaomuSourceMeta(target.id, { group: folder }, silent);
+  }
+  if (target.kind === "rss" || target.kind === "social") {
+    return updatePersonalFeedMeta(target.id, target.title, folder);
+  }
+  if (target.kind === "show") {
+    return updateMediaShowMeta(target.id, { group: folder });
+  }
+  return moveObsidianSourceToFolder(target.id, folder);
 }
 
 export async function deleteMediaShowById(showId: string) {
@@ -2759,12 +3010,11 @@ export async function tryPromptSocialLogin(
 
   const msg = String(err ?? "");
   const explicitAuthHint =
+    msg.includes("登录态失效") ||
     msg.includes("过期") ||
     msg.includes("重新登录") ||
-    msg.includes("限流") ||
-    msg.includes("Cookie") ||
-    msg.includes("cookie") ||
-    msg.includes("一键登录") ||
+    msg.includes("未登录") ||
+    msg.includes("401") ||
     msg.includes("登录小红书");
 
   if (isLoggedIn && !explicitAuthHint) return false;

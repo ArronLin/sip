@@ -7,12 +7,15 @@
 import { expect, open, test } from "nsh/test";
 import { classifyClipboardUrl } from "../src/utils/format";
 import {
+  dedupeSocialSummary,
   extractArticleMediaFlags,
   extractArticleThumbnail,
   extractSocialThumbnail,
+  formatDisplaySocialHandle,
   inferSocialAuthPlatform,
   parseSocialMeta,
   prepareSocialArticleView,
+  SHOW_XHS_UI_ENTRY,
   stripHtmlImages,
 } from "../src/utils/socialMeta";
 
@@ -29,12 +32,14 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.waitFor("id:sidebar-social-platform-x");
   await app.press("id:sidebar-social-platform-x");
   await app.waitFor("id:article-social-masthead");
+  expect(app.shows("id:social-add-btn")).toBe(false);
   await app.press("id:sidebar-social-groupby-btn");
   await app.waitFor("text:未分组");
   await app.press("id:sidebar-social-groupby-btn");
   await app.waitFor("text:按人物");
   await app.press("id:sidebar-social-all");
   await app.waitFor("id:article-social-masthead");
+  await app.waitFor("id:social-add-btn");
   await app.waitFor("id:social-original-only-btn");
   await app.press("id:social-original-only-btn");
   await app.press("id:social-original-only-btn");
@@ -151,8 +156,10 @@ test("跨模态学习统计工作台整合全媒介指标、生物钟、成长�
   using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
   await app.setViewport(1380, 860);
 
-  await app.waitFor("id:sidebar-stats-btn");
-  await app.press("id:sidebar-stats-btn");
+  await app.waitFor("id:sidebar-knowledge-btn");
+  await app.press("id:sidebar-knowledge-btn");
+  await app.waitFor("id:knowledge-tab-stats");
+  await app.press("id:knowledge-tab-stats");
   await app.waitFor("id:stats-view");
   await app.waitFor("text:知识食谱 · 多模态配比");
   await app.waitFor("text:你把时间给了谁");
@@ -228,10 +235,29 @@ test("inferSocialAuthPlatform 准确识别即刻/微博/X 鉴权与读取失败�
       "https://www.xiaohongshu.com/explore/6b1fa1a5000000000d0396d5"
     )
   ).toBe("xiaohongshu");
+  expect(SHOW_XHS_UI_ENTRY).toBe(false);
   expect(
     inferSocialAuthPlatform(
       "该 X 账号 @orangebook_ 不存在或已改名（账号本身不可用）",
       "https://x.com/orangebook_"
+    )
+  ).toBeNull();
+  expect(
+    inferSocialAuthPlatform(
+      "该 X 账号 @justinsaas 暂无公开推文（可能已改名或停更，账号本身不可用）",
+      "https://x.com/justinsaas"
+    )
+  ).toBeNull();
+  expect(
+    inferSocialAuthPlatform(
+      "该 X 账号 @private_user 已设为私密保护，无法读取公开推文（账号本身不可用）",
+      "https://x.com/private_user"
+    )
+  ).toBeNull();
+  expect(
+    inferSocialAuthPlatform(
+      "X Cookie 安全熔断中（剩余约 12 分钟）：HTTP 429",
+      "https://x.com/example"
     )
   ).toBeNull();
   expect(inferSocialAuthPlatform("RSS 解析超时", "https://example.com/feed.xml")).toBeNull();
@@ -398,4 +424,34 @@ test("发现页即刻 Tab 展示登录引导，登录后可打开关注列表弹
   await app.waitFor("text:导入所选 (2)");
   await app.press("id:jike-follows-import-submit");
   await app.waitFor("text:已导入 2 个即刻订阅");
+});
+
+test("formatDisplaySocialHandle 与 dedupeSocialSummary 自动隐藏内部 UID 并去重短博摘要", () => {
+  expect(formatDisplaySocialHandle("uid:1288345514", "李诞")).toBe("");
+  expect(formatDisplaySocialHandle("UID:998877", "微博博主")).toBe("");
+  expect(formatDisplaySocialHandle("1749127163", "雷军")).toBe("");
+  expect(formatDisplaySocialHandle("82D23B32-CF36-4120-A123-456789ABCDEF", "瓦恁")).toBe("");
+  expect(formatDisplaySocialHandle("@vista8", "向阳乔木")).toBe("@vista8");
+  expect(formatDisplaySocialHandle("simonw.bsky.social", "Simon Willison")).toBe("simonw.bsky.social");
+  expect(formatDisplaySocialHandle("李诞", "李诞")).toBe("");
+  expect(formatDisplaySocialHandle("@李诞", "李诞")).toBe("");
+
+  expect(
+    dedupeSocialSummary(
+      "#喜人奇妙夜3开播# 这群小少年的出租屋有点说法，我是真想去参观参观 #...",
+      "#喜人奇妙夜3开播# 这群小少年的出租屋有点说法，我是真想去参观参观 #喜人奇妙夜#",
+    ),
+  ).toBe("");
+  expect(
+    dedupeSocialSummary(
+      "#微博声浪计划#",
+      "#微博声浪计划#\n这期播客的嘉宾是大暄哥，一名争议解决律师。",
+    ),
+  ).toBe("这期播客的嘉宾是大暄哥，一名争议解决律师。");
+  expect(
+    dedupeSocialSummary(
+      "AI Coding 的真正壁垒",
+      "模型能力趋同之后，产品体验与工作流打磨才是决定性优势。",
+    ),
+  ).toBe("模型能力趋同之后，产品体验与工作流打磨才是决定性优势。");
 });

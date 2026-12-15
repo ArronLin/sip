@@ -96,7 +96,8 @@ pub async fn action(state: &SipState, p: &Value) -> Result<Value> {
     let field = |k: &str| p[k].as_str().unwrap_or_default();
     let id = field("id");
     let ctx = &state.subcast;
-    let ep = db::get_episode(&ctx.db.lock(), id)?.context("未找到节目")?;
+    let ep = db::get_episode_resolved(&ctx.db.lock(), id)?.context("未找到节目")?;
+    let id = ep.id.as_str();
     let index = p["index"].as_u64().unwrap_or(u64::MAX) as usize;
     let op = field("action");
     match op {

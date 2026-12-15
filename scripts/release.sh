@@ -146,48 +146,97 @@ MANIFEST_ARGS=(
 
 ARCHIVES=()
 if [[ "$MODE" == "app" ]]; then
-  echo "==> 2/3 打包 macOS 原生应用与 DMG 安装镜像..."
+  echo "==> 2/3 打包 macOS 双架构原生应用与 DMG 安装镜像..."
+  SIP_MACOS_ARCHES="${SIP_MACOS_ARCHES:-arm64 x86_64}"
   PKG_SIGN_ARGS=()
+  DO_NOTARIZE="0"
   if [[ -n "$SIGN_ID" ]]; then
     echo "    ↳ 使用签名身份：$SIGN_ID"
     PKG_SIGN_ARGS+=(--sign "$SIGN_ID")
+  elif [[ "$SIP_SKIP_NOTARIZE" != "1" ]]; then
+    echo "❌ 公开发版未检测到 Developer ID Application 证书（可用 SIP_SKIP_NOTARIZE=1 显式跳过调试）" >&2
+    exit 1
   else
     echo "    ↳ 未检测到 Developer ID 证书，使用 Ad-hoc 签名"
   fi
-  nsh package --target macos "${PKG_SIGN_ARGS[@]}" --app-version "$NEW_VER" --build "$NEW_BUILD"
-
-  DO_NOTARIZE="0"
-  if [[ -n "$SIGN_ID" && "$SIP_SKIP_NOTARIZE" != "1" ]] && xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+  if [[ "$SIP_SKIP_NOTARIZE" != "1" ]]; then
+    if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+      echo "❌ Apple 公证 profile '$NOTARY_PROFILE' 不可用，拒绝发版" >&2
+      exit 1
+    fi
     DO_NOTARIZE="1"
-    APP_BUNDLE="$ROOT_DIR/.nsh/out/Sip.app"
-    echo "    ↳ 校验签名并提交 Apple 公证 Sip.app (profile=$NOTARY_PROFILE)..."
-    codesign --verify --deep --strict "$APP_BUNDLE"
-    APP_ZIP="$(mktemp -d)/Sip.zip"
-    ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
-    notarize "$APP_ZIP"
-    rm -rf "$(dirname "$APP_ZIP")"
-    xcrun stapler staple "$APP_BUNDLE"
-    xcrun stapler validate "$APP_BUNDLE"
-    spctl -a -t exec -vv "$APP_BUNDLE" 2>&1
-    # Re-create update tarball AFTER stapling so OTA/delta recipients get a stapled app bundle
-    COPYFILE_DISABLE=1 tar -czf "$ROOT_DIR/.nsh/out/Sip-${NEW_VER}-macos-aarch64.tar.gz" -C "$ROOT_DIR/.nsh/out" Sip.app
-  elif [[ -n "$SIGN_ID" && "$SIP_SKIP_NOTARIZE" != "1" ]]; then
-    echo "    ↳ 未检测到 notarytool profile ($NOTARY_PROFILE)，跳过 Apple 公证"
   fi
 
-  for arch_file in "$ROOT_DIR"/.nsh/out/Sip-"${NEW_VER}"-macos-*.tar.gz "$ROOT_DIR"/.nsh/out/Sip-"${NEW_VER}"-macos-*.zip; do
-    if [[ -f "$arch_file" ]]; then
-      cp "$arch_file" "$OUT_DIR/"
-      ARCHIVES+=("$OUT_DIR/$(basename "$arch_file")")
+  for arch in $SIP_MACOS_ARCHES; do
+    case "$arch" in
+      arm64)
+        tar_arch="aarch64"
+        dmg_arch="arm64"
+        ;;
+      x86_64)
+        tar_arch="x86_64"
+        dmg_arch="x86_64"
+        ;;
+      *)
+        echo "❌ 不支持的 macOS 架构：$arch（仅支持 arm64 / x86_64）" >&2
+        exit 1
+        ;;
+    esac
+
+    echo "    ↳ [arch=$arch] 编译并打包 Sip.app..."
+    ARCH_OUT="$ROOT_DIR/.nsh/out-${arch}"
+    rm -rf "$ARCH_OUT"
+    mkdir -p "$ARCH_OUT"
+    nsh package --target macos --arch "$arch" -o "$ARCH_OUT" "${PKG_SIGN_ARGS[@]}" --app-version "$NEW_VER" --build "$NEW_BUILD"
+
+    APP_BUNDLE="$ARCH_OUT/Sip.app"
+    if [[ ! -x "$APP_BUNDLE/Contents/MacOS/Sip" ]]; then
+      echo "❌ [arch=$arch] 缺少可执行文件：$APP_BUNDLE/Contents/MacOS/Sip" >&2
+      exit 1
     fi
-  done
-  if [[ -d "$ROOT_DIR/.nsh/out/Sip.app" ]]; then
-    DMG_STAGE="$OUT_DIR/dmg-stage"
-    DMG_VER_FILE="$OUT_DIR/Sip-${NEW_VER}-macos-arm64.dmg"
-    DMG_LATEST_FILE="$OUT_DIR/Sip-macos-arm64.dmg"
+
+    echo "    ↳ [arch=$arch] 剥离本地调试符号 (strip -x) 并重新签名..."
+    strip -x "$APP_BUNDLE/Contents/MacOS/Sip"
+    if [[ -n "$SIGN_ID" ]]; then
+      codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP_BUNDLE"
+    else
+      codesign --force --sign - "$APP_BUNDLE"
+    fi
+    codesign --verify --deep --strict "$APP_BUNDLE"
+    ARCH_INFO="$(file "$APP_BUNDLE/Contents/MacOS/Sip")"
+    echo "    ↳ [arch=$arch] 二进制架构：$ARCH_INFO"
+    if ! grep -q "$arch" <<<"$ARCH_INFO"; then
+      echo "❌ [arch=$arch] 产物架构不匹配：$ARCH_INFO" >&2
+      exit 1
+    fi
+
+    if [[ "$DO_NOTARIZE" == "1" ]]; then
+      echo "    ↳ [arch=$arch] 提交 Apple 公证 Sip.app 并装订 (profile=$NOTARY_PROFILE)..."
+      APP_ZIP="$(mktemp -d)/Sip-${arch}.zip"
+      ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
+      notarize "$APP_ZIP"
+      rm -rf "$(dirname "$APP_ZIP")"
+      xcrun stapler staple "$APP_BUNDLE"
+      xcrun stapler validate "$APP_BUNDLE"
+      spctl -a -t exec -vv "$APP_BUNDLE" 2>&1
+    fi
+
+    TAR_FILE="$OUT_DIR/Sip-${NEW_VER}-macos-${tar_arch}.tar.gz"
+    COPYFILE_DISABLE=1 tar -czf "$TAR_FILE" -C "$ARCH_OUT" Sip.app
+    ARCHIVES+=("$TAR_FILE")
+
+    if [[ "$arch" == "arm64" ]]; then
+      rm -rf "$ROOT_DIR/.nsh/out/Sip.app"
+      mkdir -p "$ROOT_DIR/.nsh/out"
+      cp -R "$APP_BUNDLE" "$ROOT_DIR/.nsh/out/Sip.app"
+    fi
+
+    DMG_STAGE="$OUT_DIR/dmg-stage-${arch}"
+    DMG_VER_FILE="$OUT_DIR/Sip-${NEW_VER}-macos-${dmg_arch}.dmg"
+    DMG_LATEST_FILE="$OUT_DIR/Sip-macos-${dmg_arch}.dmg"
     rm -rf "$DMG_STAGE"
     mkdir -p "$DMG_STAGE"
-    cp -R "$ROOT_DIR/.nsh/out/Sip.app" "$DMG_STAGE/Sip.app"
+    cp -R "$APP_BUNDLE" "$DMG_STAGE/Sip.app"
     ln -s /Applications "$DMG_STAGE/Applications"
     hdiutil create -volname "Sip" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_VER_FILE" >/dev/null
     rm -rf "$DMG_STAGE"
@@ -195,14 +244,15 @@ if [[ "$MODE" == "app" ]]; then
       codesign --force --sign "$SIGN_ID" --timestamp "$DMG_VER_FILE"
     fi
     if [[ "$DO_NOTARIZE" == "1" ]]; then
-      echo "    ↳ 提交 Apple 公证 DMG 并装订..."
+      echo "    ↳ [arch=$arch] 提交 Apple 公证 DMG 并装订..."
       notarize "$DMG_VER_FILE"
       xcrun stapler staple "$DMG_VER_FILE"
       xcrun stapler validate "$DMG_VER_FILE"
       spctl -a -t open --context context:primary-signature -v "$DMG_VER_FILE" 2>&1
     fi
     cp "$DMG_VER_FILE" "$DMG_LATEST_FILE"
-  fi
+  done
+
   # Attach previous archive(s) so NSH auto-generates tiny zstd binary diff patches!
   for prev in "$ARCHIVE_DIR"/Sip-*-macos-*.tar.gz "$ARCHIVE_DIR"/Sip-*-macos-*.zip; do
     if [[ -f "$prev" ]]; then

@@ -51,8 +51,8 @@ test("书房导航与分组弹窗保留当前页面，设置共用分组顺序",
   await app.setViewport(1120,820);
   await app.waitFor("id:folder-add");
   expect(app.shows("text:视频与播客")).toBe(false);
-  await app.waitFor("text:生词本");
-  await app.waitFor("text:金句");
+  await app.waitFor("text:收藏");
+  await app.waitFor("text:知识本");
   await app.press("text:频道与播客");
   await app.waitFor("text:全部音视频");
   await app.press("text:频道与播客");

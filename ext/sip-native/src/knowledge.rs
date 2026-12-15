@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 内嵌 SubCast 英文词典。depends on subcast_core::{vocab, settings, ops, llm, ctx::NoopSink}, state::SipState, rss_db::HighlightItem
+ * [INPUT]: 内嵌压缩 SQLite 英文词典 (en.sqlite.gz)。depends on subcast_core::{vocab, settings, ops, llm, ctx::NoopSink}, state::SipState, rss_db::HighlightItem, flate2, rusqlite
  * [OUTPUT]: exports unified Highlights CRUD, and SubCast Vocab lookup/SRS review/Anki export handlers
  * [POS]: Knowledge studio backend unifying RSS article highlights, SubCast media quotes, and spaced-repetition vocabulary
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,7 +7,12 @@
 use crate::rss_db::HighlightItem;
 use crate::state::SipState;
 use anyhow::{anyhow, Result};
+use flate2::read::GzDecoder;
+use parking_lot::Mutex;
+use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{json, Value};
+use std::io::Read;
+use std::path::Path;
 use std::sync::OnceLock;
 use subcast_core::{ctx::NoopSink, llm, ops, settings, vocab};
 
@@ -16,7 +21,7 @@ pub fn list_highlights(
     kind: Option<&str>,
     query: Option<&str>,
 ) -> Result<Value> {
-    let items = state.rss_db.lock().list_highlights(kind, query)?;
+    let items = state.rss_read().list_highlights(kind, query)?;
     Ok(json!({ "highlights": items }))
 }
 
@@ -229,23 +234,95 @@ pub fn get_vocab_book(state: &SipState) -> Result<Value> {
     }))
 }
 
-// SubCast 词典通过路径加载。仅首次查词时准备本地副本，避免反复解析。
-fn dictionary(state: &SipState) -> Option<&'static vocab::Dict> {
-    static DICT: OnceLock<vocab::Dict> = OnceLock::new();
-    if let Some(dict) = DICT.get() { return Some(dict); }
-    if let Some(dict) = vocab::Dict::find_path(&state.subcast.data, None)
-        .and_then(|path| vocab::Dict::load(&path).ok()) {
-        return Some(DICT.get_or_init(|| dict));
-    }
-    let bytes = include_bytes!("../assets/dict/en.json");
-    let path = state.data_dir.join("sip-english-dict.json");
-    if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+const DICT_SQLITE_GZ: &[u8] = include_bytes!("../assets/dict/en.sqlite.gz");
+const DICT_SQLITE_NAME: &str = "sip-english-dict-v1.sqlite";
+
+fn open_sqlite_dict_at(data_dir: &Path) -> Option<Mutex<Connection>> {
+    let path = data_dir.join(DICT_SQLITE_NAME);
+    if !path.is_file() || path.metadata().is_ok_and(|m| m.len() < 100_000) {
+        let mut dec = GzDecoder::new(DICT_SQLITE_GZ);
+        let mut raw = Vec::with_capacity(4_100_000);
+        dec.read_to_end(&mut raw).ok()?;
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&tmp, bytes).ok()?;
+        std::fs::write(&tmp, &raw).ok()?;
         std::fs::rename(&tmp, &path).ok()?;
     }
-    let dict = vocab::Dict::load(&path).ok()?;
-    Some(DICT.get_or_init(|| dict))
+    let conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.pragma_update(None, "mmap_size", 16_777_216_i64);
+    let _ = conn.pragma_update(None, "query_only", "ON");
+    Some(Mutex::new(conn))
+}
+
+fn sqlite_dict(data_dir: &Path) -> Option<&'static Mutex<Connection>> {
+    static SQLITE_DICT: OnceLock<Mutex<Connection>> = OnceLock::new();
+    if let Some(conn) = SQLITE_DICT.get() {
+        return Some(conn);
+    }
+    let conn = open_sqlite_dict_at(data_dir)?;
+    Some(SQLITE_DICT.get_or_init(|| conn))
+}
+
+fn normalize_lookup_token(token: &str) -> String {
+    let mut w = token
+        .to_lowercase()
+        .replace(['’', '‘'], "'")
+        .trim_matches('\'')
+        .to_string();
+    if let Some(base) = w.strip_suffix("'s") {
+        w = base.to_string();
+    }
+    w
+}
+
+fn lookup_sqlite_conn(conn: &Connection, token: &str) -> Option<vocab::DictEntry> {
+    let w = normalize_lookup_token(token);
+    if w.is_empty() {
+        return None;
+    }
+    let query_word = |lemma: &str| -> Option<vocab::DictEntry> {
+        let mut stmt = conn
+            .prepare_cached("SELECT ipa, m, t, r FROM words WHERE w = ?1 LIMIT 1")
+            .ok()?;
+        stmt.query_row(params![lemma], |row| {
+            let tags: u32 = row.get(2)?;
+            Ok(vocab::DictEntry {
+                lemma: lemma.to_string(),
+                ipa: row.get(0)?,
+                meaning: row.get(1)?,
+                tags,
+                tag_label: vocab::tag_label(tags).to_string(),
+                rank: row.get(3)?,
+            })
+        })
+        .ok()
+    };
+    if let Some(entry) = query_word(&w) {
+        return Some(entry);
+    }
+    let base: String = conn
+        .prepare_cached("SELECT w FROM forms WHERE f = ?1 LIMIT 1")
+        .ok()?
+        .query_row(params![w], |row| row.get(0))
+        .ok()?;
+    query_word(&base)
+}
+
+fn lookup_local_dict(state: &SipState, token: &str) -> Option<vocab::DictEntry> {
+    static CUSTOM_DICT: OnceLock<Option<vocab::Dict>> = OnceLock::new();
+    let custom = CUSTOM_DICT.get_or_init(|| {
+        vocab::Dict::find_path(&state.subcast.data, None)
+            .and_then(|path| vocab::Dict::load(&path).ok())
+    });
+    if let Some(dict) = custom {
+        return dict.lookup(token);
+    }
+    let conn = sqlite_dict(&state.data_dir)?;
+    let guard = conn.lock();
+    lookup_sqlite_conn(&guard, token)
 }
 
 pub async fn lookup_vocab_word(
@@ -257,14 +334,14 @@ pub async fn lookup_vocab_word(
     if clean.is_empty() {
         return Err(anyhow!("请输入要查询的英文单词或短语"));
     }
-    if let Some(entry) = dictionary(state).and_then(|dict| dict.lookup(clean)) {
-                return Ok(json!({
-                    "word": entry.lemma,
-                    "ipa": entry.ipa,
-                    "meaning": entry.meaning,
-                    "tag": entry.tag_label,
-                    "source": "dict",
-                }));
+    if let Some(entry) = lookup_local_dict(state, clean) {
+        return Ok(json!({
+            "word": entry.lemma,
+            "ipa": entry.ipa,
+            "meaning": entry.meaning,
+            "tag": entry.tag_label,
+            "source": "dict",
+        }));
     }
     // Fallback to configured LLM for contextual Chinese definition
     let resolved = settings::resolve_chat_provider(&state.subcast, None, None)?;
@@ -443,4 +520,29 @@ pub fn export_vocab_csv(state: &SipState) -> Result<Value> {
     words.sort_by(|a, b| b.added.cmp(&a.added));
     let csv = vocab::to_csv(&words);
     Ok(json!({ "csv": csv, "count": words.len() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_dict_lookup_and_forms_are_fast() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mtx = open_sqlite_dict_at(tmp.path()).expect("sqlite dict should open");
+        let conn = mtx.lock();
+        let direct = lookup_sqlite_conn(&conn, "Serendipity").expect("serendipity");
+        assert_eq!(direct.lemma, "serendipity");
+        assert!(!direct.meaning.is_empty());
+
+        let inflected = lookup_sqlite_conn(&conn, "running").expect("form lookup");
+        assert!(!inflected.lemma.is_empty());
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..1000 {
+            let _ = lookup_sqlite_conn(&conn, "serendipity");
+        }
+        let elapsed = t0.elapsed();
+        assert!(elapsed.as_millis() < 200, "1000 lookups took {:?}", elapsed);
+    }
 }

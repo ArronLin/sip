@@ -29,7 +29,8 @@ static LOCAL_FILES: Lazy<Mutex<HashMap<String, std::path::PathBuf>>> = Lazy::new
 const HOST_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const PIN_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const HEADER_CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub fn clear_caches() {
     HOST_DIRECT.lock().clear();
@@ -60,36 +61,49 @@ async fn base() -> Result<String> {
     }).await.cloned()
 }
 
-/// Stores upstream request headers (e.g. InnerTube User-Agent) associated with `url`.
-fn store_headers(url: &str, headers: &[(String, String)]) {
-    if headers.is_empty() { return; }
+/// Stores upstream request headers (e.g. InnerTube User-Agent) under a stream-level token
+/// so playlists with hundreds of segments never evict earlier segments' headers.
+pub fn store_header_group(headers: &[(String, String)]) -> Option<String> {
+    if headers.is_empty() { return None; }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (k, v) in headers {
+        k.to_ascii_lowercase().hash(&mut h);
+        v.hash(&mut h);
+    }
+    let id = format!("{:012x}", h.finish() & 0xffff_ffff_ffff);
     let mut map = STREAM_HEADERS.lock();
     if map.len() >= 256 {
         let now = Instant::now();
         map.retain(|_, (_, at)| now.duration_since(*at) < HEADER_CACHE_TTL);
-        if map.len() >= 256 { map.clear(); }
+        if map.len() >= 256 {
+            if let Some(oldest_key) = map.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone()) {
+                map.remove(&oldest_key);
+            }
+        }
     }
-    map.insert(url.to_string(), (headers.to_vec(), Instant::now()));
+    map.insert(id.clone(), (headers.to_vec(), Instant::now()));
+    Some(id)
 }
 
 /// The proxied address of a YouTube HLS playlist or direct googlevideo media URL.
-pub async fn proxied(url: &str) -> Result<String> { Ok(wrap(&base().await?, url)) }
+pub async fn proxied(url: &str) -> Result<String> { Ok(wrap(&base().await?, url, None)) }
 
 /// Stores upstream request headers (e.g. InnerTube User-Agent) associated with `url` before proxying.
 pub async fn proxied_with_headers(url: &str, headers: &[(String, String)]) -> Result<String> {
-    store_headers(url, headers);
-    proxied(url).await
+    let hdr_id = store_header_group(headers);
+    Ok(wrap(&base().await?, url, hdr_id.as_deref()))
 }
 
-fn headers_for(target: &Url) -> Vec<(String, String)> {
-    let key = target.as_str();
+fn headers_for_id(id: Option<&str>) -> Vec<(String, String)> {
+    let Some(id) = id.filter(|s| !s.is_empty()) else { return Vec::new(); };
     let mut map = STREAM_HEADERS.lock();
     let now = Instant::now();
-    if let Some((hdrs, at)) = map.get(key) {
+    if let Some((hdrs, at)) = map.get(id) {
         if now.duration_since(*at) < HEADER_CACHE_TTL {
             return hdrs.clone();
         }
-        map.remove(key);
+        map.remove(id);
     }
     Vec::new()
 }
@@ -221,10 +235,29 @@ async fn fetch_audio(target: &Url, head: bool, range: Option<&str>, if_range: Op
 }
 
 async fn write_all_timed(sock: &mut TcpStream, bytes: &[u8]) -> Result<()> {
-    tokio::time::timeout(STREAM_IDLE_TIMEOUT, sock.write_all(bytes))
+    tokio::time::timeout(STREAM_WRITE_TIMEOUT, sock.write_all(bytes))
         .await
         .map_err(|_| anyhow!("写入超时"))? // i18n-ignore
         .map_err(|e| anyhow!(e))
+}
+
+fn is_client_disconnect(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<std::io::Error>().is_some_and(|io| {
+        matches!(
+            io.kind(),
+            std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+        )
+    })
+}
+
+async fn write_stream_chunk(sock: &mut TcpStream, bytes: &[u8]) -> Result<bool> {
+    match write_all_timed(sock, bytes).await {
+        Ok(()) => Ok(true),
+        Err(e) if is_client_disconnect(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 async fn serve_audio(sock: &mut TcpStream, target: &Url, head: bool, range: Option<&str>, if_range: Option<&str>) -> Result<()> {
@@ -246,12 +279,12 @@ async fn serve_audio(sock: &mut TcpStream, target: &Url, head: bool, range: Opti
     if head { return Ok(()); }
     let mut body = res.bytes_stream();
     loop {
-        let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, body.next())
+        let next = tokio::time::timeout(STREAM_READ_TIMEOUT, body.next())
             .await
             .map_err(|_| anyhow!("读取音频流超时"))?; // i18n-ignore
         let Some(part) = next else { break };
         let chunk = part.map_err(|e| anyhow!(e))?;
-        write_all_timed(sock, &chunk).await?;
+        if !write_stream_chunk(sock, &chunk).await? { break; }
     }
     Ok(())
 }
@@ -350,13 +383,27 @@ fn proxy_ext(url: &str) -> &'static str {
     else { "" }
 }
 
-fn wrap(base: &str, url: &str) -> String {
-    format!("{base}/p{}?u={}", proxy_ext(url), urlencoding::encode(url))
+fn wrap(base: &str, url: &str, hdr_id: Option<&str>) -> String {
+    let ext = proxy_ext(url);
+    match hdr_id.filter(|s| !s.is_empty()) {
+        Some(h) => format!("{base}/p{ext}?h={h}&u={}", urlencoding::encode(url)),
+        None => format!("{base}/p{ext}?u={}", urlencoding::encode(url)),
+    }
 }
 
 /// For a player that plays HLS itself (macOS): only the top playlist comes through the proxy, trimmed to the
-/// original-language audio; everything it lists is fetched from YouTube directly.
-pub async fn master_only(url: &str) -> Result<String> { Ok(format!("{}/m.m3u8?u={}", base().await?, urlencoding::encode(url))) }
+/// original-language audio and AVPlayer-safe variants; everything it lists is fetched from YouTube directly.
+pub async fn master_only(url: &str) -> Result<String> {
+    master_only_with_headers(url, &[]).await
+}
+
+pub async fn master_only_with_headers(url: &str, headers: &[(String, String)]) -> Result<String> {
+    let b = base().await?;
+    match store_header_group(headers) {
+        Some(h) => Ok(format!("{b}/m.m3u8?h={h}&u={}", urlencoding::encode(url))),
+        None => Ok(format!("{b}/m.m3u8?u={}", urlencoding::encode(url))),
+    }
+}
 
 static ATTR_URI: Lazy<Regex> = Lazy::new(|| Regex::new(r#"URI="([^"]+)""#).unwrap());
 
@@ -435,6 +482,146 @@ pub fn original_audio_only(playlist: &str) -> String {
     s
 }
 
+static SUBTITLES_ATTR: Lazy<Regex> = Lazy::new(|| Regex::new(r#",?\s*SUBTITLES="[^"]*""#).unwrap());
+
+fn parse_variant_height(inf: &str) -> Option<u32> {
+    let res = attr(inf, "RESOLUTION")?;
+    let (_, h) = res.split_once(['x', 'X'])?;
+    h.trim().parse::<u32>().ok()
+}
+
+fn is_avc1_variant(inf: &str) -> bool {
+    attr(inf, "CODECS").is_some_and(|c| c.to_ascii_lowercase().contains("avc1"))
+}
+
+fn strip_subtitles_attr(inf: &str) -> String {
+    let cleaned = SUBTITLES_ATTR.replace_all(inf, "").to_string();
+    cleaned.replace("#EXT-X-STREAM-INF:,", "#EXT-X-STREAM-INF:")
+}
+
+/// Sanitizes YouTube HLS master playlists for macOS AVPlayer stability:
+/// 1) strips SUBTITLES media tracks (Sip renders bilingual subtitles directly);
+/// 2) when >=720p H.264 (`avc1`) MPEG-TS variants exist, drops `vp09` fMP4 variants and >1080p streams
+///    to prevent mid-playback cross-container ABR switching stalls and 19Mbps 4K proxy timeouts;
+/// 3) drops unreferenced AUDIO groups.
+pub fn sanitize_hls_master(playlist: &str) -> String {
+    let lines: Vec<&str> = playlist.lines().collect();
+    if !lines.iter().any(|l| l.starts_with("#EXT-X-STREAM-INF:")) {
+        return playlist.to_string();
+    }
+
+    struct Variant {
+        inf: String,
+        comments: Vec<String>,
+        uri: String,
+    }
+
+    let mut variants: Vec<Variant> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].starts_with("#EXT-X-STREAM-INF:") {
+            let inf = strip_subtitles_attr(lines[i]);
+            let mut comments = Vec::new();
+            let mut j = i + 1;
+            while j < lines.len() && (lines[j].starts_with('#') || lines[j].trim().is_empty()) {
+                comments.push(lines[j].to_string());
+                j += 1;
+            }
+            if j < lines.len() {
+                variants.push(Variant {
+                    inf,
+                    comments,
+                    uri: lines[j].to_string(),
+                });
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if variants.is_empty() {
+        return playlist.to_string();
+    }
+
+    let max_avc1_h = variants
+        .iter()
+        .filter(|v| is_avc1_variant(&v.inf))
+        .filter_map(|v| parse_variant_height(&v.inf))
+        .max()
+        .unwrap_or(0);
+
+    let mut kept_indices: Vec<usize> = if max_avc1_h >= 720 {
+        variants
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| is_avc1_variant(&v.inf) && parse_variant_height(&v.inf).is_none_or(|h| h <= 1080))
+            .map(|(idx, _)| idx)
+            .collect()
+    } else if variants.iter().any(|v| parse_variant_height(&v.inf).is_some_and(|h| h <= 1080)) {
+        variants
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| parse_variant_height(&v.inf).is_none_or(|h| h <= 1080))
+            .map(|(idx, _)| idx)
+            .collect()
+    } else {
+        (0..variants.len()).collect()
+    };
+
+    if kept_indices.is_empty() {
+        kept_indices = (0..variants.len()).collect();
+    }
+
+    let kept_audio_groups: std::collections::HashSet<String> = kept_indices
+        .iter()
+        .filter_map(|&idx| attr(&variants[idx].inf, "AUDIO").map(str::to_string))
+        .collect();
+    let kept_set: std::collections::HashSet<usize> = kept_indices.into_iter().collect();
+
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut var_idx = 0usize;
+    let mut k = 0usize;
+    while k < lines.len() {
+        let l = lines[k];
+        if l.starts_with("#EXT-X-MEDIA:") && attr(l, "TYPE") == Some("SUBTITLES") {
+            k += 1;
+            continue;
+        }
+        if l.starts_with("#EXT-X-MEDIA:") && attr(l, "TYPE") == Some("AUDIO") && !kept_audio_groups.is_empty() {
+            if let Some(g) = attr(l, "GROUP-ID") {
+                if !kept_audio_groups.contains(g) {
+                    k += 1;
+                    continue;
+                }
+            }
+        }
+        if l.starts_with("#EXT-X-STREAM-INF:") {
+            let mut j = k + 1;
+            while j < lines.len() && (lines[j].starts_with('#') || lines[j].trim().is_empty()) {
+                j += 1;
+            }
+            if j < lines.len() {
+                if kept_set.contains(&var_idx) {
+                    let v = &variants[var_idx];
+                    out.push(v.inf.clone());
+                    out.extend(v.comments.iter().cloned());
+                    out.push(v.uri.clone());
+                }
+                var_idx += 1;
+                k = j + 1;
+                continue;
+            }
+        }
+        out.push(l.to_string());
+        k += 1;
+    }
+
+    let mut s = out.join("\n");
+    if playlist.ends_with('\n') { s.push('\n'); }
+    s
+}
+
 /// Every URI in a playlist made absolute (no proxy): for the master served to a native player.
 fn absolute(playlist: &str, from: &Url) -> String {
     let abs = |u: &str| from.join(u.trim()).map(|x| x.to_string()).unwrap_or_else(|_| u.to_string());
@@ -450,14 +637,11 @@ fn allowed(url: &Url) -> bool {
 }
 
 /// Points every URI in a playlist (entry lines and `URI="…"` attributes) back through the proxy,
-/// propagating upstream request headers to child playlists and media segments.
-fn rewrite(playlist: &str, from: &Url, base: &str, custom_headers: &[(String, String)]) -> String {
+/// propagating stream-level header token `h=<id>` to child playlists and media segments.
+fn rewrite(playlist: &str, from: &Url, base: &str, hdr_id: Option<&str>) -> String {
     let abs = |u: &str| {
         from.join(u.trim())
-            .map(|x| {
-                store_headers(x.as_str(), custom_headers);
-                wrap(base, x.as_str())
-            })
+            .map(|x| wrap(base, x.as_str(), hdr_id))
             .unwrap_or_else(|_| u.to_string())
     };
     playlist.lines().map(|line| {
@@ -469,14 +653,20 @@ fn rewrite(playlist: &str, from: &Url, base: &str, custom_headers: &[(String, St
 
 const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range, If-Range\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n";
 
-fn parse_proxy_target<'a>(path: &'a str, token: &str) -> Option<(bool, &'a str)> {
+fn parse_proxy_target<'a>(path: &'a str, token: &str) -> Option<(bool, Option<&'a str>, &'a str)> {
     let rest = path.strip_prefix(&format!("/{token}/"))?;
-    if let Some(u) = rest.strip_prefix("m?u=").or_else(|| rest.strip_prefix("m.m3u8?u=")) {
-        return Some((true, u));
+    let (route, query) = rest.split_once('?')?;
+    let master = match route {
+        "m" | "m.m3u8" => true,
+        "p" | "p.m3u8" | "p.ts" | "p.m4s" | "p.mp4" | "p.vtt" | "p.aac" => false,
+        _ => return None,
+    };
+    if let Some(u) = query.strip_prefix("u=") {
+        return Some((master, None, u));
     }
-    for prefix in ["p?u=", "p.m3u8?u=", "p.ts?u=", "p.m4s?u=", "p.mp4?u=", "p.vtt?u=", "p.aac?u="] {
-        if let Some(u) = rest.strip_prefix(prefix) {
-            return Some((false, u));
+    if let Some(after_h) = query.strip_prefix("h=") {
+        if let Some((h, u)) = after_h.split_once("&u=") {
+            return Some((master, (!h.is_empty()).then_some(h), u));
         }
     }
     None
@@ -502,10 +692,31 @@ fn normalized_media_type(sent: &str, req_path: &str, target: &Url) -> String {
     }
 }
 
+/// Sniffs magic bytes of the first chunk so fMP4 segments served under `.ts` URLs (e.g. YouTube VP9 HLS)
+/// get `video/mp4` instead of being mislabelled `video/MP2T`.
+fn sniff_media_type(sent: &str, req_path: &str, target: &Url, first_chunk: &[u8]) -> String {
+    let low = sent.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if !low.is_empty() && low != "application/octet-stream" {
+        return sent.to_string();
+    }
+    if first_chunk.len() >= 8 && matches!(&first_chunk[4..8], b"ftyp" | b"moof" | b"styp" | b"moov" | b"sidx") {
+        return "video/mp4".to_string();
+    }
+    if first_chunk.first() == Some(&0x47) {
+        return "video/MP2T".to_string();
+    }
+    if first_chunk.starts_with(b"WEBVTT") {
+        return "text/vtt".to_string();
+    }
+    normalized_media_type(sent, req_path, target)
+}
+
 async fn send_yt_media(target: &Url, head: bool, range: Option<&str>, if_range: Option<&str>, extra_headers: &[(String, String)]) -> Option<reqwest::Response> {
-    let wait = Duration::from_secs(15);
-    for attempt in 0..2 {
-        if attempt > 0 { tokio::time::sleep(Duration::from_millis(250)).await; }
+    let wait = Duration::from_secs(25);
+    let mut last_err_resp: Option<reqwest::Response> = None;
+    for attempt in 0..3u64 {
+        if attempt == 1 { tokio::time::sleep(Duration::from_millis(250)).await; }
+        else if attempt == 2 { tokio::time::sleep(Duration::from_millis(700)).await; }
         let c = net::client();
         let mut req = if head { c.head(target.clone()) } else { c.get(target.clone()) };
         req = req.header("Accept-Encoding", "identity");
@@ -517,12 +728,16 @@ async fn send_yt_media(target: &Url, head: bool, range: Option<&str>, if_range: 
         if let Some(r) = range { req = req.header("Range", r); }
         if let Some(ir) = if_range { req = req.header("If-Range", ir); }
         match tokio::time::timeout(wait, req.send()).await {
-            Ok(Ok(r)) if !r.status().is_server_error() => return Some(r),
-            Ok(Ok(r)) if attempt == 1 => return Some(r),
-            _ => {}
+            Ok(Ok(r)) if !r.status().is_server_error() && r.status().as_u16() != 429 => return Some(r),
+            Ok(Ok(r)) => { last_err_resp = Some(r); }
+            _ => {
+                if attempt == 0 && net::proxy().is_empty() {
+                    net::refresh_system_proxy();
+                }
+            }
         }
     }
-    None
+    last_err_resp
 }
 
 async fn serve(mut sock: TcpStream, token: &str, base: &str) -> Result<()> {
@@ -575,7 +790,7 @@ async fn serve(mut sock: TcpStream, token: &str, base: &str) -> Result<()> {
         };
         return serve_audio(&mut sock, &target, method == "HEAD", range.as_deref(), if_range.as_deref()).await;
     }
-    let Some((master, raw_u)) = parse_proxy_target(path, token) else {
+    let Some((master, hdr_id, raw_u)) = parse_proxy_target(path, token) else {
         write_all_timed(&mut sock, b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
         return Ok(());
     };
@@ -588,7 +803,7 @@ async fn serve(mut sock: TcpStream, token: &str, base: &str) -> Result<()> {
         return Ok(());
     };
     let is_head = method == "HEAD";
-    let custom_headers = headers_for(&target);
+    let custom_headers = headers_for_id(hdr_id);
     let req_path_only = path.split('?').next().unwrap_or(path);
     let looks_like_playlist = master
         || req_path_only.ends_with(".m3u8")
@@ -617,22 +832,21 @@ async fn serve(mut sock: TcpStream, token: &str, base: &str) -> Result<()> {
             write_all_timed(&mut sock, format!("HTTP/1.1 {} {}\r\nContent-Type: application/vnd.apple.mpegurl\r\n{CORS}Cache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), status.canonical_reason().unwrap_or("")).as_bytes()).await?;
             return Ok(());
         }
-        let raw_bytes = tokio::time::timeout(STREAM_IDLE_TIMEOUT, res.bytes()).await.map_err(|_| anyhow!("读取清单超时"))??; // i18n-ignore
+        let raw_bytes = tokio::time::timeout(STREAM_READ_TIMEOUT, res.bytes()).await.map_err(|_| anyhow!("读取清单超时"))??; // i18n-ignore
         let trimmed_start = raw_bytes.iter().copied().skip_while(|b| b.is_ascii_whitespace()).take(7).collect::<Vec<u8>>();
         if trimmed_start == b"#EXTM3U" {
             let raw_text = String::from_utf8_lossy(&raw_bytes);
-            let text = original_audio_only(&raw_text);
-            let body = if master { absolute(&text, &final_url) } else { rewrite(&text, &final_url, base, &custom_headers) };
+            let text = sanitize_hls_master(&original_audio_only(&raw_text));
+            let body = if master { absolute(&text, &final_url) } else { rewrite(&text, &final_url, base, hdr_id) };
             write_all_timed(&mut sock, format!("HTTP/1.1 {} {}\r\nContent-Type: application/vnd.apple.mpegurl\r\n{CORS}Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", status.as_u16(), status.canonical_reason().unwrap_or(""), body.len()).as_bytes()).await?;
-            write_all_timed(&mut sock, body.as_bytes()).await?;
+            let _ = write_stream_chunk(&mut sock, body.as_bytes()).await?;
             return Ok(());
         }
-        let kind = normalized_media_type(&raw_kind, path, &target);
+        let kind = sniff_media_type(&raw_kind, path, &target, &raw_bytes);
         write_all_timed(&mut sock, format!("HTTP/1.1 {} {}\r\nContent-Type: {kind}\r\n{CORS}Content-Length: {}\r\nConnection: close\r\n\r\n", status.as_u16(), status.canonical_reason().unwrap_or(""), raw_bytes.len()).as_bytes()).await?;
-        write_all_timed(&mut sock, &raw_bytes).await?;
+        let _ = write_stream_chunk(&mut sock, &raw_bytes).await?;
         return Ok(());
     }
-    let kind = normalized_media_type(&raw_kind, path, &target);
     let mut extra = String::new();
     let encoded = res.headers().get("content-encoding").is_some_and(|v| v.as_bytes() != b"identity");
     for h in ["content-length", "content-range", "accept-ranges"] {
@@ -640,16 +854,35 @@ async fn serve(mut sock: TcpStream, token: &str, base: &str) -> Result<()> {
         if let Some(v) = res.headers().get(h).and_then(|v| v.to_str().ok()) { extra.push_str(&format!("{h}: {v}\r\n")); }
     }
     if !res.headers().contains_key("accept-ranges") && status.as_u16() == 206 { extra.push_str("accept-ranges: bytes\r\n"); }
-    write_all_timed(&mut sock, format!("HTTP/1.1 {} {}\r\nContent-Type: {kind}\r\n{CORS}{extra}Connection: close\r\n\r\n", status.as_u16(), status.canonical_reason().unwrap_or("")).as_bytes()).await?;
-    if is_head { return Ok(()); }
+    if is_head {
+        let kind = normalized_media_type(&raw_kind, path, &target);
+        write_all_timed(&mut sock, format!("HTTP/1.1 {} {}\r\nContent-Type: {kind}\r\n{CORS}{extra}Connection: close\r\n\r\n", status.as_u16(), status.canonical_reason().unwrap_or("")).as_bytes()).await?;
+        return Ok(());
+    }
     let mut body = res.bytes_stream();
+    let mut first_chunk: Option<Vec<u8>> = None;
+    while let Some(part) = tokio::time::timeout(STREAM_READ_TIMEOUT, body.next())
+        .await
+        .map_err(|_| anyhow!("读取媒体流超时"))? // i18n-ignore
+    {
+        let chunk = part.map_err(|e| anyhow!(e))?;
+        if !chunk.is_empty() {
+            first_chunk = Some(chunk.to_vec());
+            break;
+        }
+    }
+    let kind = sniff_media_type(&raw_kind, path, &target, first_chunk.as_deref().unwrap_or(&[]));
+    write_all_timed(&mut sock, format!("HTTP/1.1 {} {}\r\nContent-Type: {kind}\r\n{CORS}{extra}Connection: close\r\n\r\n", status.as_u16(), status.canonical_reason().unwrap_or("")).as_bytes()).await?;
+    if let Some(first) = first_chunk {
+        if !write_stream_chunk(&mut sock, &first).await? { return Ok(()); }
+    }
     loop {
-        let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, body.next())
+        let next = tokio::time::timeout(STREAM_READ_TIMEOUT, body.next())
             .await
             .map_err(|_| anyhow!("读取媒体流超时"))?; // i18n-ignore
         let Some(part) = next else { break };
         let chunk = part.map_err(|e| anyhow!(e))?;
-        write_all_timed(&mut sock, &chunk).await?;
+        if !write_stream_chunk(&mut sock, &chunk).await? { break; }
     }
     Ok(())
 }
@@ -660,17 +893,70 @@ mod tests {
     #[test]
     fn playlists_point_back_through_the_proxy() {
         let from = Url::parse("https://manifest.googlevideo.com/api/manifest/hls_variant/id/1/file/index.m3u8").unwrap();
-        let seg_url = "https://rr1.googlevideo.com/videoplayback/seg/1.ts";
-        let p = format!("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/a/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://manifest.googlevideo.com/api/manifest/hls_playlist/v/index.m3u8\n{seg_url}\n");
+        let mut p = String::from("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/a/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://manifest.googlevideo.com/api/manifest/hls_playlist/v/index.m3u8\n");
+        for i in 1..=400 {
+            p.push_str(&format!("https://rr1.googlevideo.com/videoplayback/seg/{i}.ts\n"));
+        }
         let hdrs = vec![("User-Agent".to_string(), "TestAgent/1.0".to_string())];
-        let out = rewrite(&p, &from, "http://127.0.0.1:1/t", &hdrs);
-        assert!(out.contains(r#"URI="http://127.0.0.1:1/t/p.m3u8?u=https%3A%2F%2Fmanifest.googlevideo.com%2Fapi%2Fmanifest%2Fhls_playlist%2Fa%2Findex.m3u8""#), "{out}");
-        assert!(out.contains("\nhttp://127.0.0.1:1/t/p.m3u8?u=https%3A%2F%2Fmanifest.googlevideo.com%2Fapi%2Fmanifest%2Fhls_playlist%2Fv%2Findex.m3u8\n"), "{out}");
-        assert!(out.contains("\nhttp://127.0.0.1:1/t/p.ts?u=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%2Fseg%2F1.ts"), "{out}");
-        assert!(out.starts_with("#EXTM3U\n#EXT-X-MEDIA"));
-        let parsed_seg = Url::parse(seg_url).unwrap();
-        assert_eq!(headers_for(&parsed_seg), hdrs);
+        let hdr_id = store_header_group(&hdrs).unwrap();
+        let out = rewrite(&p, &from, "http://127.0.0.1:1/t", Some(&hdr_id));
+        assert!(out.contains(&format!(r#"URI="http://127.0.0.1:1/t/p.m3u8?h={hdr_id}&u=https%3A%2F%2Fmanifest.googlevideo.com%2Fapi%2Fmanifest%2Fhls_playlist%2Fa%2Findex.m3u8""#)), "{out}");
+        assert!(out.contains(&format!("\nhttp://127.0.0.1:1/t/p.m3u8?h={hdr_id}&u=https%3A%2F%2Fmanifest.googlevideo.com%2Fapi%2Fmanifest%2Fhls_playlist%2Fv%2Findex.m3u8\n")), "{out}");
+        let seg1_line = format!("\nhttp://127.0.0.1:1/t/p.ts?h={hdr_id}&u=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%2Fseg%2F1.ts\n");
+        let seg400_line = format!("\nhttp://127.0.0.1:1/t/p.ts?h={hdr_id}&u=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%2Fseg%2F400.ts");
+        assert!(out.contains(&seg1_line));
+        assert!(out.contains(&seg400_line));
+        let q1 = format!("/t/p.ts?h={hdr_id}&u=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%2Fseg%2F1.ts");
+        let q400 = format!("/t/p.ts?h={hdr_id}&u=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%2Fseg%2F400.ts");
+        let parsed1 = parse_proxy_target(&q1, "t").unwrap();
+        let parsed400 = parse_proxy_target(&q400, "t").unwrap();
+        assert_eq!(headers_for_id(parsed1.1), hdrs);
+        assert_eq!(headers_for_id(parsed400.1), hdrs);
+        let parsed_seg = Url::parse("https://rr1.googlevideo.com/videoplayback/seg/1.ts").unwrap();
         assert_eq!(normalized_media_type("application/octet-stream", "/t/p.ts?u=x", &parsed_seg), "video/MP2T");
+    }
+
+    #[test]
+    fn sniffs_fmp4_and_ts_under_ts_extension() {
+        let seg = Url::parse("https://rr1.googlevideo.com/videoplayback/file/seg.ts").unwrap();
+        assert_eq!(sniff_media_type("application/octet-stream", "/t/p.ts?u=x", &seg, b"\x00\x00\x04tmoof\x00\x00"), "video/mp4");
+        assert_eq!(sniff_media_type("application/octet-stream", "/t/p.ts?u=x", &seg, b"\x00\x00\x00\x18ftypiso5"), "video/mp4");
+        assert_eq!(sniff_media_type("application/octet-stream", "/t/p.ts?u=x", &seg, b"\x47\x40\x00\x30"), "video/MP2T");
+        assert_eq!(sniff_media_type("application/octet-stream", "/t/p.ts?u=x", &seg, b"WEBVTT\n"), "text/vtt");
+    }
+
+    #[test]
+    fn sanitizes_hls_master_for_avplayer() {
+        let mixed = "#EXTM3U\n\
+#EXT-X-INDEPENDENT-SEGMENTS\n\
+#EXT-X-MEDIA:URI=\"https://m/a/233.m3u8\",TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"Default\",DEFAULT=YES\n\
+#EXT-X-MEDIA:URI=\"https://m/a/234.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Default\",DEFAULT=YES\n\
+#EXT-X-MEDIA:URI=\"https://m/s/en.m3u8\",TYPE=SUBTITLES,GROUP-ID=\"vtt\",NAME=\"English\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1248435,CODECS=\"avc1.4D401F,mp4a.40.2\",RESOLUTION=1280x720,AUDIO=\"234\",SUBTITLES=\"vtt\",CLOSED-CAPTIONS=NONE\n\
+https://m/v/720-avc.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=4688074,CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1920x1080,AUDIO=\"234\",SUBTITLES=\"vtt\"\n\
+https://m/v/1080-avc.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=19117677,CODECS=\"vp09.00.50.08,mp4a.40.2\",RESOLUTION=3840x2160,AUDIO=\"234\",SUBTITLES=\"vtt\"\n\
+https://m/v/2160-vp9.m3u8\n";
+        let out = sanitize_hls_master(mixed);
+        assert!(out.contains("720-avc.m3u8") && out.contains("1080-avc.m3u8"));
+        assert!(!out.contains("2160-vp9.m3u8"));
+        assert!(!out.contains("TYPE=SUBTITLES"));
+        assert!(!out.contains("SUBTITLES=\"vtt\""));
+        assert!(!out.contains("GROUP-ID=\"233\""));
+        assert!(out.contains("GROUP-ID=\"234\""));
+
+        let vp9_only = "#EXTM3U\n\
+#EXT-X-STREAM-INF:BANDWIDTH=1763840,CODECS=\"vp09.00.40.08,mp4a.40.2\",RESOLUTION=1920x1080\n\
+https://m/v/1080-vp9.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=19117677,CODECS=\"vp09.00.50.08,mp4a.40.2\",RESOLUTION=3840x2160\n\
+https://m/v/2160-vp9.m3u8\n";
+        let out_vp9 = sanitize_hls_master(vp9_only);
+        assert!(out_vp9.contains("1080-vp9.m3u8"));
+        assert!(!out_vp9.contains("2160-vp9.m3u8"));
+
+        let single = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000,CODECS=\"avc1.4D4015\",RESOLUTION=640x360\nhttps://m/v/360.m3u8\n";
+        assert_eq!(sanitize_hls_master(single), single);
     }
     #[test]
     fn dubbed_audio_is_dropped_original_kept() {

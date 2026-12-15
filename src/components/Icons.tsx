@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on Image/View from "nsh", Icon from "nsh-icon", bundled assets/sip-logo.png, and selected Lucide icon constants from "nsh-icon-lucide"
- * [OUTPUT]: 提供静音、分组上下移和外观/主题（Monitor/Moon/Palette）图标。exports SipLogo (橙色圆角底上的白橙折带 S) and curated Lucide icons (zero sparkles icons)
+ * [OUTPUT]: 提供静音、分组上下移、侧栏排序图标（ArrowUpDown/ChevronsDownUp/GripVertical）和外观/主题（Monitor/Moon/Palette）图标。exports SipLogo (橙色圆角底上的白橙折带 S) and curated Lucide icons (zero sparkles icons)
  * [POS]: Centralized icon layer ensuring crisp, consistent vector iconography across Sip
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,6 +12,7 @@ import {
   Archive,
   ArrowLeft,
   ArrowLeftRight,
+  ArrowUpDown,
   BarChart3,
   BookMarked,
   BookOpen,
@@ -21,6 +22,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
   ChevronsUpDown,
   Circle,
   Clock,
@@ -46,6 +48,7 @@ import {
   FolderSync,
   Globe,
   GraduationCap,
+  GripVertical,
   ChevronUp,
   Headphones,
   Heart,
@@ -109,6 +112,7 @@ export {
   Archive,
   ArrowLeft,
   ArrowLeftRight,
+  ArrowUpDown,
   BarChart3,
   BookMarked,
   BookOpen,
@@ -118,6 +122,7 @@ export {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
   ChevronsUpDown,
   Circle,
   Clock,
@@ -143,6 +148,7 @@ export {
   FolderSync,
   Globe,
   GraduationCap,
+  GripVertical,
   ChevronUp,
   Headphones,
   Heart,

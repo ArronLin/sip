@@ -68,9 +68,9 @@ export function listeningSession(p:{
   }
   async function play(item:string){
     reset();
-    await openEpisode(item);
-    if(disposed||selectedEpisodeId()!==item||id()!==item)return;
-    upNext.set(upNext().filter(e=>e.id!==item));
+    const resolved = (await openEpisode(item)) ?? item;
+    if(disposed||selectedEpisodeId()!==resolved||id()!==resolved)return;
+    upNext.set(upNext().filter(e=>e.id!==item && e.id!==resolved));
     if(p.paused())p.toggle();
   }
   function end(){

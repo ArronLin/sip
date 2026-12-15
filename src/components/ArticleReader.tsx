@@ -1,6 +1,6 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，MediaLightbox 提供全屏图片与视频放大灯箱，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
- * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照，支持行内视频播放、外链抓全文与 Hacker News 双核精读。 exports ArticleReader with Readwise-style header, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
+ * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，MediaLightbox 提供全屏图片与视频放大灯箱，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, socialMeta (incl. formatDisplaySocialHandle), textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照，支持行内视频播放、外链抓全文与 Hacker News 双核精读。 exports ArticleReader with Readwise-style header, custom toolbar tooltips, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -71,7 +71,11 @@ import {
   updateCompanionPrefs,
   updateSipTypography,
 } from "../store/appStore";
-import { FONT_OPTIONS, resolveFontFamily } from "../utils/fonts";
+import {
+  resolveEnglishFontFamily,
+  resolveEnglishFontSize,
+  resolveFontFamily,
+} from "../utils/fonts";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   type BilingualMode,
@@ -81,6 +85,7 @@ import {
 } from "../utils/bilingual";
 import {
   extractHtmlImageUrls,
+  formatDisplaySocialHandle,
   parseSocialMeta,
   platformBadgeMeta,
   prepareSocialArticleView,
@@ -90,8 +95,8 @@ import {
 import { BilingualArticleBody } from "./BilingualArticleBody";
 import { HnReaderPane } from "./HnReaderPane";
 import { ReadingType } from "./ReadingType";
+import { FontChipStrip } from "./FontPicker";
 import { SocialAvatar } from "./SocialAvatar";
-import { PlatformIcon } from "./PlatformIcon";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
   applyHighlightsToDocument,
@@ -142,6 +147,7 @@ import { AdaptiveMediaGrid } from "./AdaptiveMediaGrid";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipArticleSkeleton, SipLiveEq, SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
+import { SipTooltip } from "./SipTooltip";
 import { Splitter } from "./Splitter";
 import { isFromWalk, WalkReturn } from "./WalkView";
 
@@ -495,6 +501,9 @@ export function ArticleReader() {
   });
 
   const activeFontFamily = computed(() => resolveFontFamily(sipSettings().fontFamily));
+  const activeEnglishFontFamily = computed(() =>
+    resolveEnglishFontFamily(sipSettings().englishFontFamily, sipSettings().fontFamily)
+  );
 
   const articleHighlights = computed(() => {
     const art = activeArticle();
@@ -805,10 +814,15 @@ export function ArticleReader() {
     selectionAction(e.id as Tool,{passage,close:dismissSelection,ask:askSelectedText});
   }
 
+  const useEnglishEditorial = () => articleVersion() === "original" && isForeignBody();
+
   const editorialTextStyles = () => {
-    const fs = sipSettings().fontSize;
+    const isEn = useEnglishEditorial();
+    const fs = isEn
+      ? resolveEnglishFontSize(sipSettings().fontSize, sipSettings().englishFontSizeOffset)
+      : sipSettings().fontSize;
     const lh = Math.round(fs * sipSettings().lineHeight);
-    const ff = activeFontFamily();
+    const ff = isEn ? activeEnglishFontFamily() : activeFontFamily();
     const cp = companionPrefs();
     return {
       root: {
@@ -906,6 +920,7 @@ export function ArticleReader() {
           <View
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
+            tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起左侧栏" : "展开左侧栏")} />}
             style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H, flexShrink: 0 }}
             class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
           >
@@ -977,6 +992,7 @@ export function ArticleReader() {
                   runBilingualTranslation(true);
                 }}
                 role="button"
+                tooltip={<SipTooltip label="重新翻译全文" />}
                 style={{ cursor: bilingualBusy() ? "default" : "pointer", height: 24, width: 24 }}
                 class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.07] active:opacity-75"
               >
@@ -993,6 +1009,7 @@ export function ArticleReader() {
               <View
                 onPress={() => void toggleReadAloud()}
                 role="button"
+                tooltip={<SipTooltip label={() => (ttsPlaying() ? "停止朗读" : "朗读正文")} shortcut="R" />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class={
                   ttsPlaying() || ttsLoading()
@@ -1037,6 +1054,7 @@ export function ArticleReader() {
                   typoOpen.update((v) => !v);
                 }}
                 role="button"
+                tooltip={<SipTooltip label="排版与双语设置" disabled={typoOpen} />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class={
                   typoOpen()
@@ -1051,6 +1069,7 @@ export function ArticleReader() {
               <View
                 onPress={() => void toggleArticleBookmark(art())}
                 role="button"
+                tooltip={<SipTooltip label={() => (art().isBookmarked ? "取消收藏" : "收藏文章")} shortcut="S" />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
               >
@@ -1071,6 +1090,7 @@ export function ArticleReader() {
                   testID="x-bookmark-delete-btn"
                   onPress={() => xDeleteDialogTarget.set(art())}
                   role="button"
+                  tooltip={<SipTooltip label="移除或取消 X 书签" />}
                   style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                   class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
                 >
@@ -1085,6 +1105,7 @@ export function ArticleReader() {
                   moreOpen.update((v) => !v);
                 }}
                 role="button"
+                tooltip={<SipTooltip label="更多操作" disabled={moreOpen} />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class={
                   moreOpen()
@@ -1100,6 +1121,7 @@ export function ArticleReader() {
                 <View
                   onPress={() => inspectorVisible.set(true)}
                   role="button"
+                  tooltip={<SipTooltip label="展开 AI 伴读助手" />}
                   style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
                   class="flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent active:opacity-75 px-2.5 ml-0.5"
                 >
@@ -1129,6 +1151,12 @@ export function ArticleReader() {
               bilingualStyle: sipSettings().bilingualStyle ?? "subtle",
             })}
             onBilingual={(patch) => void updateSipTypography(patch)}
+            english={() => ({
+              englishFontFamily: sipSettings().englishFontFamily ?? "",
+              englishFontSizeOffset: sipSettings().englishFontSizeOffset ?? 0,
+            })}
+            onEnglish={(patch) => void updateSipTypography(patch)}
+            onBeforeOpenFontPicker={() => typoOpen.set(false)}
             reset={() => void resetTypographyScope("article")} />
         </Popup>
       </If>
@@ -1399,11 +1427,17 @@ export function ArticleReader() {
 
                       <Text
                         class={
-                          sipSettings().fontFamily === "PingFang SC"
+                          (isNonChineseText(displayTitle())
+                            ? activeEnglishFontFamily()
+                            : sipSettings().fontFamily) === "PingFang SC"
                             ? "text-[26px] leading-[37px] font-semibold tracking-tight text-foreground"
                             : "text-[28px] leading-[40px] tracking-tight text-foreground"
                         }
-                        style={{ fontFamily: activeFontFamily() }}
+                        style={{
+                          fontFamily: isNonChineseText(displayTitle())
+                            ? activeEnglishFontFamily()
+                            : activeFontFamily(),
+                        }}
                       >
                         {displayTitle()}
                       </Text>
@@ -1425,6 +1459,7 @@ export function ArticleReader() {
                     const m = socialMeta()!;
                     const badge = platformBadgeMeta(m.platform);
                     const prep = socialPrepared();
+                    const displayHandle = formatDisplaySocialHandle(m.handle, m.author);
                     return (
                       <View
                         testID="article-social-masthead"
@@ -1449,30 +1484,26 @@ export function ArticleReader() {
                                 <Text class="line-clamp-1 text-[15px] font-semibold text-foreground">
                                   {m.author}
                                 </Text>
-                                <View class={`rounded-md px-1.5 py-0.5 flex-row items-center gap-1 ${badge.pillClass}`}>
-                                  <PlatformIcon
-                                    platform={m.platform}
-                                    size={10.5}
-                                    variant="glyph"
-                                    class={badge.textClass}
-                                  />
+                                <View class={`rounded-md px-1.5 py-0.5 ${badge.pillClass}`}>
                                   <Text class={`text-[10.5px] font-medium ${badge.textClass}`}>
                                     {badge.label}
                                   </Text>
                                 </View>
                               </View>
-                              <View class="flex-row items-center gap-1.5">
-                                <If when={Boolean(m.handle)}>
-                                  <Text class="line-clamp-1 text-[12px] text-muted-foreground">
-                                    {m.handle}
-                                  </Text>
-                                </If>
-                                <If when={art().publishedTs > 0}>
-                                  <Text class="text-[12px] text-muted-foreground">
-                                    {m.handle ? `· ${formatRelativeTime(art().publishedTs)}` : formatRelativeTime(art().publishedTs)}
-                                  </Text>
-                                </If>
-                              </View>
+                              <If when={displayHandle !== "" || art().publishedTs > 0}>
+                                <View class="flex-row items-center gap-1.5">
+                                  <If when={displayHandle !== ""}>
+                                    <Text class="line-clamp-1 text-[12px] text-muted-foreground">
+                                      {displayHandle}
+                                    </Text>
+                                  </If>
+                                  <If when={art().publishedTs > 0}>
+                                    <Text class="text-[12px] text-muted-foreground">
+                                      {displayHandle ? `· ${formatRelativeTime(art().publishedTs)}` : formatRelativeTime(art().publishedTs)}
+                                    </Text>
+                                  </If>
+                                </View>
+                              </If>
                             </View>
                           </View>
                           <If when={Boolean(art().link)}>
@@ -2075,6 +2106,7 @@ export function ArticleReader() {
               <View ref={inspectorAaOpenAnchor.ref}
                 onPress={() => inspectorAaOpen.update((v) => !v)}
                 role="button"
+                tooltip={<SipTooltip label="伴读栏排版设置" disabled={inspectorAaOpen} />}
                 style={{ cursor: "pointer" }}
                 class={
                   inspectorAaOpen()
@@ -2090,6 +2122,7 @@ export function ArticleReader() {
                   inspectorVisible.set(false);
                 }}
                 role="button"
+                tooltip={<SipTooltip label="收起 AI 助手" />}
                 style={{ cursor: "pointer" }}
                 class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
               >
@@ -2121,35 +2154,14 @@ export function ArticleReader() {
                     <Text class="text-[10.5px] text-sip-accent">恢复默认</Text>
                   </View>
                 </View>
-                <View class="gap-1.5">
-                  <Text class="text-[11px] font-medium text-muted-foreground">问答字体</Text>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    <Each of={FONT_OPTIONS}>
-                      {(f) => (
-                        <View
-                          onPress={() => void updateCompanionPrefs({ chatFont: f().id })}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class={
-                            companionPrefs().chatFont === f().id
-                              ? "rounded-lg bg-primary px-2.5 py-1"
-                              : "rounded-lg border border-border hover:bg-accent px-2.5 py-1"
-                          }
-                        >
-                          <Text
-                            class={
-                              companionPrefs().chatFont === f().id
-                                ? "text-[11.5px] font-medium text-primary-foreground"
-                                : "text-[11.5px] text-muted-foreground"
-                            }
-                          >
-                            {f().label}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
+                <FontChipStrip
+                  title="问答字体"
+                  modalTitle="AI 问答字体"
+                  compact={true}
+                  value={() => companionPrefs().chatFont}
+                  onChange={(chatFont) => void updateCompanionPrefs({ chatFont })}
+                  onBeforeOpenModal={() => inspectorAaOpen.set(false)}
+                />
                 <View class="flex-row items-center justify-between">
                   <Text class="text-[11px] font-medium text-muted-foreground">字号</Text>
                   <View class="flex-row items-center gap-2">

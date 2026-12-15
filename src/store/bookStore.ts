@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on nsh (Picker, signal, computed), sipApi, appStore (activeChannel, notify, loadHighlights), types
- * [OUTPUT]: 从金句打开时将目标位置随书籍详情交给画布。详情与书摘通过原生缓存复用全书热门榜和条数。提供书架可见性与双来源笔记。exports reactive book library signals, BookReader state, Picker & Finder drag-and-drop importers (`importDroppedBookUris`), local folder import and WeRead matching, deep-link jumper, Calibre/Kindle modal triggers, and reading themes catalog
+ * [INPUT]: depends on nsh (Picker, signal, computed), sipApi, appStore (activeChannel, notify, loadHighlights), utils/fonts (registerCustomFontNative), types
+ * [OUTPUT]: 从金句打开时将目标位置随书籍详情交给画布。详情与书摘通过原生缓存复用全书热门榜和条数。提供书架可见性与双来源笔记。自定义字体导入后同步原生注册并支持删除（`deleteCustomFont`）。exports reactive book library signals, BookReader state, Picker & Finder drag-and-drop importers (`importDroppedBookUris`), local folder import and WeRead matching, deep-link jumper, Calibre/Kindle modal triggers, and reading themes catalog
  * [POS]: Dedicated ebook domain store working alongside appStore without bloating appStore.ts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,16 +12,20 @@ import type {
   BookItem,
   BookQuickPrompt,
   BookServerInfo,
+  CustomFontEntry,
   HighlightItem,
   WebDavStatus,
   WeReadBook,
   WeReadStatus,
 } from "../types";
+import { registerCustomFontNative } from "../utils/fonts";
 import { activeChannel, loadHighlights, notify } from "./appStore";
 
 export const DEFAULT_BOOK_APPEARANCE: BookAppearance = {
   theme: "paper",
   fontFamily: "LXGW WenKai",
+  englishFontFamily: "",
+  englishFontSizeOffset: 0,
   fontSize: 18,
   lineHeight: 1.85,
   textAlign: "left",
@@ -453,7 +457,10 @@ export async function importBooksViaPicker(): Promise<number> {
   }
 }
 
-export async function importCustomFontViaPicker(): Promise<boolean> {
+export async function importCustomFontViaPicker(opts?: {
+  applyToBook?: boolean;
+  onImported?: (font: CustomFontEntry) => void | Promise<void>;
+}): Promise<CustomFontEntry | null> {
   try {
     const picked = await Picker.pickFiles({
       multiple: false,
@@ -461,15 +468,40 @@ export async function importCustomFontViaPicker(): Promise<boolean> {
       filters: [{ name: "字体文件", extensions: ["ttf", "otf", "woff", "woff2"] }],
     });
     const item = picked[0];
-    if (!item || item.status !== "read" || !item.file) return false;
+    if (!item || item.status !== "read" || !item.file) return null;
     const buf = await item.file.arrayBuffer();
-    const b64 = uint8ToBase64(new Uint8Array(buf));
-    const res = await sipApi.importBookFont(item.name, b64);
-    bookAppearance.set({ ...DEFAULT_BOOK_APPEARANCE, ...res.appearance });
-    notify(`已导入阅读字体：${item.name}`);
-    return true;
+    const bytes = new Uint8Array(buf);
+    const b64 = uint8ToBase64(bytes);
+    const applyToBook = opts?.applyToBook ?? true;
+    const res = await sipApi.importBookFont(item.name, b64, applyToBook);
+    const merged = { ...DEFAULT_BOOK_APPEARANCE, ...res.appearance };
+    bookAppearance.set(merged);
+    const imported =
+      res.font ??
+      merged.customFonts[merged.customFonts.length - 1] ??
+      null;
+    if (imported) {
+      await registerCustomFontNative(imported, bytes);
+      if (opts?.onImported) {
+        await opts.onImported(imported);
+      }
+    }
+    notify(`已导入阅读字体：${imported?.name || item.name}`);
+    return imported;
   } catch (e) {
     notify(`导入字体失败：${String(e)}`, "error");
+    return null;
+  }
+}
+
+export async function deleteCustomFont(id: string): Promise<boolean> {
+  try {
+    const res = await sipApi.deleteBookFont(id);
+    bookAppearance.set({ ...DEFAULT_BOOK_APPEARANCE, ...res.appearance });
+    notify("已移除导入字体");
+    return true;
+  } catch (e) {
+    notify(`移除字体失败：${String(e)}`, "error");
     return false;
   }
 }

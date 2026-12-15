@@ -55,23 +55,23 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test
 ./scripts/release.sh app 0.3.1 "更新说明 Markdown"
 ```
 
-`scripts/release.sh` 在 `app` 模式下严格按以下顺序执行：
+`scripts/release.sh` 在 `app` 模式下默认对 macOS 双架构（`SIP_MACOS_ARCHES="arm64 x86_64"`）严格按以下顺序执行（若证书或 `notary` profile 不可用则立即失败中止，绝不静默跳过公证）：
 
 1. 更新 `nsh.json` 的 `version` 与 `build`（若当前提交已提前递增为目标版本，则保留现有 `build`）。
 2. 运行 `nsh publish` 构建并签名 `.nshpkg` 增量热更新包。
-3. 自动检测 `"Developer ID Application: ..."`，调用 `nsh package --target macos --sign ...` 产出开启 Hardened Runtime 的 `.nsh/out/Sip.app` 与初始归档。
-4. **公证并装订 `Sip.app`**：
-   - `codesign --verify --deep --strict .nsh/out/Sip.app`
-   - `ditto -c -k --keepParent .nsh/out/Sip.app Sip.zip`
-   - `xcrun notarytool submit Sip.zip --keychain-profile "notary" --wait`
-   - `xcrun stapler staple .nsh/out/Sip.app` + `spctl -a -t exec -vv .nsh/out/Sip.app`
-   - **装订完成后**用 `COPYFILE_DISABLE=1 tar -czf` 重建 `Sip-<ver>-macos-aarch64.tar.gz`，确保应用内自动更新与差分补丁包含已装订票据。
-5. **制作、签名、公证并装订 DMG**：
-   - 基于已装订的 `Sip.app` 与 `/Applications` 软链生成 `Sip-<ver>-macos-arm64.dmg`。
+3. 依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）执行 `nsh package --target macos --arch <arch> --sign ...` 产出开启 Hardened Runtime 的 `.nsh/out-<arch>/Sip.app`（`strip -x` 后重签并校验二进制架构）。
+4. **公证并装订各架构 `Sip.app`**：
+   - `codesign --verify --deep --strict .nsh/out-<arch>/Sip.app`
+   - `ditto -c -k --keepParent .nsh/out-<arch>/Sip.app Sip-<arch>.zip`
+   - `xcrun notarytool submit Sip-<arch>.zip --keychain-profile "notary" --wait`
+   - `xcrun stapler staple .nsh/out-<arch>/Sip.app` + `spctl -a -t exec -vv .nsh/out-<arch>/Sip.app`
+   - **装订完成后**用 `COPYFILE_DISABLE=1 tar -czf` 生成 `Sip-<ver>-macos-aarch64.tar.gz` 与 `Sip-<ver>-macos-x86_64.tar.gz`，确保应用内自动更新与差分补丁包含已装订票据；同时将已装订的 `arm64` `Sip.app` 同步到 `.nsh/out/Sip.app` 供本机安装。
+5. **制作、签名、公证并装订双架构 DMG**：
+   - 基于各自已装订的 `Sip.app` 与 `/Applications` 软链生成 `Sip-<ver>-macos-arm64.dmg` 与 `Sip-<ver>-macos-x86_64.dmg`。
    - `codesign --force --sign ... --timestamp` 签名 DMG。
    - `xcrun notarytool submit` → `xcrun stapler staple` → `spctl -a -t open --context context:primary-signature -v`。
-   - 复制一份稳定文件名 `Sip-macos-arm64.dmg`（供 README 与官网 `/releases/latest/download/Sip-macos-arm64.dmg` 直链使用）。
-6. 结合 `~/.config/sip-release-keys/archives/` 中的旧版归档运行 `nsh update-manifest`，生成 `zstd` 差分补丁、签名 `latest.json` 与 `latest.json.sig`，并在 Release 说明末尾追加 `### SHA-256`。
+   - 分别复制稳定直链文件名 `Sip-macos-arm64.dmg` 与 `Sip-macos-x86_64.dmg`（供 README 与官网 `/releases/latest/download/Sip-macos-*.dmg` 使用）。
+6. 结合 `~/.config/sip-release-keys/archives/` 中的旧版双架构归档运行 `nsh update-manifest`，生成 `zstd` 差分补丁、签名 `latest.json` 与 `latest.json.sig`，并在 Release 说明末尾追加 `### SHA-256`。
 7. 先提交并推送 `nsh.json` 到 `main`，再上传到 `joeseesun/sip` GitHub Release（**先上传安装包、归档和补丁，最后上传 `latest.json` 与 `latest.json.sig`**）。
 
 > 临时调试如需跳过耗时数分钟的 Apple 联网公证，可设置 `SIP_SKIP_NOTARIZE=1`，但公开发版严禁跳过。
@@ -102,7 +102,7 @@ curl -fsSL https://github.com/joeseesun/sip/releases/latest/download/latest.json
 
 确认以下全部通过才算发版完成：
 
-1. `latest.json`、`latest.json.sig`、`Sip-macos-arm64.dmg` 及 `latest.json` 中列出的 `.tar.gz`、每个 `.patch` 和 `.nshpkg` 使用 `curl -fsSLI` 均返回 `HTTP/2 200`。
+1. `latest.json`、`latest.json.sig`、`Sip-macos-arm64.dmg`、`Sip-macos-x86_64.dmg` 及 `latest.json` 中列出的双架构 `.tar.gz`、每个 `.patch` 和 `.nshpkg` 使用 `curl -fsSLI` 均返回 `HTTP/2 200`。
 2. `content-length` 与 `latest.json` 中的 `size` 及本地产物的字节数逐字节一致。
 3. 本机按 `GEMINI.md` 将已公证的 `.nsh/out/Sip.app` 覆盖安装到 `/Applications/Sip.app`，刷新 LaunchServices（`lsregister -f /Applications/Sip.app`）并启动验证。
 

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (computed, Scroll, signal, Text, View), Input from "nsh/base", appStore (navigateSettings, settingsSection, sidebarVisible), SettingsAppearanceSection, SettingsReadingSection, SettingsFeedsSection, SettingsObsidianSection, SettingsSocialPanel, SettingsBooksSection, SettingsAiPanel, SettingsVoicePanel, SettingsIntegrationsPanel, SettingsGeneralSection, SettingsAboutSection, Icons
+ * [INPUT]: SIP_ACCENT 提供品牌橙。SipTooltip 提供侧栏按钮自定义悬停提示。depends on nsh primitives (computed, Scroll, signal, Text, View), Input from "nsh/base", appStore (navigateSettings, settingsSection, sidebarVisible), SettingsAppearanceSection, SettingsReadingSection, SettingsFeedsSection, SettingsObsidianSection, SettingsSocialPanel, SettingsBooksSection, SettingsAiPanel, SettingsVoicePanel, SettingsIntegrationsPanel, SettingsGeneralSection, SettingsAboutSection, Icons
  * [OUTPUT]: exports SettingsView full-page settings center with 4-group 10-item navigation rail, instant settings search index, and unified sub-tab routing
  * [POS]: Full-width Studio View inside SipShell when activeChannel().mode === "settings"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -12,6 +12,7 @@ import {
   sidebarVisible,
 } from "../store/appStore";
 import type { SettingsPrimarySectionId } from "../types";
+import { SHOW_XHS_UI_ENTRY } from "../utils/socialMeta";
 import { SIP_ACCENT } from "../utils/tokens";
 import {
   BookOpen,
@@ -40,6 +41,7 @@ import { SettingsObsidianSection } from "./SettingsObsidianPanel";
 import { SettingsReadingSection } from "./SettingsReadingPanel";
 import { SettingsSocialPanel } from "./SettingsSocialPanel";
 import { SettingsVoicePanel } from "./SettingsVoicePanel";
+import { SipTooltip } from "./SipTooltip";
 
 interface NavItem {
   id: SettingsPrimarySectionId;
@@ -85,8 +87,8 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   {
     section: "reading",
     title: "正文与字幕排版",
-    desc: "中文字体（霞鹜文楷/思源等）、正文字号、字幕字号、视频布局",
-    keywords: "font size typography subtitle layout 字体 字号 排版 字幕 布局 霞鹜",
+    desc: "中英文字体搭配（霞鹜文楷/思源/Charter/Georgia/本机字体等）、字号与英文偏移、字幕与视频布局",
+    keywords: "font size typography subtitle layout english 字体 英文字体 字号 偏移 排版 字幕 布局 霞鹜 本机字体 系统字体",
   },
   {
     section: "reading",
@@ -146,13 +148,17 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     desc: "扫码登录知乎、管理已订阅的答主与专栏长文",
     keywords: "zhihu 知乎 答主 专栏",
   },
-  {
-    section: "social",
-    subTab: "xiaohongshu",
-    title: "小红书笔记直读",
-    desc: "扫码登录小红书、粘贴单篇笔记链接直读图文与视频",
-    keywords: "xiaohongshu xhs 小红书 笔记",
-  },
+  ...(SHOW_XHS_UI_ENTRY
+    ? [
+        {
+          section: "social" as const,
+          subTab: "xiaohongshu",
+          title: "小红书笔记直读",
+          desc: "扫码登录小红书、粘贴单篇笔记链接直读图文与视频",
+          keywords: "xiaohongshu xhs 小红书 笔记",
+        },
+      ]
+    : []),
   {
     section: "social",
     subTab: "more",
@@ -272,7 +278,9 @@ export function SettingsView() {
           <View
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
-            class="p-1.5 rounded-md hover:bg-accent"
+            tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起侧栏" : "展开侧栏")} />}
+            style={{ cursor: "pointer" }}
+            class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
           >
             <Ico
               icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}

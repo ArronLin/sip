@@ -1,6 +1,6 @@
 /**
- * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (Text, View), Icons (Check, Ico), and SipArt (SipSpinner)
- * [OUTPUT]: exports SipButton enforcing universal 5-state interaction feedback (hover, active press, pointer cursor, 60fps SipSpinner loading lock, danger variant, and inline done state) with zero layout jitter
+ * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (Text, View), Icons (Check, Ico), SipArt (SipSpinner), and SipTooltip
+ * [OUTPUT]: exports SipButton enforcing universal 5-state interaction feedback (hover, active press, pointer cursor, 60fps SipSpinner loading lock, danger variant, inline done state, and optional custom SipTooltip) with zero layout jitter
  * [POS]: Shared interactive button primitive across Settings, Discover, Reader, and Media panels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,6 +8,7 @@ import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import { colorScheme, Text, View } from "nsh";
 import { Check, Ico } from "./Icons";
 import { SipSpinner } from "./SipArt";
+import { SipTooltip, type SipTooltipProps } from "./SipTooltip";
 
 export type SipButtonVariant = "primary" | "secondary" | "accent" | "ghost" | "success" | "danger";
 export type SipButtonSize = "xs" | "sm" | "md";
@@ -23,6 +24,9 @@ export interface SipButtonProps {
   done?: () => boolean;
   doneLabel?: string;
   disabled?: () => boolean;
+  tooltip?: string | (() => string);
+  tooltipShortcut?: string;
+  tooltipPlacement?: SipTooltipProps["placement"];
   testID?: string;
 }
 
@@ -114,6 +118,15 @@ export function SipButton(props: SipButtonProps) {
     <View
       testID={props.testID}
       role="button"
+      tooltip={
+        props.tooltip ? (
+          <SipTooltip
+            label={props.tooltip}
+            shortcut={props.tooltipShortcut}
+            placement={props.tooltipPlacement}
+          />
+        ) : undefined
+      }
       onPress={() => {
         if (isDisabled()) return;
         void props.onPress();

@@ -19,6 +19,7 @@ import {
   openPosterForQuote,
   saveHighlight,
   sipSettings,
+  startAiStreamPoll,
 } from "../store/appStore";
 import { resolveFontFamily } from "../utils/fonts";
 import {
@@ -279,14 +280,12 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
     streamText.set("");
 
     const streamKey = `book:${props.book().id}:${Date.now()}`;
-    const poll = setInterval(() => {
-      void sipApi
-        .readAiStream(streamKey)
-        .then((r) => {
-          if (r.text) streamText.set(r.text);
-        })
-        .catch(() => {});
-    }, 120);
+    const stopPoll = startAiStreamPoll(
+      streamKey,
+      (text) => streamText.set(text),
+      undefined,
+      120
+    );
 
     try {
       const ctx = props.aiContext();
@@ -308,7 +307,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
     } catch (e) {
       notify(`AI 伴读失败：${String(e)}`, "error");
     } finally {
-      clearInterval(poll);
+      stopPoll();
       sending.set(false);
       streamText.set("");
     }

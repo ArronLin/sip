@@ -23,6 +23,7 @@ import type {
   SocialPostMeta,
 } from "../types";
 import { formatRelativeTime } from "../utils/format";
+import { resolveEnglishFontFamily, resolveEnglishFontSize } from "../utils/fonts";
 import { SIP_ACCENT } from "../utils/tokens";
 import { BilingualArticleBody } from "./BilingualArticleBody";
 import {
@@ -914,14 +915,27 @@ export function HnReaderPane(props: HnReaderPaneProps) {
                                 onContextMenuSelect={props.onContextMenuSelect}
                                 styles={{
                                   root: {
-                                    fontFamily: props.activeFontFamily(),
-                                    fontSize: showZh()
-                                      ? Math.max(12.5, sipSettings().fontSize - 2.5)
-                                      : Math.max(13.5, sipSettings().fontSize - 1.5),
-                                    lineHeight: Math.round(
-                                      (showZh()
+                                    fontFamily: resolveEnglishFontFamily(
+                                      sipSettings().englishFontFamily,
+                                      sipSettings().fontFamily
+                                    ),
+                                    fontSize: resolveEnglishFontSize(
+                                      showZh()
                                         ? Math.max(12.5, sipSettings().fontSize - 2.5)
-                                        : Math.max(13.5, sipSettings().fontSize - 1.5)) * 1.65
+                                        : Math.max(13.5, sipSettings().fontSize - 1.5),
+                                      sipSettings().englishFontSizeOffset,
+                                      11,
+                                      32
+                                    ),
+                                    lineHeight: Math.round(
+                                      resolveEnglishFontSize(
+                                        showZh()
+                                          ? Math.max(12.5, sipSettings().fontSize - 2.5)
+                                          : Math.max(13.5, sipSettings().fontSize - 1.5),
+                                        sipSettings().englishFontSizeOffset,
+                                        11,
+                                        32
+                                      ) * 1.65
                                     ),
                                   },
                                 }}

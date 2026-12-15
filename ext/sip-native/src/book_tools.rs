@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const KINDLE_CONVERTER_CJS: &[u8] = include_bytes!("../assets/book-engine/kindle-converter.cjs");
+const KINDLE_CONVERTER_CJS_GZ: &[u8] = include_bytes!("../assets/book-engine/kindle-converter.cjs.gz");
 
 // ── 1. Local Book / Cover / Font Import ──────────────────────────────────────
 pub fn import_book_base64(state: &SipState, payload: &Value) -> Result<Value> {
@@ -172,6 +172,9 @@ pub fn delete_custom_font(state: &SipState, id: &str) -> Result<Value> {
         let _ = std::fs::remove_file(&entry.file_path);
         if app.font_family == entry.name {
             app.font_family = "LXGW WenKai".to_string();
+        }
+        if app.english_font_family == entry.name {
+            app.english_font_family = String::new();
         }
     }
     db.save_appearance(&app)?;
@@ -562,7 +565,10 @@ fn convert_epub_to_azw3_if_needed(state: &SipState, src_path: &Path, title: &str
     std::fs::create_dir_all(&tmp_dir)?;
     let converter_path = tmp_dir.join("kindle-converter.cjs");
     if !converter_path.is_file() {
-        std::fs::write(&converter_path, KINDLE_CONVERTER_CJS)?;
+        let mut dec = flate2::read::GzDecoder::new(KINDLE_CONVERTER_CJS_GZ);
+        let mut raw = Vec::with_capacity(360_000);
+        std::io::Read::read_to_end(&mut dec, &mut raw)?;
+        std::fs::write(&converter_path, raw)?;
     }
     let out_azw3 = tmp_dir.join(format!("{}-{}.azw3", title.replace('/', "_"), chrono::Utc::now().timestamp_millis()));
     let runner_script = r#"

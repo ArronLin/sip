@@ -5,7 +5,7 @@
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ ! -f ext/subcast-core/Cargo.toml || ! -f ext/sip-native/assets/dict/en.json ||
+if [[ ! -f ext/subcast-core/Cargo.toml || ! -f ext/sip-native/assets/dict/en.sqlite.gz ||
       ! -f ext/subcast-core/assets/logo.png ]]; then
   echo "缺少仓库内嵌的 ext/subcast-core 或词典资源，请检查源码完整性。" >&2
   exit 1

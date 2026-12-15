@@ -1,13 +1,13 @@
 /**
  * [INPUT]: depends on rusqlite::{Connection, params}, serde, serde_json, chrono
- * [OUTPUT]: 支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
+ * [OUTPUT]: 支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
  * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 pub const FEATURED_WECHAT_IDS: &[&str] = &[
@@ -206,6 +206,7 @@ fn default_social_view_mode() -> String { "split".to_string() }
 fn default_theme_id() -> String { "frost-amber".to_string() }
 fn default_color_mode() -> String { "system".to_string() }
 fn default_social_sidebar_view() -> String { "people".to_string() }
+fn default_sidebar_sort_mode() -> String { "manual".to_string() }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +215,10 @@ pub struct SipSettings {
     pub rss_origin: String,
     #[serde(default = "default_font_family")]
     pub font_family: String,
+    #[serde(default)]
+    pub english_font_family: String,
+    #[serde(default)]
+    pub english_font_size_offset: i32,
     #[serde(default = "default_font_size")]
     pub font_size: i32,
     #[serde(default = "default_line_height")]
@@ -314,6 +319,10 @@ pub struct SipSettings {
     pub hn_origin: String,
     #[serde(default = "default_hn_source_mode")]
     pub hn_source_mode: String,
+    #[serde(default = "default_sidebar_sort_mode")]
+    pub sidebar_sort_mode: String,
+    #[serde(default)]
+    pub sidebar_expanded_folders: Vec<String>,
 }
 
 impl Default for SipSettings {
@@ -321,6 +330,8 @@ impl Default for SipSettings {
         Self {
             rss_origin: default_rss_origin(),
             font_family: default_font_family(),
+            english_font_family: String::new(),
+            english_font_size_offset: 0,
             font_size: default_font_size(),
             line_height: default_line_height(),
             max_width: default_max_width(),
@@ -368,8 +379,31 @@ impl Default for SipSettings {
             show_x_bookmarks: true,
             hn_origin: default_hn_origin(),
             hn_source_mode: default_hn_source_mode(),
+            sidebar_sort_mode: default_sidebar_sort_mode(),
+            sidebar_expanded_folders: Vec::new(),
         }
     }
+}
+
+pub fn build_fts5_trigram_query(q: &str) -> Option<String> {
+    let tokens: Vec<String> = q
+        .split_whitespace()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let raw_ok = q
+        .split_whitespace()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .all(|t| t.chars().count() >= 3);
+    if !raw_ok {
+        return None;
+    }
+    Some(tokens.join(" AND "))
 }
 
 pub struct RssDb {
@@ -382,6 +416,9 @@ impl RssDb {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -32000_i64)?;
+        conn.pragma_update(None, "mmap_size", 134_217_728_i64)?;
         conn.execute_batch(
             "
             CREATE TABLE IF NOT EXISTS qiaomu_sources (
@@ -543,10 +580,106 @@ impl RssDb {
             "CREATE INDEX IF NOT EXISTS idx_highlights_source_pos ON highlights(source_id, position_order ASC, created_at ASC)",
             [],
         );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_articles_ts ON articles(published_ts DESC, fetched_at DESC)",
+            [],
+        );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_articles_origin_source_ts ON articles(origin, source_id, published_ts DESC)",
+            [],
+        );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_highlights_active_kind_source ON highlights(source_kind, source_id) WHERE deleted_at IS NULL",
+            [],
+        );
         let db = Self { conn };
         let _ = db.migrate_clean_highlight_colors();
         let _ = db.migrate_qiaomu_wechat_opt_in();
+        db.ensure_fts5_indexes()?;
         Ok(db)
+    }
+
+    pub fn open_readonly(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -16000_i64)?;
+        conn.pragma_update(None, "mmap_size", 134_217_728_i64)?;
+        Ok(Self { conn })
+    }
+
+    fn ensure_fts5_indexes(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "
+            CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
+                article_id UNINDEXED,
+                title,
+                title_zh,
+                summary,
+                source_name,
+                tokenize='trigram'
+            );
+            CREATE TRIGGER IF NOT EXISTS trg_articles_fts_ai AFTER INSERT ON articles BEGIN
+                DELETE FROM articles_fts WHERE article_id = NEW.id;
+                INSERT INTO articles_fts(article_id, title, title_zh, summary, source_name)
+                VALUES (NEW.id, NEW.title, COALESCE(NEW.title_zh,''), NEW.summary, NEW.source_name);
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_articles_fts_au AFTER UPDATE ON articles BEGIN
+                DELETE FROM articles_fts WHERE article_id = OLD.id;
+                INSERT INTO articles_fts(article_id, title, title_zh, summary, source_name)
+                VALUES (NEW.id, NEW.title, COALESCE(NEW.title_zh,''), NEW.summary, NEW.source_name);
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_articles_fts_ad AFTER DELETE ON articles BEGIN
+                DELETE FROM articles_fts WHERE article_id = OLD.id;
+            END;
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS highlights_fts USING fts5(
+                highlight_id UNINDEXED,
+                quote_orig,
+                quote_zh,
+                note,
+                source_title,
+                tags_json,
+                tokenize='trigram'
+            );
+            CREATE TRIGGER IF NOT EXISTS trg_highlights_fts_ai AFTER INSERT ON highlights BEGIN
+                DELETE FROM highlights_fts WHERE highlight_id = NEW.id;
+                INSERT INTO highlights_fts(highlight_id, quote_orig, quote_zh, note, source_title, tags_json)
+                SELECT NEW.id, NEW.quote_orig, COALESCE(NEW.quote_zh,''), COALESCE(NEW.note,''), NEW.source_title, COALESCE(NEW.tags_json,'[]')
+                WHERE NEW.deleted_at IS NULL;
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_highlights_fts_au AFTER UPDATE ON highlights BEGIN
+                DELETE FROM highlights_fts WHERE highlight_id = OLD.id;
+                INSERT INTO highlights_fts(highlight_id, quote_orig, quote_zh, note, source_title, tags_json)
+                SELECT NEW.id, NEW.quote_orig, COALESCE(NEW.quote_zh,''), COALESCE(NEW.note,''), NEW.source_title, COALESCE(NEW.tags_json,'[]')
+                WHERE NEW.deleted_at IS NULL;
+            END;
+            CREATE TRIGGER IF NOT EXISTS trg_highlights_fts_ad AFTER DELETE ON highlights BEGIN
+                DELETE FROM highlights_fts WHERE highlight_id = OLD.id;
+            END;
+            ",
+        )?;
+        if self.get_kv("fts5_trigram_v1").as_deref() != Some("1") {
+            self.conn.execute_batch(
+                "
+                BEGIN;
+                DELETE FROM articles_fts;
+                INSERT INTO articles_fts(article_id, title, title_zh, summary, source_name)
+                SELECT id, title, COALESCE(title_zh,''), summary, source_name FROM articles;
+                DELETE FROM highlights_fts;
+                INSERT INTO highlights_fts(highlight_id, quote_orig, quote_zh, note, source_title, tags_json)
+                SELECT id, quote_orig, COALESCE(quote_zh,''), COALESCE(note,''), source_title, COALESCE(tags_json,'[]')
+                FROM highlights WHERE deleted_at IS NULL;
+                COMMIT;
+                ",
+            )?;
+            self.set_kv("fts5_trigram_v1", "1")?;
+        }
+        Ok(())
     }
 
     /// One-time & idempotent opt-in migration: separates curated WeChat directory (`131` opt-in sources)
@@ -1017,6 +1150,78 @@ impl RssDb {
         Ok(folders)
     }
 
+    pub fn reorder_feed_folders(&self, ordered: &[String]) -> Result<Vec<String>> {
+        let current = self.list_feed_folders();
+        let current_set: HashSet<&str> = current.iter().map(|s| s.as_str()).collect();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out: Vec<String> = Vec::with_capacity(current.len());
+        for name in ordered {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && current_set.contains(trimmed) && seen.insert(trimmed.to_string()) {
+                out.push(trimmed.to_string());
+            }
+        }
+        for name in current {
+            if seen.insert(name.clone()) {
+                out.push(name);
+            }
+        }
+        self.set_kv("feed_folders", &serde_json::to_string(&out)?)?;
+        Ok(out)
+    }
+
+    pub fn get_subscription_order(&self) -> BTreeMap<String, Vec<String>> {
+        self.get_kv("subscription_order")
+            .and_then(|raw| serde_json::from_str::<BTreeMap<String, Vec<String>>>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_subscription_order(
+        &self,
+        orders: &BTreeMap<String, Vec<String>>,
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let mut clean: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (bucket, keys) in orders {
+            let b = bucket.trim();
+            if b.is_empty() {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let deduped: Vec<String> = keys
+                .iter()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty() && seen.insert(k.clone()))
+                .collect();
+            if !deduped.is_empty() {
+                clean.insert(b.to_string(), deduped);
+            }
+        }
+        self.set_kv("subscription_order", &serde_json::to_string(&clean)?)?;
+        Ok(clean)
+    }
+
+    pub fn patch_subscription_order_bucket(
+        &self,
+        bucket: &str,
+        keys: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let b = bucket.trim();
+        anyhow::ensure!(!b.is_empty(), "排序桶标识不能为空");
+        let mut orders = self.get_subscription_order();
+        let mut seen = HashSet::new();
+        let deduped: Vec<String> = keys
+            .iter()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty() && seen.insert(k.clone()))
+            .collect();
+        if deduped.is_empty() {
+            orders.remove(b);
+        } else {
+            orders.insert(b.to_string(), deduped);
+        }
+        self.set_subscription_order(&orders)
+    }
+
     pub fn create_feed_folder(&self, name: &str) -> Result<Vec<String>> {
         let clean = name.trim();
         if clean.is_empty() {
@@ -1077,6 +1282,18 @@ impl RssDb {
         if sg_changed {
             self.set_kv("media_show_groups", &serde_json::to_string(&show_groups)?)?;
         }
+        let mut sub_orders = self.get_subscription_order();
+        let old_bucket = format!("folder:{old}");
+        let next_bucket = format!("folder:{next}");
+        if let Some(old_keys) = sub_orders.remove(&old_bucket) {
+            let entry = sub_orders.entry(next_bucket).or_default();
+            for k in old_keys {
+                if !entry.contains(&k) {
+                    entry.push(k);
+                }
+            }
+            let _ = self.set_subscription_order(&sub_orders);
+        }
         self.set_kv("feed_folders", &serde_json::to_string(&out)?)?;
         Ok(out)
     }
@@ -1116,6 +1333,10 @@ impl RssDb {
         show_groups.retain(|_, v| v != target);
         if show_groups.len() != before_len {
             self.set_kv("media_show_groups", &serde_json::to_string(&show_groups)?)?;
+        }
+        let mut sub_orders = self.get_subscription_order();
+        if sub_orders.remove(&format!("folder:{target}")).is_some() {
+            let _ = self.set_subscription_order(&sub_orders);
         }
         let folders: Vec<String> = self
             .list_feed_folders()
@@ -1354,7 +1575,7 @@ impl RssDb {
                     COALESCE(am.doc_note, '') AS doc_note,
                     COALESCE(am.triage_status, '') AS triage_status,
                     COALESCE(am.reading_minutes, 0) AS reading_minutes,
-                    (SELECT COUNT(*) FROM highlights h WHERE h.source_id = a.id AND h.deleted_at IS NULL) AS hl_count,
+                    0 AS hl_count,
                     a.social_meta_json,
                     CASE WHEN a.origin = 'social' THEN a.content_html ELSE NULL END AS social_html
              FROM articles a
@@ -1397,10 +1618,31 @@ impl RssDb {
         }
         if !use_dsl {
             if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-                sql.push_str(" AND (a.title LIKE ? OR COALESCE(a.title_zh,'') LIKE ? OR a.summary LIKE ? OR COALESCE(NULLIF(qs.custom_name,''), pf.title, os.name, NULLIF(a.source_name,''), qs.name) LIKE ? OR COALESCE(am.labels_json,'') LIKE ? OR COALESCE(am.doc_note,'') LIKE ?)");
-                let pat = format!("%{q}%");
-                for _ in 0..6 {
+                if let Some(fts_q) = build_fts5_trigram_query(q) {
+                    sql.push_str(
+                        " AND a.id IN (
+                            SELECT article_id FROM articles_fts WHERE articles_fts MATCH ?
+                            UNION
+                            SELECT article_id FROM article_meta WHERE labels_json LIKE ? OR doc_note LIKE ?
+                            UNION
+                            SELECT a2.id FROM articles a2
+                            LEFT JOIN qiaomu_sources qs2 ON qs2.id = a2.source_id
+                            LEFT JOIN personal_feeds pf2 ON pf2.id = a2.source_id
+                            LEFT JOIN obsidian_sources os2 ON os2.id = a2.source_id
+                            WHERE COALESCE(NULLIF(qs2.custom_name,''), pf2.title, os2.name, qs2.name, '') LIKE ?
+                        )",
+                    );
+                    let pat = format!("%{q}%");
+                    bind.push(fts_q);
                     bind.push(pat.clone());
+                    bind.push(pat.clone());
+                    bind.push(pat);
+                } else {
+                    sql.push_str(" AND (a.title LIKE ? OR COALESCE(a.title_zh,'') LIKE ? OR a.summary LIKE ? OR COALESCE(NULLIF(qs.custom_name,''), pf.title, os.name, NULLIF(a.source_name,''), qs.name) LIKE ? OR COALESCE(am.labels_json,'') LIKE ? OR COALESCE(am.doc_note,'') LIKE ?)");
+                    let pat = format!("%{q}%");
+                    for _ in 0..6 {
+                        bind.push(pat.clone());
+                    }
                 }
             }
         }
@@ -1457,6 +1699,27 @@ impl RssDb {
             items.push(art);
             if items.len() >= limit.clamp(1, 500) as usize {
                 break;
+            }
+        }
+        if !items.is_empty() {
+            let placeholders = (1..=items.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let hl_sql = format!(
+                "SELECT source_id, COUNT(*) FROM highlights WHERE deleted_at IS NULL AND source_id IN ({placeholders}) GROUP BY source_id"
+            );
+            let mut hl_stmt = self.conn.prepare(&hl_sql)?;
+            let id_refs: Vec<&dyn rusqlite::ToSql> = items
+                .iter()
+                .map(|a| &a.id as &dyn rusqlite::ToSql)
+                .collect();
+            let counts: HashMap<String, i64> = hl_stmt
+                .query_map(id_refs.as_slice(), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                .flatten()
+                .collect();
+            for item in &mut items {
+                item.highlight_count = counts.get(&item.id).copied().unwrap_or(0);
             }
         }
         Ok(items)
@@ -1618,10 +1881,15 @@ impl RssDb {
         }
         if !use_dsl {
             if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-                sql.push_str(" AND (quote_orig LIKE ? OR quote_zh LIKE ? OR note LIKE ? OR source_title LIKE ? OR COALESCE(tags_json,'') LIKE ?)");
-                let pat = format!("%{q}%");
-                for _ in 0..5 {
-                    bind.push(pat.clone());
+                if let Some(fts_q) = build_fts5_trigram_query(q) {
+                    sql.push_str(" AND id IN (SELECT highlight_id FROM highlights_fts WHERE highlights_fts MATCH ?)");
+                    bind.push(fts_q);
+                } else {
+                    sql.push_str(" AND (quote_orig LIKE ? OR quote_zh LIKE ? OR note LIKE ? OR source_title LIKE ? OR COALESCE(tags_json,'') LIKE ?)");
+                    let pat = format!("%{q}%");
+                    for _ in 0..5 {
+                        bind.push(pat.clone());
+                    }
                 }
             }
         }
@@ -1662,6 +1930,112 @@ impl RssDb {
             items.push(h);
         }
         Ok(items)
+    }
+
+    pub fn count_highlights_by_kind(&self, source_kind: &str) -> Result<HashMap<String, i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT source_id, COUNT(*) FROM highlights WHERE source_kind = ?1 AND deleted_at IS NULL GROUP BY source_id",
+        )?;
+        let map = stmt
+            .query_map(params![source_kind], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?
+            .flatten()
+            .collect();
+        Ok(map)
+    }
+
+    pub fn list_highlights_limit(&self, limit: i64) -> Result<Vec<HighlightItem>> {
+        let cap = limit.clamp(1, 1000);
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_kind, source_id, source_title, source_author, source_url,
+                    quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
+                    COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
+                    COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, '')
+             FROM highlights WHERE deleted_at IS NULL
+             ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![cap], |r| {
+            let tags_raw: String = r.get(13)?;
+            let tags = serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default();
+            Ok(HighlightItem {
+                id: r.get(0)?,
+                source_kind: r.get(1)?,
+                source_id: r.get(2)?,
+                source_title: r.get(3)?,
+                source_author: r.get(4)?,
+                source_url: r.get(5)?,
+                quote_orig: r.get(6)?,
+                quote_zh: r.get(7)?,
+                note: r.get(8)?,
+                time_label: r.get(9)?,
+                timestamp_sec: r.get(10)?,
+                created_at: r.get(11)?,
+                color: r.get(12)?,
+                tags,
+                anchor_json: r.get(14)?,
+                position_order: r.get(15)?,
+                external_id: r.get(16)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn fts_recall_highlights_by_terms(
+        &self,
+        terms: &[String],
+        limit: i64,
+    ) -> Result<Vec<HighlightItem>> {
+        let mut or_parts: Vec<String> = Vec::new();
+        for t in terms {
+            let clean = t.trim();
+            if clean.chars().count() >= 3 {
+                or_parts.push(format!("\"{}\"", clean.replace('"', "\"\"")));
+            }
+            if or_parts.len() >= 10 {
+                break;
+            }
+        }
+        if or_parts.is_empty() {
+            return self.list_highlights_limit(limit);
+        }
+        let fts_expr = or_parts.join(" OR ");
+        let cap = limit.clamp(1, 500);
+        let mut stmt = self.conn.prepare(
+            "SELECT h.id, h.source_kind, h.source_id, h.source_title, h.source_author, h.source_url,
+                    h.quote_orig, h.quote_zh, h.note, h.time_label, h.timestamp_sec, h.created_at,
+                    COALESCE(h.color, 'amber'), COALESCE(h.tags_json, '[]'),
+                    COALESCE(h.anchor_json, '{}'), COALESCE(h.position_order, 0), COALESCE(h.external_id, '')
+             FROM highlights h
+             JOIN highlights_fts f ON f.highlight_id = h.id
+             WHERE highlights_fts MATCH ?1 AND h.deleted_at IS NULL
+             ORDER BY bm25(highlights_fts), h.created_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![fts_expr, cap], |r| {
+            let tags_raw: String = r.get(13)?;
+            let tags = serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default();
+            Ok(HighlightItem {
+                id: r.get(0)?,
+                source_kind: r.get(1)?,
+                source_id: r.get(2)?,
+                source_title: r.get(3)?,
+                source_author: r.get(4)?,
+                source_url: r.get(5)?,
+                quote_orig: r.get(6)?,
+                quote_zh: r.get(7)?,
+                note: r.get(8)?,
+                time_label: r.get(9)?,
+                timestamp_sec: r.get(10)?,
+                created_at: r.get(11)?,
+                color: r.get(12)?,
+                tags,
+                anchor_json: r.get(14)?,
+                position_order: r.get(15)?,
+                external_id: r.get(16)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
     }
 
     pub fn get_highlight(&self, id: &str) -> Result<Option<HighlightItem>> {
@@ -1958,17 +2332,47 @@ fn folder_order_survives_rename_and_preserves_membership() {
 }
 
 #[test]
+fn subscription_order_and_folder_reorder_survive_rename_and_delete() {
+    let db = RssDb::open(Path::new(":memory:")).unwrap();
+    db.create_feed_folder("AI").unwrap();
+    db.create_feed_folder("设计").unwrap();
+    db.create_feed_folder("博客").unwrap();
+
+    let reordered = db
+        .reorder_feed_folders(&["博客".into(), "AI".into()])
+        .unwrap();
+    assert_eq!(reordered, ["博客", "AI", "设计"]);
+
+    let orders = db
+        .patch_subscription_order_bucket(
+            "folder:AI",
+            &["rss:1".into(), "qiaomu:2".into(), "rss:1".into()],
+        )
+        .unwrap();
+    assert_eq!(orders["folder:AI"], ["rss:1", "qiaomu:2"]);
+
+    db.rename_feed_folder("AI", "人工智能").unwrap();
+    let after_rename = db.get_subscription_order();
+    assert!(!after_rename.contains_key("folder:AI"));
+    assert_eq!(after_rename["folder:人工智能"], ["rss:1", "qiaomu:2"]);
+
+    db.delete_feed_folder("人工智能", false).unwrap();
+    let after_delete = db.get_subscription_order();
+    assert!(!after_delete.contains_key("folder:人工智能"));
+}
+
+#[test]
 fn opening_library_leaves_retired_tables_untouched() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("library.db");
     let retired = ["later_state", "learning_sessions", "highlight_fsrs"];
     {
-        let db = RssDb::open(&path)?;
+        let mut db = RssDb::open(&path)?;
         for name in retired {
             db.conn.execute_batch(&format!("CREATE TABLE {name}(id INTEGER); INSERT INTO {name} VALUES (42);"))?;
         }
     }
-    let db = RssDb::open(&path)?;
+    let mut db = RssDb::open(&path)?;
     for name in retired {
         let id: i64 = db.conn.query_row(&format!("SELECT id FROM {name}"), [], |row| row.get(0))?;
         assert_eq!(id, 42);
@@ -2130,5 +2534,124 @@ fn qiaomu_optin_sync_safety_and_cross_modal_groups() -> Result<()> {
     assert!(migrated.iter().find(|s| s.id == "wechat-qiaomu").unwrap().subscribed);
     assert!(!migrated.iter().find(|s| s.id == "wechat-36kr").unwrap().subscribed);
     assert!(migrated.iter().find(|s| s.id == "importai").unwrap().subscribed);
+    Ok(())
+}
+
+#[test]
+fn fts5_trigram_search_readonly_pool_and_batch_highlights() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fts5.db");
+    let mut db = RssDb::open(&path)?;
+
+    let make_art = |id: &str, title: &str, summary: &str, ts: i64| RssArticle {
+        id: id.into(),
+        source_id: "src-1".into(),
+        source_name: "测试专栏".into(),
+        origin: "personal".into(),
+        title: title.into(),
+        title_zh: None,
+        summary: summary.into(),
+        link: format!("https://example.com/{id}"),
+        image: None,
+        audio_url: None,
+        video_url: None,
+        published: None,
+        published_ts: ts,
+        content_html: None,
+        rewrite_title: None,
+        rewrite_body: None,
+        translation_md: None,
+        is_read: false,
+        is_bookmarked: false,
+        has_rewrite: false,
+        has_translation: false,
+        local_path: None,
+        labels: vec![],
+        doc_note: None,
+        triage_status: String::new(),
+        reading_minutes: 0,
+        highlight_count: 0,
+        social_meta_json: None,
+    };
+
+    let mut batch = Vec::new();
+    for i in 0..250 {
+        batch.push(make_art(
+            &format!("art-{i}"),
+            &format!("Ordinary post #{i}"),
+            "General tech roundup",
+            1000 + i,
+        ));
+    }
+    batch.push(make_art(
+        "art-hit",
+        "Deep dive into SQLite FTS5 trigram indexing",
+        "高效检索中文与英文长文本的实战记录",
+        5000,
+    ));
+    db.upsert_articles(&batch)?;
+
+    db.insert_highlight(&HighlightItem {
+        id: "hl-1".into(),
+        source_kind: "article".into(),
+        source_id: "art-hit".into(),
+        source_title: "Deep dive into SQLite FTS5".into(),
+        source_author: "Joe".into(),
+        source_url: "https://example.com/art-hit".into(),
+        quote_orig: "Trigram tokenization makes substring search instantaneous.".into(),
+        quote_zh: "三元组分词让中英文子串检索瞬间完成。".into(),
+        note: "核心笔记".into(),
+        time_label: String::new(),
+        timestamp_sec: None,
+        created_at: 5000,
+        color: "amber".into(),
+        tags: vec!["sqlite".into()],
+        anchor_json: "{}".into(),
+        position_order: 1.0,
+        external_id: String::new(),
+    })?;
+    db.insert_highlight(&HighlightItem {
+        id: "hl-book".into(),
+        source_kind: "book".into(),
+        source_id: "book-42".into(),
+        source_title: "Designing Data-Intensive Applications".into(),
+        source_author: "Martin".into(),
+        source_url: String::new(),
+        quote_orig: "Indexes trade write overhead for read speed.".into(),
+        quote_zh: String::new(),
+        note: String::new(),
+        time_label: String::new(),
+        timestamp_sec: None,
+        created_at: 4000,
+        color: "sky".into(),
+        tags: vec![],
+        anchor_json: "{}".into(),
+        position_order: 1.0,
+        external_id: String::new(),
+    })?;
+
+    let ro = RssDb::open_readonly(&path)?;
+    assert_eq!(build_fts5_trigram_query("AI"), None);
+    assert!(build_fts5_trigram_query("SQLite 中文检索").is_some());
+
+    let t0 = std::time::Instant::now();
+    let en_hits = ro.list_articles(None, None, None, None, false, false, Some("trigram"), 20)?;
+    let zh_hits = ro.list_articles(None, None, None, None, false, false, Some("中文与英文"), 20)?;
+    let short_hits = ro.list_articles(None, None, None, None, false, false, Some("SQL"), 20)?;
+    let elapsed = t0.elapsed();
+    assert_eq!(en_hits.len(), 1);
+    assert_eq!(en_hits[0].id, "art-hit");
+    assert_eq!(en_hits[0].highlight_count, 1);
+    assert_eq!(zh_hits.len(), 1);
+    assert_eq!(zh_hits[0].id, "art-hit");
+    assert_eq!(short_hits.len(), 1);
+    assert!(elapsed.as_millis() < 50, "FTS5 queries took {:?}", elapsed);
+
+    let hl_hits = ro.list_highlights(None, Some("三元组分词"))?;
+    assert_eq!(hl_hits.len(), 1);
+    assert_eq!(hl_hits[0].id, "hl-1");
+
+    let counts = ro.count_highlights_by_kind("book")?;
+    assert_eq!(counts.get("book-42").copied(), Some(1));
     Ok(())
 }

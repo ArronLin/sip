@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-# [INPUT]: Hacker Books 站点的 data、covers 目录与 cwebp，或 --sample 及示例书目。
-# [OUTPUT]: 为 sip-native 生成可按条读取的离线书目和缩略图。
+# [INPUT]: Hacker Books 站点的 data、covers 目录与 cwebp，--sample 示例书目，或 --slim-existing 从现有完整快照剥离封面与冷门详情。
+# [OUTPUT]: 为 sip-native 生成精简离线书目索引（默认保留全量目录与榜单，封面与单本详情首次浏览按需缓存）。
 # [POS]: 仅在更新数据时手动运行。日常构建直接嵌入快照。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 import gzip
 import json
+import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SITE = Path(sys.argv[1])
+ARG1 = sys.argv[1] if len(sys.argv) > 1 else ""
+SLIM_FLAG = "--slim" in sys.argv[1:] or ARG1 == "--slim-existing"
+SITE = Path(ARG1) if ARG1 else Path("--sample")
 OUT = Path(__file__).resolve().parents[1] / "ext/sip-native/assets/hackerbooks.bin"
 
 
@@ -58,7 +61,21 @@ def pack(stream):
         index[key] = (stream.tell(), len(data))
         stream.write(data)
 
-    if SITE == Path("--sample"):
+    if ARG1 == "--slim-existing":
+        raw_bin = OUT.read_bytes()
+        idx_len = struct.unpack("<I", raw_bin[-4:])[0]
+        idx_pos = len(raw_bin) - 4 - idx_len
+        old_index = json.loads(gzip.decompress(raw_bin[idx_pos : len(raw_bin) - 4]))
+        keep_keys = ("books", "books-top", "topics", "co-index", "paths", "sample")
+        for key in keep_keys:
+            if key in old_index:
+                s, l = old_index[key]
+                add(key, raw_bin[s : s + l])
+        if "sample" in old_index:
+            for key, (s, l) in old_index.items():
+                if key.startswith("OL") and key.endswith("W"):
+                    add(key, raw_bin[s : s + l])
+    elif SITE == Path("--sample"):
         books = json.loads(Path(__file__).with_name("sample-books.json").read_bytes())
         add("sample", encoded(True))
         for item in books:
@@ -70,35 +87,37 @@ def pack(stream):
         add("paths", encoded({}))
         add("co-index", encoded({}))
     else:
-        pack_catalog(add)
+        pack_catalog(add, stream, include_assets=not SLIM_FLAG)
     table = encoded(index)
     stream.write(table)
     stream.write(len(table).to_bytes(4, "little"))
     print(stream.tell(), "bytes total")
 
 
-def pack_catalog(add):
+def pack_catalog(add, stream, include_assets=False):
     books = read("books")
     if len(books) != read("meta")["n_books"]:
         raise ValueError("书目不完整")
-    ids = sorted({b["c"] for b in books if (b.get("c") or 0) > 0})
     missing = set()
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        for cover, webp in pool.map(thumbnail, ids):
-            if webp:
-                add(f"cover/{cover}", webp)
-            else:
-                missing.add(cover)
-    print(len(ids) - len(missing), "covers", stream.tell(), "bytes, missing:", sorted(missing))
-    if len(missing) > 2:
-        raise ValueError("请检查封面镜像")
-    for book in books:
-        add(book["id"], detail(book["id"]))
+    if include_assets:
+        ids = sorted({b["c"] for b in books if (b.get("c") or 0) > 0})
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for cover, webp in pool.map(thumbnail, ids):
+                if webp:
+                    add(f"cover/{cover}", webp)
+                else:
+                    missing.add(cover)
+        print(len(ids) - len(missing), "covers", stream.tell(), "bytes, missing:", sorted(missing))
+        if len(missing) > 2:
+            raise ValueError("请检查封面镜像")
+        for book in books:
+            add(book["id"], detail(book["id"]))
     for name in ("books", "books-top"):
         items = books if name == "books" else read(name)
-        for item in items:
-            if item.get("c") in missing:
-                item.pop("c")
+        if missing:
+            for item in items:
+                if item.get("c") in missing:
+                    item.pop("c")
         add(name, encoded(items))
     for name in ("topics", "co-index", "paths"):
         add(name, encoded(read(name)))

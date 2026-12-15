@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on tokio::net::TcpListener, tokio::io, book_db::BookDb, system_fonts::resolve_system_font_path, hackerbooks::cover, assets/book-engine/, assets/fonts/ 和 Joka 离线脚本
- * [OUTPUT]: 提供 /fonts/system/ 本机白名单字体直出、/img-proxy 防盗链图片代理（微博/X/公众号）与 /yt-embed（含 strict-origin-when-cross-origin Referrer-Policy 与 YT.Player 双向控制桥）。exports BookAssetServer serving embedded offline book engine, fonts, covers, and HTTP Range-streamed book files on 127.0.0.1
+ * [OUTPUT]: 提供 /fonts/system/ 本机白名单字体直出、/img-proxy 防盗链图片代理（微博/X/公众号）与 /yt-embed（双栈 127.0.0.1+[::1] 绑定、strict-origin-when-cross-origin Referrer-Policy、无边框 yt-shield 交互层与 YT.Player 双向控制桥）。exports BookAssetServer serving embedded offline book engine, fonts, covers, and HTTP Range-streamed book files on localhost/127.0.0.1
  * [POS]: Zero-CORS local loopback HTTP server powering WKWebView book canvas and native Bookshelf cover images
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,19 +8,16 @@ use crate::book_db::BookDb;
 use anyhow::Result;
 use parking_lot::Mutex;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const ENGINE_HTML: &[u8] = include_bytes!("../assets/book-engine/index.html");
-const ENGINE_JS: &[u8] = include_bytes!("../assets/book-engine/book-engine.js");
+const ENGINE_JS_GZ: &[u8] = include_bytes!("../assets/book-engine/book-engine.js.gz");
 const ENGINE_CSS: &[u8] = include_bytes!("../assets/book-engine/book-engine.css");
-
-const FONT_WENKAI: &[u8] = include_bytes!("../assets/fonts/wenkai.ttf");
-const FONT_SERIF: &[u8] = include_bytes!("../assets/fonts/notoserif.otf");
-const FONT_SANS: &[u8] = include_bytes!("../assets/fonts/notosans.otf");
-const FONT_ZHUQUE: &[u8] = include_bytes!("../assets/fonts/zhuque.woff2");
+const JOKA_JS_GZ: &[u8] = include_bytes!("../assets/sip-joka.js.gz");
+pub(crate) const SIP_LOGO_PNG: &[u8] = include_bytes!("../../../assets/sip-logo.png");
 
 const MAC_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
 
@@ -35,6 +32,7 @@ impl BookAssetServer {
         rt: &tokio::runtime::Runtime,
         book_db: Arc<Mutex<BookDb>>,
         http: reqwest::Client,
+        data_dir: PathBuf,
     ) -> Result<Self> {
         let token = format!(
             "{:x}{:x}",
@@ -47,20 +45,33 @@ impl BookAssetServer {
         let port = rt.block_on(async move {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let port = listener.local_addr()?.port();
-            tokio::spawn(async move {
-                loop {
-                    let Ok((stream, _)) = listener.accept().await else {
-                        continue;
-                    };
-                    let db = Arc::clone(&book_db);
-                    let tok = tok_clone.clone();
-                    let roots = Arc::clone(&roots_clone);
-                    let client = http.clone();
-                    tokio::spawn(async move {
-                        let _ = handle_conn(stream, db, &tok, roots, client).await;
-                    });
-                }
-            });
+            let listener_v6 = TcpListener::bind(("::1", port)).await.ok();
+            let spawn_accept = |l: TcpListener| {
+                let db = Arc::clone(&book_db);
+                let tok = tok_clone.clone();
+                let roots = Arc::clone(&roots_clone);
+                let client = http.clone();
+                let dir = data_dir.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((stream, _)) = l.accept().await else {
+                            continue;
+                        };
+                        let db = Arc::clone(&db);
+                        let tok = tok.clone();
+                        let roots = Arc::clone(&roots);
+                        let client = client.clone();
+                        let dir = dir.clone();
+                        tokio::spawn(async move {
+                            let _ = handle_conn(stream, db, &tok, roots, client, dir).await;
+                        });
+                    }
+                });
+            };
+            spawn_accept(listener);
+            if let Some(v6) = listener_v6 {
+                spawn_accept(v6);
+            }
             Ok::<u16, anyhow::Error>(port)
         })?;
         Ok(Self {
@@ -318,11 +329,16 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="referrer" content="strict-origin-when-cross-origin" />
 <style>
-  html, body, #yt-root, iframe {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #0b0a09; border: 0; overflow: hidden; display: block; }}
+  html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #090908; border: 0; overflow: hidden; }}
+  #yt-stage {{ position: absolute; left: 50%; top: 50%; width: min(100vw, 177.78vh); height: min(56.25vw, 100vh); transform: translate(-50%, -50%); overflow: hidden; background: #090908; }}
+  #yt-root {{ position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }}
+  #yt-root iframe {{ position: absolute; left: 0; top: -64px; width: 100%; height: calc(100% + 128px); border: 0; display: block; }}
+  #yt-shield {{ position: fixed; inset: 0; z-index: 5; cursor: pointer; background: transparent; }}
 </style>
 </head>
 <body>
-<div id="yt-root"></div>
+<div id="yt-stage"><div id="yt-root"></div></div>
+<div id="yt-shield" tabindex="0"></div>
 <script>
 (function() {{
   var VIDEO_ID = "{video_id}";
@@ -334,8 +350,10 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
   var player = null;
   var ready = false;
   var started = false;
+  var disposed = false;
   var pollTimer = null;
   var readyTimer = null;
+  var autoplayTimer = null;
   var desiredRate = RATE;
   var desiredVol = 100;
   var desiredMuted = false;
@@ -350,6 +368,9 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
 
   function hideCaptions() {{
     try {{
+      if (player && typeof player.setOption === "function") {{
+        player.setOption("captions", "track", {{}});
+      }}
       if (player && typeof player.unloadModule === "function") {{
         player.unloadModule("captions");
         player.unloadModule("cc");
@@ -360,9 +381,21 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
   function clearTimers() {{
     if (pollTimer) {{ clearInterval(pollTimer); pollTimer = null; }}
     if (readyTimer) {{ clearTimeout(readyTimer); readyTimer = null; }}
+    if (autoplayTimer) {{ clearTimeout(autoplayTimer); autoplayTimer = null; }}
+  }}
+
+  function applyPrefs() {{
+    try {{ if (player && typeof player.setPlaybackRate === "function") player.setPlaybackRate(desiredRate); }} catch (_) {{}}
+    try {{
+      if (player && typeof player.setVolume === "function") {{
+        player.setVolume(desiredVol);
+        if (desiredMuted) player.mute(); else player.unMute();
+      }}
+    }} catch (_) {{}}
   }}
 
   function mountPlayer() {{
+    if (disposed) return;
     clearTimers();
     ready = false;
     var root = document.getElementById("yt-root");
@@ -371,9 +404,6 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
     player = null;
     root.innerHTML = "";
     var iframe = document.createElement("iframe");
-    iframe.width = "100%";
-    iframe.height = "100%";
-    iframe.style.border = "0";
     iframe.referrerPolicy = "strict-origin-when-cross-origin";
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen";
     iframe.allowFullscreen = true;
@@ -381,8 +411,9 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
     var params = new URLSearchParams({{
       enablejsapi: "1",
       playsinline: "1",
-      controls: "1",
-      fs: "1",
+      controls: "0",
+      disablekb: "1",
+      fs: "0",
       rel: "0",
       modestbranding: "1",
       cc_load_policy: "0",
@@ -396,29 +427,33 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
     root.appendChild(iframe);
 
     readyTimer = setTimeout(function() {{
-      if (!ready) post({{ type: "error", code: "timeout" }});
+      if (!ready && !disposed) post({{ type: "error", code: "timeout" }});
     }}, 12000);
 
     player = new window.YT.Player(iframe, {{
       events: {{
         onReady: function() {{
+          if (disposed) return;
           ready = true;
           clearTimeout(readyTimer);
           readyTimer = null;
           hideCaptions();
-          try {{ player.setPlaybackRate(desiredRate); }} catch (_) {{}}
-          try {{
-            player.setVolume(desiredVol);
-            if (desiredMuted) player.mute(); else player.unMute();
-          }} catch (_) {{}}
+          applyPrefs();
           var dur = 0;
           try {{ dur = Number(player.getDuration()) || 0; }} catch (_) {{}}
           post({{ type: "ready", duration: dur }});
           if (AUTOPLAY) {{
             try {{ player.playVideo(); }} catch (_) {{}}
+            autoplayTimer = setTimeout(function() {{
+              if (disposed || !player || !ready || started) return;
+              try {{
+                var st = typeof player.getPlayerState === "function" ? player.getPlayerState() : -1;
+                if (st === -1 || st === 5) player.playVideo();
+              }} catch (_) {{}}
+            }}, 3500);
           }}
           pollTimer = setInterval(function() {{
-            if (!player || !ready) return;
+            if (disposed || !player || !ready) return;
             try {{
               var ct = player.getCurrentTime();
               var d = Number(player.getDuration()) || 0;
@@ -429,14 +464,19 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
           }}, 250);
         }},
         onStateChange: function(e) {{
+          if (disposed) return;
           if (e.data === 1 || e.data === 2 || e.data === 3) started = true;
-          if (e.data === 1) hideCaptions();
+          if (e.data === 1) {{
+            hideCaptions();
+            applyPrefs();
+          }}
           var ct = 0, d = 0;
           try {{ ct = Number(player.getCurrentTime()) || 0; }} catch (_) {{}}
           try {{ d = Number(player.getDuration()) || 0; }} catch (_) {{}}
           post({{ type: "state", state: e.data, currentTime: ct, duration: d }});
         }},
         onError: function(e) {{
+          if (disposed) return;
           clearTimeout(readyTimer);
           readyTimer = null;
           var code = e && e.data;
@@ -452,8 +492,38 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
     }});
   }}
 
+  var shield = document.getElementById("yt-shield");
+  if (shield) {{
+    var lastMoveAt = 0;
+    shield.addEventListener("click", function(e) {{
+      e.preventDefault();
+      if (e.detail === 1) post({{ type: "surface-click" }});
+    }});
+    shield.addEventListener("dblclick", function(e) {{
+      e.preventDefault();
+      post({{ type: "surface-dblclick" }});
+    }});
+    shield.addEventListener("contextmenu", function(e) {{
+      e.preventDefault();
+    }});
+    shield.addEventListener("mousemove", function() {{
+      var now = Date.now();
+      if (now - lastMoveAt >= 150) {{
+        lastMoveAt = now;
+        post({{ type: "surface-move" }});
+      }}
+    }});
+    shield.addEventListener("keydown", function(e) {{
+      var k = e.key;
+      if (k === " " || k === "f" || k === "F" || k === "Escape" || k === "ArrowLeft" || k === "ArrowRight" || k === "m" || k === "M" || k === "c" || k === "C") {{
+        e.preventDefault();
+        post({{ type: "key", key: k }});
+      }}
+    }});
+  }}
+
   window.__sipYtCmd = function(cmd) {{
-    if (!cmd || !player || !ready) return;
+    if (!cmd || !player || !ready || disposed) return;
     try {{
       switch (cmd.type) {{
         case "play": player.playVideo(); break;
@@ -473,9 +543,27 @@ fn build_youtube_embed_html(video_id: &str, start_sec: u64, autoplay: bool, rate
           player.setVolume(desiredVol);
           if (desiredMuted) player.mute(); else player.unMute();
           break;
+        case "setQuality":
+          if (cmd.quality && typeof player.setPlaybackQualityRange === "function") {{
+            if (cmd.quality === "auto") player.setPlaybackQualityRange("small", "hd2160");
+            else {{
+              player.setPlaybackQualityRange(cmd.quality, "hd2160");
+              if (typeof player.setPlaybackQuality === "function") player.setPlaybackQuality(cmd.quality);
+            }}
+          }}
+          break;
       }}
     }} catch (_) {{}}
   }};
+
+  function teardown() {{
+    disposed = true;
+    clearTimers();
+    try {{ if (player && typeof player.destroy === "function") player.destroy(); }} catch (_) {{}}
+    player = null;
+  }}
+  window.addEventListener("pagehide", teardown);
+  window.addEventListener("beforeunload", teardown);
 
   window.onYouTubeIframeAPIReady = mountPlayer;
   var s = document.createElement("script");
@@ -510,14 +598,39 @@ async fn write_bytes_response(
     body: &[u8],
     extra_headers: &str,
 ) -> Result<()> {
+    let default_cache = if extra_headers.to_ascii_lowercase().contains("cache-control:") {
+        ""
+    } else {
+        "Cache-Control: no-cache\r\n"
+    };
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n{extra_headers}\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n{default_cache}Connection: close\r\n{extra_headers}\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes()).await?;
     stream.write_all(body).await?;
     stream.flush().await?;
     Ok(())
+}
+
+async fn write_precompressed_response(
+    stream: &mut TcpStream,
+    accepts_gzip: bool,
+    content_type: &str,
+    gz_bytes: &[u8],
+    extra_headers: &str,
+) -> Result<()> {
+    if accepts_gzip {
+        let combined = format!(
+            "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n{extra_headers}"
+        );
+        return write_bytes_response(stream, "200 OK", content_type, gz_bytes, &combined).await;
+    }
+    let mut dec = flate2::read::GzDecoder::new(gz_bytes);
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut dec, &mut raw)?;
+    let combined = format!("Vary: Accept-Encoding\r\n{extra_headers}");
+    write_bytes_response(stream, "200 OK", content_type, &raw, &combined).await
 }
 
 async fn serve_file_with_range(
@@ -561,6 +674,7 @@ async fn handle_conn(
     expected_token: &str,
     vault_roots: Arc<Mutex<Vec<String>>>,
     http: reqwest::Client,
+    data_dir: PathBuf,
 ) -> Result<()> {
     let mut req_buf = vec![0u8; 8192];
     let n = stream.read(&mut req_buf).await?;
@@ -586,10 +700,15 @@ async fn handle_conn(
     }
 
     let mut range_hdr: Option<String> = None;
+    let mut accepts_gzip = false;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("range") {
                 range_hdr = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("accept-encoding")
+                && v.to_ascii_lowercase().contains("gzip")
+            {
+                accepts_gzip = true;
             }
         }
     }
@@ -602,34 +721,75 @@ async fn handle_conn(
             return write_bytes_response(&mut stream, "200 OK", "text/html; charset=utf-8", page, "").await;
         }
         "/joka/renderer.js" => {
-            return write_bytes_response(&mut stream, "200 OK", "application/javascript; charset=utf-8", include_bytes!("../assets/sip-joka.js"), "").await;
+            return write_precompressed_response(
+                &mut stream,
+                accepts_gzip,
+                "application/javascript; charset=utf-8",
+                JOKA_JS_GZ,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            )
+            .await;
         }
         "/joka/logo.png" => {
-            return write_bytes_response(&mut stream, "200 OK", "image/png", include_bytes!("../../../assets/sip-logo.png"), "").await;
+            return write_bytes_response(
+                &mut stream,
+                "200 OK",
+                "image/png",
+                SIP_LOGO_PNG,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            )
+            .await;
         }
-        "/fonts/smiley.ttf" => {
-            return write_bytes_response(&mut stream, "200 OK", "font/ttf", include_bytes!("../assets/fonts/smiley.ttf"), "").await;
+        "/fonts/wenkai.ttf" => {
+            return write_precompressed_response(
+                &mut stream,
+                accepts_gzip,
+                "font/ttf",
+                crate::font_assets::wenkai_ttf_gz(),
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            )
+            .await;
+        }
+        "/fonts/notoserif.otf"
+        | "/fonts/notosans.otf"
+        | "/fonts/zhuque.woff2"
+        | "/fonts/smiley.ttf" => {
+            let key = path_only.strip_prefix("/fonts/").unwrap_or("");
+            match crate::font_assets::ensure_font(&data_dir, &http, key).await {
+                Ok((path, spec)) => {
+                    if spec.is_sfnt {
+                        crate::card_art::load_cached_font_into_system(&path);
+                    }
+                    if let Ok(bytes) = tokio::fs::read(&path).await {
+                        return write_bytes_response(
+                            &mut stream,
+                            "200 OK",
+                            spec.mime,
+                            &bytes,
+                            "Cache-Control: public, max-age=31536000, immutable\r\n",
+                        )
+                        .await;
+                    }
+                }
+                Err(_) => {}
+            }
+            return write_bytes_response(&mut stream, "404 Not Found", "text/plain", b"Font unavailable", "").await;
         }
         "/engine/index.html" | "/" => {
             return write_bytes_response(&mut stream, "200 OK", "text/html; charset=utf-8", ENGINE_HTML, "").await;
         }
         "/engine/book-engine.js" => {
-            return write_bytes_response(&mut stream, "200 OK", "application/javascript; charset=utf-8", ENGINE_JS, "").await;
+            return write_precompressed_response(
+                &mut stream,
+                accepts_gzip,
+                "application/javascript; charset=utf-8",
+                ENGINE_JS_GZ,
+                "Cache-Control: public, max-age=31536000, immutable\r\n",
+            )
+            .await;
         }
         "/engine/book-engine.css" => {
             return write_bytes_response(&mut stream, "200 OK", "text/css; charset=utf-8", ENGINE_CSS, "").await;
-        }
-        "/fonts/wenkai.ttf" => {
-            return write_bytes_response(&mut stream, "200 OK", "font/ttf", FONT_WENKAI, "").await;
-        }
-        "/fonts/notoserif.otf" => {
-            return write_bytes_response(&mut stream, "200 OK", "font/otf", FONT_SERIF, "").await;
-        }
-        "/fonts/notosans.otf" => {
-            return write_bytes_response(&mut stream, "200 OK", "font/otf", FONT_SANS, "").await;
-        }
-        "/fonts/zhuque.woff2" => {
-            return write_bytes_response(&mut stream, "200 OK", "font/woff2", FONT_ZHUQUE, "").await;
         }
         "/yt-embed" => {
             let vid = parse_query_param(query, "v").unwrap_or_default();
@@ -693,8 +853,19 @@ async fn handle_conn(
     }
 
     if let Some(id) = path_only.strip_prefix("/hackerbooks/") {
-        if let Some(data) = id.parse().ok().and_then(crate::hackerbooks::cover) {
-            return write_bytes_response(&mut stream, "200 OK", "image/webp", data, "Cache-Control: private, max-age=86400\r\n").await;
+        if let Some(cover_id) = id.parse::<u64>().ok() {
+            if let Some((data, mime)) =
+                crate::hackerbooks::fetch_cover(&data_dir, &http, cover_id).await
+            {
+                return write_bytes_response(
+                    &mut stream,
+                    "200 OK",
+                    mime,
+                    &data,
+                    "Cache-Control: public, max-age=31536000, immutable\r\n",
+                )
+                .await;
+            }
         }
         return write_bytes_response(&mut stream, "404 Not Found", "text/plain", b"No cover", "").await;
     }
@@ -1068,6 +1239,9 @@ mod tests {
         assert!(html.contains(r#"iframe.referrerPolicy = "strict-origin-when-cross-origin";"#));
         assert!(html.contains("https://www.youtube-nocookie.com"));
         assert!(html.contains("window.__sipYtCmd"));
+        assert!(html.contains(r#"controls: "0""#));
+        assert!(html.contains(r#"id="yt-shield""#));
+        assert!(html.contains("surface-click"));
         assert!(html.contains("START_SEC = 42"));
         assert!(html.contains("RATE = 1.5"));
     }

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
+ * [INPUT]: 首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。FontPicker 提供内置、已导入与本机字体选择并通过 resolveBookWebFont 注入 WKWebView。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
  * [OUTPUT]: exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
  * [POS]: Dedicated reading workspace mounted inside SipShell when activeChannel().mode === "book-reader"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -31,6 +31,7 @@ import {
   inspectorWidth,
   notify,
   sidebarVisible,
+  sipSettings,
   unifiedSettings,
   updateSipTypography,
 } from "../store/appStore";
@@ -42,7 +43,6 @@ import {
   bookServer,
   books,
   coverCacheBust,
-  importCustomFontViaPicker,
   kindleModalBookId,
   metaScraperBookId,
   openBookshelf,
@@ -59,7 +59,14 @@ import type {
   BookTocItem,
   MacOsVoiceItem,
 } from "../types";
-import { FONT_OPTIONS } from "../utils/fonts";
+import { isNonChineseText } from "../utils/bilingual";
+import {
+  clampEnglishSizeOffset,
+  resolveBookEnglishWebFont,
+  resolveBookWebFont,
+  resolveEffectiveBookEnglishFont,
+  systemFonts,
+} from "../utils/fonts";
 import { parseHighlightColor } from "../utils/textHighlights";
 import { BookReadAlongBar } from "./BookReadAlongBar";
 import {
@@ -67,6 +74,11 @@ import {
   type BookAiContextState,
   type BookSearchHit,
 } from "./BookReaderInspector";
+import {
+  EnglishFontChipStrip,
+  EnglishSizeOffsetControl,
+  FontChipStrip,
+} from "./FontPicker";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -91,7 +103,6 @@ import {
   Search,
   SlidersHorizontal,
   Square,
-  Upload,
   Volume2,
   Wifi,
   X,
@@ -239,6 +250,28 @@ export function BookReaderWorkspace() {
       });
   }
 
+  function buildBookAppearancePayload(
+    app: ReturnType<typeof bookAppearance>,
+    b: ReturnType<typeof book>,
+    srv: ReturnType<typeof bookServer>
+  ) {
+    const webFont = resolveBookWebFont(app.fontFamily, app, srv?.baseUrl);
+    const effectiveEn = resolveEffectiveBookEnglishFont(app, sipSettings().englishFontFamily);
+    const enWebFont = resolveBookEnglishWebFont(effectiveEn, app, srv?.baseUrl);
+    const lang = (b?.language || "").trim().toLowerCase();
+    const isLatinBook = lang
+      ? !lang.startsWith("zh") && !lang.startsWith("ja") && !lang.startsWith("ko")
+      : Boolean(b?.title && isNonChineseText(b.title));
+    return {
+      ...app,
+      ...webFont,
+      englishFontFamily: enWebFont.englishFontFamily || "",
+      englishFontUrl: enWebFont.englishFontUrl,
+      englishFontSizeOffset: clampEnglishSizeOffset(app.englishFontSizeOffset),
+      isLatinBook,
+    };
+  }
+
   function openCurrentBookInCanvas() {
     const d = detail();
     if (!d || !webViewReady || !webViewRef) return;
@@ -258,7 +291,6 @@ export function BookReaderWorkspace() {
 
     const srv = bookServer();
     const app = bookAppearance();
-    const customFont = app.customFonts.find((f) => f.name === app.fontFamily);
     postToCanvas({
       type: "openBook",
       bookId: d.book.id,
@@ -269,11 +301,7 @@ export function BookReaderWorkspace() {
       initialPage: d.book.lastPage || 1,
       initialFraction: d.book.progressFraction || 0,
       pdfZoom: pdfZoom(),
-      appearance: {
-        ...app,
-        customFontName: customFont?.name,
-        customFontUrl: customFont && srv ? `${srv.baseUrl}/fonts/custom/${encodeURIComponent(customFont.id)}` : undefined,
-      },
+      appearance: buildBookAppearancePayload(app, d.book, srv),
       highlights: bookHighlightPayloads(d.book.id),
     });
   }
@@ -286,22 +314,17 @@ export function BookReaderWorkspace() {
     }
   });
 
-  // Sync appearance changes live into WebView
+  // Sync appearance changes live into WebView (also reacts when systemFonts or global English font change)
   effect(() => {
     const app = bookAppearance();
     const srv = bookServer();
-    const customFont = app.customFonts.find((f) => f.name === app.fontFamily);
+    const b = book();
+    void sipSettings().englishFontFamily;
+    void systemFonts();
     if (webViewReady && openedBookId) {
       postToCanvas({
         type: "setAppearance",
-        appearance: {
-          ...app,
-          customFontName: customFont?.name,
-          customFontUrl:
-            customFont && srv
-              ? `${srv.baseUrl}/fonts/custom/${encodeURIComponent(customFont.id)}`
-              : undefined,
-        },
+        appearance: buildBookAppearancePayload(app, b, srv),
       });
     }
   });
@@ -1230,71 +1253,32 @@ export function BookReaderWorkspace() {
                   </View>
                 </View>
 
-                {/* Bundled + Imported Fonts */}
-                <View class="gap-1.5">
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-[11.5px] font-medium text-muted-foreground">阅读字体</Text>
-                    <View
-                      onPress={() => void importCustomFontViaPicker()}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class="flex-row items-center gap-1"
-                    >
-                      <Ico icon={Upload} size={11} class={SIP_ACCENT.icon} />
-                      <Text class="text-[11px] font-medium text-sip-accent">导入字体文件</Text>
-                    </View>
-                  </View>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    {FONT_OPTIONS.map((f) => (
-                      <View
-                        onPress={() => void updateBookAppearance({ fontFamily: f.id })}
-                        role="button"
-                        style={{ cursor: "pointer" }}
-                        class={
-                          bookAppearance().fontFamily === f.id
-                            ? "rounded-lg bg-primary px-2.5 py-1.5"
-                            : "rounded-lg border border-border px-2.5 py-1.5 hover:bg-accent"
-                        }
-                      >
-                        <Text
-                          class={
-                            bookAppearance().fontFamily === f.id
-                              ? "text-[11.5px] font-medium text-primary-foreground"
-                              : "text-[11.5px] text-foreground"
-                          }
-                        >
-                          {f.label}
-                        </Text>
-                      </View>
-                    ))}
-                    <Each of={bookAppearance().customFonts || []}>
-                      {(cf) => (
-                        <View
-                          onPress={() => void updateBookAppearance({ fontFamily: cf().name })}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class={
-                            bookAppearance().fontFamily === cf().name
-                              ? "rounded-lg bg-[#181715] px-2.5 py-1.5"
-                              : "rounded-lg border border-border px-2.5 py-1.5"
-                          }
-                        >
-                          <Text
-                            class={
-                              bookAppearance().fontFamily === cf().name
-                                ? "text-[11.5px] font-medium text-white"
-                                : "text-[11.5px] text-foreground"
-                            }
-                          >
-                            {cf().name}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
+                {/* Bundled + Imported + System Fonts (Chinese & English) */}
+                <FontChipStrip
+                  title="中文字体"
+                  modalTitle="电子书阅读字体"
+                  compact={true}
+                  showImportButton={true}
+                  applyImportToBook={true}
+                  value={() => bookAppearance().fontFamily}
+                  onChange={(fontFamily) => void updateBookAppearance({ fontFamily })}
+                  onBeforeOpenModal={() => aaPopoverOpen.set(false)}
+                />
 
-                {/* Font Size & Line Height */}
+                <EnglishFontChipStrip
+                  title="英文字体"
+                  scope="book"
+                  compact={true}
+                  collapsible={true}
+                  globalEnglishFont={() => sipSettings().englishFontFamily ?? ""}
+                  value={() => bookAppearance().englishFontFamily ?? ""}
+                  onChange={(englishFontFamily) =>
+                    void updateBookAppearance({ englishFontFamily })
+                  }
+                  onBeforeOpenModal={() => aaPopoverOpen.set(false)}
+                />
+
+                {/* Font Size, English Size Offset & Line Height */}
                 <View class="flex-row items-center justify-between">
                   <Text class="text-[12px] text-muted-foreground">字号 ({bookAppearance().fontSize}px)</Text>
                   <View class="flex-row items-center gap-1.5">
@@ -1313,6 +1297,18 @@ export function BookReaderWorkspace() {
                       }
                     />
                   </View>
+                </View>
+
+                <View class="flex-row items-center justify-between">
+                  <Text class="text-[12px] text-muted-foreground">英文字号偏移</Text>
+                  <EnglishSizeOffsetControl
+                    compact={true}
+                    testIDPrefix="book-en-offset"
+                    value={() => bookAppearance().englishFontSizeOffset ?? 0}
+                    onChange={(englishFontSizeOffset) =>
+                      void updateBookAppearance({ englishFontSizeOffset })
+                    }
+                  />
                 </View>
 
                 <View class="flex-row items-center justify-between">

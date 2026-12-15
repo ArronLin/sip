@@ -22,7 +22,9 @@ import {
   pendingDiscoverPreview,
   pendingDiscoverQiaomuDivider,
   pendingDiscoverQuery,
+  pendingDiscoverReturn,
   personalFeeds,
+  previewSession,
   qiaomuSources,
   selectChannel,
   sipSettings,
@@ -46,7 +48,7 @@ import {
   looksLikeLink,
   normalizePastedUrl,
 } from "../utils/format";
-import { platformBadgeMeta } from "../utils/socialMeta";
+import { platformBadgeMeta, SHOW_XHS_UI_ENTRY } from "../utils/socialMeta";
 import {
   ArrowLeft,
   Check,
@@ -104,7 +106,9 @@ function dividerIcon(div: string): string {
 
 const localJob=signal("");
 export function DiscoverView() {
-  const activeTab = signal<DiscoverTab>("overview");
+  const initialReturn = pendingDiscoverReturn();
+  if (initialReturn) pendingDiscoverReturn.set(null);
+  const activeTab = signal<DiscoverTab>(initialReturn?.tab ?? "overview");
   effect(() => {
     const ch = activeChannel();
     if (ch.mode === "discover" && ch.tab === "books") {
@@ -144,8 +148,8 @@ export function DiscoverView() {
   const mediaSearchWarning = signal<string | null>(null);
   const rssSearchResults = signal<DiscoveryItem[]>([]);
   const socialSearchResults = signal<SocialSearchPerson[]>([]);
-  const socialBrowseQuery = signal("");
-  const socialPlatform = signal<string>("all");
+  const socialBrowseQuery = signal(initialReturn?.socialBrowseQuery ?? "");
+  const socialPlatform = signal<string>(initialReturn?.socialPlatform ?? "all");
   const morePlatformsOpen = signal(false);
   const socialBrowseItems = signal<SocialSearchPerson[]>([]);
   const socialBrowseLoading = signal(false);
@@ -159,11 +163,11 @@ export function DiscoverView() {
   const zhihuLiveAvailable = signal(true);
   const zhihuAuthExpired = signal(false);
   const zhihuFollowsOpen = signal(false);
-  const readwiseMode = signal<"threads" | "tweets">("threads");
+  const readwiseMode = signal<"threads" | "tweets">(initialReturn?.readwiseMode ?? "threads");
   const readwiseItems = signal<SocialSearchPerson[]>([]);
   const readwiseTotal = signal(0);
   const readwiseCatalogTotal = signal(0);
-  const readwiseLimit = signal(60);
+  const readwiseLimit = signal(initialReturn?.readwiseLimit ?? 60);
   const readwiseLoading = signal(false);
   const readwiseOverview = signal<SocialSearchPerson[]>([]);
 
@@ -210,8 +214,27 @@ export function DiscoverView() {
       blogItems.set(bRes.items);
       blogTotal.set(bRes.total);
       if (sipSettings().showSocial !== false) {
-        void loadSocialDirectory("", "all");
-        void loadReadwiseLeaderboard("threads", "", 60, false, true);
+        if (socialPlatform() === "readwise_x") {
+          const isDefaultThreads = readwiseMode() === "threads" && !socialBrowseQuery().trim();
+          void loadReadwiseLeaderboard(
+            readwiseMode(),
+            socialBrowseQuery(),
+            readwiseLimit(),
+            false,
+            isDefaultThreads
+          );
+          if (!isDefaultThreads) {
+            void sipApi
+              .getReadwiseLeaderboard({ mode: "threads", query: "", limit: 6, refresh: false })
+              .then((r) => {
+                if (r.items.length > 0) readwiseOverview.set(r.items.slice(0, 6));
+              })
+              .catch(() => {});
+          }
+        } else {
+          void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
+          void loadReadwiseLeaderboard("threads", "", 60, false, true);
+        }
       }
     } catch (e) {
       notify(`加载发现目录失败：${String(e)}`, "error");
@@ -1039,7 +1062,9 @@ export function DiscoverView() {
                       value={query()}
                       placeholder={
                         sipSettings().showSocial !== false
-                          ? "搜博主、贴主页或单篇链接（X / 知乎 / 小红书 / Reddit / GitHub / HN / 即刻）…"
+                          ? SHOW_XHS_UI_ENTRY
+                            ? "搜博主、贴主页或单篇链接（X / 知乎 / 小红书 / Reddit / GitHub / HN / 即刻）…"
+                            : "搜博主、贴主页或单篇链接（X / 知乎 / Reddit / GitHub / HN / 即刻）…"
                           : "搜索节目、博客，或粘贴订阅链接"
                       }
                       onChange={(e) => query.set(e.value)}
@@ -1652,7 +1677,9 @@ export function DiscoverView() {
                           搜索并订阅全平台创作者 / 社区 / 仓库
                         </Text>
                         <Text class="text-[12px] text-muted-foreground">
-                          支持 X、Readwise 高被引榜、知乎、即刻、微博、Reddit、GitHub、Hacker News、Mastodon、Substack、V2EX、小红书（RSSHub）、Threads、B 站
+                          {SHOW_XHS_UI_ENTRY
+                            ? "支持 X、Readwise 高被引榜、知乎、即刻、微博、Reddit、GitHub、Hacker News、Mastodon、Substack、V2EX、小红书、Threads、B 站"
+                            : "支持 X、Readwise 高被引榜、知乎、即刻、微博、Reddit、GitHub、Hacker News、Mastodon、Substack、V2EX、Threads、B 站"}
                         </Text>
                       </View>
                       <View style={{ flexShrink: 0 }}>
@@ -1757,7 +1784,7 @@ export function DiscoverView() {
                               { id: "mastodon", label: "Mastodon" },
                               { id: "substack", label: "Substack" },
                               { id: "v2ex", label: "V2EX" },
-                              { id: "xiaohongshu", label: "小红书" },
+                              ...(SHOW_XHS_UI_ENTRY ? [{ id: "xiaohongshu", label: "小红书" }] : []),
                               { id: "threads", label: "Threads" },
                               { id: "bilibili", label: "B 站" },
                             ]}
@@ -2381,7 +2408,38 @@ export function DiscoverView() {
       }
     >
       {(target) => (
-        <PreviewDrawer target={target} onBack={() => previewTarget.set(null)} />
+        <PreviewDrawer
+          target={target}
+          backLabel={() =>
+            activeTab() === "social" && socialPlatform() === "readwise_x"
+              ? "返回 Readwise 热藏榜"
+              : activeTab() === "social"
+                ? "返回动态与社交"
+                : activeTab() === "media"
+                  ? "返回视频与播客"
+                  : activeTab() === "qiaomu"
+                    ? "返回乔木精选"
+                    : activeTab() === "wechat"
+                      ? "返回公众号"
+                      : activeTab() === "blogs"
+                        ? "返回精选博客"
+                        : activeTab() === "books"
+                          ? "返回发现好书"
+                          : "返回探索发现"
+          }
+          onOpenContent={() => {
+            if (previewSession()) {
+              pendingDiscoverReturn.set({
+                tab: activeTab(),
+                socialPlatform: socialPlatform(),
+                readwiseMode: readwiseMode(),
+                readwiseLimit: readwiseLimit(),
+                socialBrowseQuery: socialBrowseQuery(),
+              });
+            }
+          }}
+          onBack={() => previewTarget.set(null)}
+        />
       )}
     </If>
   );

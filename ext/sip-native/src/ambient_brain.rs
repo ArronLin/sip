@@ -6,6 +6,7 @@
  */
 use crate::state::SipState;
 use anyhow::Result;
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -51,13 +52,15 @@ const STOPWORDS: &[&str] = &[
     "需要", "非常", "可能", "应该", "文章", "内容", "阅读", "笔记",
 ];
 
+static STOPWORD_SET: Lazy<HashSet<&'static str>> = Lazy::new(|| STOPWORDS.iter().copied().collect());
+
 fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
 }
 
 /// Extracts bilingual semantic terms: English/ASCII words (>=2 chars) + CJK bigrams & trigrams.
 pub fn extract_terms(text: &str) -> Vec<String> {
-    let stop: HashSet<&str> = STOPWORDS.iter().copied().collect();
+    let stop = &*STOPWORD_SET;
     let mut terms: Vec<String> = Vec::new();
     let mut ascii_buf = String::new();
     let mut cjk_run: Vec<char> = Vec::new();
@@ -198,7 +201,28 @@ pub fn find_ambient_connections(
     }
     let q_tf = term_freq(&q_terms);
 
-    let highlights = state.rss_db.lock().list_highlights(None, None)?;
+    let mut ranked_terms: Vec<(&String, &f64)> = q_tf.iter().collect();
+    ranked_terms.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let top_seed_terms: Vec<String> = ranked_terms
+        .into_iter()
+        .filter(|(t, _)| t.chars().count() >= 3)
+        .take(10)
+        .map(|(t, _)| t.clone())
+        .collect();
+
+    let highlights = {
+        let db = state.rss_read();
+        let mut recalled = db.fts_recall_highlights_by_terms(&top_seed_terms, 200)?;
+        if recalled.len() < 40 {
+            let mut seen: HashSet<String> = recalled.iter().map(|h| h.id.clone()).collect();
+            for h in db.list_highlights_limit(120).unwrap_or_default() {
+                if seen.insert(h.id.clone()) {
+                    recalled.push(h);
+                }
+            }
+        }
+        recalled
+    };
     if highlights.is_empty() {
         return Ok(json!({ "connections": [] }));
     }
@@ -320,8 +344,17 @@ pub fn hybrid_search_knowledge(
     let mut raw_docs: Vec<(BrainSearchHit, String)> = Vec::new();
 
     if allow("highlight") || allow("weread") || allow("obsidian") || allow("media") || allow("book") {
-        let hls = state.rss_db.lock().list_highlights(None, None)?;
-        for h in hls {
+        let (matched_hls, recent_hls) = {
+            let db = state.rss_read();
+            let m = db.list_highlights(None, Some(clean_q)).unwrap_or_default();
+            let r = db.list_highlights_limit(100).unwrap_or_default();
+            (m, r)
+        };
+        let mut seen_hl_ids: HashSet<String> = HashSet::new();
+        for h in matched_hls.into_iter().chain(recent_hls.into_iter()) {
+            if !seen_hl_ids.insert(h.id.clone()) {
+                continue;
+            }
             if !allow("highlight") && !allow(&h.source_kind) {
                 continue;
             }
@@ -353,12 +386,12 @@ pub fn hybrid_search_knowledge(
     if allow("article") || allow("rss") || allow("obsidian") {
         let mut seen_article_ids: HashSet<String> = HashSet::new();
         let (matched_arts, recent_arts) = {
-            let db = state.rss_db.lock();
+            let db = state.rss_read();
             let m = db
                 .list_articles(None, None, None, None, false, false, Some(clean_q), 80)
                 .unwrap_or_default();
             let r = db
-                .list_articles(None, None, None, None, false, false, None, 350)?;
+                .list_articles(None, None, None, None, false, false, None, 40)?;
             (m, r)
         };
         for a in matched_arts.into_iter().chain(recent_arts.into_iter()) {
