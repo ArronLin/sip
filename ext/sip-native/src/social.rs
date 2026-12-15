@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on state::SipState, rss_db::{PersonalFeed, RssArticle}, rss_api::{parse_feed_xml, sha256_short}, x_client, reqwest, regex, serde_json, chrono
- * [OUTPUT]: exports X / Weibo / Bluesky / Jike / RSSHub social target resolver, live person search (incl. X Cookie typeahead & Readwise X Leaderboard), platform connector registry, Bluesky 4-embed extractor, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, and connection test
+ * [INPUT]: depends on state::SipState, rss_db::{PersonalFeed, RssArticle}, rss_api::{parse_feed_xml, sha256_short}, hn, x_client, reqwest, regex, serde_json, chrono
+ * [OUTPUT]: exports X / Weibo / Bluesky / Jike (users + topics + live search + following import) / RSSHub social target resolver, live person & topic search, platform connector registry, Bluesky 4-embed extractor, tiered direct/Cookie/RSSHub fetchers, credential & circuit-breaker management, connection test, and unified social AI material builder
  * [POS]: Native social subscription engine in ext/sip-native unifying micro-posts into Sip's local RSS/Knowledge pipeline
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -87,7 +87,7 @@ pub struct SocialPlatformSpec {
     pub supports_search: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SocialPostMeta {
     pub platform: String, // "x" | "weibo" | "bluesky" | "jike" | "mastodon" | "rsshub"
@@ -113,6 +113,8 @@ pub struct SocialPostMeta {
     pub replies: i64,
     #[serde(default)]
     pub is_repost: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hn: Option<crate::hn::HnMeta>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -138,6 +140,7 @@ pub enum SocialTarget {
     WeiboName { name: String },
     Bluesky { handle: String },
     Jike { id: String },
+    JikeTopic { id: String },
     ZhihuPeople { token: String },
     ZhihuColumn { id: String },
     RedditSub { sub: String },
@@ -162,6 +165,7 @@ impl SocialTarget {
             SocialTarget::WeiboName { name } => format!("https://weibo.com/n/{name}"),
             SocialTarget::Bluesky { handle } => format!("https://bsky.app/profile/{handle}"),
             SocialTarget::Jike { id } => format!("https://web.okjike.com/u/{id}"),
+            SocialTarget::JikeTopic { id } => format!("https://web.okjike.com/topic/{id}"),
             SocialTarget::ZhihuPeople { token } => format!("https://www.zhihu.com/people/{token}"),
             SocialTarget::ZhihuColumn { id } => format!("https://zhuanlan.zhihu.com/{id}"),
             SocialTarget::RedditSub { sub } => format!("https://www.reddit.com/r/{sub}"),
@@ -172,6 +176,8 @@ impl SocialTarget {
                 "show" => "https://news.ycombinator.com/show".to_string(),
                 "ask" => "https://news.ycombinator.com/ask".to_string(),
                 "best" => "https://news.ycombinator.com/best".to_string(),
+                "launches" => "https://news.ycombinator.com/launches".to_string(),
+                "active" => "https://news.ycombinator.com/active".to_string(),
                 _ => "https://news.ycombinator.com/".to_string(),
             },
             SocialTarget::V2ex { target } => {
@@ -201,7 +207,7 @@ impl SocialTarget {
             SocialTarget::X { .. } => "x",
             SocialTarget::WeiboUid { .. } | SocialTarget::WeiboName { .. } => "weibo",
             SocialTarget::Bluesky { .. } => "bluesky",
-            SocialTarget::Jike { .. } => "jike",
+            SocialTarget::Jike { .. } | SocialTarget::JikeTopic { .. } => "jike",
             SocialTarget::ZhihuPeople { .. } | SocialTarget::ZhihuColumn { .. } => "zhihu",
             SocialTarget::RedditSub { .. } | SocialTarget::RedditUser { .. } => "reddit",
             SocialTarget::GitHubRepo { .. } | SocialTarget::GitHubUser { .. } => "github",
@@ -267,6 +273,10 @@ impl SocialTarget {
                 let short: String = id.chars().take(12).collect();
                 format!("jike:{short}")
             }
+            SocialTarget::JikeTopic { id } => {
+                let short: String = id.chars().take(10).collect();
+                format!("圈子:{short}")
+            }
             SocialTarget::ZhihuPeople { token } => format!("zhihu:{token}"),
             SocialTarget::ZhihuColumn { id } => format!("专栏:{id}"),
             SocialTarget::RedditSub { sub } => format!("r/{sub}"),
@@ -277,6 +287,13 @@ impl SocialTarget {
                 "show" => "Show HN".to_string(),
                 "ask" => "Ask HN".to_string(),
                 "best" => "HN Best".to_string(),
+                "rising" => "HN 升温榜".to_string(),
+                "productRadar" | "productradar" => "HN 产品雷达".to_string(),
+                "launches" => "Launch HN".to_string(),
+                "active" => "HN 热议".to_string(),
+                "claude" => "HN Claude".to_string(),
+                "gpt" => "HN GPT".to_string(),
+                "skill" => "HN Skill".to_string(),
                 _ => "HN Front Page".to_string(),
             },
             SocialTarget::V2ex { target } => {
@@ -346,6 +363,16 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
     }
     if let Some(rest) = trimmed.strip_prefix("jike://").or_else(|| trimmed.strip_prefix("jike:")) {
         let id = rest.trim().trim_matches('/');
+        if let Some(topic_id) = id
+            .strip_prefix("topic:")
+            .or_else(|| id.strip_prefix("topic/"))
+            .or_else(|| id.strip_prefix("topics/"))
+        {
+            let clean_tid = topic_id.trim().trim_matches('/');
+            if !clean_tid.is_empty() {
+                return Some(SocialTarget::JikeTopic { id: clean_tid.to_string() });
+            }
+        }
         if !id.is_empty() {
             return Some(SocialTarget::Jike { id: id.to_string() });
         }
@@ -376,8 +403,13 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
         }
     }
     if let Some(rest) = trimmed.strip_prefix("hn:") {
-        let kind = rest.trim().to_ascii_lowercase();
-        if !kind.is_empty() {
+        let raw_kind = rest.trim();
+        if !raw_kind.is_empty() {
+            let kind = if raw_kind.eq_ignore_ascii_case("productradar") {
+                "productRadar".to_string()
+            } else {
+                raw_kind.to_ascii_lowercase()
+            };
             return Some(SocialTarget::HackerNews { kind });
         }
     }
@@ -437,6 +469,7 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
         || low.starts_with("old.reddit.com/")
         || low.starts_with("github.com/")
         || low.starts_with("news.ycombinator.com")
+        || low.starts_with("hn.qiaomu.ai")
         || low.starts_with("v2ex.com")
         || low.starts_with("www.v2ex.com")
         || low.starts_with("www.xiaohongshu.com/")
@@ -528,6 +561,14 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
                         });
                     }
                 }
+                if segs.len() >= 2 && (segs[0] == "topic" || segs[0] == "topics") {
+                    let tid = segs[1].trim();
+                    if !tid.is_empty() {
+                        return Some(SocialTarget::JikeTopic {
+                            id: tid.to_string(),
+                        });
+                    }
+                }
             }
 
             if host == "www.zhihu.com" || host == "zhihu.com" {
@@ -576,11 +617,13 @@ pub fn resolve_social_target(raw: &str) -> Option<SocialTarget> {
                 }
             }
 
-            if host == "news.ycombinator.com" {
+            if host == "news.ycombinator.com" || host == "hn.qiaomu.ai" {
                 let kind = match segs.first().copied().unwrap_or("") {
                     "show" | "shownew" => "show",
                     "ask" => "ask",
                     "best" => "best",
+                    "launches" => "launches",
+                    "active" => "active",
                     _ => "frontpage",
                 };
                 return Some(SocialTarget::HackerNews {
@@ -778,10 +821,10 @@ pub fn list_platform_specs(state: &SipState) -> Vec<SocialPlatformSpec> {
             short_label: "即刻".to_string(),
             auth_kind: "webkit_login".to_string(),
             login_url: Some("https://web.okjike.com".to_string()),
-            placeholder: "https://web.okjike.com/u/用户ID".to_string(),
+            placeholder: "https://web.okjike.com/u/用户ID 或 /topic/圈子ID".to_string(),
             connected: has_jk,
             account_mask: jk_mask,
-            supports_search: false,
+            supports_search: true,
         },
         SocialPlatformSpec {
             id: "zhihu".to_string(),
@@ -809,11 +852,11 @@ pub fn list_platform_specs(state: &SipState) -> Vec<SocialPlatformSpec> {
             id: "reddit".to_string(),
             name: "Reddit".to_string(),
             short_label: "Reddit".to_string(),
-            auth_kind: "public".to_string(),
+            auth_kind: "rsshub".to_string(),
             login_url: None,
             placeholder: "https://reddit.com/r/LocalLLaMA".to_string(),
-            connected: true,
-            account_mask: "免登录直连".to_string(),
+            connected: false,
+            account_mask: "需自建 RSSHub".to_string(),
             supports_search: false,
         },
         SocialPlatformSpec {
@@ -942,6 +985,7 @@ pub fn logout_platform_cookie(state: &SipState, platform: &str) -> Result<Value>
         }
         "jike" => {
             state.set_local_api_key(KEY_JIKE_COOKIE, "")?;
+            invalidate_jike_following_cache();
         }
         "zhihu" => {
             state.set_local_api_key(KEY_ZHIHU_COOKIE, "")?;
@@ -989,8 +1033,11 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
                 }
             } else if slot == KEY_WEIBO_COOKIE && clean.is_empty() {
                 crate::wk_cookies::clear_platform_wk_cookies("weibo");
-            } else if slot == KEY_JIKE_COOKIE && clean.is_empty() {
-                crate::wk_cookies::clear_platform_wk_cookies("jike");
+            } else if slot == KEY_JIKE_COOKIE {
+                invalidate_jike_following_cache();
+                if clean.is_empty() {
+                    crate::wk_cookies::clear_platform_wk_cookies("jike");
+                }
             } else if slot == KEY_ZHIHU_COOKIE && clean.is_empty() {
                 crate::wk_cookies::clear_platform_wk_cookies("zhihu");
             } else if slot == KEY_XHS_COOKIE && clean.is_empty() {
@@ -1023,6 +1070,7 @@ pub fn normalize_social_media_url(raw: &str) -> String {
             || low.contains("weibocdn.com")
             || low.contains("twimg.com")
             || low.contains("ruguoapp.com")
+            || low.contains("jellow.site")
         {
             s = format!("https://{rest}");
         }
@@ -1150,7 +1198,7 @@ fn recover_weibo_html_links(html: &str) -> String {
         .into_owned()
 }
 
-fn strip_tags_keep_breaks(html: &str) -> String {
+pub(crate) fn strip_tags_keep_breaks(html: &str) -> String {
     static BR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)<br\s*/?>|</p>|</div>").unwrap());
     static TAG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"<[^>]+>").unwrap());
     let with_nl = BR_RE.replace_all(html, "\n");
@@ -1170,6 +1218,159 @@ fn strip_tags_keep_breaks(html: &str) -> String {
         }
     }
     lines.join("\n").trim().to_string()
+}
+
+pub(crate) fn social_platform_label(platform: &str) -> &str {
+    match platform.trim().to_ascii_lowercase().as_str() {
+        "x" | "twitter" => "X",
+        "weibo" => "微博",
+        "bluesky" => "Bluesky",
+        "jike" => "即刻",
+        "zhihu" => "知乎",
+        "reddit" => "Reddit",
+        "github" => "GitHub",
+        "hn" => "Hacker News",
+        "mastodon" => "Mastodon",
+        "substack" => "Substack",
+        "v2ex" => "V2EX",
+        "xiaohongshu" => "小红书",
+        "threads" => "Threads",
+        "bilibili" => "B 站",
+        _ if !platform.trim().is_empty() => platform.trim(),
+        _ => "社交动态",
+    }
+}
+
+/// Formats any article's正文 + structured social metadata (quoted post, link cards, media hints) for AI Q&A and card generation.
+pub fn format_article_content_with_social(article: &RssArticle) -> String {
+    let pick_non_empty = |opt: Option<&str>| -> Option<String> {
+        opt.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let html_plain = article
+        .content_html
+        .as_deref()
+        .map(strip_tags_keep_breaks)
+        .filter(|s| !s.trim().is_empty());
+
+    let mut body = pick_non_empty(article.rewrite_body.as_deref())
+        .or_else(|| pick_non_empty(article.translation_md.as_deref()))
+        .or(html_plain)
+        .unwrap_or_else(|| article.summary.trim().to_string());
+
+    if body.is_empty() {
+        body = pick_non_empty(article.title_zh.as_deref())
+            .unwrap_or_else(|| article.title.trim().to_string());
+    }
+
+    let Some(meta) = article
+        .social_meta_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<SocialPostMeta>(raw).ok())
+    else {
+        return body;
+    };
+
+    let mut sections: Vec<String> = Vec::new();
+    if article.origin == "social" {
+        let plat = social_platform_label(&meta.platform);
+        let author = if meta.author.trim().is_empty() {
+            article.source_name.trim()
+        } else {
+            meta.author.trim()
+        };
+        let mut header = format!("【来源平台：{plat} · 作者：{author}");
+        if !meta.handle.trim().is_empty() {
+            header.push_str(&format!(" ({})", meta.handle.trim()));
+        }
+        header.push('】');
+        if meta.is_repost {
+            if let Some(ref rb) = meta.repost_by.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                header.push_str(&format!("（转发自：{rb}）"));
+            }
+        }
+        sections.push(header);
+    }
+
+    if !body.is_empty() {
+        sections.push(body.clone());
+    }
+
+    if let Some(ref q) = meta.quoted {
+        let q_text = q.text.trim();
+        if !q_text.is_empty() {
+            let prefix: String = q_text.chars().take(40).collect();
+            if prefix.is_empty() || !body.contains(&prefix) {
+                let mut q_head = format!("【引用原帖 · {}", q.author.trim());
+                if !q.handle.trim().is_empty() {
+                    q_head.push_str(&format!(" ({})", q.handle.trim()));
+                }
+                q_head.push('】');
+                let mut q_block = format!("{q_head}\n{q_text}");
+                if let Some(ref u) = q.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    q_block.push_str(&format!("\n链接：{u}"));
+                }
+                sections.push(q_block);
+            }
+        }
+    }
+
+    let mut seen_urls: Vec<String> = Vec::new();
+    let mut card_blocks: Vec<String> = Vec::new();
+    for card in meta.link_card.iter().chain(meta.links.iter()) {
+        let u = card.url.trim();
+        let t = card.title.trim();
+        let d = card.description.trim();
+        if u.is_empty() || (t.is_empty() && d.is_empty()) {
+            continue;
+        }
+        if !article.link.trim().is_empty() && u.eq_ignore_ascii_case(article.link.trim()) {
+            continue;
+        }
+        if seen_urls.iter().any(|s| s.eq_ignore_ascii_case(u)) {
+            continue;
+        }
+        seen_urls.push(u.to_string());
+        let dom = if card.domain.trim().is_empty() {
+            domain_from_url(u)
+        } else {
+            card.domain.trim().to_string()
+        };
+        let mut blk = if t.is_empty() {
+            format!("【附带链接】（{dom}）")
+        } else if dom.is_empty() {
+            format!("【附带链接】{t}")
+        } else {
+            format!("【附带链接】{t}（{dom}）")
+        };
+        if !d.is_empty() {
+            blk.push_str(&format!("\n{d}"));
+        }
+        blk.push_str(&format!("\n{u}"));
+        card_blocks.push(blk);
+        if card_blocks.len() >= 3 {
+            break;
+        }
+    }
+    sections.extend(card_blocks);
+
+    let img_count = meta.images.len() + meta.quoted.as_ref().map(|q| q.images.len()).unwrap_or(0);
+    if img_count > 0 && body.chars().count() < 120 {
+        sections.push(format!("（附带 {img_count} 张配图）"));
+    }
+
+    sections.join("\n\n")
+}
+
+/// Builds bounded AI prompt material combining正文, structured social metadata, and any cached HN discussion.
+pub fn build_article_ai_material(state: &SipState, article: &RssArticle, max_chars: usize) -> String {
+    let mut full = format_article_content_with_social(article);
+    let hn_ctx = crate::hn_discussion::format_hn_context_for_ai(state, article);
+    if !hn_ctx.is_empty() {
+        full.push_str(&hn_ctx);
+    }
+    full.chars().take(max_chars).collect()
 }
 
 fn extract_all_images(html: &str) -> Vec<String> {
@@ -1470,6 +1671,7 @@ fn parse_weibo_cards_json(
             reposts: mblog.get("reposts_count").and_then(Value::as_i64).unwrap_or(0),
             replies: mblog.get("comments_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost: quoted.is_some(),
+            ..Default::default()
         };
 
         let clean_plain = if plain.is_empty() && quoted.is_some() {
@@ -1688,6 +1890,7 @@ fn parse_weibo_desktop_ajax_list(
             reposts: mblog.get("reposts_count").and_then(Value::as_i64).unwrap_or(0),
             replies: mblog.get("comments_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost: quoted.is_some(),
+            ..Default::default()
         };
 
         let clean_raw = if raw_text.is_empty() && quoted.is_some() {
@@ -2022,6 +2225,7 @@ fn parse_twitterapi_tweets(
             reposts: tw.get("retweetCount").and_then(Value::as_i64).unwrap_or(0),
             replies: tw.get("replyCount").and_then(Value::as_i64).unwrap_or(0),
             is_repost: tw.get("retweeted_tweet").is_some_and(|v| !v.is_null()),
+            ..Default::default()
         };
 
         let summary_text = if !text.is_empty() {
@@ -2325,6 +2529,7 @@ fn parse_x_syndication_html(
             reposts: tw.get("retweet_count").and_then(Value::as_i64).unwrap_or(0),
             replies: tw.get("reply_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost: false,
+            ..Default::default()
         };
         let cover_img = images
             .first()
@@ -2644,6 +2849,7 @@ async fn fetch_bluesky_user(
             reposts: post.get("repostCount").and_then(Value::as_i64).unwrap_or(0),
             replies: post.get("replyCount").and_then(Value::as_i64).unwrap_or(0),
             is_repost,
+            hn: None,
         };
 
         let summary_text = if !text.is_empty() {
@@ -2807,6 +3013,99 @@ async fn refresh_jike_token(
     Some((new_access, new_refresh))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JikeApiError {
+    MissingAuth,
+    Unauthorized,
+    RateLimited,
+    Other(String),
+}
+
+impl JikeApiError {
+    fn is_unauthorized(&self) -> bool {
+        matches!(self, JikeApiError::Unauthorized)
+    }
+
+    fn message(&self) -> String {
+        match self {
+            JikeApiError::MissingAuth => "缺少即刻访问令牌".to_string(),
+            JikeApiError::Unauthorized => "即刻登录态已失效（HTTP 401）".to_string(),
+            JikeApiError::RateLimited => "即刻请求过于频繁（HTTP 429）".to_string(),
+            JikeApiError::Other(msg) => msg.clone(),
+        }
+    }
+}
+
+async fn jike_api_send_json(
+    state: &SipState,
+    method: reqwest::Method,
+    url: &str,
+    query_pairs: Option<&[(&str, &str)]>,
+    json_body: Option<&Value>,
+) -> std::result::Result<Value, JikeApiError> {
+    let mut auth = get_secret(state, KEY_JIKE_COOKIE)
+        .map(|c| parse_jike_auth(&c))
+        .unwrap_or_default();
+    let Some(mut access_token) = auth.access_token.clone().filter(|s| !s.is_empty()) else {
+        return Err(JikeApiError::MissingAuth);
+    };
+
+    for attempt in 0..2 {
+        let mut req = apply_jike_api_headers(
+            state.http.request(method.clone(), url),
+            &access_token,
+            auth.device_id.as_deref(),
+        );
+        if let Some(qp) = query_pairs {
+            req = req.query(qp);
+        }
+        if let Some(body) = json_body {
+            req = req.json(body);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| JikeApiError::Other(format!("api.ruguoapp.com 请求失败：{e}")))?;
+        let status = resp.status();
+        let status_code = status.as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let e101 = parsed.get("code").and_then(Value::as_str) == Some("E101");
+
+        if status_code == 401 || e101 {
+            if attempt == 0 {
+                if let Some(rt) = auth.refresh_token.as_deref() {
+                    if let Some((new_tok, new_rt)) =
+                        refresh_jike_token(state, rt, auth.device_id.as_deref()).await
+                    {
+                        access_token = new_tok.clone();
+                        auth.access_token = Some(new_tok);
+                        auth.refresh_token = new_rt;
+                        continue;
+                    }
+                }
+            }
+            return Err(JikeApiError::Unauthorized);
+        }
+        if status_code == 429 {
+            return Err(JikeApiError::RateLimited);
+        }
+        if !status.is_success() {
+            return Err(JikeApiError::Other(format!(
+                "api.ruguoapp.com 返回 HTTP {status_code}"
+            )));
+        }
+        if parsed.is_null() {
+            return Err(JikeApiError::Other(
+                "api.ruguoapp.com 返回格式异常".to_string(),
+            ));
+        }
+        return Ok(parsed);
+    }
+
+    Err(JikeApiError::Unauthorized)
+}
+
 async fn fetch_jike_api_profile(
     state: &SipState,
     auth: &JikeAuth,
@@ -2835,6 +3134,437 @@ async fn fetch_jike_api_profile(
     v.get("user").cloned().ok_or(500u16)
 }
 
+async fn resolve_jike_video_url(
+    state: &SipState,
+    post_id: &str,
+    post_type: &str,
+) -> Option<String> {
+    let pid = post_id.trim();
+    if pid.is_empty() {
+        return None;
+    }
+    let ptype = if post_type.trim().is_empty() {
+        "ORIGINAL_POST"
+    } else {
+        post_type.trim()
+    };
+    let v = jike_api_send_json(
+        state,
+        reqwest::Method::POST,
+        "https://api.ruguoapp.com/1.0/mediaMeta/interactive",
+        Some(&[("id", pid), ("type", ptype)]),
+        Some(&json!({})),
+    )
+    .await
+    .ok()?;
+    v.get("url")
+        .or_else(|| v.pointer("/data/url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("http"))
+        .map(str::to_string)
+}
+
+fn jike_video_needs_resolve(v: &Value) -> bool {
+    if !v.is_object() {
+        return false;
+    }
+    let has_direct = v
+        .get("url")
+        .or_else(|| v.get("hlsUrl"))
+        .or_else(|| v.get("playUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("http"))
+        .is_some();
+    !has_direct
+}
+
+async fn hydrate_jike_posts_videos(state: &SipState, posts: &mut [Value]) {
+    let mut resolved_count = 0usize;
+    for p in posts.iter_mut() {
+        if resolved_count >= 8 {
+            break;
+        }
+        let pid = p.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let ptype = p
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("ORIGINAL_POST")
+            .to_string();
+        if !pid.is_empty() && p.get("video").is_some_and(jike_video_needs_resolve) {
+            if let Some(url) = resolve_jike_video_url(state, &pid, &ptype).await {
+                if let Some(obj) = p.get_mut("video").and_then(Value::as_object_mut) {
+                    obj.insert("url".to_string(), Value::String(url));
+                }
+            }
+            resolved_count += 1;
+        }
+        if resolved_count >= 8 {
+            break;
+        }
+        let tid = p.pointer("/target/id").and_then(Value::as_str).unwrap_or("").to_string();
+        let ttype = p
+            .pointer("/target/type")
+            .and_then(Value::as_str)
+            .unwrap_or("ORIGINAL_POST")
+            .to_string();
+        if !tid.is_empty() && p.pointer("/target/video").is_some_and(jike_video_needs_resolve) {
+            if let Some(url) = resolve_jike_video_url(state, &tid, &ttype).await {
+                if let Some(obj) = p.pointer_mut("/target/video").and_then(Value::as_object_mut) {
+                    obj.insert("url".to_string(), Value::String(url));
+                }
+            }
+            resolved_count += 1;
+        }
+    }
+}
+
+pub async fn resolve_jike_video_for_post(
+    state: &SipState,
+    input: &str,
+    post_type: Option<&str>,
+) -> Result<Value> {
+    let trimmed = input.trim();
+    let (pid, ptype) = if let Some(rest) = trimmed.strip_prefix("jike-video://") {
+        let mut parts = rest.splitn(2, '/');
+        let a = parts.next().unwrap_or("").trim();
+        let b = parts.next().unwrap_or("").trim();
+        if !a.is_empty() && !b.is_empty() {
+            (b.to_string(), a.to_string())
+        } else {
+            (a.to_string(), post_type.unwrap_or("ORIGINAL_POST").to_string())
+        }
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let parsed = reqwest::Url::parse(trimmed).map_err(|_| anyhow!("无效的即刻动态链接"))?;
+        let mut id_found = String::new();
+        let segs: Vec<&str> = parsed
+            .path_segments()
+            .map(|s| s.filter(|p| !p.is_empty()).collect())
+            .unwrap_or_default();
+        if let Some(pos) = segs
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case("originalPosts") || s.eq_ignore_ascii_case("originalPost") || s.eq_ignore_ascii_case("repost") || s.eq_ignore_ascii_case("reposts"))
+        {
+            if let Some(id_seg) = segs.get(pos + 1) {
+                id_found = (*id_seg).to_string();
+            }
+        }
+        if id_found.is_empty() {
+            id_found = segs.last().copied().unwrap_or("").to_string();
+        }
+        let default_type = if trimmed.to_ascii_lowercase().contains("/repost") {
+            "REPOST"
+        } else {
+            "ORIGINAL_POST"
+        };
+        (id_found, post_type.unwrap_or(default_type).to_string())
+    } else {
+        (trimmed.to_string(), post_type.unwrap_or("ORIGINAL_POST").to_string())
+    };
+
+    if pid.is_empty() {
+        return Err(anyhow!("缺少即刻动态 ID"));
+    }
+    let raw_url = resolve_jike_video_url(state, &pid, &ptype)
+        .await
+        .ok_or_else(|| anyhow!("未能解析该即刻视频地址，请确认已登录即刻且动态未删除"))?;
+    Ok(json!({
+        "url": proxy_if_needed(state, &raw_url),
+        "rawUrl": raw_url,
+    }))
+}
+
+fn extract_jike_video(
+    proxy_fn: &impl Fn(&str) -> String,
+    video_val: Option<&Value>,
+    extra_direct_url: Option<&str>,
+    fallback_post_id: &str,
+    fallback_post_type: &str,
+) -> (Option<SocialVideoMeta>, Option<String>) {
+    let Some(v) = video_val.filter(|x| !x.is_null()) else {
+        if let Some(u) = extra_direct_url.map(str::trim).filter(|s| s.starts_with("http")) {
+            let proxied = proxy_fn(u);
+            return (
+                Some(SocialVideoMeta {
+                    url: proxied,
+                    poster: None,
+                    duration_ms: None,
+                    is_gif: false,
+                }),
+                None,
+            );
+        }
+        return (None, None);
+    };
+
+    let poster = v
+        .get("thumbnailUrl")
+        .or_else(|| v.get("picUrl"))
+        .or_else(|| v.pointer("/image/picUrl"))
+        .or_else(|| v.pointer("/image/thumbnailUrl"))
+        .or_else(|| v.pointer("/image/middlePicUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(proxy_fn);
+
+    let direct_url = v
+        .get("url")
+        .or_else(|| v.get("hlsUrl"))
+        .or_else(|| v.get("playUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("http"))
+        .or_else(|| extra_direct_url.map(str::trim).filter(|s| s.starts_with("http")));
+
+    let url = if let Some(u) = direct_url {
+        proxy_fn(u)
+    } else if !fallback_post_id.is_empty() && v.is_object() {
+        let pt = if fallback_post_type.trim().is_empty() {
+            "ORIGINAL_POST"
+        } else {
+            fallback_post_type.trim()
+        };
+        format!("jike-video://{pt}/{fallback_post_id}")
+    } else {
+        return (None, poster);
+    };
+
+    let duration_ms = v.get("duration").and_then(Value::as_i64).map(|d| {
+        if d > 10_000 {
+            d
+        } else {
+            d * 1000
+        }
+    });
+
+    (
+        Some(SocialVideoMeta {
+            url,
+            poster: poster.clone(),
+            duration_ms,
+            is_gif: false,
+        }),
+        poster,
+    )
+}
+
+fn parse_jike_post_item(
+    proxy_fn: &impl Fn(&str) -> String,
+    feed_id: &str,
+    source_name: &str,
+    default_author: &str,
+    default_handle: &str,
+    default_avatar: Option<&String>,
+    labels: &[String],
+    p: &Value,
+    use_post_user: bool,
+) -> Option<RssArticle> {
+    let pid = p.get("id").and_then(Value::as_str).unwrap_or("");
+    if pid.is_empty() {
+        return None;
+    }
+    let text = p.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let created = p.get("createdAt").and_then(Value::as_str).unwrap_or("");
+    let ts = chrono::DateTime::parse_from_rfc3339(created)
+        .map(|d| d.timestamp_millis())
+        .unwrap_or(0);
+    let p_type = p.get("type").and_then(Value::as_str).unwrap_or("ORIGINAL_POST");
+    let link = format!("https://m.okjike.com/originalPosts/{pid}");
+
+    let post_user = if use_post_user { p.get("user") } else { None };
+    let author = post_user
+        .and_then(|u| u.get("screenName").or_else(|| u.get("nickname")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_author)
+        .to_string();
+    let handle = post_user
+        .and_then(|u| u.get("username"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|u| format!("jike:{}", u.chars().take(12).collect::<String>()))
+        .unwrap_or_else(|| default_handle.to_string());
+    let avatar = post_user
+        .and_then(|u| {
+            u.pointer("/avatarImage/picUrl")
+                .or_else(|| u.pointer("/avatarImage/thumbnailUrl"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(proxy_fn)
+        .or_else(|| default_avatar.cloned());
+
+    let mut images = Vec::new();
+    if let Some(pics) = p.get("pictures").and_then(Value::as_array) {
+        for pic in pics.iter().take(9) {
+            if let Some(u) = pic
+                .get("picUrl")
+                .or_else(|| pic.get("middlePicUrl"))
+                .or_else(|| pic.get("thumbnailUrl"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                images.push(proxy_fn(u));
+            }
+        }
+    }
+    let extra_vid_url = p
+        .pointer("/originalVideo/url")
+        .and_then(Value::as_str);
+    let (jike_video, jike_vid_poster) =
+        extract_jike_video(proxy_fn, p.get("video"), extra_vid_url, pid, p_type);
+    if images.is_empty() && jike_video.is_none() {
+        if let Some(u) = jike_vid_poster {
+            images.push(u);
+        }
+    }
+
+    let link_card = p.get("linkInfo").and_then(|li| {
+        let url = li.get("linkUrl").and_then(Value::as_str)?.trim().to_string();
+        if url.is_empty() {
+            return None;
+        }
+        let thumb = li
+            .get("pictureUrl")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(proxy_fn);
+        let domain = reqwest::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+            .unwrap_or_default();
+        Some(SocialLinkCard {
+            title: li.get("title").and_then(Value::as_str).unwrap_or(&url).trim().to_string(),
+            description: li.get("abstract").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            thumb,
+            domain,
+            url,
+        })
+    });
+
+    let quoted = p.get("target").and_then(|t| {
+        let qt = t.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let q_id = t.get("id").and_then(Value::as_str).unwrap_or("");
+        let q_type = t.get("type").and_then(Value::as_str).unwrap_or("ORIGINAL_POST");
+        let mut q_images = Vec::new();
+        if let Some(pics) = t.get("pictures").and_then(Value::as_array) {
+            for pic in pics.iter().take(9) {
+                if let Some(u) = pic
+                    .get("picUrl")
+                    .or_else(|| pic.get("middlePicUrl"))
+                    .or_else(|| pic.get("thumbnailUrl"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    q_images.push(proxy_fn(u));
+                }
+            }
+        }
+        let (q_video, q_vid_poster) = extract_jike_video(
+            proxy_fn,
+            t.get("video"),
+            t.pointer("/originalVideo/url").and_then(Value::as_str),
+            q_id,
+            q_type,
+        );
+        if q_images.is_empty() && q_video.is_none() {
+            if let Some(u) = q_vid_poster {
+                q_images.push(u);
+            }
+        }
+        if qt.is_empty() && q_images.is_empty() && q_video.is_none() {
+            return None;
+        }
+        let q_user = t
+            .pointer("/user/screenName")
+            .and_then(Value::as_str)
+            .unwrap_or("即友")
+            .to_string();
+        let q_uid = t.pointer("/user/username").and_then(Value::as_str).unwrap_or("");
+        Some(SocialQuotedPost {
+            author: q_user.clone(),
+            handle: if q_uid.is_empty() { String::new() } else { format!("@{q_user}") },
+            text: qt,
+            url: if q_id.is_empty() {
+                None
+            } else {
+                Some(format!("https://m.okjike.com/originalPosts/{q_id}"))
+            },
+            images: q_images,
+            video: q_video,
+        })
+    });
+
+    let cover_image = images
+        .first()
+        .cloned()
+        .or_else(|| jike_video.as_ref().and_then(|v| v.poster.clone()))
+        .or_else(|| link_card.as_ref().and_then(|c| c.thumb.clone()))
+        .or_else(|| quoted.as_ref().and_then(|q| q.images.first().cloned()))
+        .or_else(|| quoted.as_ref().and_then(|q| q.video.as_ref().and_then(|v| v.poster.clone())));
+    let links: Vec<SocialLinkCard> = link_card.iter().cloned().collect();
+
+    let meta = SocialPostMeta {
+        platform: "jike".to_string(),
+        author: author.clone(),
+        handle,
+        avatar,
+        images,
+        video: jike_video.clone(),
+        quoted,
+        link_card: link_card.clone(),
+        links,
+        repost_by: None,
+        likes: p.get("likeCount").and_then(Value::as_i64).unwrap_or(0),
+        reposts: p.get("repostCount").and_then(Value::as_i64).unwrap_or(0),
+        replies: p.get("commentCount").and_then(Value::as_i64).unwrap_or(0),
+        is_repost: p_type.eq_ignore_ascii_case("REPOST"),
+        ..Default::default()
+    };
+
+    let clean_text = if text.is_empty() {
+        link_card.as_ref().map(|c| c.title.clone()).unwrap_or_default()
+    } else {
+        text.clone()
+    };
+
+    Some(RssArticle {
+        id: format!("social:jike:{pid}"),
+        source_id: feed_id.to_string(),
+        source_name: source_name.to_string(),
+        origin: "social".to_string(),
+        title: make_post_title(&clean_text, &author),
+        title_zh: None,
+        summary: clean_text.chars().take(280).collect(),
+        link,
+        image: cover_image,
+        audio_url: None,
+        video_url: jike_video.as_ref().map(|v| v.url.clone()),
+        published: Some(created.to_string()),
+        published_ts: ts,
+        content_html: Some(plain_social_text_to_html(&clean_text)),
+        rewrite_title: None,
+        rewrite_body: None,
+        translation_md: None,
+        is_read: false,
+        is_bookmarked: false,
+        has_rewrite: false,
+        has_translation: false,
+        local_path: None,
+        labels: labels.to_vec(),
+        doc_note: None,
+        triage_status: String::new(),
+        reading_minutes: 1,
+        highlight_count: 0,
+        social_meta_json: serde_json::to_string(&meta).ok(),
+    })
+}
+
 fn parse_jike_posts(
     proxy_fn: impl Fn(&str) -> String,
     feed_id: &str,
@@ -2855,171 +3585,71 @@ fn parse_jike_posts(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(&proxy_fn);
+    let default_handle = format!("jike:{}", user_id.chars().take(12).collect::<String>());
+    let labels = vec!["即刻".to_string()];
 
     let mut out = Vec::new();
     for p in posts.iter().take(25) {
-        let pid = p.get("id").and_then(Value::as_str).unwrap_or("");
-        if pid.is_empty() {
-            continue;
+        if let Some(art) = parse_jike_post_item(
+            &proxy_fn,
+            feed_id,
+            &display_name,
+            &display_name,
+            &default_handle,
+            avatar.as_ref(),
+            &labels,
+            p,
+            false,
+        ) {
+            out.push(art);
         }
-        let text = p.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let created = p.get("createdAt").and_then(Value::as_str).unwrap_or("");
-        let ts = chrono::DateTime::parse_from_rfc3339(created)
-            .map(|d| d.timestamp_millis())
-            .unwrap_or(0);
-        let p_type = p.get("type").and_then(Value::as_str).unwrap_or("ORIGINAL_POST");
-        let link = format!("https://m.okjike.com/originalPosts/{pid}");
-
-        let mut images = Vec::new();
-        if let Some(pics) = p.get("pictures").and_then(Value::as_array) {
-            for pic in pics.iter().take(9) {
-                if let Some(u) = pic
-                    .get("picUrl")
-                    .or_else(|| pic.get("middlePicUrl"))
-                    .or_else(|| pic.get("thumbnailUrl"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    images.push(proxy_fn(u));
-                }
-            }
-        }
-        let jike_vid_url = p
-            .pointer("/video/url")
-            .or_else(|| p.pointer("/video/hlsUrl"))
-            .or_else(|| p.pointer("/originalVideo/url"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| s.starts_with("http"))
-            .map(&proxy_fn);
-        let jike_vid_poster = p
-            .pointer("/video/image/picUrl")
-            .or_else(|| p.pointer("/video/image/thumbnailUrl"))
-            .and_then(Value::as_str)
-            .map(&proxy_fn);
-        let jike_video = jike_vid_url.map(|url| SocialVideoMeta {
-            url,
-            poster: jike_vid_poster.clone(),
-            duration_ms: p.pointer("/video/duration").and_then(Value::as_i64).map(|d| d * 1000),
-            is_gif: false,
-        });
-        if images.is_empty() && jike_video.is_none() {
-            if let Some(u) = jike_vid_poster {
-                images.push(u);
-            }
-        }
-
-        let link_card = p.get("linkInfo").and_then(|li| {
-            let url = li.get("linkUrl").and_then(Value::as_str)?.trim().to_string();
-            if url.is_empty() {
-                return None;
-            }
-            let thumb = li
-                .get("pictureUrl")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(&proxy_fn);
-            let domain = reqwest::Url::parse(&url)
-                .ok()
-                .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
-                .unwrap_or_default();
-            Some(SocialLinkCard {
-                title: li.get("title").and_then(Value::as_str).unwrap_or(&url).trim().to_string(),
-                description: li.get("abstract").and_then(Value::as_str).unwrap_or("").trim().to_string(),
-                thumb,
-                domain,
-                url,
-            })
-        });
-
-        let quoted = p.get("target").and_then(|t| {
-            let qt = t.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            if qt.is_empty() {
-                return None;
-            }
-            let q_user = t
-                .pointer("/user/screenName")
-                .and_then(Value::as_str)
-                .unwrap_or("即友")
-                .to_string();
-            let q_uid = t.pointer("/user/username").and_then(Value::as_str).unwrap_or("");
-            let q_id = t.get("id").and_then(Value::as_str).unwrap_or("");
-            Some(SocialQuotedPost {
-                author: q_user.clone(),
-                handle: if q_uid.is_empty() { String::new() } else { format!("@{q_user}") },
-                text: qt,
-                url: if q_id.is_empty() {
-                    None
-                } else {
-                    Some(format!("https://m.okjike.com/originalPosts/{q_id}"))
-                },
-                images: Vec::new(),
-                video: None,
-            })
-        });
-
-        let cover_image = images
-            .first()
-            .cloned()
-            .or_else(|| jike_video.as_ref().and_then(|v| v.poster.clone()))
-            .or_else(|| link_card.as_ref().and_then(|c| c.thumb.clone()));
-        let links: Vec<SocialLinkCard> = link_card.iter().cloned().collect();
-
-        let meta = SocialPostMeta {
-            platform: "jike".to_string(),
-            author: display_name.clone(),
-            handle: format!("jike:{}", user_id.chars().take(12).collect::<String>()),
-            avatar: avatar.clone(),
-            images,
-            video: jike_video.clone(),
-            quoted,
-            link_card: link_card.clone(),
-            links,
-            repost_by: None,
-            likes: p.get("likeCount").and_then(Value::as_i64).unwrap_or(0),
-            reposts: p.get("repostCount").and_then(Value::as_i64).unwrap_or(0),
-            replies: p.get("commentCount").and_then(Value::as_i64).unwrap_or(0),
-            is_repost: p_type.eq_ignore_ascii_case("REPOST"),
-        };
-
-        let clean_text = if text.is_empty() {
-            link_card.as_ref().map(|c| c.title.clone()).unwrap_or_default()
-        } else {
-            text.clone()
-        };
-
-        out.push(RssArticle {
-            id: format!("social:jike:{pid}"),
-            source_id: feed_id.to_string(),
-            source_name: display_name.clone(),
-            origin: "social".to_string(),
-            title: make_post_title(&clean_text, &display_name),
-            title_zh: None,
-            summary: clean_text.chars().take(280).collect(),
-            link,
-            image: cover_image,
-            audio_url: None,
-            video_url: jike_video.as_ref().map(|v| v.url.clone()),
-            published: Some(created.to_string()),
-            published_ts: ts,
-            content_html: Some(plain_social_text_to_html(&clean_text)),
-            rewrite_title: None,
-            rewrite_body: None,
-            translation_md: None,
-            is_read: false,
-            is_bookmarked: false,
-            has_rewrite: false,
-            has_translation: false,
-            local_path: None,
-            labels: vec!["即刻".to_string()],
-            doc_note: None,
-            triage_status: String::new(),
-            reading_minutes: 1,
-            highlight_count: 0,
-            social_meta_json: serde_json::to_string(&meta).ok(),
-        });
     }
     (display_name, avatar, out)
+}
+
+pub(crate) fn parse_jike_topic_posts(
+    proxy_fn: impl Fn(&str) -> String,
+    feed_id: &str,
+    topic_id: &str,
+    topic: &Value,
+    posts: &[Value],
+) -> (String, Option<String>, Vec<RssArticle>) {
+    let topic_title = topic
+        .get("content")
+        .or_else(|| topic.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("即刻圈子 {topic_id}"));
+    let topic_avatar = topic
+        .pointer("/squarePicture/picUrl")
+        .or_else(|| topic.pointer("/squarePicture/smallPicUrl"))
+        .or_else(|| topic.pointer("/squarePicture/thumbnailUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(&proxy_fn);
+    let default_handle = format!("圈子:{}", topic_id.chars().take(10).collect::<String>());
+    let labels = vec!["即刻".to_string(), "即刻圈子".to_string()];
+
+    let mut out = Vec::new();
+    for p in posts.iter().take(25) {
+        if let Some(art) = parse_jike_post_item(
+            &proxy_fn,
+            feed_id,
+            &topic_title,
+            &topic_title,
+            &default_handle,
+            topic_avatar.as_ref(),
+            &labels,
+            p,
+            true,
+        ) {
+            out.push(art);
+        }
+    }
+    (topic_title, topic_avatar, out)
 }
 
 fn parse_jike_next_data(
@@ -3098,10 +3728,12 @@ async fn fetch_jike_user_via_api(
         return Err(format!("api.ruguoapp.com 返回 HTTP {}", status.as_u16()));
     }
 
-    let posts = v
+    let mut posts = v
         .get("data")
         .and_then(Value::as_array)
+        .cloned()
         .ok_or_else(|| "api.ruguoapp.com 未返回动态列表".to_string())?;
+    hydrate_jike_posts_videos(state, &mut posts).await;
     let user_val = fetch_jike_api_profile(state, &active_auth, Some(clean))
         .await
         .ok()
@@ -3112,7 +3744,7 @@ async fn fetch_jike_user_via_api(
         feed_id,
         clean,
         &user_val,
-        posts,
+        &posts,
     ))
 }
 
@@ -3186,6 +3818,191 @@ async fn fetch_jike_user(
     ))
 }
 
+fn parse_jike_topic_next_data(
+    proxy_fn: impl Fn(&str) -> String,
+    feed_id: &str,
+    topic_id: &str,
+    html: &str,
+) -> Option<(String, Option<String>, Vec<RssArticle>)> {
+    static NEXT_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r#"(?is)<script[^>]*id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>"#).unwrap()
+    });
+    let json_str = NEXT_RE.captures(html)?.get(1)?.as_str();
+    let v: Value = serde_json::from_str(json_str).ok()?;
+    let page_props = v.pointer("/props/pageProps")?;
+    let posts = page_props.get("posts").and_then(Value::as_array)?;
+    let topic = page_props.get("topic").unwrap_or(&Value::Null);
+    Some(parse_jike_topic_posts(proxy_fn, feed_id, topic_id, topic, posts))
+}
+
+async fn fetch_jike_topic_via_api(
+    state: &SipState,
+    feed_id: &str,
+    clean: &str,
+) -> std::result::Result<(String, Option<String>, Vec<RssArticle>), String> {
+    let detail_resp = jike_api_send_json(
+        state,
+        reqwest::Method::GET,
+        "https://api.ruguoapp.com/1.0/topics/getDetail",
+        Some(&[("id", clean)]),
+        None,
+    )
+    .await
+    .map_err(|e| e.message())?;
+    let topic_val = detail_resp.get("data").cloned().unwrap_or(Value::Null);
+
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    let mut seen_cand: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut push_cand = |tab: &str, tid: &str| {
+        let t = tab.trim().to_string();
+        let id = tid.trim().to_string();
+        if !t.is_empty() && !id.is_empty() && seen_cand.insert((t.clone(), id.clone())) {
+            candidates.push((t, id));
+        }
+    };
+
+    if let Some(tabs) = topic_val.get("tabs").and_then(Value::as_array) {
+        for preferred in ["square", "selected"] {
+            if tabs.iter().any(|t| t.get("type").and_then(Value::as_str) == Some(preferred)) {
+                push_cand(preferred, clean);
+            }
+        }
+        for t in tabs {
+            if t.get("type").and_then(Value::as_str) == Some("hybrid") {
+                if let Some(url_str) = t.get("url").and_then(Value::as_str) {
+                    if let Ok(parsed) = reqwest::Url::parse(url_str) {
+                        if let Some((_, hybrid_tid)) = parsed.query_pairs().find(|(k, _)| k == "topic") {
+                            push_cand("selected", &hybrid_tid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    push_cand("selected", clean);
+    push_cand("square", clean);
+
+    let mut last_err = String::new();
+    for (tab, tid) in candidates {
+        let url = format!("https://api.ruguoapp.com/1.0/topics/tabs/{tab}/feed");
+        let body = json!({ "topicId": tid, "limit": 20 });
+        match jike_api_send_json(state, reqwest::Method::POST, &url, None, Some(&body)).await {
+            Ok(v) => {
+                if let Some(mut posts) = v.get("data").and_then(Value::as_array).cloned() {
+                    if !posts.is_empty() {
+                        hydrate_jike_posts_videos(state, &mut posts).await;
+                        return Ok(parse_jike_topic_posts(
+                            |u| proxy_if_needed(state, u),
+                            feed_id,
+                            clean,
+                            &topic_val,
+                            &posts,
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = e.message();
+                if e.is_unauthorized() {
+                    return Err(last_err);
+                }
+            }
+        }
+    }
+
+    if last_err.is_empty() {
+        Err("api.ruguoapp.com 未返回圈子动态".to_string())
+    } else {
+        Err(last_err)
+    }
+}
+
+async fn fetch_jike_topic(
+    state: &SipState,
+    feed_id: &str,
+    topic_id: &str,
+) -> Result<(String, Option<String>, String, Vec<RssArticle>)> {
+    let clean = topic_id.trim();
+    let site_url = format!("https://web.okjike.com/topic/{clean}");
+    let mobile_url = format!("https://m.okjike.com/topics/{clean}");
+    let mut errs: Vec<String> = Vec::new();
+    let jike_auth = get_secret(state, KEY_JIKE_COOKIE).map(|c| parse_jike_auth(&c));
+
+    if jike_auth.as_ref().and_then(|a| a.access_token.as_ref()).is_some() {
+        match fetch_jike_topic_via_api(state, feed_id, clean).await {
+            Ok((name, avatar, arts)) if !arts.is_empty() => {
+                return Ok((name, avatar, site_url, arts));
+            }
+            Ok(_) => errs.push("api.ruguoapp.com 未返回圈子动态".to_string()),
+            Err(e) => errs.push(e),
+        }
+    }
+
+    let mut req = state
+        .http
+        .get(&mobile_url)
+        .header("User-Agent", MOBILE_UA)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Referer", "https://m.okjike.com/");
+    if let Some(auth) = jike_auth.as_ref() {
+        if !auth.raw_cookie.is_empty() {
+            req = req.header("Cookie", &auth.raw_cookie);
+        }
+        if let Some(tok) = auth.access_token.as_deref() {
+            req = req.header("x-jike-access-token", tok);
+        }
+    }
+    if let Ok(resp) = req.send().await {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text().await {
+                if let Some((name, avatar, arts)) =
+                    parse_jike_topic_next_data(|u| proxy_if_needed(state, u), feed_id, clean, &html)
+                {
+                    if !arts.is_empty() {
+                        return Ok((name, avatar, site_url, arts));
+                    }
+                }
+            }
+        } else {
+            errs.push(format!("m.okjike.com 返回 HTTP {}", resp.status().as_u16()));
+        }
+    } else {
+        errs.push("m.okjike.com 请求失败".to_string());
+    }
+
+    let rh_url = expand_rsshub_url(state, &format!("jike/topic/{clean}"));
+    if let Ok((title, site, arts)) =
+        fetch_social_rss_xml(state, feed_id, &rh_url, "jike", &format!("圈子:{clean}"), None).await
+    {
+        if !arts.is_empty() {
+            return Ok((title, None, site.unwrap_or(site_url), arts));
+        }
+    }
+
+    Err(anyhow!(
+        "无法读取该即刻圈子（{}）。可在发现页或「设置 → 订阅与社交源 → 即刻」一键登录后重试，或配置自建 RSSHub。",
+        if errs.is_empty() { "未返回公开动态".to_string() } else { errs.join("；") }
+    ))
+}
+
+const RSS_FETCH_UA: &str = "SipReader/0.3 (+https://sip.qiaomu.ai)";
+
+fn friendly_social_http_error(url: &str, code: u16) -> anyhow::Error {
+    if url.contains("rsshub.app") {
+        anyhow!(
+            "公开 rsshub.app 实例触发限流或风控（HTTP {code}）。请在「设置 → 订阅与社交源 → 高级选项」填写自建 RSSHub 地址，或直接粘贴单篇链接精读。"
+        )
+    } else if code == 404 {
+        anyhow!(
+            "未找到该订阅源（HTTP 404），请确认地址或用户名拼写是否正确，或该平台已调整订阅接口（{url}）。"
+        )
+    } else if code == 429 {
+        anyhow!("目标站点请求过于频繁（HTTP 429），请稍后再试。")
+    } else {
+        anyhow!("目标站点拒绝访问或暂不可用（HTTP {code}）。")
+    }
+}
+
 async fn fetch_social_rss_xml(
     state: &SipState,
     feed_id: &str,
@@ -3197,10 +4014,14 @@ async fn fetch_social_rss_xml(
     let resp = state
         .http
         .get(url)
+        .header("User-Agent", RSS_FETCH_UA)
         .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
         .send()
-        .await?
-        .error_for_status()?;
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(friendly_social_http_error(url, status.as_u16()));
+    }
     let xml = resp.text().await?;
     let (title, site_url, mut articles) = parse_feed_xml(feed_id, url, handle, &xml)?;
     let label = match platform {
@@ -3297,6 +4118,7 @@ async fn fetch_social_rss_xml(
             reposts: 0,
             replies: 0,
             is_repost: false,
+            ..Default::default()
         };
         if !plain.is_empty() {
             art.summary = plain.chars().take(280).collect();
@@ -3431,6 +4253,7 @@ async fn fetch_zhihu_items(
                         reposts: 0,
                         replies,
                         is_repost: false,
+                        ..Default::default()
                     };
                     articles.push(RssArticle {
                         id: format!("{feed_id}:zhihu:{id}"),
@@ -3488,125 +4311,280 @@ async fn fetch_zhihu_items(
     ))
 }
 
+async fn fetch_mastodon_user(
+    state: &SipState,
+    feed_id: &str,
+    host: &str,
+    user: &str,
+) -> Result<(String, Option<String>, String, Vec<RssArticle>)> {
+    let clean_user = user.trim().trim_start_matches('@');
+    let handle = format!("@{clean_user}@{host}");
+    let lookup_url = format!(
+        "https://{host}/api/v1/accounts/lookup?acct={}",
+        urlencoding::encode(clean_user)
+    );
+    if let Ok(resp) = state
+        .http
+        .get(&lookup_url)
+        .header("User-Agent", RSS_FETCH_UA)
+        .header("Accept", "application/json")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(acc) = resp.json::<Value>().await {
+                if let Some(acc_id) = acc.get("id").and_then(Value::as_str) {
+                    let display_name = acc
+                        .get("display_name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| acc.get("username").and_then(Value::as_str))
+                        .unwrap_or(clean_user)
+                        .to_string();
+                    let avatar = acc
+                        .get("avatar")
+                        .and_then(Value::as_str)
+                        .filter(|s| s.starts_with("http"))
+                        .map(|u| proxy_if_needed(state, u));
+                    let profile_url = acc
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .filter(|s| s.starts_with("http"))
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("https://{host}/@{clean_user}"));
+                    let st_url = format!(
+                        "https://{host}/api/v1/accounts/{acc_id}/statuses?limit=20&exclude_replies=true"
+                    );
+                    if let Ok(st_resp) = state
+                        .http
+                        .get(&st_url)
+                        .header("User-Agent", RSS_FETCH_UA)
+                        .header("Accept", "application/json")
+                        .send()
+                        .await
+                    {
+                        if st_resp.status().is_success() {
+                            if let Ok(Value::Array(items)) = st_resp.json::<Value>().await {
+                                let mut articles = Vec::new();
+                                for item in items {
+                                    let is_reblog = item.get("reblog").is_some_and(|v| v.is_object());
+                                    let target = if is_reblog {
+                                        item.get("reblog").unwrap_or(&item)
+                                    } else {
+                                        &item
+                                    };
+                                    let id = item
+                                        .get("id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or_default();
+                                    if id.is_empty() {
+                                        continue;
+                                    }
+                                    let raw_html = target
+                                        .get("content")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    let plain = strip_tags_keep_breaks(raw_html);
+                                    let link = target
+                                        .get("url")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(&profile_url)
+                                        .to_string();
+                                    let created_at = item
+                                        .get("created_at")
+                                        .and_then(Value::as_str)
+                                        .map(String::from);
+                                    let published_ts = created_at
+                                        .as_deref()
+                                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                                        .map(|d| d.timestamp_millis())
+                                        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                                    let mut imgs: Vec<String> = Vec::new();
+                                    if let Some(atts) =
+                                        target.get("media_attachments").and_then(Value::as_array)
+                                    {
+                                        for att in atts {
+                                            if att.get("type").and_then(Value::as_str) == Some("image") {
+                                                if let Some(u) = att.get("url").and_then(Value::as_str) {
+                                                    imgs.push(proxy_if_needed(state, u));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let likes = target
+                                        .get("favourites_count")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0);
+                                    let reposts = target
+                                        .get("reblogs_count")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0);
+                                    let replies = target
+                                        .get("replies_count")
+                                        .and_then(Value::as_i64)
+                                        .unwrap_or(0);
+                                    let title: String = plain
+                                        .lines()
+                                        .next()
+                                        .unwrap_or("")
+                                        .chars()
+                                        .take(90)
+                                        .collect();
+                                    let title = if title.is_empty() {
+                                        format!("{display_name} 的动态")
+                                    } else {
+                                        title
+                                    };
+                                    let content_html = if !raw_html.trim().is_empty() {
+                                        raw_html.to_string()
+                                    } else {
+                                        plain_social_text_to_html(&plain)
+                                    };
+                                    let meta = SocialPostMeta {
+                                        platform: "mastodon".to_string(),
+                                        author: display_name.clone(),
+                                        handle: handle.clone(),
+                                        avatar: avatar.clone(),
+                                        images: imgs.clone(),
+                                        video: None,
+                                        quoted: None,
+                                        link_card: None,
+                                        links: Vec::new(),
+                                        repost_by: if is_reblog {
+                                            Some(display_name.clone())
+                                        } else {
+                                            None
+                                        },
+                                        likes,
+                                        reposts,
+                                        replies,
+                                        is_repost: is_reblog,
+                                        ..Default::default()
+                                    };
+                                    articles.push(RssArticle {
+                                        id: format!("{feed_id}:masto:{id}"),
+                                        source_id: feed_id.to_string(),
+                                        source_name: display_name.clone(),
+                                        origin: "social".to_string(),
+                                        title,
+                                        title_zh: None,
+                                        summary: plain.chars().take(280).collect(),
+                                        link,
+                                        image: imgs.first().cloned(),
+                                        audio_url: None,
+                                        video_url: None,
+                                        published: created_at,
+                                        published_ts,
+                                        content_html: Some(content_html),
+                                        rewrite_title: None,
+                                        rewrite_body: None,
+                                        translation_md: None,
+                                        is_read: false,
+                                        is_bookmarked: false,
+                                        has_rewrite: false,
+                                        has_translation: false,
+                                        local_path: None,
+                                        labels: vec!["Mastodon".to_string()],
+                                        doc_note: None,
+                                        triage_status: String::new(),
+                                        reading_minutes: ((plain.chars().count() / 350).max(1)) as i32,
+                                        highlight_count: 0,
+                                        social_meta_json: serde_json::to_string(&meta).ok(),
+                                    });
+                                }
+                                if !articles.is_empty() {
+                                    return Ok((display_name, avatar, profile_url, articles));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let rss_url = format!("https://{host}/@{clean_user}.rss");
+    let (title, site, arts) =
+        fetch_social_rss_xml(state, feed_id, &rss_url, "mastodon", &handle, None).await?;
+    Ok((title, None, site.unwrap_or_else(|| format!("https://{host}/@{clean_user}")), arts))
+}
+
+async fn fetch_reddit_feed(
+    state: &SipState,
+    feed_id: &str,
+    kind: &str,
+    name: &str,
+) -> Result<SocialFetchOutcome> {
+    let (handle, site_url, direct_rss, rsshub_route) = if kind == "user" {
+        (
+            format!("u/{name}"),
+            format!("https://www.reddit.com/user/{name}"),
+            format!("https://www.reddit.com/user/{name}/.rss?limit=25"),
+            format!("reddit/user/{name}"),
+        )
+    } else {
+        (
+            format!("r/{name}"),
+            format!("https://www.reddit.com/r/{name}"),
+            format!("https://www.reddit.com/r/{name}/.rss?limit=25"),
+            format!("reddit/subreddit/{name}"),
+        )
+    };
+
+    let rsshub_base = clean_rsshub_base(&state.rss_db.lock().get_sip_settings().rsshub_base_url);
+    if rsshub_base != "https://rsshub.app" {
+        let rh_url = expand_rsshub_url(state, &rsshub_route);
+        if let Ok((title, site, arts)) =
+            fetch_social_rss_xml(state, feed_id, &rh_url, "reddit", &handle, None).await
+        {
+            return Ok(SocialFetchOutcome {
+                title,
+                avatar: None,
+                site_url: site.or(Some(site_url)),
+                articles: arts,
+                fetch_mode: "rsshub",
+                notice: None,
+            });
+        }
+    }
+
+    let resp = state
+        .http
+        .get(&direct_rss)
+        .header("User-Agent", RSS_FETCH_UA)
+        .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
+        .send()
+        .await?;
+    let status = resp.status();
+    if status.is_success() {
+        let xml = resp.text().await?;
+        if let Ok((title, site, arts)) = parse_feed_xml(feed_id, &direct_rss, &handle, &xml) {
+            if !arts.is_empty() && title != "Not Found" {
+                return Ok(SocialFetchOutcome {
+                    title,
+                    avatar: None,
+                    site_url: site.or(Some(site_url)),
+                    articles: arts,
+                    fetch_mode: "reddit_rss",
+                    notice: None,
+                });
+            }
+        }
+    }
+
+    Err(anyhow!(
+        "Reddit 已于 2026 年 11 月停用公开免登录 .rss 接口（HTTP {}）。请在「设置 → 订阅与社交源 → 高级选项」配置支持 Reddit OAuth 的自建 RSSHub 实例后重试，或直接在浏览器中打开。",
+        status.as_u16()
+    ))
+}
+
 async fn fetch_hackernews(
     state: &SipState,
     feed_id: &str,
     kind: &str,
-) -> Result<(String, Option<String>, String, Vec<RssArticle>)> {
-    let (tag, title, site_url) = match kind {
-        "show" => ("show_hn", "Show HN", "https://news.ycombinator.com/show"),
-        "ask" => ("ask_hn", "Ask HN", "https://news.ycombinator.com/ask"),
-        "best" => ("story", "Hacker News Best", "https://news.ycombinator.com/best"),
-        _ => ("front_page", "Hacker News 热门", "https://news.ycombinator.com/"),
-    };
-    let api_url = format!(
-        "https://hn.algolia.com/api/v1/search?tags={tag}&hitsPerPage=25"
-    );
-    let resp = state.http.get(&api_url).send().await?.error_for_status()?;
-    let v: Value = resp.json().await?;
-    let hits = v.get("hits").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut articles = Vec::new();
-    for h in hits {
-        let oid = h.get("objectID").and_then(Value::as_str).unwrap_or("");
-        let item_title = h.get("title").and_then(Value::as_str).unwrap_or("").trim();
-        if oid.is_empty() || item_title.is_empty() {
-            continue;
-        }
-        let author = h.get("author").and_then(Value::as_str).unwrap_or("hn");
-        let points = h.get("points").and_then(Value::as_i64).unwrap_or(0);
-        let comments = h.get("num_comments").and_then(Value::as_i64).unwrap_or(0);
-        let hn_url = format!("https://news.ycombinator.com/item?id={oid}");
-        let ext_url = h
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&hn_url)
-            .to_string();
-        let story_text = h.get("story_text").and_then(Value::as_str).unwrap_or("");
-        let plain = strip_tags_keep_breaks(story_text);
-        let summary = if !plain.is_empty() {
-            plain.chars().take(240).collect()
-        } else {
-            format!("{points} points · {comments} comments · by {author}")
-        };
-        let ts_sec = h
-            .get("created_at_i")
-            .and_then(Value::as_i64)
-            .unwrap_or_else(|| chrono::Utc::now().timestamp());
-        let dom = domain_from_url(&ext_url);
-        let card = SocialLinkCard {
-            url: ext_url.clone(),
-            title: item_title.to_string(),
-            description: format!("{dom} · {points}▲ · {comments} 评论"),
-            thumb: None,
-            domain: dom,
-        };
-        let hn_card = SocialLinkCard {
-            url: hn_url.clone(),
-            title: format!("Hacker News 原讨论（{comments} 条评论）"),
-            description: String::new(),
-            thumb: None,
-            domain: "news.ycombinator.com".to_string(),
-        };
-        let links = if ext_url != hn_url {
-            vec![card.clone(), hn_card]
-        } else {
-            vec![card.clone()]
-        };
-        let meta = SocialPostMeta {
-            platform: "hn".to_string(),
-            author: author.to_string(),
-            handle: format!("hn:{author}"),
-            avatar: None,
-            images: Vec::new(),
-            video: None,
-            quoted: None,
-            link_card: Some(card),
-            links,
-            repost_by: None,
-            likes: points,
-            reposts: 0,
-            replies: comments,
-            is_repost: false,
-        };
-        let body = if !plain.is_empty() {
-            plain_social_text_to_html(&plain)
-        } else {
-            plain_social_text_to_html(&format!("{item_title}\n\n来源：{ext_url}\n讨论：{hn_url}"))
-        };
-        articles.push(RssArticle {
-            id: format!("{feed_id}:hn:{oid}"),
-            source_id: feed_id.to_string(),
-            source_name: title.to_string(),
-            origin: "social".to_string(),
-            title: item_title.to_string(),
-            title_zh: None,
-            summary,
-            link: ext_url,
-            image: None,
-            audio_url: None,
-            video_url: None,
-            published: h.get("created_at").and_then(Value::as_str).map(String::from),
-            published_ts: ts_sec * 1000,
-            content_html: Some(body),
-            rewrite_title: None,
-            rewrite_body: None,
-            translation_md: None,
-            is_read: false,
-            is_bookmarked: false,
-            has_rewrite: false,
-            has_translation: false,
-            local_path: None,
-            labels: vec!["Hacker News".to_string()],
-            doc_note: None,
-            triage_status: String::new(),
-            reading_minutes: 1,
-            highlight_count: 0,
-            social_meta_json: serde_json::to_string(&meta).ok(),
-        });
-    }
-    Ok((title.to_string(), None, site_url.to_string(), articles))
+) -> Result<(String, Option<String>, String, Vec<RssArticle>, String)> {
+    crate::hn::fetch_hn_topic_stories(state, feed_id, kind).await
 }
 
 async fn fetch_by_target(
@@ -3664,6 +4642,17 @@ async fn fetch_by_target(
                 notice: None,
             })
         }
+        SocialTarget::JikeTopic { id } => {
+            let (name, av, site, arts) = fetch_jike_topic(state, feed_id, id).await?;
+            Ok(SocialFetchOutcome {
+                title: name,
+                avatar: av,
+                site_url: Some(site),
+                articles: arts,
+                fetch_mode: "jike_topic",
+                notice: None,
+            })
+        }
         SocialTarget::ZhihuPeople { token } => {
             let api = format!("https://www.zhihu.com/api/v4/members/{token}/answers?include=data[*].question,content,voteup_count,comment_count&limit=20&sort_by=created");
             let (name, av, site, arts) = fetch_zhihu_items(
@@ -3706,46 +4695,8 @@ async fn fetch_by_target(
                 notice: None,
             })
         }
-        SocialTarget::RedditSub { sub } => {
-            let url = format!("https://www.reddit.com/r/{sub}/.rss?limit=25");
-            let (title, site, arts) = fetch_social_rss_xml(
-                state,
-                feed_id,
-                &url,
-                "reddit",
-                &format!("r/{sub}"),
-                None,
-            )
-            .await?;
-            Ok(SocialFetchOutcome {
-                title,
-                avatar: None,
-                site_url: site.or_else(|| Some(format!("https://www.reddit.com/r/{sub}"))),
-                articles: arts,
-                fetch_mode: "reddit_rss",
-                notice: None,
-            })
-        }
-        SocialTarget::RedditUser { user } => {
-            let url = format!("https://www.reddit.com/user/{user}/.rss?limit=25");
-            let (title, site, arts) = fetch_social_rss_xml(
-                state,
-                feed_id,
-                &url,
-                "reddit",
-                &format!("u/{user}"),
-                None,
-            )
-            .await?;
-            Ok(SocialFetchOutcome {
-                title,
-                avatar: None,
-                site_url: site.or_else(|| Some(format!("https://www.reddit.com/user/{user}"))),
-                articles: arts,
-                fetch_mode: "reddit_rss",
-                notice: None,
-            })
-        }
+        SocialTarget::RedditSub { sub } => fetch_reddit_feed(state, feed_id, "sub", sub).await,
+        SocialTarget::RedditUser { user } => fetch_reddit_feed(state, feed_id, "user", user).await,
         SocialTarget::GitHubRepo { owner, repo } => {
             let rel_url = format!("https://github.com/{owner}/{repo}/releases.atom");
             let commit_url = format!("https://github.com/{owner}/{repo}/commits.atom");
@@ -3803,13 +4754,13 @@ async fn fetch_by_target(
             })
         }
         SocialTarget::HackerNews { kind } => {
-            let (title, av, site, arts) = fetch_hackernews(state, feed_id, kind).await?;
+            let (title, av, site, arts, source_mode) = fetch_hackernews(state, feed_id, kind).await?;
             Ok(SocialFetchOutcome {
                 title,
                 avatar: av,
                 site_url: Some(site),
                 articles: arts,
-                fetch_mode: "hn_algolia",
+                fetch_mode: if source_mode == "cloud" { "hn_qiaomu_cloud" } else { "hn_local" },
                 notice: None,
             })
         }
@@ -3914,6 +4865,31 @@ async fn fetch_by_target(
             platform,
             handle,
         } => {
+            if platform == "mastodon" {
+                if let Ok(parsed) = reqwest::Url::parse(url) {
+                    if let Some(host) = parsed.host_str() {
+                        let first_seg = parsed
+                            .path_segments()
+                            .and_then(|mut s| s.next())
+                            .unwrap_or("");
+                        if let Some(u) = first_seg.strip_prefix('@') {
+                            let clean_u = u.trim_end_matches(".rss");
+                            if !clean_u.is_empty() {
+                                let (title, av, site, arts) =
+                                    fetch_mastodon_user(state, feed_id, host, clean_u).await?;
+                                return Ok(SocialFetchOutcome {
+                                    title,
+                                    avatar: av,
+                                    site_url: Some(site),
+                                    articles: arts,
+                                    fetch_mode: "mastodon_api",
+                                    notice: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             let (title, site, arts) =
                 fetch_social_rss_xml(state, feed_id, url, platform, handle, None).await?;
             Ok(SocialFetchOutcome {
@@ -3975,12 +4951,31 @@ pub async fn preview_social(state: &SipState, input: &str, custom_title: Option<
                 "articles": [article_val],
             }));
         }
+        if clean_in.starts_with("http://") || clean_in.starts_with("https://") {
+            if let Ok((feed_url, title, site_url, mut arts)) =
+                crate::rss_api::preview_rss_feed(state, &clean_in, custom_title).await
+            {
+                arts.truncate(25);
+                return Ok(json!({
+                    "feedUrl": feed_url,
+                    "title": title,
+                    "platform": "rsshub",
+                    "handle": domain_from_url(&clean_in),
+                    "avatar": Value::Null,
+                    "siteUrl": site_url,
+                    "fetchMode": "rss_autodiscover",
+                    "notice": Value::Null,
+                    "articles": arts,
+                }));
+            }
+        }
         return Err(anyhow!("无法识别的动态链接或路由：{input}"));
     };
     let canonical = target.canonical_url();
     let feed_id = format!("preview-social:{}", sha256_short(&canonical.to_lowercase()));
     let mut outcome = fetch_by_target(state, &feed_id, &target, false).await?;
     outcome.articles.truncate(25);
+    state.cache_preview_articles(&outcome.articles);
     let final_title = custom_title
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -4005,8 +5000,19 @@ pub async fn subscribe_social(
     custom_title: Option<&str>,
     group_name: Option<&str>,
 ) -> Result<(PersonalFeed, usize)> {
-    let target = resolve_social_target(input)
-        .ok_or_else(|| anyhow!("请输入 X / 微博 / Bluesky 主页链接或 rsshub:// 路由"))?;
+    let clean_in = normalize_pasted_url(input);
+    let Some(target) = resolve_social_target(&clean_in) else {
+        if clean_in.starts_with("http://") || clean_in.starts_with("https://") {
+            return crate::rss_api::subscribe_personal_feed(
+                state,
+                &clean_in,
+                custom_title,
+                group_name,
+            )
+            .await;
+        }
+        return Err(anyhow!("请输入 X / 微博 / Bluesky 主页链接或 rsshub:// 路由"));
+    };
     let canonical = target.canonical_url();
     let feed_id = format!("social:{}", sha256_short(&canonical.to_lowercase()));
     let outcome = fetch_by_target(state, &feed_id, &target, false).await?;
@@ -4124,16 +5130,16 @@ pub fn social_picks() -> Vec<SocialSearchPerson> {
         ("jike", "李继刚", "jike:752D3103", "https://web.okjike.com/u/752D3103-1107-43A0-BA49-20EC29D09E36", "提示词架构师、深度思考与知识工具写作。", "思维与创作"),
         ("zhihu", "张佳玮", "zhihu:zhang-jia-wei", "https://www.zhihu.com/people/zhang-jia-wei", "随笔、文化、历史与体育长文写作者。", "人文与长文"),
         ("zhihu", "李开复", "zhihu:kaifulee", "https://www.zhihu.com/people/kaifulee", "AI 产业、技术趋势与创业思考（知乎精选）。", "AI 与科技"),
-        ("reddit", "r/LocalLLaMA", "r/LocalLLaMA", "https://www.reddit.com/r/LocalLLaMA", "开源大模型、本地推理与量化实战社区（免登录直连）。", "AI 开源"),
-        ("reddit", "r/ClaudeAI", "r/ClaudeAI", "https://www.reddit.com/r/ClaudeAI", "Claude Code、工作流与工程提示词实践交流（免登录直连）。", "AI 工程"),
-        ("reddit", "r/SideProject", "r/SideProject", "https://www.reddit.com/r/SideProject", "全球独立开发者产品冷启动与收入复盘（免登录直连）。", "独立开发"),
+        ("reddit", "r/LocalLLaMA", "r/LocalLLaMA", "https://www.reddit.com/r/LocalLLaMA", "开源大模型、本地推理与量化实战社区（需自建 RSSHub / Reddit OAuth）。", "AI 开源"),
+        ("reddit", "r/ClaudeAI", "r/ClaudeAI", "https://www.reddit.com/r/ClaudeAI", "Claude Code、工作流与工程提示词实践交流（需自建 RSSHub / Reddit OAuth）。", "AI 工程"),
+        ("reddit", "r/SideProject", "r/SideProject", "https://www.reddit.com/r/SideProject", "全球独立开发者产品冷启动与收入复盘（需自建 RSSHub / Reddit OAuth）。", "独立开发"),
         ("github", "Claude Code Releases", "anthropics/claude-code", "https://github.com/anthropics/claude-code", "Anthropic 官方终端 AI 编码助手发版更新（免登录 Atom）。", "开源发版"),
         ("github", "DeepSeek V3", "deepseek-ai/DeepSeek-V3", "https://github.com/deepseek-ai/DeepSeek-V3", "DeepSeek 模型开源仓库动态与版本发布。", "开源发版"),
         ("github", "simonw/llm", "simonw/llm", "https://github.com/simonw/llm", "Simon Willison 维护的命令行大模型工具箱更新。", "开源工具"),
-        ("hn", "Hacker News 热门", "HN Front Page", "https://news.ycombinator.com/", "硅谷一线开发者实时热议技术与创业文章（免登录直连）。", "科技资讯"),
-        ("hn", "Show HN 创造者", "Show HN", "https://news.ycombinator.com/show", "每日独立开发者亲手发布的最新作品与开源项目。", "独立开发"),
+        ("hn", "Hacker News 热门", "HN Front Page", "https://news.ycombinator.com/", "中文速读 × 精选评论 × 原文精读双核阅读（云端快照 + 本机直连双轨）。", "科技资讯"),
+        ("hn", "Show HN 创造者", "Show HN", "https://news.ycombinator.com/show", "每日独立开发者亲手发布的最新作品与开源项目（支持讨论速读与评论译文）。", "独立开发"),
         ("mastodon", "Simon Willison (Fediverse)", "@simon@fedi.simonwillison.net", "https://fedi.simonwillison.net/@simon", "开放协议 Fediverse 动态全文直连（免登录）。", "独立开发"),
-        ("substack", "One Useful Thing", "oneusefulthing.substack.com", "https://www.oneusefulthing.org/", "Ethan Mollick 的 AI 实证观察长文专栏。", "AI 深度"),
+        ("substack", "One Useful Thing", "oneusefulthing.substack.com", "https://oneusefulthing.substack.com", "Ethan Mollick 的 AI 实证观察长文专栏。", "AI 深度"),
         ("v2ex", "V2EX 创造者", "v2ex/create", "https://www.v2ex.com/go/create", "中文开发者创意分享、独立产品上线与反馈节点（免登录）。", "独立开发"),
         ("v2ex", "V2EX 酷工作/分享", "v2ex/share", "https://www.v2ex.com/go/share", "中文工程师效率工具与踩坑经验分享。", "效率与工具"),
     ];
@@ -4664,6 +5670,581 @@ async fn search_bluesky_live(state: &SipState, query: &str) -> Vec<SocialSearchP
         .collect()
 }
 
+fn format_jike_followers(n: i64) -> String {
+    if n >= 10_000 {
+        format!("{:.1}万 关注", n as f64 / 10_000.0)
+    } else {
+        format!("{n} 关注")
+    }
+}
+
+fn jike_user_to_person(proxy_fn: &impl Fn(&str) -> String, u: &Value, category: &str) -> Option<SocialSearchPerson> {
+    let username = u.get("username").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+    let name = u
+        .get("screenName")
+        .or_else(|| u.get("nickname"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(username)
+        .to_string();
+    let bio = u.get("briefIntro").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let avatar = u
+        .pointer("/avatarImage/thumbnailUrl")
+        .or_else(|| u.pointer("/avatarImage/picUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(proxy_fn);
+    let followers = u
+        .pointer("/statsCount/followedCount")
+        .and_then(Value::as_i64)
+        .filter(|n| *n > 0)
+        .map(format_jike_followers);
+    let short: String = username.chars().take(12).collect();
+    Some(SocialSearchPerson {
+        id: format!("jike:user:{username}"),
+        platform: "jike".to_string(),
+        name,
+        handle: format!("jike:{short}"),
+        bio,
+        avatar,
+        followers,
+        input_url: format!("https://web.okjike.com/u/{username}"),
+        category: category.to_string(),
+        curated: false,
+        subscribed: false,
+    })
+}
+
+fn jike_topic_to_person(proxy_fn: &impl Fn(&str) -> String, t: &Value, category: &str) -> Option<SocialSearchPerson> {
+    let id = t.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+    let name = t
+        .get("content")
+        .or_else(|| t.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let bio = t
+        .get("briefIntro")
+        .or_else(|| t.get("description"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let avatar = t
+        .pointer("/squarePicture/smallPicUrl")
+        .or_else(|| t.pointer("/squarePicture/picUrl"))
+        .or_else(|| t.pointer("/squarePicture/thumbnailUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(proxy_fn);
+    let followers = t
+        .get("subscribersDescription")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            t.get("subscribersCount")
+                .and_then(Value::as_i64)
+                .filter(|n| *n > 0)
+                .map(|n| {
+                    if n >= 10_000 {
+                        format!("{:.1}万 位即友", n as f64 / 10_000.0)
+                    } else {
+                        format!("{n} 位即友")
+                    }
+                })
+        });
+    Some(SocialSearchPerson {
+        id: format!("jike:topic:{id}"),
+        platform: "jike".to_string(),
+        name,
+        handle: "即刻圈子".to_string(),
+        bio,
+        avatar,
+        followers,
+        input_url: format!("https://web.okjike.com/topic/{id}"),
+        category: category.to_string(),
+        curated: false,
+        subscribed: false,
+    })
+}
+
+pub(crate) fn parse_jike_integrate_search(
+    proxy_fn: impl Fn(&str) -> String,
+    v: &Value,
+) -> Vec<SocialSearchPerson> {
+    let mut users = Vec::new();
+    let mut topics = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let items = v.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+    for item in items {
+        let typ = item.get("type").and_then(Value::as_str).unwrap_or("");
+        match typ {
+            "USER_SECTION" => {
+                if let Some(arr) = item.get("items").and_then(Value::as_array) {
+                    for u in arr {
+                        if let Some(p) = jike_user_to_person(&proxy_fn, u, "即刻用户") {
+                            if seen.insert(p.input_url.to_ascii_lowercase()) {
+                                users.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+            "TOPIC" => {
+                if let Some(p) = jike_topic_to_person(&proxy_fn, &item, "即刻圈子") {
+                    if seen.insert(p.input_url.to_ascii_lowercase()) {
+                        topics.push(p);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    users.extend(topics);
+    users
+}
+
+pub(crate) fn parse_jike_topics_search(
+    proxy_fn: impl Fn(&str) -> String,
+    v: &Value,
+) -> Vec<SocialSearchPerson> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let items = v.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+    for t in items {
+        if let Some(p) = jike_topic_to_person(&proxy_fn, &t, "即刻圈子") {
+            if seen.insert(p.input_url.to_ascii_lowercase()) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+async fn search_jike_live(state: &SipState, query: &str) -> (Vec<SocialSearchPerson>, bool, bool) {
+    let has_token = get_secret(state, KEY_JIKE_COOKIE)
+        .and_then(|c| parse_jike_auth(&c).access_token)
+        .is_some();
+    if !has_token {
+        return (Vec::new(), false, false);
+    }
+
+    let integrate_body = json!({ "keywords": query, "limit": 20 });
+    let topics_body = json!({
+        "keywords": query,
+        "limit": 12,
+        "onlyUserPostEnabled": false,
+        "type": "ALL"
+    });
+    let (integrate_res, topics_res) = tokio::join!(
+        jike_api_send_json(
+            state,
+            reqwest::Method::POST,
+            "https://api.ruguoapp.com/1.0/search/integrate",
+            None,
+            Some(&integrate_body),
+        ),
+        jike_api_send_json(
+            state,
+            reqwest::Method::POST,
+            "https://api.ruguoapp.com/1.0/users/topics/search",
+            None,
+            Some(&topics_body),
+        )
+    );
+
+    let int_unauth = matches!(&integrate_res, Err(e) if e.is_unauthorized());
+    let top_unauth = matches!(&topics_res, Err(e) if e.is_unauthorized());
+    if (int_unauth && top_unauth) || (int_unauth && topics_res.is_err()) || (top_unauth && integrate_res.is_err()) {
+        return (Vec::new(), false, true);
+    }
+
+    let proxy = |u: &str| proxy_if_needed(state, u);
+    let mut users: Vec<SocialSearchPerson> = Vec::new();
+    let mut topics: Vec<SocialSearchPerson> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if let Ok(v) = &integrate_res {
+        for p in parse_jike_integrate_search(&proxy, v) {
+            if seen.insert(p.input_url.to_ascii_lowercase()) {
+                if p.id.starts_with("jike:topic:") {
+                    topics.push(p);
+                } else {
+                    users.push(p);
+                }
+            }
+        }
+    }
+
+    if users.is_empty() {
+        let mention_body = json!({ "keywords": query });
+        if let Ok(mv) = jike_api_send_json(
+            state,
+            reqwest::Method::POST,
+            "https://api.ruguoapp.com/1.0/mentions/searchUser",
+            None,
+            Some(&mention_body),
+        )
+        .await
+        {
+            if let Some(arr) = mv.get("data").and_then(Value::as_array) {
+                for u in arr {
+                    if let Some(p) = jike_user_to_person(&proxy, u, "即刻用户") {
+                        if seen.insert(p.input_url.to_ascii_lowercase()) {
+                            users.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(tv) = &topics_res {
+        for p in parse_jike_topics_search(&proxy, tv) {
+            if seen.insert(p.input_url.to_ascii_lowercase()) {
+                topics.push(p);
+            }
+        }
+    }
+
+    let mut combined = users;
+    combined.extend(topics);
+    combined.truncate(16);
+    (combined, true, false)
+}
+
+#[derive(Clone, Debug)]
+struct JikeFollowingCacheEntry {
+    account_name: Option<String>,
+    account_avatar: Option<String>,
+    users: Vec<SocialSearchPerson>,
+    topics: Vec<SocialSearchPerson>,
+    has_more_users: bool,
+    has_more_topics: bool,
+}
+
+static JIKE_FOLLOWING_CACHE: Lazy<
+    std::sync::Mutex<Option<(std::time::Instant, JikeFollowingCacheEntry)>>,
+> = Lazy::new(|| std::sync::Mutex::new(None));
+
+fn invalidate_jike_following_cache() {
+    if let Ok(mut guard) = JIKE_FOLLOWING_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+pub(crate) fn parse_jike_following_users(
+    proxy_fn: impl Fn(&str) -> String,
+    items: &[Value],
+) -> Vec<SocialSearchPerson> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for u in items {
+        if let Some(p) = jike_user_to_person(&proxy_fn, u, "已关注即友") {
+            if seen.insert(p.input_url.to_ascii_lowercase()) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_jike_subscribed_topics(
+    proxy_fn: impl Fn(&str) -> String,
+    items: &[Value],
+) -> Vec<SocialSearchPerson> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for t in items {
+        if let Some(p) = jike_topic_to_person(&proxy_fn, t, "已加入圈子") {
+            if seen.insert(p.input_url.to_ascii_lowercase()) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+pub async fn list_jike_following(
+    state: &SipState,
+    query: &str,
+    refresh: bool,
+) -> Result<Value> {
+    let has_token = get_secret(state, KEY_JIKE_COOKIE)
+        .and_then(|c| parse_jike_auth(&c).access_token)
+        .is_some();
+    if !has_token {
+        return Ok(json!({
+            "loggedIn": false,
+            "authExpired": false,
+            "accountName": null,
+            "accountAvatar": null,
+            "users": [],
+            "topics": [],
+            "totalUsers": 0,
+            "totalTopics": 0,
+            "hasMoreUsers": false,
+            "hasMoreTopics": false,
+        }));
+    }
+
+    let cached_valid = if !refresh {
+        JIKE_FOLLOWING_CACHE
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .filter(|(ts, _)| ts.elapsed().as_secs() < 300)
+            .map(|(_, entry)| entry)
+    } else {
+        None
+    };
+
+    let entry = if let Some(hit) = cached_valid {
+        hit
+    } else {
+        let profile_res = jike_api_send_json(
+            state,
+            reqwest::Method::GET,
+            "https://api.ruguoapp.com/1.0/users/profile",
+            None,
+            None,
+        )
+        .await;
+        let profile_val = match profile_res {
+            Ok(v) => v,
+            Err(e) if e.is_unauthorized() || matches!(e, JikeApiError::MissingAuth) => {
+                return Ok(json!({
+                    "loggedIn": false,
+                    "authExpired": e.is_unauthorized(),
+                    "accountName": null,
+                    "accountAvatar": null,
+                    "users": [],
+                    "topics": [],
+                    "totalUsers": 0,
+                    "totalTopics": 0,
+                    "hasMoreUsers": false,
+                    "hasMoreTopics": false,
+                }));
+            }
+            Err(e) => return Err(anyhow!(e.message())),
+        };
+        let my_user = profile_val.get("user").unwrap_or(&Value::Null);
+        let my_username = my_user
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("未能获取当前即刻账号 username"))?
+            .to_string();
+        let account_name = my_user
+            .get("screenName")
+            .or_else(|| my_user.get("nickname"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let account_avatar = my_user
+            .pointer("/avatarImage/thumbnailUrl")
+            .or_else(|| my_user.pointer("/avatarImage/picUrl"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|u| proxy_if_needed(state, u));
+
+        let (users_res, shortcuts_res, topics_res) = tokio::join!(
+            async {
+                let mut raw_users: Vec<Value> = Vec::new();
+                let mut load_more: Option<Value> = None;
+                let mut has_more = false;
+                for _page in 0..5 {
+                    let mut body = json!({ "username": &my_username, "limit": 20 });
+                    if let Some(lm) = &load_more {
+                        body["loadMoreKey"] = lm.clone();
+                    }
+                    let v = jike_api_send_json(
+                        state,
+                        reqwest::Method::POST,
+                        "https://api.ruguoapp.com/1.0/userRelation/getFollowingList",
+                        None,
+                        Some(&body),
+                    )
+                    .await?;
+                    if let Some(arr) = v.get("data").and_then(Value::as_array) {
+                        raw_users.extend(arr.iter().cloned());
+                    }
+                    match v.get("loadMoreKey") {
+                        Some(lm) if !lm.is_null() => {
+                            load_more = Some(lm.clone());
+                            has_more = true;
+                        }
+                        _ => {
+                            has_more = false;
+                            break;
+                        }
+                    }
+                }
+                Ok::<(Vec<Value>, bool), JikeApiError>((raw_users, has_more))
+            },
+            async {
+                jike_api_send_json(
+                    state,
+                    reqwest::Method::GET,
+                    "https://api.ruguoapp.com/1.0/shortcuts/listTopping",
+                    None,
+                    None,
+                )
+                .await
+                .ok()
+            },
+            async {
+                let mut raw_topics: Vec<Value> = Vec::new();
+                let mut load_more: Option<Value> = None;
+                let mut has_more = false;
+                for _page in 0..5 {
+                    let mut body = json!({
+                        "username": &my_username,
+                        "sortBy": "DEFAULT",
+                        "limit": 20,
+                        "filterShortcuts": "false",
+                    });
+                    if let Some(lm) = &load_more {
+                        body["loadMoreKey"] = lm.clone();
+                    }
+                    let v = jike_api_send_json(
+                        state,
+                        reqwest::Method::POST,
+                        "https://api.ruguoapp.com/1.0/topics/listSubscribed",
+                        None,
+                        Some(&body),
+                    )
+                    .await?;
+                    if let Some(arr) = v.get("data").and_then(Value::as_array) {
+                        raw_topics.extend(arr.iter().cloned());
+                    }
+                    match v.get("loadMoreKey") {
+                        Some(lm) if !lm.is_null() => {
+                            load_more = Some(lm.clone());
+                            has_more = true;
+                        }
+                        _ => {
+                            has_more = false;
+                            break;
+                        }
+                    }
+                }
+                Ok::<(Vec<Value>, bool), JikeApiError>((raw_topics, has_more))
+            }
+        );
+
+        let (raw_users, has_more_users) = match users_res {
+            Ok(res) => res,
+            Err(e) if e.is_unauthorized() => {
+                return Ok(json!({
+                    "loggedIn": false,
+                    "authExpired": true,
+                    "accountName": null,
+                    "accountAvatar": null,
+                    "users": [],
+                    "topics": [],
+                    "totalUsers": 0,
+                    "totalTopics": 0,
+                    "hasMoreUsers": false,
+                    "hasMoreTopics": false,
+                }));
+            }
+            Err(e) => return Err(anyhow!(e.message())),
+        };
+        let (raw_topics, has_more_topics) = match topics_res {
+            Ok(res) => res,
+            Err(e) if e.is_unauthorized() => {
+                return Ok(json!({
+                    "loggedIn": false,
+                    "authExpired": true,
+                    "accountName": null,
+                    "accountAvatar": null,
+                    "users": [],
+                    "topics": [],
+                    "totalUsers": 0,
+                    "totalTopics": 0,
+                    "hasMoreUsers": false,
+                    "hasMoreTopics": false,
+                }));
+            }
+            Err(e) => return Err(anyhow!(e.message())),
+        };
+
+        let mut merged_topics = Vec::new();
+        if let Some(sv) = shortcuts_res {
+            if let Some(arr) = sv.pointer("/data/shortcuts").and_then(Value::as_array) {
+                merged_topics.extend(arr.iter().cloned());
+            }
+        }
+        merged_topics.extend(raw_topics);
+
+        let proxy = |u: &str| proxy_if_needed(state, u);
+        let built = JikeFollowingCacheEntry {
+            account_name,
+            account_avatar,
+            users: parse_jike_following_users(&proxy, &raw_users),
+            topics: parse_jike_subscribed_topics(&proxy, &merged_topics),
+            has_more_users,
+            has_more_topics,
+        };
+        if let Ok(mut guard) = JIKE_FOLLOWING_CACHE.lock() {
+            *guard = Some((std::time::Instant::now(), built.clone()));
+        }
+        built
+    };
+
+    let subscribed_urls: std::collections::HashSet<String> = state
+        .rss_db
+        .lock()
+        .list_personal_feeds()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| f.url.trim().trim_end_matches('/').to_ascii_lowercase())
+        .collect();
+
+    let total_users = entry.users.len();
+    let total_topics = entry.topics.len();
+    let q_low = query.trim().to_lowercase();
+    let terms: Vec<&str> = q_low.split_whitespace().collect();
+    let filter_list = |mut list: Vec<SocialSearchPerson>| -> Vec<SocialSearchPerson> {
+        for p in &mut list {
+            p.subscribed = subscribed_urls.contains(&p.input_url.trim_end_matches('/').to_ascii_lowercase());
+        }
+        if !terms.is_empty() {
+            list.retain(|p| {
+                let hay = format!("{} {} {} {}", p.name, p.handle, p.bio, p.category).to_lowercase();
+                terms.iter().all(|t| hay.contains(t))
+            });
+        }
+        list
+    };
+
+    let users = filter_list(entry.users);
+    let topics = filter_list(entry.topics);
+
+    Ok(json!({
+        "loggedIn": true,
+        "authExpired": false,
+        "accountName": entry.account_name,
+        "accountAvatar": entry.account_avatar,
+        "users": users,
+        "topics": topics,
+        "totalUsers": total_users,
+        "totalTopics": total_topics,
+        "hasMoreUsers": entry.has_more_users,
+        "hasMoreTopics": entry.has_more_topics,
+    }))
+}
+
 pub async fn search_people(
     state: &SipState,
     query: &str,
@@ -4681,6 +6262,11 @@ pub async fn search_people(
 
     let pf = platform_filter.unwrap_or("all").trim().to_ascii_lowercase();
     let match_pf = |p: &str| pf.is_empty() || pf == "all" || pf == p;
+    let has_jike_auth = get_secret(state, KEY_JIKE_COOKIE)
+        .and_then(|c| parse_jike_auth(&c).access_token)
+        .is_some();
+    let has_x_live =
+        crate::x_client::has_x_cookie_configured(state) || get_secret(state, KEY_TWITTERAPI_KEY).is_some();
 
     if q.is_empty() {
         let mut picks: Vec<SocialSearchPerson> = social_picks()
@@ -4690,7 +6276,13 @@ pub async fn search_people(
         for p in &mut picks {
             p.subscribed = subscribed_urls.contains(&p.input_url.to_ascii_lowercase());
         }
-        return Ok(json!({ "results": picks, "curatedOnly": true }));
+        return Ok(json!({
+            "results": picks,
+            "curatedOnly": true,
+            "xLiveAvailable": has_x_live,
+            "jikeLiveAvailable": has_jike_auth,
+            "jikeAuthExpired": false,
+        }));
     }
 
     let q_low = q.to_lowercase();
@@ -4713,8 +6305,8 @@ pub async fn search_people(
         }
     }
 
-    // 2. Concurrent live search across X (Cookie typeahead / twitterapi.io), Weibo, and Bluesky
-    let (wb_hits, (x_hits, x_live_available), bsky_hits) = tokio::join!(
+    // 2. Concurrent live search across X (Cookie typeahead / twitterapi.io), Weibo, Bluesky, and Jike
+    let (wb_hits, (x_hits, x_live_available), bsky_hits, (jike_hits, jike_live_available, jike_auth_expired)) = tokio::join!(
         async {
             if match_pf("weibo") {
                 search_weibo_live(state, q).await
@@ -4726,7 +6318,7 @@ pub async fn search_people(
             if match_pf("x") {
                 search_x_live(state, q).await
             } else {
-                (Vec::new(), true)
+                (Vec::new(), has_x_live)
             }
         },
         async {
@@ -4735,10 +6327,22 @@ pub async fn search_people(
             } else {
                 Vec::new()
             }
+        },
+        async {
+            if match_pf("jike") {
+                search_jike_live(state, q).await
+            } else {
+                (Vec::new(), has_jike_auth, false)
+            }
         }
     );
 
-    for mut p in x_hits.into_iter().chain(wb_hits).chain(bsky_hits) {
+    for mut p in x_hits
+        .into_iter()
+        .chain(jike_hits)
+        .chain(wb_hits)
+        .chain(bsky_hits)
+    {
         let key = p.input_url.to_ascii_lowercase();
         if seen.insert(key.clone()) {
             p.subscribed = subscribed_urls.contains(&key);
@@ -4794,7 +6398,13 @@ pub async fn search_people(
     }
 
     results.truncate(30);
-    Ok(json!({ "results": results, "curatedOnly": false, "xLiveAvailable": x_live_available }))
+    Ok(json!({
+        "results": results,
+        "curatedOnly": false,
+        "xLiveAvailable": x_live_available,
+        "jikeLiveAvailable": jike_live_available,
+        "jikeAuthExpired": jike_auth_expired,
+    }))
 }
 
 pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<Value> {
@@ -4919,44 +6529,50 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
             }))
         }
         "xiaohongshu" => {
-            let Some(cookie) = get_secret(state, KEY_XHS_COOKIE) else {
-                return Err(anyhow!("尚未登录小红书，请点击「登录小红书」扫码授权"));
-            };
-            let resp = state
-                .http
-                .get("https://www.xiaohongshu.com/explore")
-                .header("User-Agent", DESKTOP_UA)
-                .header("Cookie", &cookie)
-                .header("Referer", "https://www.xiaohongshu.com/")
-                .send()
-                .await
-                .map_err(|e| anyhow!("小红书连接失败：{e}"))?;
-            let status = resp.status().as_u16();
-            let final_url = resp.url().to_string();
-            let body = resp.text().await.unwrap_or_default();
-            if status == 401 || status == 403 || final_url.contains("/404") || body.contains("error_code=300031") {
-                return Err(anyhow!("小红书 Cookie 已失效（HTTP {status}），请重新扫码登录小红书"));
+            let has_cookie = get_secret(state, KEY_XHS_COOKIE).is_some();
+            let wk_val = tokio::task::spawn_blocking(move || {
+                crate::wk_cookies::fetch_page_via_wkwebview(
+                    "https://www.xiaohongshu.com/explore",
+                    XHS_WK_AUTH_TEST_JS,
+                    10_000,
+                )
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(val) = wk_val {
+                let logged_in = val.get("loggedIn").and_then(Value::as_bool).unwrap_or(false);
+                if !logged_in {
+                    return Err(anyhow!("当前为小红书访客态或登录已失效，请点击「重新登录」扫码授权"));
+                }
+                let nickname = val
+                    .get("nickname")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+                let msg = if nickname.is_empty() {
+                    "小红书浏览器会话已连接，单篇笔记将直接通过原生浏览器引擎读取".to_string()
+                } else {
+                    format!("小红书浏览器会话已连接（{nickname}），单篇笔记将直接通过原生浏览器引擎读取")
+                };
+                return Ok(json!({
+                    "ok": true,
+                    "ms": started.elapsed().as_millis() as i64,
+                    "message": msg,
+                }));
             }
-            Ok(json!({
-                "ok": true,
-                "ms": started.elapsed().as_millis() as i64,
-                "message": "小红书 Cookie 已连接，可直接粘贴单篇笔记直读",
-            }))
+            if !has_cookie {
+                return Err(anyhow!("尚未登录小红书，请点击「登录小红书」扫码授权"));
+            }
+            return Err(anyhow!("小红书原生浏览器会话检测超时，请稍后重试或点击「重新登录」"));
         }
         "reddit" => {
-            let (_, _, arts) = fetch_social_rss_xml(
-                state,
-                "test:reddit",
-                "https://www.reddit.com/r/LocalLLaMA/.rss?limit=5",
-                "reddit",
-                "r/LocalLLaMA",
-                None,
-            )
-            .await?;
+            let outcome = fetch_reddit_feed(state, "test:reddit", "sub", "LocalLLaMA").await?;
             Ok(json!({
                 "ok": true,
                 "ms": started.elapsed().as_millis() as i64,
-                "message": format!("Reddit 免登录直连成功（r/LocalLLaMA {} 条）", arts.len()),
+                "message": format!("Reddit 连接成功（r/LocalLLaMA {} 条）", outcome.articles.len()),
             }))
         }
         "github" => {
@@ -4976,11 +6592,12 @@ pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<
             }))
         }
         "hn" => {
-            let (name, _, _, arts) = fetch_hackernews(state, "test:hn", "frontpage").await?;
+            let (name, _, _, arts, mode) = fetch_hackernews(state, "test:hn", "frontpage").await?;
+            let mode_label = if mode == "cloud" { "云端快照" } else { "本机直连" };
             Ok(json!({
                 "ok": true,
                 "ms": started.elapsed().as_millis() as i64,
-                "message": format!("Hacker News 直连成功（{name} {} 条）", arts.len()),
+                "message": format!("Hacker News {mode_label}成功（{name} {} 条）", arts.len()),
             }))
         }
         "v2ex" => {
@@ -5201,6 +6818,284 @@ pub(crate) fn parse_xiaohongshu_note_html(html: &str) -> Option<XhsNoteParsed> {
     })
 }
 
+const XHS_WK_AUTH_TEST_JS: &str = r##"(() => {
+  try {
+    const unwrap = (v) => (v && typeof v === "object" ? (v._value ?? v.value ?? v._rawValue ?? v) : v);
+    const st = window.__INITIAL_STATE__ || {};
+    const u = st.user || {};
+    const info = unwrap(u.userInfo) || {};
+    const hasUid = typeof info.userId === "string" && info.userId.trim().length > 0 && !info.guest;
+    const hasSidebarUser = Boolean(document.querySelector('.user.side-bar-component a[href*="/user/profile/"]'));
+    const hasLoginModal = Boolean(document.querySelector('.login-container, .login-modal'));
+    const loggedIn = unwrap(u.loggedIn) === true || hasUid || (hasSidebarUser && !hasLoginModal);
+    const nickname = typeof info.nickname === "string" ? info.nickname.trim() : "";
+    if (loggedIn || hasLoginModal || u.loggedIn !== undefined) {
+      return JSON.stringify({ ready: true, loggedIn, nickname });
+    }
+    return JSON.stringify({ ready: false });
+  } catch {
+    return JSON.stringify({ ready: false });
+  }
+})()"##;
+
+const XHS_WK_EXTRACT_JS: &str = r##"(() => {
+  try {
+    const href = location.href || "";
+    const pageTitle = document.title || "";
+    const unwrap = (v) => (v && typeof v === "object" ? (v._value ?? v.value ?? v._rawValue ?? v) : v);
+    const st = window.__INITIAL_STATE__ || {};
+    const u = st.user || {};
+    const info = unwrap(u.userInfo) || {};
+    const hasUid = typeof info.userId === "string" && info.userId.trim().length > 0 && !info.guest;
+    const hasSidebarUser = Boolean(document.querySelector('.user.side-bar-component a[href*="/user/profile/"]'));
+    const hasLoginModal = Boolean(document.querySelector('.login-container, .login-modal'));
+    const loggedIn = unwrap(u.loggedIn) === true || hasUid || (hasSidebarUser && !hasLoginModal);
+    const is404 = href.includes("/404") || href.includes("error_code=300031") || pageTitle.includes("页面不见了");
+
+    let note = null;
+    const ndMap = unwrap(st.note && st.note.noteDetailMap) || null;
+    if (ndMap && typeof ndMap === "object") {
+      for (const k of Object.keys(ndMap)) {
+        const entry = ndMap[k];
+        if (entry && entry.note && (entry.note.noteId || entry.note.title || entry.note.desc || (entry.note.imageList && entry.note.imageList.length))) {
+          note = entry.note;
+          break;
+        }
+      }
+    }
+    if (!note && st.noteData && st.noteData.data && st.noteData.data.noteData) {
+      note = st.noteData.data.noteData;
+    }
+
+    let title = note && typeof note.title === "string" ? note.title.trim() : "";
+    let desc = note && typeof note.desc === "string" ? note.desc.trim() : "";
+    const nu = (note && note.user) || {};
+    let authorName = (nu.nickname || nu.nickName || "").trim();
+    const authorId = (nu.userId || nu.userid || "").trim();
+    let avatar = (nu.avatar || nu.images || "").trim();
+
+    const imgs = [];
+    const seen = new Set();
+    const addImg = (u) => {
+      if (!u || typeof u !== "string") return;
+      const clean = u.trim();
+      if (!clean || clean.startsWith("data:") || /picasso-static|fe-platform|avatar|emoji|\.svg/i.test(clean)) return;
+      if (!seen.has(clean)) { seen.add(clean); imgs.push(clean); }
+    };
+
+    if (note && Array.isArray(note.imageList)) {
+      for (const item of note.imageList) {
+        let cand = item.urlDefault || item.url || item.urlPre || "";
+        if (!cand && Array.isArray(item.infoList)) {
+          const hit = item.infoList.find((x) => x && x.url);
+          if (hit) cand = hit.url;
+        }
+        addImg(cand);
+      }
+    }
+
+    let videoUrl = "";
+    try {
+      const stream = note && note.video && note.video.media && note.video.media.stream;
+      if (stream) {
+        if (Array.isArray(stream.h264) && stream.h264[0] && stream.h264[0].masterUrl) videoUrl = stream.h264[0].masterUrl;
+        else if (Array.isArray(stream.h265) && stream.h265[0] && stream.h265[0].masterUrl) videoUrl = stream.h265[0].masterUrl;
+      }
+    } catch {}
+
+    // DOM fallback if SPA rendered outside __INITIAL_STATE__
+    if (!title) {
+      const el = document.querySelector("#detail-title, .note-content .title");
+      if (el) title = (el.textContent || "").trim();
+    }
+    if (!desc) {
+      const el = document.querySelector("#detail-desc, .note-content .desc");
+      if (el) desc = (el.textContent || "").trim();
+    }
+    if (!authorName) {
+      const el = document.querySelector(".author-wrapper .username, .author-container .username, .username");
+      if (el) authorName = (el.textContent || "").trim();
+    }
+    if (!avatar) {
+      const el = document.querySelector(".author-wrapper img.avatar-item, .author-container img");
+      if (el) avatar = (el.getAttribute("src") || "").trim();
+    }
+    if (imgs.length === 0) {
+      document.querySelectorAll(".swiper-slide img, .note-slider-img img, .media-container img").forEach((el) => {
+        addImg(el.getAttribute("src") || el.getAttribute("data-src") || "");
+      });
+    }
+    if (!videoUrl) {
+      const vel = document.querySelector("video source[src], video[src]");
+      if (vel) videoUrl = (vel.getAttribute("src") || "").trim();
+    }
+
+    const ii = (note && note.interactInfo) || {};
+    if (title || desc || imgs.length > 0 || videoUrl) {
+      return JSON.stringify({
+        ready: true,
+        finalUrl: href,
+        loggedIn,
+        title,
+        desc,
+        authorName,
+        authorId,
+        avatar,
+        images: imgs,
+        videoUrl,
+        likes: ii.likedCount || 0,
+        comments: ii.commentCount || 0,
+      });
+    }
+    if (is404) {
+      return JSON.stringify({ blocked: true, is404: true, loggedIn, finalUrl: href, pageTitle });
+    }
+    if (hasLoginModal && !loggedIn) {
+      return JSON.stringify({ blocked: true, needsLogin: true, loggedIn: false, finalUrl: href, pageTitle });
+    }
+    return JSON.stringify({ ready: false, loggedIn, finalUrl: href, pageTitle });
+  } catch (e) {
+    return JSON.stringify({ ready: false, err: String(e) });
+  }
+})()"##;
+
+pub(crate) fn parse_xiaohongshu_wk_payload(val: &Value) -> Option<XhsNoteParsed> {
+    if !val.get("ready").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let title = val.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let desc = val.get("desc").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let author_name = val.get("authorName").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let author_id = val.get("authorId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let avatar = val
+        .get("avatar")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| normalize_social_media_url(&xhs_upgrade_url(s)))
+        .filter(|s| !s.is_empty());
+    let mut images = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(arr) = val.get("images").and_then(Value::as_array) {
+        for raw in arr.iter().filter_map(Value::as_str) {
+            let norm = normalize_social_media_url(&xhs_upgrade_url(raw));
+            if !norm.is_empty() && seen.insert(norm.clone()) {
+                images.push(norm);
+            }
+        }
+    }
+    let video_url = val
+        .get("videoUrl")
+        .and_then(Value::as_str)
+        .map(xhs_upgrade_url)
+        .filter(|s| !s.is_empty());
+    let video = video_url.map(|u| SocialVideoMeta {
+        url: u,
+        poster: images.first().cloned(),
+        duration_ms: None,
+        is_gif: false,
+    });
+    if title.is_empty() && desc.is_empty() && images.is_empty() && video.is_none() {
+        return None;
+    }
+    Some(XhsNoteParsed {
+        title,
+        desc,
+        author_name,
+        author_id,
+        avatar,
+        images,
+        video,
+        likes: xhs_str_count(val.get("likes")),
+        comments: xhs_str_count(val.get("comments")),
+    })
+}
+
+fn build_xhs_clip_response(note: XhsNoteParsed, final_url: &str) -> (RssArticle, Value) {
+    let author_name = if !note.author_name.is_empty() {
+        note.author_name.clone()
+    } else {
+        "小红书作者".to_string()
+    };
+    let title = if !note.title.is_empty() {
+        note.title.clone()
+    } else {
+        note.desc.lines().next().unwrap_or("小红书笔记").chars().take(60).collect()
+    };
+    let body_text = if !note.title.is_empty() && !note.desc.is_empty() && !note.desc.starts_with(&note.title) {
+        format!("{}\n\n{}", note.title, note.desc)
+    } else if !note.desc.is_empty() {
+        note.desc.clone()
+    } else {
+        title.clone()
+    };
+    let content_html = plain_social_text_to_html(&body_text);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let author_feed_url = if !note.author_id.is_empty() {
+        Some(format!("https://www.xiaohongshu.com/user/profile/{}", note.author_id))
+    } else {
+        None
+    };
+    let meta = SocialPostMeta {
+        platform: "xiaohongshu".to_string(),
+        author: author_name.clone(),
+        handle: if !note.author_id.is_empty() {
+            format!("xhs:{}", note.author_id)
+        } else {
+            "xiaohongshu.com".to_string()
+        },
+        avatar: note.avatar,
+        images: note.images.clone(),
+        video: note.video,
+        quoted: None,
+        link_card: None,
+        links: vec![],
+        repost_by: None,
+        likes: note.likes,
+        reposts: 0,
+        replies: note.comments,
+        is_repost: false,
+        hn: None,
+    };
+    let article = RssArticle {
+        id: format!("clip:{}", sha256_short(final_url)),
+        source_id: format!("preview-clip:{}", sha256_short(final_url)),
+        source_name: format!("小红书 · {author_name}"),
+        origin: "social".to_string(),
+        title,
+        title_zh: None,
+        summary: body_text.chars().take(240).collect(),
+        link: final_url.to_string(),
+        image: note.images.first().cloned(),
+        audio_url: None,
+        video_url: meta.video.as_ref().map(|v| v.url.clone()),
+        published: Some(chrono::Utc::now().to_rfc3339()),
+        published_ts: now_ms,
+        content_html: Some(content_html),
+        rewrite_title: None,
+        rewrite_body: None,
+        translation_md: None,
+        is_read: false,
+        is_bookmarked: false,
+        has_rewrite: false,
+        has_translation: false,
+        local_path: None,
+        labels: vec!["小红书".to_string()],
+        doc_note: None,
+        triage_status: String::new(),
+        reading_minutes: ((body_text.chars().count() / 350).max(1)) as i32,
+        highlight_count: 0,
+        social_meta_json: serde_json::to_string(&meta).ok(),
+    };
+    let resp = json!({
+        "article": article,
+        "platform": "xiaohongshu",
+        "authorName": author_name,
+        "authorFeedUrl": author_feed_url,
+    });
+    (article, resp)
+}
+
 pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
     let url = normalize_pasted_url(raw_url);
     if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -5208,6 +7103,12 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
     }
     let parsed = reqwest::Url::parse(&url).map_err(|e| anyhow!("无效链接：{e}"))?;
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+
+    if host.contains("news.ycombinator.com") {
+        if let Some(hn_id) = crate::hn::extract_hn_id_from_url(&url) {
+            return crate::hn_discussion::clip_hn_item(state, &hn_id).await;
+        }
+    }
 
     let (platform, label) = if host.contains("zhihu.com") {
         ("zhihu", "知乎")
@@ -5233,6 +7134,40 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
         ("rsshub", "网页")
     };
 
+    if platform == "xiaohongshu" {
+        let wk_url = url.clone();
+        let wk_val = tokio::task::spawn_blocking(move || {
+            crate::wk_cookies::fetch_page_via_wkwebview(&wk_url, XHS_WK_EXTRACT_JS, 12_000)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(val) = wk_val {
+            let wk_final = val
+                .get("finalUrl")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&url)
+                .to_string();
+            if let Some(note) = parse_xiaohongshu_wk_payload(&val) {
+                let (article, resp) = build_xhs_clip_response(note, &wk_final);
+                state.cache_preview_article(article);
+                return Ok(resp);
+            }
+            let logged_in = val.get("loggedIn").and_then(Value::as_bool).unwrap_or(false);
+            let needs_login = val.get("needsLogin").and_then(Value::as_bool).unwrap_or(false);
+            let is_404 = val.get("is404").and_then(Value::as_bool).unwrap_or(false);
+            if needs_login || !logged_in {
+                return Err(anyhow!("需要扫码登录小红书才能读取该笔记（请点击登录小红书完成扫码，登录成功后将自动重试）。"));
+            }
+            if is_404 {
+                return Err(anyhow!("小红书页面提示「当前笔记暂时无法浏览」（可能链接中的 xsec_token 已失效或笔记不可见，请从小红书重新复制最新链接，或点「原链接」在浏览器打开）。"));
+            }
+            return Err(anyhow!("未能从小红书浏览器会话中解析出该笔记内容，请确认链接有效或点「原链接」查看。"));
+        }
+        return Err(anyhow!("小红书直读需要本机浏览器会话环境（macOS WKWebView），请检查小红书登录状态或直接点击原链接打开。"));
+    }
+
     let mut req = state
         .http
         .get(&url)
@@ -5244,11 +7179,6 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
             req = req.header("Cookie", c);
         }
         req = req.header("Referer", "https://www.zhihu.com/");
-    } else if host.contains("xiaohongshu.com") || host.contains("xhslink.com") {
-        if let Some(c) = get_secret(state, KEY_XHS_COOKIE) {
-            req = req.header("Cookie", c);
-        }
-        req = req.header("Referer", "https://www.xiaohongshu.com/");
     } else if host.contains("weibo.") {
         if let Some(c) = get_secret(state, KEY_WEIBO_COOKIE) {
             req = req.header("Cookie", c);
@@ -5272,104 +7202,9 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
         if platform == "zhihu" {
             return Err(anyhow!("无法读取该知乎页面（HTTP {status}），请扫码登录知乎后重试。"));
         }
-        if platform == "xiaohongshu" {
-            return Err(anyhow!("需要扫码登录小红书才能读取该笔记（HTTP {status}），请点击登录小红书后重试。"));
-        }
         return Err(anyhow!("{label} 返回 HTTP {status}，可在浏览器打开查看"));
     }
     let html = resp.text().await.unwrap_or_default();
-
-    if platform == "xiaohongshu" {
-        if let Some(note) = parse_xiaohongshu_note_html(&html) {
-            let author_name = if !note.author_name.is_empty() {
-                note.author_name.clone()
-            } else {
-                "小红书作者".to_string()
-            };
-            let title = if !note.title.is_empty() {
-                note.title.clone()
-            } else {
-                note.desc.lines().next().unwrap_or("小红书笔记").chars().take(60).collect()
-            };
-            let body_text = if !note.title.is_empty() && !note.desc.is_empty() && !note.desc.starts_with(&note.title) {
-                format!("{}\n\n{}", note.title, note.desc)
-            } else if !note.desc.is_empty() {
-                note.desc.clone()
-            } else {
-                title.clone()
-            };
-            let content_html = plain_social_text_to_html(&body_text);
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            let author_feed_url = if !note.author_id.is_empty() {
-                Some(format!("https://www.xiaohongshu.com/user/profile/{}", note.author_id))
-            } else {
-                None
-            };
-            let meta = SocialPostMeta {
-                platform: "xiaohongshu".to_string(),
-                author: author_name.clone(),
-                handle: if !note.author_id.is_empty() {
-                    format!("xhs:{}", note.author_id)
-                } else {
-                    "xiaohongshu.com".to_string()
-                },
-                avatar: note.avatar,
-                images: note.images.clone(),
-                video: note.video,
-                quoted: None,
-                link_card: None,
-                links: vec![],
-                repost_by: None,
-                likes: note.likes,
-                reposts: 0,
-                replies: note.comments,
-                is_repost: false,
-            };
-            let article = RssArticle {
-                id: format!("clip:{}", sha256_short(&final_url)),
-                source_id: format!("preview-clip:{}", sha256_short(&final_url)),
-                source_name: format!("小红书 · {author_name}"),
-                origin: "social".to_string(),
-                title,
-                title_zh: None,
-                summary: body_text.chars().take(240).collect(),
-                link: final_url.clone(),
-                image: note.images.first().cloned(),
-                audio_url: None,
-                video_url: meta.video.as_ref().map(|v| v.url.clone()),
-                published: Some(chrono::Utc::now().to_rfc3339()),
-                published_ts: now_ms,
-                content_html: Some(content_html),
-                rewrite_title: None,
-                rewrite_body: None,
-                translation_md: None,
-                is_read: false,
-                is_bookmarked: false,
-                has_rewrite: false,
-                has_translation: false,
-                local_path: None,
-                labels: vec!["小红书".to_string()],
-                doc_note: None,
-                triage_status: String::new(),
-                reading_minutes: ((body_text.chars().count() / 350).max(1)) as i32,
-                highlight_count: 0,
-                social_meta_json: serde_json::to_string(&meta).ok(),
-            };
-            return Ok(json!({
-                "article": article,
-                "platform": "xiaohongshu",
-                "authorName": author_name,
-                "authorFeedUrl": author_feed_url,
-            }));
-        }
-        let has_xhs_cookie = get_secret(state, KEY_XHS_COOKIE).is_some();
-        if final_url.contains("/404") || html.contains("error_code=300031") || html.contains("xhs_sec_server") || html.contains("小红书 - 你的生活兴趣社区") || html.contains("小红书 - 你访问的页面不见了") {
-            if !has_xhs_cookie {
-                return Err(anyhow!("需要扫码登录小红书才能读取该笔记（小红书限制未登录访问，请点击登录小红书后自动重试）。"));
-            }
-            return Err(anyhow!("小红书暂无法读取该笔记（可能是链接中的 xsec_token 已过期，或需要重新登录小红书刷新凭证）。"));
-        }
-    }
 
     static SCRIPT_STYLE_RE: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"(?is)<(?:script|style|noscript)[^>]*>[\s\S]*?</(?:script|style|noscript)>").unwrap());
@@ -5458,6 +7293,7 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
         reposts: 0,
         replies: 0,
         is_repost: false,
+        hn: None,
     };
 
     let author_feed_url: Option<String> = resolve_social_target(&final_url).map(|t| t.canonical_url());
@@ -5497,6 +7333,7 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
         social_meta_json: serde_json::to_string(&meta).ok(),
     };
 
+    state.cache_preview_article(article.clone());
     Ok(json!({
         "article": article,
         "authorFeedUrl": author_feed_url,
@@ -5868,5 +7705,461 @@ mod tests {
         assert_eq!(parsed.images[0], "https://sns-img-bd.xhscdn.com/pic1.jpg");
         assert_eq!(parsed.likes, 12_000);
         assert_eq!(parsed.comments, 86);
+    }
+
+    #[test]
+    fn parses_xiaohongshu_wkwebview_dom_payload() {
+        let payload = json!({
+            "ready": true,
+            "finalUrl": "https://www.xiaohongshu.com/explore/6b1fa1a5000000000d0396d5",
+            "loggedIn": true,
+            "title": "真浏览器会话提取成功",
+            "desc": "完整正文段落一\n完整正文段落二",
+            "authorName": "乔木",
+            "authorId": "5f112233",
+            "avatar": "//sns-avatar-qc.xhscdn.com/av.jpg",
+            "images": [
+                "http://sns-img-bd.xhscdn.com/img1.jpg",
+                "https://sns-img-bd.xhscdn.com/img2.jpg"
+            ],
+            "videoUrl": "https://sns-video-bd.xhscdn.com/v.mp4",
+            "likes": "256",
+            "comments": "19"
+        });
+        let note = parse_xiaohongshu_wk_payload(&payload).expect("valid wk payload");
+        assert_eq!(note.title, "真浏览器会话提取成功");
+        assert_eq!(note.author_name, "乔木");
+        assert_eq!(note.images.len(), 2);
+        assert_eq!(note.images[0], "https://sns-img-bd.xhscdn.com/img1.jpg");
+        assert_eq!(note.video.as_ref().map(|v| v.url.as_str()), Some("https://sns-video-bd.xhscdn.com/v.mp4"));
+        assert_eq!(note.likes, 256);
+        assert_eq!(note.comments, 19);
+    }
+
+    #[test]
+    fn resolves_jike_topic_urls_and_prefixes() {
+        let t1 = resolve_social_target("https://web.okjike.com/topic/5be41ae2a666f100171b2429");
+        assert_eq!(
+            t1,
+            Some(SocialTarget::JikeTopic {
+                id: "5be41ae2a666f100171b2429".into()
+            })
+        );
+        let t2 = resolve_social_target("https://web.okjike.com/topic/5be41ae2a666f100171b2429/selected").unwrap();
+        assert_eq!(t2.platform(), "jike");
+        assert_eq!(
+            t2.canonical_url(),
+            "https://web.okjike.com/topic/5be41ae2a666f100171b2429"
+        );
+        assert!(t2.handle_label().starts_with("圈子:"));
+
+        let t3 = resolve_social_target("https://m.okjike.com/topics/abc123").unwrap();
+        assert_eq!(
+            t3,
+            SocialTarget::JikeTopic {
+                id: "abc123".into()
+            }
+        );
+        let t4 = resolve_social_target("jike:topic:xyz789").unwrap();
+        assert_eq!(
+            t4,
+            SocialTarget::JikeTopic {
+                id: "xyz789".into()
+            }
+        );
+    }
+
+    #[test]
+    fn parses_jike_integrate_search_users_and_topics() {
+        let payload = json!({
+            "data": [
+                { "type": "SECTION_HEADER", "title": "用户" },
+                {
+                    "type": "USER_SECTION",
+                    "items": [
+                        {
+                            "username": "82D23B32-CF36-4C59-AD6F-D05E3552CBF3",
+                            "screenName": "瓦恁",
+                            "briefIntro": "即刻 CEO",
+                            "avatarImage": { "thumbnailUrl": "https://cdnv2.ruguoapp.com/u1.jpg" },
+                            "statsCount": { "followedCount": 125000 }
+                        }
+                    ]
+                },
+                {
+                    "type": "ORIGINAL_POST",
+                    "id": "post-skip-1",
+                    "content": "帖子不应出现在人选卡片中"
+                },
+                {
+                    "type": "TOPIC",
+                    "id": "5be41ae2a666f100171b2429",
+                    "content": "AI 探索者",
+                    "briefIntro": "讨论大模型与独立产品",
+                    "subscribersDescription": "3.2万 位即友",
+                    "squarePicture": { "smallPicUrl": "https://cdnv2.ruguoapp.com/t1.jpg" }
+                },
+                {
+                    "type": "TOPIC",
+                    "id": "5be41ae2a666f100171b2429",
+                    "content": "AI 探索者（重复去重）"
+                }
+            ]
+        });
+        let items = parse_jike_integrate_search(|u| format!("/p?u={u}"), &payload);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].platform, "jike");
+        assert_eq!(items[0].name, "瓦恁");
+        assert_eq!(items[0].category, "即刻用户");
+        assert_eq!(items[0].followers.as_deref(), Some("12.5万 关注"));
+        assert_eq!(
+            items[0].input_url,
+            "https://web.okjike.com/u/82D23B32-CF36-4C59-AD6F-D05E3552CBF3"
+        );
+        assert_eq!(items[1].name, "AI 探索者");
+        assert_eq!(items[1].category, "即刻圈子");
+        assert_eq!(items[1].handle, "即刻圈子");
+        assert_eq!(items[1].followers.as_deref(), Some("3.2万 位即友"));
+        assert_eq!(
+            items[1].input_url,
+            "https://web.okjike.com/topic/5be41ae2a666f100171b2429"
+        );
+    }
+
+    #[test]
+    fn parses_jike_topics_search_results() {
+        let payload = json!({
+            "data": [
+                {
+                    "id": "topic-1",
+                    "content": "独立开发者",
+                    "briefIntro": "做自己的小产品",
+                    "subscribersCount": 8900,
+                    "squarePicture": { "picUrl": "https://cdnv2.ruguoapp.com/tp1.jpg" }
+                }
+            ]
+        });
+        let items = parse_jike_topics_search(|u| format!("/p?u={u}"), &payload);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "jike:topic:topic-1");
+        assert_eq!(items[0].followers.as_deref(), Some("8900 位即友"));
+        assert_eq!(items[0].avatar.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/tp1.jpg"));
+    }
+
+    #[test]
+    fn parses_jike_topic_posts_with_per_post_authors() {
+        let topic = json!({
+            "id": "topic-ai",
+            "content": "AI 产品观察",
+            "squarePicture": { "picUrl": "https://cdnv2.ruguoapp.com/topic.jpg" }
+        });
+        let posts = vec![
+            json!({
+                "id": "tp-1",
+                "type": "ORIGINAL_POST",
+                "content": "第一条圈子动态",
+                "createdAt": "2026-12-14T08:00:00.000Z",
+                "user": {
+                    "username": "user-a-uuid",
+                    "screenName": "即友甲",
+                    "avatarImage": { "picUrl": "https://cdnv2.ruguoapp.com/a.jpg" }
+                }
+            }),
+            json!({
+                "id": "tp-2",
+                "type": "ORIGINAL_POST",
+                "content": "第二条圈子动态",
+                "createdAt": "2026-12-14T09:00:00.000Z",
+                "user": {
+                    "username": "user-b-uuid",
+                    "screenName": "即友乙",
+                    "avatarImage": { "picUrl": "https://cdnv2.ruguoapp.com/b.jpg" }
+                }
+            }),
+        ];
+        let (title, av, arts) = parse_jike_topic_posts(
+            |u| format!("/p?u={u}"),
+            "social:topic",
+            "topic-ai",
+            &topic,
+            &posts,
+        );
+        assert_eq!(title, "AI 产品观察");
+        assert_eq!(av.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/topic.jpg"));
+        assert_eq!(arts.len(), 2);
+        assert_eq!(arts[0].source_name, "AI 产品观察");
+        let meta0: SocialPostMeta = serde_json::from_str(arts[0].social_meta_json.as_deref().unwrap()).unwrap();
+        let meta1: SocialPostMeta = serde_json::from_str(arts[1].social_meta_json.as_deref().unwrap()).unwrap();
+        assert_eq!(meta0.author, "即友甲");
+        assert_eq!(meta0.avatar.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/a.jpg"));
+        assert_eq!(meta1.author, "即友乙");
+        assert_eq!(meta1.avatar.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/b.jpg"));
+    }
+
+    #[test]
+    fn parses_jike_following_users_and_subscribed_topics() {
+        let raw_users = vec![
+            json!({
+                "username": "u-uuid-1",
+                "screenName": "歸藏",
+                "briefIntro": "AI 与设计",
+                "statsCount": { "followedCount": 42000 }
+            }),
+            json!({
+                "username": "u-uuid-1",
+                "screenName": "歸藏重复"
+            }),
+        ];
+        let raw_topics = vec![json!({
+            "id": "top-1",
+            "content": "产品沉思录",
+            "subscribersDescription": "5.6万 位即友"
+        })];
+        let users = parse_jike_following_users(|u| u.to_string(), &raw_users);
+        let topics = parse_jike_subscribed_topics(|u| u.to_string(), &raw_topics);
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].category, "已关注即友");
+        assert_eq!(users[0].followers.as_deref(), Some("4.2万 关注"));
+        assert_eq!(topics.len(), 1);
+        assert_eq!(topics[0].category, "已加入圈子");
+        assert_eq!(topics[0].input_url, "https://web.okjike.com/topic/top-1");
+    }
+
+    #[test]
+    fn parses_jike_video_placeholder_and_resolved_video_urls() {
+        let user = json!({
+            "screenName": "即友视频测试",
+            "avatarImage": { "picUrl": "https://cdnv2.ruguoapp.com/av.jpg" }
+        });
+        let posts = vec![
+            json!({
+                "id": "vid-pending-1",
+                "type": "ORIGINAL_POST",
+                "content": "只带 video 元数据但暂未返回播放 URL 的视频动态",
+                "createdAt": "2026-12-14T10:00:00.000Z",
+                "video": {
+                    "type": "video",
+                    "duration": 42,
+                    "thumbnailUrl": "https://cdnv2.ruguoapp.com/thumb1.jpg"
+                }
+            }),
+            json!({
+                "id": "vid-ready-2",
+                "type": "ORIGINAL_POST",
+                "content": "已填充直链的视频动态",
+                "createdAt": "2026-12-14T11:00:00.000Z",
+                "video": {
+                    "url": "https://cdnv2.ruguoapp.com/stream2.mp4",
+                    "picUrl": "https://cdnv2.ruguoapp.com/thumb2.jpg",
+                    "duration": 15000
+                }
+            }),
+        ];
+        let (_, _, arts) = parse_jike_posts(|u| format!("/p?u={u}"), "social:jk", "u1", &user, &posts);
+        assert_eq!(arts.len(), 2);
+
+        assert_eq!(arts[0].video_url.as_deref(), Some("jike-video://ORIGINAL_POST/vid-pending-1"));
+        assert_eq!(arts[0].image.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/thumb1.jpg"));
+        let meta0: SocialPostMeta = serde_json::from_str(arts[0].social_meta_json.as_deref().unwrap()).unwrap();
+        let v0 = meta0.video.unwrap();
+        assert_eq!(v0.url, "jike-video://ORIGINAL_POST/vid-pending-1");
+        assert_eq!(v0.poster.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/thumb1.jpg"));
+        assert_eq!(v0.duration_ms, Some(42_000));
+
+        assert_eq!(arts[1].video_url.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/stream2.mp4"));
+        let meta1: SocialPostMeta = serde_json::from_str(arts[1].social_meta_json.as_deref().unwrap()).unwrap();
+        let v1 = meta1.video.unwrap();
+        assert_eq!(v1.duration_ms, Some(15_000));
+        assert_eq!(v1.poster.as_deref(), Some("/p?u=https://cdnv2.ruguoapp.com/thumb2.jpg"));
+    }
+
+    #[test]
+    fn parses_jike_repost_target_images_and_video_even_with_empty_quote_text() {
+        let user = json!({ "screenName": "转发测试" });
+        let posts = vec![json!({
+            "id": "repost-1",
+            "type": "REPOST",
+            "content": "转发看看",
+            "createdAt": "2026-12-14T12:00:00.000Z",
+            "target": {
+                "id": "orig-media-1",
+                "type": "ORIGINAL_POST",
+                "content": "",
+                "user": { "screenName": "原视频作者", "username": "orig-uuid" },
+                "pictures": [{ "picUrl": "https://cdn.jellow.site/q1.jpg" }],
+                "video": {
+                    "url": "https://cdnv2.ruguoapp.com/qvid.mp4",
+                    "thumbnailUrl": "https://cdn.jellow.site/qthumb.jpg",
+                    "duration": 18
+                }
+            }
+        })];
+        let (_, _, arts) = parse_jike_posts(|u| format!("/p?u={u}"), "social:jk", "u1", &user, &posts);
+        assert_eq!(arts.len(), 1);
+        assert_eq!(arts[0].image.as_deref(), Some("/p?u=https://cdn.jellow.site/q1.jpg"));
+        let meta: SocialPostMeta = serde_json::from_str(arts[0].social_meta_json.as_deref().unwrap()).unwrap();
+        let q = meta.quoted.expect("quoted media repost should be preserved");
+        assert_eq!(q.images, vec!["/p?u=https://cdn.jellow.site/q1.jpg"]);
+        let qv = q.video.expect("quoted video should be extracted");
+        assert_eq!(qv.url, "/p?u=https://cdnv2.ruguoapp.com/qvid.mp4");
+        assert_eq!(qv.poster.as_deref(), Some("/p?u=https://cdn.jellow.site/qthumb.jpg"));
+        assert_eq!(qv.duration_ms, Some(18_000));
+    }
+
+    #[test]
+    fn resolves_substack_mastodon_and_reddit_targets() {
+        assert!(matches!(
+            resolve_social_target("https://oneusefulthing.substack.com"),
+            Some(SocialTarget::Substack { ref host }) if host == "oneusefulthing.substack.com"
+        ));
+        assert!(matches!(
+            resolve_social_target("https://fedi.simonwillison.net/@simon"),
+            Some(SocialTarget::DirectFeed { ref platform, ref url, .. })
+                if platform == "mastodon" && url == "https://fedi.simonwillison.net/@simon.rss"
+        ));
+        assert!(matches!(
+            resolve_social_target("r/ClaudeAI"),
+            Some(SocialTarget::RedditSub { ref sub }) if sub == "ClaudeAI"
+        ));
+    }
+
+    fn base_social_article(id: &str, body_html: &str, meta: SocialPostMeta) -> RssArticle {
+        RssArticle {
+            id: id.to_string(),
+            source_id: "preview-social:test".to_string(),
+            source_name: meta.author.clone(),
+            origin: "social".to_string(),
+            title: "Test Post".to_string(),
+            title_zh: None,
+            summary: String::new(),
+            link: "https://example.com/post/1".to_string(),
+            image: None,
+            audio_url: None,
+            video_url: None,
+            published: None,
+            published_ts: 1_700_000_000_000,
+            content_html: Some(body_html.to_string()),
+            rewrite_title: None,
+            rewrite_body: None,
+            translation_md: None,
+            is_read: false,
+            is_bookmarked: false,
+            has_rewrite: false,
+            has_translation: false,
+            local_path: None,
+            labels: Vec::new(),
+            doc_note: None,
+            triage_status: String::new(),
+            reading_minutes: 1,
+            highlight_count: 0,
+            social_meta_json: serde_json::to_string(&meta).ok(),
+        }
+    }
+
+    #[test]
+    fn formats_x_quoted_and_link_card_without_duplicating_already_embedded_quote() {
+        let meta = SocialPostMeta {
+            platform: "x".to_string(),
+            author: "Alex".to_string(),
+            handle: "@alexbooks".to_string(),
+            quoted: Some(SocialQuotedPost {
+                author: "Paul".to_string(),
+                handle: "@paulg".to_string(),
+                text: "Write essays to test ideas before turning them into books.".to_string(),
+                url: Some("https://x.com/paulg/status/999".to_string()),
+                images: vec![],
+                video: None,
+            }),
+            link_card: Some(SocialLinkCard {
+                url: "https://paulgraham.com/useful.html".to_string(),
+                title: "How to Write Usefully".to_string(),
+                description: "An essay on writing clearly.".to_string(),
+                thumb: None,
+                domain: "paulgraham.com".to_string(),
+            }),
+            ..Default::default()
+        };
+        let art = base_social_article(
+            "social:x:123",
+            "<p>Great point on testing book ideas early.</p>",
+            meta.clone(),
+        );
+        let out = format_article_content_with_social(&art);
+        assert!(out.contains("【来源平台：X · 作者：Alex (@alexbooks)】"));
+        assert!(out.contains("Great point on testing book ideas early."));
+        assert!(out.contains("【引用原帖 · Paul (@paulg)】"));
+        assert!(out.contains("Write essays to test ideas before turning them into books."));
+        assert!(out.contains("【附带链接】How to Write Usefully（paulgraham.com）"));
+
+        // When body already contains quoted text prefix, do not duplicate
+        let dup_art = base_social_article(
+            "social:x:124",
+            "<p>Write essays to test ideas before turning them into books. Agreed!</p>",
+            meta,
+        );
+        let dup_out = format_article_content_with_social(&dup_art);
+        assert!(!dup_out.contains("【引用原帖"));
+    }
+
+    #[test]
+    fn formats_jike_repost_with_empty_body_xiaohongshu_images_and_reddit_link() {
+        let jike_meta = SocialPostMeta {
+            platform: "jike".to_string(),
+            author: "即友".to_string(),
+            handle: "jike:u1".to_string(),
+            is_repost: true,
+            repost_by: Some("即友".to_string()),
+            quoted: Some(SocialQuotedPost {
+                author: "原作者".to_string(),
+                handle: "jike:orig".to_string(),
+                text: "好的产品把复杂留给自己，把确定性留给用户。".to_string(),
+                url: Some("https://m.okjike.com/originalPosts/1".to_string()),
+                images: vec![],
+                video: None,
+            }),
+            ..Default::default()
+        };
+        let jike_art = base_social_article("social:jike:1", "<p></p>", jike_meta);
+        let jike_out = format_article_content_with_social(&jike_art);
+        assert!(jike_out.contains("【来源平台：即刻 · 作者：即友 (jike:u1)】（转发自：即友）"));
+        assert!(jike_out.contains("【引用原帖 · 原作者 (jike:orig)】"));
+        assert!(jike_out.contains("好的产品把复杂留给自己"));
+
+        let xhs_meta = SocialPostMeta {
+            platform: "xiaohongshu".to_string(),
+            author: "乔木".to_string(),
+            handle: "xhs:123".to_string(),
+            images: vec![
+                "https://sns-img-bd.xhscdn.com/a.jpg".to_string(),
+                "https://sns-img-bd.xhscdn.com/b.jpg".to_string(),
+            ],
+            ..Default::default()
+        };
+        let xhs_art = base_social_article("clip:xhs1", "<p>周末读书笔记</p>", xhs_meta);
+        let xhs_out = format_article_content_with_social(&xhs_art);
+        assert!(xhs_out.contains("【来源平台：小红书 · 作者：乔木 (xhs:123)】"));
+        assert!(xhs_out.contains("（附带 2 张配图）"));
+
+        let reddit_meta = SocialPostMeta {
+            platform: "reddit".to_string(),
+            author: "r/LocalLLaMA".to_string(),
+            handle: "r/LocalLLaMA".to_string(),
+            links: vec![SocialLinkCard {
+                url: "https://arxiv.org/abs/2501.00001".to_string(),
+                title: "Fast Local Quantization".to_string(),
+                description: "4-bit inference benchmarks.".to_string(),
+                thumb: None,
+                domain: "arxiv.org".to_string(),
+            }],
+            ..Default::default()
+        };
+        let reddit_art = base_social_article(
+            "social:reddit:1",
+            "<p>Benchmarks on M4 Max look very promising.</p>",
+            reddit_meta,
+        );
+        let reddit_out = format_article_content_with_social(&reddit_art);
+        assert!(reddit_out.contains("【来源平台：Reddit · 作者：r/LocalLLaMA (r/LocalLLaMA)】"));
+        assert!(reddit_out.contains("【附带链接】Fast Local Quantization（arxiv.org）"));
     }
 }

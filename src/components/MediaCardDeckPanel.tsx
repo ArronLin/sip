@@ -1,6 +1,6 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on ArtControls, nsh primitives (Dialog, effect, Image, Scroll, signal, Text, View), sipApi, appStore (cardDeckNavTick, companionPrefs, notify, activeChatProviderId, activeChatModel), Icons, SipArt (SipSpinner), SipButton, SipEmptyState
- * [OUTPUT]: exports MediaCardDeckPanel unified full-width Joka-style 3:4 Xiaohongshu multi-slide workspace for both Media Episodes and RSS Articles (with keyboard ←/→ paging and full-screen Lightbox)
+ * [INPUT]: Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。depends on ArtControls, nsh primitives (Dialog, effect, Image, Scroll, signal, Text, View), sipApi, appStore (cardDeckNavTick, companionPrefs, notify, activeChatProviderId, activeChatModel, previewSession), Icons, SipArt (SipSpinner), SipButton, SipEmptyState
+ * [OUTPUT]: exports MediaCardDeckPanel unified full-width Joka-style 3:4 Xiaohongshu multi-slide workspace for Media Episodes, RSS Articles, Social Posts, and Preview Clips (with snapshot fallback, keyboard ←/→ paging, and full-screen Lightbox)
  * [POS]: Inline "卡片" tab inside both MediaCompanionPanel and ArticleReader right inspector
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -20,8 +20,10 @@ import {
   lightboxNavTick,
   notify,
   openSettingsPage,
+  previewSession,
   sipSettings,
 } from "../store/appStore";
+import type { RssArticle } from "../types";
 import {
   ChevronDown,
   Download,
@@ -75,6 +77,7 @@ function rememberDeck(key: string, entry: CachedCardDeck) {
 export function MediaCardDeckPanel(props: {
   episodeId?: () => string;
   articleId?: () => string;
+  article?: () => RssArticle | null;
   sourceKind?: "episode" | "article";
 }) {
   const kind = () => props.sourceKind ?? (props.articleId ? "article" : "episode");
@@ -222,6 +225,14 @@ export function MediaCardDeckPanel(props: {
       images.set([]);
     }
     try {
+      const curArt = props.article?.();
+      const articleSnap =
+        currentKind === "article" &&
+        curArt &&
+        curArt.id === id &&
+        (Boolean(previewSession()) || curArt.sourceId.startsWith("preview") || curArt.id.startsWith("clip:"))
+          ? curArt
+          : undefined;
       const res =
         currentKind === "article"
           ? await sipApi.generateArticleXhsSlides(
@@ -230,7 +241,8 @@ export function MediaCardDeckPanel(props: {
               activeChatProviderId() || undefined,
               activeChatModel() || undefined,
               fast,
-              cacheOnly
+              cacheOnly,
+              articleSnap
             )
           : await sipApi.generateXhsSlides(
               id,

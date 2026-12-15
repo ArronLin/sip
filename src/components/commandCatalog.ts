@@ -126,6 +126,18 @@ export function buildCommandCatalog(): CommandAction[] {
             run: () => void selectChannel({ mode: "social", label: "全部动态" }),
           },
           {
+            id: "nav-hn",
+            label: "前往 Hacker News 速读 (HN)",
+            group: "导航",
+            icon: Compass,
+            run: () =>
+              void selectChannel({
+                mode: "social",
+                platform: "hn",
+                label: "Hacker News 速读",
+              }),
+          },
+          {
             id: "nav-social-discover",
             label: "搜索并订阅 X / 微博博主",
             group: "快捷操作",

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，MediaLightbox 提供全屏图片与视频放大灯箱。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
- * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照，支持行内视频播放与外链抓全文。 exports ArticleReader with Readwise-style header, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
+ * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，MediaLightbox 提供全屏图片与视频放大灯箱，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照，支持行内视频播放、外链抓全文与 Hacker News 双核精读。 exports ArticleReader with Readwise-style header, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -88,6 +88,7 @@ import {
   stripHtmlImages,
 } from "../utils/socialMeta";
 import { BilingualArticleBody } from "./BilingualArticleBody";
+import { HnReaderPane } from "./HnReaderPane";
 import { ReadingType } from "./ReadingType";
 import { SocialAvatar } from "./SocialAvatar";
 import { PlatformIcon } from "./PlatformIcon";
@@ -505,6 +506,7 @@ export function ArticleReader() {
   const isSocialArticle = computed(
     () => activeArticle()?.origin === "social" || Boolean(socialMeta())
   );
+  const isHnArticle = computed(() => socialMeta()?.platform === "hn");
   const socialPrepared = computed(() => {
     const art = activeArticle();
     if (!art || !isSocialArticle()) return null;
@@ -529,6 +531,9 @@ export function ArticleReader() {
   const rawOriginalHtml = computed(() => {
     const art = activeArticle();
     if (!art) return "";
+    if (isHnArticle()) {
+      return art.contentHtml || "";
+    }
     if (isSocialArticle() && socialPrepared()) {
       return socialPrepared()!.bodyForTextView;
     }
@@ -618,6 +623,9 @@ export function ArticleReader() {
       baseDoc = TextView.parse(art.rewriteBody);
     } else if (ver === "translation" && art.translationMd) {
       const raw = art.translationMd;
+      baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
+    } else if (isHnArticle()) {
+      const raw = rawOriginalHtml();
       baseDoc = /<[a-z][\s\S]*>/i.test(raw) ? TextView.parseHtml(raw) : TextView.parse(raw);
     } else if (isSocialArticle() && socialPrepared()) {
       const raw = socialPrepared()!.bodyForTextView;
@@ -1373,7 +1381,7 @@ export function ArticleReader() {
               <View class="w-full gap-7" style={{ maxWidth: sipSettings().maxWidth }}>
                 {/* Masthead: Social Author Card for social posts vs Editorial Masthead for long-form articles */}
                 <If
-                  when={isSocialArticle() && Boolean(socialMeta())}
+                  when={isSocialArticle() && Boolean(socialMeta()) && !isHnArticle()}
                   else={
                     <View class="gap-3.5 pb-6 border-b border-border">
                       <View class="flex-row flex-wrap items-center gap-2">
@@ -1641,6 +1649,11 @@ export function ArticleReader() {
                   })()}
                 </If>
 
+                {/* Dedicated Dual-Core HN Reader (原文正文 默认 | 讨论速读 | 评论区) */}
+                <If
+                  when={isHnArticle() && Boolean(socialMeta())}
+                  else={
+                    <>
                 {/* Native TextView / Bilingual Line-by-Line Body with persistent colored highlights */}
                 <If
                   when={
@@ -1923,6 +1936,27 @@ export function ArticleReader() {
                       </View>
                     );
                   })()}
+                </If>
+                    </>
+                  }
+                >
+                  <HnReaderPane
+                    article={art}
+                    meta={() => socialMeta()!}
+                    displayTitle={displayTitle}
+                    rawOriginalHtml={rawOriginalHtml}
+                    isForeignBody={isForeignBody}
+                    bilingualMode={bilingualMode}
+                    bilingualMap={bilingualMap}
+                    bilingualBusy={bilingualBusy}
+                    activeFontFamily={activeFontFamily}
+                    articleHighlights={articleHighlights}
+                    highlightedDoc={highlightedDoc}
+                    editorialTextStyles={editorialTextStyles}
+                    articleContextMenu={articleContextMenu}
+                    onSelectionChange={handleSelectionChange}
+                    onContextMenuSelect={handleTextContextMenu}
+                  />
                 </If>
 
                 {/* Fallback Media Gallery / Video for unhydrated legacy X Bookmarks */}
@@ -2318,7 +2352,10 @@ export function ArticleReader() {
                                 <If
                                   when={
                                     turn().content.includes("尚未就绪") ||
-                                    turn().content.includes("抱歉，请求失败")
+                                    (turn().content.includes("抱歉，请求失败") &&
+                                      /尚未就绪|API|密钥|Key|模型|Agent|401|403|quota|额度|provider/i.test(
+                                        turn().content
+                                      ))
                                   }
                                 >
                                   <View class="flex-row items-center gap-2 pt-1">
@@ -2469,6 +2506,7 @@ export function ArticleReader() {
             <If when={inspectorTab() === "cards"}>
               <MediaCardDeckPanel
                 articleId={() => activeArticle()?.id ?? ""}
+                article={() => activeArticle()}
                 sourceKind="article"
               />
             </If>

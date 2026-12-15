@@ -114,10 +114,10 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.keyboard.press("enter");
   await app.waitFor("text:uid:1749127163");
 
-  // 3. 在设置 → 阅读与字幕关闭「动态」开关，侧栏与发现页入口同步隐藏，再开启后恢复
+  // 3. 在设置 → 外观与界面关闭「动态」开关，侧栏与发现页入口同步隐藏，再开启后恢复
   await app.keyboard.press("mod+,");
-  await app.waitFor("id:settings-nav-reading");
-  await app.press("id:settings-nav-reading");
+  await app.waitFor("id:settings-nav-appearance");
+  await app.press("id:settings-nav-appearance");
   await app.waitFor("id:toggle-show-social");
   await app.press("id:toggle-show-social");
   await app.wait(250);
@@ -244,6 +244,10 @@ test("classifyClipboardUrl 准确区分单篇直读与博主/社区/仓库主页
   expect(classifyClipboardUrl("https://www.reddit.com/r/LocalLLaMA/comments/abc/title")?.kind).toBe("single_post");
   expect(classifyClipboardUrl("https://www.reddit.com/r/LocalLLaMA")?.kind).toBe("social_profile");
   expect(classifyClipboardUrl("https://github.com/anthropics/claude-code")?.kind).toBe("social_profile");
+  const jikeTopic = classifyClipboardUrl("https://web.okjike.com/topic/5be41ae2a666f100171b2429");
+  expect(jikeTopic?.kind).toBe("social_profile");
+  expect(jikeTopic?.platform).toBe("jike");
+  expect(jikeTopic?.label).toBe("即刻圈子");
   expect(classifyClipboardUrl("not a url")).toBeNull();
 });
 
@@ -355,4 +359,39 @@ test("X 书签剔除「X 配图」<img> 文本占位，并由结构化 socialMet
   expect(prepared.bodyForTextView.includes("X 配图")).toBe(false);
   expect(prepared.bodyForTextView.includes("<strong>X 作者</strong>")).toBe(false);
   expect(prepared.bodyForTextView.includes("大一统阅读器 Sip 开发进度 80%")).toBe(true);
+});
+
+test("发现页即刻 Tab 展示登录引导，登录后可打开关注列表弹窗批量导入即友与圈子", async () => {
+  using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
+  await app.setViewport(1380, 860);
+
+  await app.waitFor("text:探索发现");
+  await app.press("text:探索发现");
+  await app.waitFor("id:discover-tab-social");
+  await app.press("id:discover-tab-social");
+
+  // 1. 未登录即刻时，切换到「即刻」平台呈现登录引导横幅
+  await app.waitFor("text:即刻 >> nth=0");
+  await app.press("text:即刻 >> nth=0");
+  await app.waitFor("id:discover-jike-login-banner");
+  await app.waitFor("id:discover-jike-login-btn");
+
+  // 2. 点击登录按钮弹出 SocialLoginDialog，触发登录捕获后刷新为已登录导入横幅
+  await app.press("id:discover-jike-login-btn");
+  await app.waitFor("id:social-login-dialog");
+  await app.press("id:social-login-capture-btn");
+  await app.waitFor("id:discover-jike-connected-bar");
+  await app.waitFor("id:discover-jike-import-btn");
+
+  // 3. 打开即刻关注与圈子导入弹窗，切换 Tab、勾选条目并批量导入
+  await app.press("id:discover-jike-import-btn");
+  await app.waitFor("id:jike-follows-dialog");
+  await app.waitFor("text:歸藏");
+  await app.press("id:jike-follow-row-jike:user:guizang-uuid");
+  await app.press("id:jike-follows-tab-topics");
+  await app.waitFor("text:AI 探索者");
+  await app.press("id:jike-follow-row-jike:topic:topic-ai-1");
+  await app.waitFor("text:导入所选 (2)");
+  await app.press("id:jike-follows-import-submit");
+  await app.waitFor("text:已导入 2 个即刻订阅");
 });

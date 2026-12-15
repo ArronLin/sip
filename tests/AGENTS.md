@@ -23,5 +23,7 @@ SocialStats.test.tsx: 验证动态卡片流、人物搜索、动态开关显隐�
 Theme.test.tsx: 验证五套四字界面主题、设置页与侧栏一键明暗切换及默认霜银琥珀配置。
 SubscriptionManagement.tsx: 为全类型订阅管理、探索发现预览/Readwise榜单、Cmd+K 搜索及侧栏模块显隐开关提供离线隔离窗口。
 SubscriptionManagement.test.tsx: 验证目录与已订阅源分离、探索发现书店式浏览/预览/Readwise榜单/返回、Cmd+K 回车直接搜索、X 书签显隐开关及设置页全类型订阅管理。
+SettingsRedesign.tsx: 内存中模拟 Claude Code (3 档) 与 OpenCode (30 档) 本机 Agent 及设置持久化，隔离验证设置重设计交互。
+SettingsRedesign.test.tsx: 验证大量 Agent 模型默认折叠与关键词搜索选型、场景路由下拉搜索及设置左栏全局搜索直达。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on rusqlite::{Connection, params}, serde, serde_json, chrono
- * [OUTPUT]: 支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新。支持社交动态与学习统计开关、动态元字段与 study_pulse 表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报默认值)
+ * [OUTPUT]: 支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
  * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -70,8 +70,8 @@ pub struct PersonalFeed {
     pub avatar_url: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct RssArticle {
     pub id: String,
     pub source_id: String,
@@ -156,6 +156,8 @@ fn default_true() -> bool { true }
 fn default_feed_kind() -> String { "rss".to_string() }
 fn default_rsshub_base() -> String { "https://rsshub.app".to_string() }
 fn default_rss_origin() -> String { "https://rss.qiaomu.ai".to_string() }
+fn default_hn_origin() -> String { "https://hn.qiaomu.ai".to_string() }
+fn default_hn_source_mode() -> String { "hybrid".to_string() }
 fn default_font_family() -> String { "LXGW WenKai".to_string() }
 fn default_font_size() -> i32 { 17 }
 fn default_line_height() -> f64 { 1.85 }
@@ -280,6 +282,10 @@ pub struct SipSettings {
     pub muted_social_feed_ids: Vec<String>,
     #[serde(default = "default_true")]
     pub show_x_bookmarks: bool,
+    #[serde(default = "default_hn_origin")]
+    pub hn_origin: String,
+    #[serde(default = "default_hn_source_mode")]
+    pub hn_source_mode: String,
 }
 
 impl Default for SipSettings {
@@ -332,6 +338,8 @@ impl Default for SipSettings {
             social_original_only: false,
             muted_social_feed_ids: Vec::new(),
             show_x_bookmarks: true,
+            hn_origin: default_hn_origin(),
+            hn_source_mode: default_hn_source_mode(),
         }
     }
 }
@@ -465,6 +473,17 @@ impl RssDb {
                 PRIMARY KEY (day, hour, modality, item_id)
             );
             CREATE INDEX IF NOT EXISTS idx_study_pulse_day ON study_pulse(day DESC);
+            CREATE TABLE IF NOT EXISTS hn_discussions (
+                hn_id TEXT PRIMARY KEY,
+                story_json TEXT NOT NULL,
+                comments_json TEXT NOT NULL,
+                translations_json TEXT NOT NULL,
+                best_comments_json TEXT NOT NULL,
+                article_json TEXT,
+                comments_status TEXT NOT NULL DEFAULT 'ready',
+                source_mode TEXT NOT NULL DEFAULT 'cloud',
+                fetched_at INTEGER NOT NULL
+            );
             ",
         )?;
         // Smooth backward-compatible column migrations on highlights, personal_feeds, articles
@@ -1661,6 +1680,75 @@ impl RssDb {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    pub fn get_hn_discussion(&self, hn_id: &str) -> Result<Option<HnDiscussionRow>> {
+        self.conn
+            .query_row(
+                "SELECT hn_id, story_json, comments_json, translations_json, best_comments_json, article_json, comments_status, source_mode, fetched_at
+                 FROM hn_discussions
+                 WHERE hn_id = ?1",
+                params![hn_id],
+                |r| {
+                    Ok(HnDiscussionRow {
+                        hn_id: r.get(0)?,
+                        story_json: r.get(1)?,
+                        comments_json: r.get(2)?,
+                        translations_json: r.get(3)?,
+                        best_comments_json: r.get(4)?,
+                        article_json: r.get(5)?,
+                        comments_status: r.get(6)?,
+                        source_mode: r.get(7)?,
+                        fetched_at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn upsert_hn_discussion(&self, row: &HnDiscussionRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO hn_discussions(
+                hn_id, story_json, comments_json, translations_json, best_comments_json,
+                article_json, comments_status, source_mode, fetched_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(hn_id) DO UPDATE SET
+                story_json = excluded.story_json,
+                comments_json = excluded.comments_json,
+                translations_json = excluded.translations_json,
+                best_comments_json = excluded.best_comments_json,
+                article_json = excluded.article_json,
+                comments_status = excluded.comments_status,
+                source_mode = excluded.source_mode,
+                fetched_at = excluded.fetched_at",
+            params![
+                row.hn_id,
+                row.story_json,
+                row.comments_json,
+                row.translations_json,
+                row.best_comments_json,
+                row.article_json,
+                row.comments_status,
+                row.source_mode,
+                row.fetched_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HnDiscussionRow {
+    pub hn_id: String,
+    pub story_json: String,
+    pub comments_json: String,
+    pub translations_json: String,
+    pub best_comments_json: String,
+    pub article_json: Option<String>,
+    pub comments_status: String,
+    pub source_mode: String,
+    pub fetched_at: i64,
 }
 
 /// Normalizes any color token or Chinese label into Sip's canonical 5-color palette

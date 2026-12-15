@@ -814,6 +814,7 @@ fn build_social_meta_from_parts(
         reposts: metrics.map(|m| m.retweets).unwrap_or(0),
         replies: metrics.map(|m| m.replies).unwrap_or(0),
         is_repost: false,
+        hn: None,
     };
     serde_json::to_string(&meta).ok()
 }

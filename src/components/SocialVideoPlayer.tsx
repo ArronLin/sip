@@ -1,15 +1,17 @@
 /**
- * [INPUT]: depends on effect/Image/openUrl/signal/Text/Video/View/WebView from "nsh", Icons (ExternalLink, Globe, Ico, Maximize2, Play), SocialVideoMeta from "../types", lightboxActive from "../store/appStore", MAC_SAFARI_UA and resolveSocialMediaUrl from "../utils/socialMeta", and MediaLightbox from "./MediaLightbox"
- * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with fullscreen zoom and seamless Safari WKWebView fallback across ArticleReader and SocialStreamView
- * [POS]: Shared inline video player component supporting direct X/Bluesky streaming, proxy MP4/HLS URLs, poster previews, fullscreen lightbox playback, and WKWebView/browser fallback
+ * [INPUT]: depends on effect/Image/openUrl/signal/Text/Video/View/WebView from "nsh", Icons (ExternalLink, Globe, Ico, Maximize2, Play), SipSpinner from ./SipArt, sipApi from ../api/client, SocialVideoMeta from "../types", lightboxActive from "../store/appStore", MAC_SAFARI_UA and resolveSocialMediaUrl from "../utils/socialMeta", and MediaLightbox from "./MediaLightbox"
+ * [OUTPUT]: exports SocialVideoPlayer component for inline social video & GIF playback with on-demand Jike video URL resolution/refresh, fullscreen zoom, and seamless Safari WKWebView fallback across ArticleReader and SocialStreamView
+ * [POS]: Shared inline video player component supporting direct X/Bluesky streaming, proxy MP4/HLS URLs, on-demand Jike mediaMeta/interactive resolution, poster previews, fullscreen lightbox playback, and WKWebView/browser fallback
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { effect, Image, openUrl, signal, Text, Video, View, WebView } from "nsh";
+import { sipApi } from "../api/client";
 import { lightboxActive } from "../store/appStore";
 import type { SocialVideoMeta } from "../types";
 import { MAC_SAFARI_UA, resolveSocialMediaUrl } from "../utils/socialMeta";
 import { ExternalLink, Globe, Ico, Maximize2, Play } from "./Icons";
 import { MediaLightbox } from "./MediaLightbox";
+import { SipSpinner } from "./SipArt";
 
 function formatDurationBadge(sec?: number | null, isGif?: boolean): string {
   if (isGif) return "GIF";
@@ -31,6 +33,9 @@ export function SocialVideoPlayer(props: {
   const webFallback = signal(false);
   const webError = signal(false);
   const fullscreen = signal(false);
+  const resolvedOverride = signal<string | null>(null);
+  const resolving = signal(false);
+  const retriedRefresh = signal(false);
 
   // Reset player state when switching to a different post/video
   effect(() => {
@@ -40,10 +45,72 @@ export function SocialVideoPlayer(props: {
     webFallback.set(false);
     webError.set(false);
     fullscreen.set(false);
+    resolvedOverride.set(null);
+    resolving.set(false);
+    retriedRefresh.set(false);
   });
 
-  const videoUrl = () => resolveSocialMediaUrl(props.video.url, "video");
+  const videoUrl = () => {
+    const raw = resolvedOverride() ?? props.video.url;
+    return resolveSocialMediaUrl(raw, "video");
+  };
   const posterUrl = () => (props.video.poster ? resolveSocialMediaUrl(props.video.poster, "image") : "");
+
+  const isJikeVideoContext = () =>
+    props.video.url.startsWith("jike-video://") ||
+    Boolean(props.originUrl && props.originUrl.includes("okjike.com/originalPost")) ||
+    props.video.url.includes("ruguoapp") ||
+    props.video.url.includes("jike") ||
+    props.video.url.includes("jellow");
+
+  async function ensureResolvedForPlay(): Promise<boolean> {
+    const current = resolvedOverride() ?? props.video.url;
+    if (!current.startsWith("jike-video://")) return true;
+    if (resolving()) return false;
+    resolving.set(true);
+    try {
+      const res = await sipApi.resolveJikeVideo(current);
+      if (res?.url) {
+        resolvedOverride.set(res.url);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      resolving.set(false);
+    }
+  }
+
+  function triggerVideoFallback() {
+    failed.set(true);
+    if (/^https?:\/\//i.test(fallbackHref()) && !webError()) {
+      webFallback.set(true);
+    }
+  }
+
+  async function handleStartPlay() {
+    if (resolving()) return;
+    const ok = await ensureResolvedForPlay();
+    if (ok) {
+      playing.set(true);
+    } else if (/^https?:\/\//i.test(props.originUrl || "")) {
+      failed.set(true);
+      webFallback.set(true);
+      playing.set(true);
+    } else {
+      failed.set(true);
+      playing.set(true);
+    }
+  }
+
+  async function handleOpenFullscreen() {
+    if (resolving()) return;
+    await ensureResolvedForPlay();
+    playing.set(false);
+    fullscreen.set(true);
+    lightboxActive.set(true);
+  }
 
   const ratioHeight = () => {
     const maxH = props.compact ? 260 : 380;
@@ -192,10 +259,25 @@ export function SocialVideoPlayer(props: {
                 controls={true}
                 paused={false}
                 onError={() => {
-                  failed.set(true);
-                  if (/^https?:\/\//i.test(fallbackHref()) && !webError()) {
-                    webFallback.set(true);
+                  if (isJikeVideoContext() && !retriedRefresh()) {
+                    retriedRefresh.set(true);
+                    const target = props.video.url.startsWith("jike-video://")
+                      ? props.video.url
+                      : props.originUrl || props.video.url;
+                    void sipApi
+                      .resolveJikeVideo(target)
+                      .then((res) => {
+                        if (res?.url) {
+                          resolvedOverride.set(res.url);
+                          failed.set(false);
+                          return;
+                        }
+                        triggerVideoFallback();
+                      })
+                      .catch(() => triggerVideoFallback());
+                    return;
                   }
+                  triggerVideoFallback();
                 }}
                 class="w-full h-full"
               />
@@ -226,9 +308,9 @@ export function SocialVideoPlayer(props: {
         <View class="relative w-full h-full">
           <View
             testID="social-video-play-btn"
-            onPress={() => playing.set(true)}
+            onPress={() => void handleStartPlay()}
             role="button"
-            style={{ cursor: "pointer" }}
+            style={{ cursor: resolving() ? "wait" : "pointer" }}
             class="w-full h-full items-center justify-center relative active:opacity-90"
           >
             <If when={Boolean(posterUrl())}>
@@ -250,7 +332,12 @@ export function SocialVideoPlayer(props: {
                   backgroundColor: "rgba(24, 23, 21, 0.72)",
                 }}
               >
-                <Ico icon={Play} size={props.compact ? 20 : 24} class="text-white" />
+                <If
+                  when={resolving()}
+                  else={<Ico icon={Play} size={props.compact ? 20 : 24} class="text-white" />}
+                >
+                  <SipSpinner size={props.compact ? 18 : 22} color="#FFFFFF" />
+                </If>
               </View>
               <View
                 class="rounded-md px-2 py-0.5 border border-white/15"
@@ -262,17 +349,20 @@ export function SocialVideoPlayer(props: {
                 }}
               >
                 <Text class="text-[11px] font-medium text-[#F5F4F0]">
-                  {formatDurationBadge(props.video.durationSec, props.video.isGif)}
+                  {resolving()
+                    ? "解析视频中…"
+                    : formatDurationBadge(
+                        props.video.durationSec ??
+                          (props.video.durationMs ? props.video.durationMs / 1000 : null),
+                        props.video.isGif
+                      )}
                 </Text>
               </View>
             </View>
           </View>
           <View
             testID="social-video-expand-btn"
-            onPress={() => {
-              fullscreen.set(true);
-              lightboxActive.set(true);
-            }}
+            onPress={() => void handleOpenFullscreen()}
             role="button"
             style={{
               cursor: "pointer",
@@ -290,7 +380,11 @@ export function SocialVideoPlayer(props: {
       </If>
       <MediaLightbox
         open={() => fullscreen()}
-        video={() => (fullscreen() ? props.video : null)}
+        video={() =>
+          fullscreen()
+            ? { ...props.video, url: resolvedOverride() ?? props.video.url }
+            : null
+        }
         originUrl={() => props.originUrl ?? null}
         onClose={() => {
           fullscreen.set(false);

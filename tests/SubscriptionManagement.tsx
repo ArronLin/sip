@@ -176,6 +176,15 @@ sipApi.searchSocialPeople = async (q) => ({
   curatedOnly: false,
   xLiveAvailable: true,
 });
+sipApi.previewSocial = async (input) => ({
+  feedUrl: input,
+  title: "Andrej Karpathy",
+  platform: "x",
+  handle: "@karpathy",
+  avatar: null,
+  siteUrl: input,
+  articles: [],
+});
 sipApi.subscribeSocial = async (input, title, group) => {
   const feed: PersonalFeed = {
     id: `soc-${personalList.length + 1}`,

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 本地音视频导入提示从 Finder 复制路径。显示任务操作。recognition 选择本机模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, SettingsObsidianPanel, PreviewDrawer, Icons, format utilities
- * [OUTPUT]: exports DiscoverView clean bookstore-style scrollable discovery page (in-place category & preview browsing with back breadcrumb, Readwise X leaderboard shelf & full tab, X Cookie user search prompt, adaptive catalogs, live YouTube/Apple Podcasts search)
+ * [INPUT]: 本地音视频导入提示从 Finder 复制路径。显示任务操作。recognition 选择本机模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, SettingsObsidianPanel, PreviewDrawer, JikeFollowsDialog, Icons, format utilities
+ * [OUTPUT]: exports DiscoverView clean bookstore-style scrollable discovery page (in-place category & preview browsing with back breadcrumb, Readwise X leaderboard shelf & full tab, X & Jike login prompts + Jike follows batch import, adaptive catalogs, live YouTube/Apple Podcasts search)
  * [POS]: Full-width Studio view inside SipShell reachable from Sidebar「探索发现」、专栏管理或「+」icon
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -71,6 +71,7 @@ import { DiscoverBooksPanel } from "./DiscoverBooksPanel";
 import { SettingsObsidianSection, showFolderDialog } from "./SettingsObsidianPanel";
 import { SipButton } from "./SipButton";
 import { PreviewDrawer } from "./PreviewDrawer";
+import { JikeFollowsDialog } from "./JikeFollowsDialog";
 
 type DiscoverTab = "overview" | "books" | "media" | "social" | "qiaomu" | "wechat" | "blogs" | "manage";
 const QIAOMU_DIVIDERS = ["全部", "微信公众号", "播客", "Newsletter", "博客与资讯"] as const;
@@ -149,6 +150,9 @@ export function DiscoverView() {
   const socialBrowseItems = signal<SocialSearchPerson[]>([]);
   const socialBrowseLoading = signal(false);
   const xLiveAvailable = signal(true);
+  const jikeLiveAvailable = signal(true);
+  const jikeAuthExpired = signal(false);
+  const jikeFollowsOpen = signal(false);
   const readwiseMode = signal<"threads" | "tweets">("threads");
   const readwiseItems = signal<SocialSearchPerson[]>([]);
   const readwiseTotal = signal(0);
@@ -223,6 +227,12 @@ export function DiscoverView() {
         if (typeof res.xLiveAvailable === "boolean") {
           xLiveAvailable.set(res.xLiveAvailable);
         }
+        if (typeof res.jikeLiveAvailable === "boolean") {
+          jikeLiveAvailable.set(res.jikeLiveAvailable);
+        }
+        if (typeof res.jikeAuthExpired === "boolean") {
+          jikeAuthExpired.set(res.jikeAuthExpired);
+        }
       }
     } catch {
       // ignore transient network errors
@@ -287,6 +297,15 @@ export function DiscoverView() {
       mediaSearchWarning.set(mRes.warning ?? null);
       rssSearchResults.set(dRes.items.filter((it) => it.kind === "rss"));
       socialSearchResults.set(sRes.results);
+      if ("xLiveAvailable" in sRes && typeof sRes.xLiveAvailable === "boolean") {
+        xLiveAvailable.set(sRes.xLiveAvailable);
+      }
+      if ("jikeLiveAvailable" in sRes && typeof sRes.jikeLiveAvailable === "boolean") {
+        jikeLiveAvailable.set(sRes.jikeLiveAvailable);
+      }
+      if ("jikeAuthExpired" in sRes && typeof sRes.jikeAuthExpired === "boolean") {
+        jikeAuthExpired.set(sRes.jikeAuthExpired);
+      }
     } catch (e) {
       if (seq !== searchSeq) return;
       mediaSearchWarning.set(`搜索遇到问题：${String(e)}`);
@@ -1187,7 +1206,7 @@ export function DiscoverView() {
                   <If when={sipSettings().showSocial !== false && socialSearchResults().length > 0}>
                     <View class="flex-col gap-2.5">
                       <Text class="text-[13px] font-semibold text-foreground">
-                        {`X 与微博博主（${socialSearchResults().length}）`}
+                        {`社交创作者与圈子（${socialSearchResults().length}）`}
                       </Text>
                       <View class="flex-col gap-2.5">
                         <Each of={chunkRows(socialSearchResults(), 2)}>
@@ -1611,7 +1630,7 @@ export function DiscoverView() {
                           label="源与凭证配置"
                           size="xs"
                           variant="secondary"
-                          onPress={() => openSettingsPage("feeds")}
+                          onPress={() => openSettingsPage("social")}
                         />
                       </View>
                     </View>
@@ -1623,7 +1642,7 @@ export function DiscoverView() {
                           <Input
                             testID="social-person-search-input"
                             value={socialBrowseQuery()}
-                            placeholder="搜索某个人（X 中文昵称如“玉伯”/ handle / 微博 / Readwise 榜单）…"
+                            placeholder="搜索创作者或圈子（X 中文昵称 / 即刻用户与圈子 / 微博 / Readwise 榜单）…"
                             onChange={(e) => socialBrowseQuery.set(e.value)}
                             onSubmit={() =>
                               void loadSocialDirectory(socialBrowseQuery(), socialPlatform())
@@ -1656,6 +1675,7 @@ export function DiscoverView() {
                             { id: "weibo", label: "微博（免 RSSHub 直连）" },
                             { id: "reddit", label: "Reddit" },
                             { id: "github", label: "GitHub" },
+                            { id: "hn", label: "Hacker News" },
                           ]}
                         >
                           {(opt) => {
@@ -1704,7 +1724,6 @@ export function DiscoverView() {
                           <Each
                             of={[
                               { id: "bluesky", label: "Bluesky" },
-                              { id: "hn", label: "Hacker News" },
                               { id: "mastodon", label: "Mastodon" },
                               { id: "substack", label: "Substack" },
                               { id: "v2ex", label: "V2EX" },
@@ -1772,6 +1791,84 @@ export function DiscoverView() {
                               void loadSocialDirectory(socialBrowseQuery(), socialPlatform()),
                           })
                         }
+                      />
+                    </View>
+                  </If>
+
+                  {/* Jike Login Notice when browsing or searching Jike without an active session */}
+                  <If
+                    when={
+                      socialPlatform() !== "readwise_x" &&
+                      !jikeLiveAvailable() &&
+                      (socialPlatform() === "jike" ||
+                        (socialPlatform() === "all" && socialBrowseQuery().trim() !== ""))
+                    }
+                  >
+                    <View
+                      testID="discover-jike-login-banner"
+                      class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-2.5"
+                    >
+                      <Text class="flex-1 min-w-0 text-[12px] text-muted-foreground">
+                        {jikeAuthExpired()
+                          ? "即刻登录态已失效。重新扫码登录即刻后，即可按中文昵称全站搜即友/圈子并一键导入关注列表。"
+                          : "尚未登录即刻，当前仅匹配精选博主。扫码登录即刻后即可全站搜索任意即友与圈子，并一键导入你的关注列表。"}
+                      </Text>
+                      <SipButton
+                        testID="discover-jike-login-btn"
+                        size="xs"
+                        variant="primary"
+                        label={jikeAuthExpired() ? "重新扫码登录" : "扫码登录即刻"}
+                        onPress={() =>
+                          socialLoginPrompt.set({
+                            platform: "jike",
+                            reason: "扫码登录即刻后，即可全站实时搜索任意即友/圈子并一键导入关注列表",
+                            onSuccess: () => {
+                              jikeLiveAvailable.set(true);
+                              jikeAuthExpired.set(false);
+                              void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
+                            },
+                          })
+                        }
+                      />
+                    </View>
+                  </If>
+
+                  {/* Direct Entry Banner when browsing Hacker News in Discover */}
+                  <If when={socialPlatform() === "hn"}>
+                    <View class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-2.5">
+                      <Text class="flex-1 min-w-0 text-[12px] text-muted-foreground">
+                        免订阅免登录 · 支持首页精选 / 升温榜 / 产品雷达 / AI 专题，默认自动抓原文正文并配对讨论速读与精选评论。
+                      </Text>
+                      <SipButton
+                        size="xs"
+                        variant="primary"
+                        label="直接进入 HN 速读"
+                        onPress={() =>
+                          void selectChannel({
+                            mode: "social",
+                            platform: "hn",
+                            label: "Hacker News 速读",
+                          })
+                        }
+                      />
+                    </View>
+                  </If>
+
+                  {/* Jike Connected Bar with One-Click Import */}
+                  <If when={socialPlatform() === "jike" && jikeLiveAvailable()}>
+                    <View
+                      testID="discover-jike-connected-bar"
+                      class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-2.5"
+                    >
+                      <Text class="flex-1 min-w-0 text-[12px] text-muted-foreground">
+                        即刻已登录 · 支持按中文昵称全站搜索即友与圈子，也可批量导入关注列表。
+                      </Text>
+                      <SipButton
+                        testID="discover-jike-import-btn"
+                        size="xs"
+                        variant="secondary"
+                        label="导入我关注的即友与圈子"
+                        onPress={() => jikeFollowsOpen.set(true)}
                       />
                     </View>
                   </If>
@@ -2056,6 +2153,25 @@ export function DiscoverView() {
               </If>
             </View>
           </Scroll>
+          <JikeFollowsDialog
+            open={jikeFollowsOpen}
+            onClose={() => jikeFollowsOpen.set(false)}
+            onPreview={(p) => {
+              jikeFollowsOpen.set(false);
+              previewTarget.set({
+                kind: "social",
+                input: p.inputUrl,
+                title: p.name,
+                platform: p.platform,
+                handle: p.handle,
+                avatar: p.avatar,
+                bio: p.bio,
+              });
+            }}
+            onImported={() => {
+              void loadSocialDirectory(socialBrowseQuery(), socialPlatform());
+            }}
+          />
         </View>
       }
     >

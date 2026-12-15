@@ -1,6 +1,6 @@
 /**
  * [INPUT]: macOS WebKit (WKWebsiteDataStore / WKHTTPCookieStore / WKWebsiteDataRecord) and Foundation (NSHTTPCookie / NSJSONSerialization)
- * [OUTPUT]: C ABI helpers sip_read_wk_cookies_json, sip_clear_wk_cookies, and sip_free_cstr for ext/sip-native
+ * [OUTPUT]: C ABI helpers sip_read_wk_cookies_json, sip_clear_wk_cookies, sip_wk_fetch_page_json, and sip_free_cstr for ext/sip-native
  * [POS]: Native macOS Objective-C bridge reading HttpOnly cookies and clearing cookies/localStorage/sessionStorage from Sip's embedded WKWebView login dialogs
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -146,4 +146,139 @@ void sip_free_cstr(char *ptr) {
     if (ptr) {
         free(ptr);
     }
+}
+
+@interface SipWkPageFetcher : NSObject <WKNavigationDelegate>
+@property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, copy) NSString *jsExpr;
+@property (nonatomic, strong) dispatch_semaphore_t sem;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) NSInteger pollCount;
+@property (nonatomic, assign) char *resultCStr;
+@property (nonatomic, copy) void (^onCleanup)(void);
+@end
+
+@implementation SipWkPageFetcher
+
+- (void)finishWithJSON:(NSString *)jsonStr {
+    if (self.finished) return;
+    self.finished = YES;
+    if (jsonStr && jsonStr.length > 0 && !self.resultCStr) {
+        self.resultCStr = strdup([jsonStr UTF8String]);
+    }
+    self.webView.navigationDelegate = nil;
+    [self.webView stopLoading];
+    self.webView = nil;
+    dispatch_semaphore_signal(self.sem);
+    if (self.onCleanup) {
+        self.onCleanup();
+        self.onCleanup = nil;
+    }
+}
+
+- (void)schedulePollAfterDelay:(NSTimeInterval)delay {
+    if (self.finished) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.finished || !self.webView) return;
+        [self.webView evaluateJavaScript:self.jsExpr completionHandler:^(id val, NSError *err) {
+            if (self.finished) return;
+            NSString *str = [val isKindOfClass:[NSString class]] ? (NSString *)val : nil;
+            BOOL done = NO;
+            if (str.length > 0) {
+                NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
+                if (data) {
+                    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                    if ([parsed isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *dict = (NSDictionary *)parsed;
+                        if ([dict[@"ready"] boolValue] || [dict[@"blocked"] boolValue]) {
+                            done = YES;
+                        }
+                    }
+                }
+            }
+            if (done) {
+                [self finishWithJSON:str];
+                return;
+            }
+            self.pollCount += 1;
+            if (self.pollCount >= 14) {
+                [self finishWithJSON:str ?: @""];
+                return;
+            }
+            [self schedulePollAfterDelay:0.35];
+        }];
+    });
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    if (self.finished) return;
+    [self schedulePollAfterDelay:0.4];
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (error && error.code == NSURLErrorCancelled) return;
+    [self finishWithJSON:@""];
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (error && error.code == NSURLErrorCancelled) return;
+    [self finishWithJSON:@""];
+}
+
+@end
+
+char *sip_wk_fetch_page_json(const char *url_cstr, const char *js_expr_cstr, int timeout_ms) {
+    if (!url_cstr || !js_expr_cstr || url_cstr[0] == '\0' || js_expr_cstr[0] == '\0' || [NSThread isMainThread]) {
+        return strdup("");
+    }
+    NSString *urlStr = [NSString stringWithUTF8String:url_cstr];
+    NSString *jsStr = [NSString stringWithUTF8String:js_expr_cstr];
+    NSURL *targetUrl = [NSURL URLWithString:urlStr];
+    if (!targetUrl || !jsStr) {
+        return strdup("");
+    }
+
+    int clamped = timeout_ms < 3000 ? 3000 : (timeout_ms > 20000 ? 20000 : timeout_ms);
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block SipWkPageFetcher *strongFetcher = nil;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+            cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+            WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 900) configuration:cfg];
+            wv.customUserAgent = @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
+
+            SipWkPageFetcher *fetcher = [[SipWkPageFetcher alloc] init];
+            fetcher.webView = wv;
+            fetcher.jsExpr = jsStr;
+            fetcher.sem = sem;
+            __block SipWkPageFetcher *holderRef = fetcher;
+            fetcher.onCleanup = ^{
+                holderRef = nil;
+            };
+            strongFetcher = fetcher;
+            wv.navigationDelegate = fetcher;
+
+            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:targetUrl];
+            [req setValue:@"https://www.xiaohongshu.com/" forHTTPHeaderField:@"Referer"];
+            [wv loadRequest:req];
+        }
+    });
+
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)clamped * NSEC_PER_MSEC);
+    long timedOut = dispatch_semaphore_wait(sem, deadline);
+
+    __block char *outCStr = NULL;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        if (strongFetcher) {
+            if (timedOut != 0 && !strongFetcher.finished) {
+                [strongFetcher finishWithJSON:@""];
+            }
+            outCStr = strongFetcher.resultCStr;
+            strongFetcher.resultCStr = NULL;
+            strongFetcher = nil;
+        }
+    });
+    return outCStr ? outCStr : strdup("");
 }

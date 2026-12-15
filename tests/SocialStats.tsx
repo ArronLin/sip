@@ -272,19 +272,24 @@ const statsData: StatsOverviewPayload = {
   portrait: null,
 };
 
+let personalFeedsState = [socialFeed];
 const origBootstrap = sipApi.bootstrap;
+const origGetSettings = sipApi.getSettings;
 sipApi.bootstrap = async () => {
   const b = await origBootstrap();
   return {
     ...b,
-    personalFeeds: [socialFeed],
+    personalFeeds: [...personalFeedsState],
     settings: { ...b.settings, sip: { ...b.settings.sip, ...sipCfg } },
   };
 };
+sipApi.getSettings = async () => {
+  const s = await origGetSettings();
+  return { ...s, sip: { ...s.sip, ...sipCfg } };
+};
 sipApi.saveSettings = async (patch) => {
   if (patch.sip) sipCfg = { ...sipCfg, ...patch.sip };
-  const s = await sipApi.getSettings();
-  return { ...s, sip: { ...s.sip, ...sipCfg } };
+  return sipApi.getSettings();
 };
 sipApi.listArticles = async (params) => {
   if (params.origin === "social") return { articles: [socialPost, englishSocialPost] };
@@ -320,6 +325,9 @@ sipApi.previewRss = async (url, title) => ({
 });
 sipApi.searchSocialPeople = async (q, platform = "all") => ({
   curatedOnly: !q,
+  xLiveAvailable: Boolean(socialCfgState.xCookieConfigured),
+  jikeLiveAvailable: Boolean(socialCfgState.jikeCookieConfigured),
+  jikeAuthExpired: false,
   results: [
     {
       id: "pick:x:@vista8",
@@ -366,6 +374,94 @@ sipApi.searchSocialPeople = async (q, platform = "all") => ({
       (!q || `${p.name} ${p.handle} ${p.bio}`.toLowerCase().includes(q.toLowerCase()))
   ),
 });
+sipApi.getJikeFollowing = async () => ({
+  loggedIn: Boolean(socialCfgState.jikeCookieConfigured),
+  authExpired: false,
+  accountName: socialCfgState.jikeCookieConfigured ? "测试即友" : null,
+  accountAvatar: null,
+  users: socialCfgState.jikeCookieConfigured
+    ? [
+        {
+          id: "jike:user:guizang-uuid",
+          platform: "jike",
+          name: "歸藏",
+          handle: "jike:guizang",
+          bio: "AI 与设计观察",
+          avatar: null,
+          followers: "4.2万 关注",
+          inputUrl: "https://web.okjike.com/u/0ae2afa7-9b10-4b3a-ab7e-15fbf847038d",
+          category: "已关注即友",
+          curated: false,
+          subscribed: false,
+        },
+        {
+          id: "jike:user:lijigang-uuid",
+          platform: "jike",
+          name: "李继刚",
+          handle: "jike:lijigang",
+          bio: "提示词架构师",
+          avatar: null,
+          followers: "3.1万 关注",
+          inputUrl: "https://web.okjike.com/u/752D3103-1107-43A0-BA49-20EC29D09E36",
+          category: "已关注即友",
+          curated: false,
+          subscribed: false,
+        },
+      ]
+    : [],
+  topics: socialCfgState.jikeCookieConfigured
+    ? [
+        {
+          id: "jike:topic:topic-ai-1",
+          platform: "jike",
+          name: "AI 探索者",
+          handle: "即刻圈子",
+          bio: "大模型与 AI 产品讨论",
+          avatar: null,
+          followers: "3.2万 位即友",
+          inputUrl: "https://web.okjike.com/topic/5be41ae2a666f100171b2429",
+          category: "已加入圈子",
+          curated: false,
+          subscribed: false,
+        },
+        {
+          id: "jike:topic:topic-indie-2",
+          platform: "jike",
+          name: "独立开发者",
+          handle: "即刻圈子",
+          bio: "打造自己的小产品",
+          avatar: null,
+          followers: "2.1万 位即友",
+          inputUrl: "https://web.okjike.com/topic/5c1234567890abcdef123456",
+          category: "已加入圈子",
+          curated: false,
+          subscribed: false,
+        },
+      ]
+    : [],
+  totalUsers: socialCfgState.jikeCookieConfigured ? 2 : 0,
+  totalTopics: socialCfgState.jikeCookieConfigured ? 2 : 0,
+  hasMoreUsers: false,
+  hasMoreTopics: false,
+});
+sipApi.subscribeSocial = async (input, title, group) => {
+  const created = {
+    id: `social:mock:${personalFeedsState.length + 1}`,
+    title: title || (input.includes("/topic/") ? "AI 探索者" : "歸藏"),
+    url: input,
+    siteUrl: input,
+    groupName: group || "",
+    feedKind: "social",
+  };
+  if (!personalFeedsState.some((f) => f.url === input)) {
+    personalFeedsState.push(created as typeof socialFeed);
+  }
+  return {
+    feed: created as typeof socialFeed,
+    count: 10,
+    personalFeeds: [...personalFeedsState],
+  };
+};
 let socialCfgState = {
   showSocial: true,
   rsshubBaseUrl: "https://rsshub.app",
@@ -397,6 +493,13 @@ sipApi.saveSocialConfig = async (patch) => {
       xCircuitOpen: false,
       xCircuitRemainingSecs: 0,
       xCircuitReason: "",
+    };
+  }
+  if (patch.jikeCookie !== undefined) {
+    socialCfgState = {
+      ...socialCfgState,
+      jikeCookieConfigured: Boolean(patch.jikeCookie.trim()),
+      jikeCookieMask: patch.jikeCookie.trim() ? "jk12••••8899" : "",
     };
   }
   return { ...socialCfgState };

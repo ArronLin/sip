@@ -11,6 +11,7 @@ import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
 import type { RemoteModelInfo } from "../types";
 import { Check, ChevronDown, Plus, RefreshCw, Search, X, Ico } from "./Icons";
+import { splitModelId } from "./SettingsPrimitives";
 import { SipButton } from "./SipButton";
 
 const MAX_VISIBLE_RESULTS = 80;
@@ -62,6 +63,8 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
   const fetchErrorByProvider = signal<Record<string, string>>({});
   const drawerOpenByProvider = signal<Record<string, boolean>>({});
   const searchQuery = signal("");
+  const savedExpanded = signal(false);
+  const savedFilter = signal("");
   const activeFilter = signal<(typeof QUICK_FILTERS)[number]["id"]>("all");
   const mutatingModelId = signal<string | null>(null);
 
@@ -85,6 +88,22 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
   });
 
   const savedSet = computed(() => new Set(normalizedSavedModels()));
+  const visibleSavedModels = computed(() => {
+    const all = normalizedSavedModels();
+    const q = savedFilter().trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const base = tokens.length > 0 ? all.filter((m) => tokens.every((t) => m.toLowerCase().includes(t))) : all;
+    if (savedExpanded() || tokens.length > 0 || base.length <= 8) {
+      return base;
+    }
+    const active = normalizeModelId(props.providerId(), props.selectedModel());
+    const head = base.slice(0, 8);
+    if (active && base.includes(active) && !head.includes(active)) {
+      return [active, ...base.slice(0, 7)];
+    }
+    return head;
+  });
+  const hiddenSavedCount = computed(() => Math.max(0, normalizedSavedModels().length - visibleSavedModels().length));
 
   const hasMultiVendorCatalog = computed(() => {
     const list = currentCatalog();
@@ -231,12 +250,37 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
         </View>
       </View>
 
-      {/* Saved Model Chips (with inline remove + quick-add current input) */}
+      {/* Saved Model Chips (with overflow collapse, inline filter, remove, and quick-add) */}
+      <If when={savedExpanded() && normalizedSavedModels().length > 12}>
+        <View class="flex-row items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1">
+          <Ico icon={Search} size={12} class="text-muted-foreground" />
+          <View class="flex-1 min-w-0">
+            <Input
+              value={savedFilter()}
+              placeholder={`筛选已添加的 ${normalizedSavedModels().length} 个常用模型…`}
+              onChange={(e) => savedFilter.set(e.value)}
+              class="text-[11.5px] text-foreground"
+            />
+          </View>
+          <If when={savedFilter().length > 0}>
+            <View
+              onPress={() => savedFilter.set("")}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="rounded p-0.5 hover:bg-accent active:opacity-75"
+            >
+              <Ico icon={X} size={11} class="text-muted-foreground" />
+            </View>
+          </If>
+        </View>
+      </If>
+
       <View class="flex-row flex-wrap items-center gap-1.5">
-        <Each of={normalizedSavedModels()}>
+        <Each of={visibleSavedModels()}>
           {(m) => {
             const active = () =>
               normalizeModelId(props.providerId(), props.selectedModel()) === m();
+            const shortM = () => splitModelId(m()).shortName;
             return (
               <View
                 class={
@@ -258,7 +302,7 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
                         : "text-[11px] font-mono text-muted-foreground"
                     }
                   >
-                    {m()}
+                    {shortM()}
                   </Text>
                 </View>
                 <View
@@ -273,6 +317,21 @@ export function ProviderModelCatalog(props: ProviderModelCatalogProps) {
             );
           }}
         </Each>
+        <If when={normalizedSavedModels().length > 8}>
+          <View
+            onPress={() => {
+              savedExpanded.update((v) => !v);
+              if (savedExpanded()) savedFilter.set("");
+            }}
+            role="button"
+            style={{ cursor: "pointer" }}
+            class="flex-row items-center gap-1 rounded-md border border-border bg-card hover:bg-accent px-2 py-0.5 active:opacity-75"
+          >
+            <Text class="text-[11px] text-muted-foreground">
+              {savedExpanded() ? "收起" : `展开全部 (${normalizedSavedModels().length}${hiddenSavedCount() > 0 ? "" : ""})`}
+            </Text>
+          </View>
+        </If>
         <If when={canQuickAddDraft()}>
           <View
             onPress={() => void toggleSavedModel(props.selectedModel())}

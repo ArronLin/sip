@@ -125,7 +125,7 @@ fn host_matches(host: &str, domain: &str) -> bool {
             && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
 }
 
-fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
+pub(crate) fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
     let parsed = reqwest::Url::parse(url).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
@@ -155,7 +155,7 @@ fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
     {
         return Some("https://bsky.app/");
     }
-    if ["ruguoapp.com", "okjike.com", "jike.city"]
+    if ["ruguoapp.com", "okjike.com", "jike.city", "jellow.site"]
         .iter()
         .any(|d| host_matches(&host, d))
     {
@@ -775,6 +775,10 @@ mod tests {
         );
         assert_eq!(
             allowed_proxy_referer("https://v.jike.city/media/2.m3u8"),
+            Some("https://web.okjike.com/")
+        );
+        assert_eq!(
+            allowed_proxy_referer("https://cdn.jellow.site/test.jpg"),
             Some("https://web.okjike.com/")
         );
         assert_eq!(

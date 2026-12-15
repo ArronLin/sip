@@ -1,6 +1,6 @@
 /**
  * [INPUT]: none
- * [OUTPUT]: exports relative time, duration, timestamp formatting, and YouTube URL helpers
+ * [OUTPUT]: exports relative time, duration, timestamp formatting, YouTube URL helpers, and social/media URL classifiers (incl. Mastodon/Reddit/GitHub/Substack/V2EX)
  * [POS]: Pure formatting utility module used by stream rows, media players, and transcript views
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
@@ -114,6 +114,21 @@ export function looksLikeLink(input: string): boolean {
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(s);
 }
 
+function isMastodonProfileUrl(s: string): boolean {
+  const m = s.match(/^https?:\/\/([a-z0-9.-]+\.[a-z]{2,})\/@[^/\s?]+(?:\.rss)?\/?$/i);
+  if (!m) return false;
+  const host = m[1].toLowerCase();
+  return !(
+    host.includes("youtube.com") ||
+    host.includes("youtu.be") ||
+    host.includes("tiktok.com") ||
+    host.includes("medium.com") ||
+    host.includes("threads.net") ||
+    host.includes("threads.com") ||
+    host.includes("substack.com")
+  );
+}
+
 export function isLikelySocialUrl(input: string): boolean {
   const s = input.trim().toLowerCase();
   return (
@@ -136,6 +151,7 @@ export function isLikelySocialUrl(input: string): boolean {
     s.startsWith("threads:") ||
     s.startsWith("bili:") ||
     /^@[^/\s@]+@[^/\s@]+\.[^/\s@]+/.test(s) ||
+    isMastodonProfileUrl(s) ||
     s.includes("x.com/") ||
     s.includes("twitter.com/") ||
     s.includes("weibo.com/") ||
@@ -251,9 +267,17 @@ export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null
     if (low.includes("github.com/")) return { url: s, kind: "social_profile", platform: "github", label: "GitHub 仓库 / 开发者" };
     if (low.includes("reddit.com/")) return { url: s, kind: "social_profile", platform: "reddit", label: "Reddit 社区" };
     if (low.includes("zhihu.com")) return { url: s, kind: "social_profile", platform: "zhihu", label: "知乎主页 / 专栏" };
-    if (low.includes("okjike.com")) return { url: s, kind: "social_profile", platform: "jike", label: "即刻主页" };
+    if (low.includes("okjike.com")) {
+      return {
+        url: s,
+        kind: "social_profile",
+        platform: "jike",
+        label: /okjike\.com\/topics?\//i.test(s) ? "即刻圈子" : "即刻主页",
+      };
+    }
     if (low.includes("weibo.")) return { url: s, kind: "social_profile", platform: "weibo", label: "微博主页" };
     if (low.includes("x.com") || low.includes("twitter.com")) return { url: s, kind: "social_profile", platform: "x", label: "X 博主" };
+    if (isMastodonProfileUrl(s)) return { url: s, kind: "social_profile", platform: "mastodon", label: "Mastodon 账号" };
     return { url: s, kind: "social_profile", label: "社交主页" };
   }
   return null;

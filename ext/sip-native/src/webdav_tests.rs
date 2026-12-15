@@ -295,6 +295,8 @@ fn make_test_state(dir: &Path) -> SipState {
         stream_statuses: Arc::new(Mutex::new(HashMap::new())),
         translate_handles: Arc::new(Mutex::new(HashMap::new())),
         local_keys: Mutex::new(HashMap::new()),
+        preview_articles: Arc::new(Mutex::new(HashMap::new())),
+        preview_order: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         http,
         data_dir: dir.to_path_buf(),
     }

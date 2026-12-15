@@ -5,11 +5,13 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
-import { computed, signal, Text, View } from "nsh";
+import { computed, effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
+  localAgents,
   notify,
+  settingsSubTab,
   sipSettings,
   switchChatModel,
   unifiedSettings,
@@ -25,6 +27,7 @@ import {
 import { normalizeModelId, ProviderModelCatalog } from "./ProviderModelCatalog";
 import { SettingsAiAgents } from "./SettingsAiAgents";
 import { SettingsAiScenarios } from "./SettingsAiScenarios";
+import { SettingsSegmentedTabs, SettingsSwitchRow, splitModelId } from "./SettingsPrimitives";
 import { SipButton } from "./SipButton";
 
 export function SettingsAiPanel() {
@@ -47,6 +50,43 @@ export function SettingsAiPanel() {
   const sub = computed(() => (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>);
   const activeProv = computed(() =>
     unifiedSettings()?.providers?.find((p) => p.id === selectedProvider())
+  );
+
+  let hydrated = false;
+  effect(() => {
+    const u = unifiedSettings();
+    if (hydrated || !u) return;
+    hydrated = true;
+    const rawDef = sub().defaultProvider;
+    const defId = typeof rawDef === "string" && rawDef ? rawDef : "deepseek";
+    const initId = u.providers?.some((p) => p.id === defId) ? defId : (u.providers?.[0]?.id ?? "deepseek");
+    selectProv(initId);
+  });
+
+  const activeTab = () => {
+    const cur = settingsSubTab();
+    return cur === "scenarios" || cur === "automation" ? cur : "engines";
+  };
+
+  const defaultSummary = computed(() => {
+    const rawDp = sub().defaultProvider;
+    const dp = typeof rawDp === "string" && rawDp ? rawDp : "deepseek";
+    const rawDm = sub().defaultModel;
+    const dm = typeof rawDm === "string" ? rawDm : "";
+    if (dp.startsWith("cli-")) {
+      const ag = localAgents().find((a) => a.id === dp);
+      const provs = (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {};
+      const agM = typeof provs[dp]?.model === "string" ? String(provs[dp].model) : "";
+      const m = dm || agM;
+      return `${ag?.name || dp.replace(/^cli-/, "")}${m ? ` · ${splitModelId(m).shortName}` : "（本机 Agent）"}`;
+    }
+    const prov = unifiedSettings()?.providers?.find((p) => p.id === dp);
+    const m = dm || prov?.model || "";
+    return `${prov?.name || dp}${m ? ` · ${splitModelId(m).shortName}` : ""}`;
+  });
+
+  const readyCloudCount = computed(
+    () => (unifiedSettings()?.providers ?? []).filter((p) => p.hasKey || !p.needsKey).length
   );
 
   function selectProv(id: string) {
@@ -229,306 +269,318 @@ export function SettingsAiPanel() {
   }
 
   return (
-    <View class="gap-5">
-      {/* Section 1: Local CLI Coding Agents */}
-      <SettingsAiAgents />
-
-      {/* Section 2: One-Click DeepSeek Everywhere */}
-      <View class="rounded-2xl border border-[#E7DFD2] dark:border-[#362C22] bg-[#FAF6F0] dark:bg-[#1E1A16] px-5 py-3.5 flex-row items-center justify-between gap-4">
-        <View class="flex-1 gap-0.5">
-          <View class="flex-row items-center gap-1.5">
+    <View class="gap-4">
+      {/* Compact Global Engine Overview Bar */}
+      <View class="rounded-2xl border border-border bg-card px-5 py-3.5 flex-row flex-wrap items-center justify-between gap-3">
+        <View class="flex-1 min-w-0 gap-0.5">
+          <View class="flex-row items-center gap-2">
             <Ico icon={Feather} size={14} class={SIP_ACCENT.icon} />
-            <Text class="text-[13.5px] font-semibold text-foreground">
-              一键全部改用 DeepSeek
+            <Text class="text-[13px] font-semibold text-foreground">
+              当前默认：{defaultSummary()}
             </Text>
           </View>
-          <Text class="text-[12px] text-muted-foreground">
-            将问答、导读、翻译与语音统一切换为 DeepSeek。
+          <Text class="text-[11.5px] text-muted-foreground">
+            已发现 {localAgents().length} 个本机 Agent · {readyCloudCount()} 个可用云端/本地接口
           </Text>
         </View>
         <SipButton
-          label="一键切换"
+          testID="ai-quick-deepseek"
+          label="一键切 DeepSeek"
           loadingLabel="切换中…"
           doneLabel="已切换"
-          size="sm"
-          variant="primary"
+          size="xs"
+          variant="secondary"
           loading={() => savingMode() === "deepseek"}
           done={() => savedDoneMode() === "deepseek"}
           onPress={applyDeepSeekEverywhere}
         />
       </View>
 
-      {/* Section 3: Cloud & Local API Providers */}
-      <View class="rounded-2xl border border-border bg-card p-5 gap-4">
-        <View class="flex-row items-center gap-2">
-          <Ico icon={Cpu} size={14} class={SIP_ACCENT.icon} />
-          <Text class="text-[14px] font-semibold text-foreground">
-            云端与本机模型
-          </Text>
-          <Text class="text-[12px] text-muted-foreground">
-            · 支持 OpenRouter、OpenAI、Anthropic 及 Ollama
-          </Text>
-        </View>
+      <SettingsSegmentedTabs
+        tabs={[
+          { id: "engines", label: "模型与 Agent" },
+          { id: "scenarios", label: "按场景分配" },
+          { id: "automation", label: "自动生成" },
+        ]}
+        value={activeTab}
+        onChange={(id) => settingsSubTab.set(id)}
+      />
 
-        {/* Provider Chips */}
-        <View class="flex-row flex-wrap gap-1.5">
-          <Each of={unifiedSettings()?.providers ?? []}>
-            {(p) => {
-              const active = () => selectedProvider() === p().id;
-              return (
-                  <View
-                    onPress={() => selectProv(p().id)}
-                    role="button"
-                    style={{ cursor: "pointer" }}
-                    class={
-                      active()
-                        ? "flex-row items-center gap-1.5 rounded-lg border border-transparent bg-primary px-3 py-1.5 active:opacity-75"
-                        : "flex-row items-center gap-1.5 rounded-lg border border-border bg-sidebar hover:bg-[#F0EEE8] dark:hover:bg-[#1F1E1B] px-3 py-1.5 active:opacity-75"
-                    }
-                  >
-                  <Text
-                    class={
-                      active()
-                        ? "text-[12px] font-medium text-primary-foreground"
-                        : "text-[12px] text-muted-foreground"
-                    }
-                  >
-                    {p().name}
-                  </Text>
-                  <If when={p().hasKey || !p().needsKey}>
-                    <Ico
-                      icon={Check}
-                      size={11}
-                      class={active() ? "text-emerald-300" : "text-emerald-600"}
-                    />
-                  </If>
-                </View>
-              );
-            }}
-          </Each>
-        </View>
+      {/* Tab 1: Engines (Local CLI Agents + Cloud & Local API Providers) */}
+      <If when={activeTab() === "engines"}>
+        <View class="gap-5">
+          <SettingsAiAgents />
 
-        {/* Active Provider Editor */}
-        <View class="rounded-xl border border-border bg-sidebar p-4 gap-3">
-          <View class="flex-row items-center justify-between">
-            <Text class="text-[13px] font-semibold text-foreground">
-              {activeProv()?.name ?? selectedProvider()} 配置
-            </Text>
-            <Text class="text-[11px] text-muted-foreground">
-              {activeProv()?.hasKey
-                ? "已保存密钥"
-                : activeProv()?.needsKey
-                  ? "未填密钥"
-                  : "免密钥（免费 / 本机）"}
-            </Text>
-          </View>
-
-          <If when={activeProv()?.needsKey !== false}>
-            <View class="gap-1">
-              <Text class="text-[11px] font-medium text-muted-foreground">
-                API Key（留空则保留现有密钥）
+          {/* Cloud & Local API Providers */}
+          <View class="rounded-2xl border border-border bg-card p-5 gap-4">
+            <View class="flex-row items-center gap-2">
+              <Ico icon={Cpu} size={14} class={SIP_ACCENT.icon} />
+              <Text class="text-[14px] font-semibold text-foreground">
+                云端与本机模型
               </Text>
-              <View class="rounded-lg border border-border bg-card px-3 py-2">
-                <Input
-                  value={apiKeyInput()}
-                  masked
-                  placeholder="sk-..."
-                  onChange={(e) => apiKeyInput.set(e.value)}
-                  class="text-[13px] text-foreground"
-                />
-              </View>
-            </View>
-          </If>
-
-          <View class="flex-row gap-3">
-            <View class="flex-1 gap-1">
-              <Text class="text-[11px] font-medium text-muted-foreground">
-                接口地址 (Base URL)
+              <Text class="text-[12px] text-muted-foreground">
+                · 支持 OpenRouter、OpenAI、Anthropic 及 Ollama
               </Text>
-              <View class="rounded-lg border border-border bg-card px-3 py-1.5">
-                <Input
-                  value={customBaseUrl()}
-                  placeholder={activeProv()?.baseUrl || "https://.../v1"}
-                  onChange={(e) => customBaseUrl.set(e.value)}
-                  class="text-[12px] text-foreground"
-                />
-              </View>
             </View>
-            <View class="flex-1 gap-1">
-              <Text class="text-[11px] font-medium text-muted-foreground">
-                默认模型名
-              </Text>
-              <View class="rounded-lg border border-border bg-card px-3 py-1.5">
-                <Input
-                  value={customModel()}
-                  placeholder={activeProv()?.model || "如 deepseek-chat"}
-                  onChange={(e) => customModel.set(e.value)}
-                  class="text-[12px] text-foreground"
-                />
-              </View>
+
+            {/* Provider Chips */}
+            <View class="flex-row flex-wrap gap-1.5">
+              <Each of={unifiedSettings()?.providers ?? []}>
+                {(p) => {
+                  const active = () => selectedProvider() === p().id;
+                  return (
+                    <View
+                      onPress={() => selectProv(p().id)}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class={
+                        active()
+                          ? "flex-row items-center gap-1.5 rounded-lg border border-transparent bg-primary px-3 py-1.5 active:opacity-75"
+                          : "flex-row items-center gap-1.5 rounded-lg border border-border bg-sidebar hover:bg-[#F0EEE8] dark:hover:bg-[#1F1E1B] px-3 py-1.5 active:opacity-75"
+                      }
+                    >
+                      <Text
+                        class={
+                          active()
+                            ? "text-[12px] font-medium text-primary-foreground"
+                            : "text-[12px] text-muted-foreground"
+                        }
+                      >
+                        {p().name}
+                      </Text>
+                      <If when={p().hasKey || !p().needsKey}>
+                        <Ico
+                          icon={Check}
+                          size={11}
+                          class={active() ? "text-emerald-300" : "text-emerald-600"}
+                        />
+                      </If>
+                    </View>
+                  );
+                }}
+              </Each>
             </View>
-          </View>
 
-          {/* Saved Models + Remote Model Pull / Search / Quick-Add */}
-          <ProviderModelCatalog
-            providerId={() => selectedProvider()}
-            providerName={() => activeProv()?.name ?? selectedProvider()}
-            baseUrl={() => customBaseUrl()}
-            apiKeyDraft={() => apiKeyInput()}
-            selectedModel={() => customModel()}
-            savedModels={() => activeProv()?.models ?? []}
-            onSelectModel={(m) => customModel.set(m)}
-            onUpdateSavedModels={updateProviderModels}
-          />
-
-          <If when={cloudTestResult()}>
-            {(res) => (
-              <View
-                class={
-                  res().ok
-                    ? "rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 px-3 py-2"
-                    : "rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 px-3 py-2"
-                }
-              >
-                <Text
-                  class={
-                    res().ok
-                      ? "text-[12px] text-emerald-800 dark:text-emerald-300"
-                      : "text-[12px] text-red-700 dark:text-red-300"
-                  }
-                >
-                  {res().text}
+            {/* Active Provider Editor */}
+            <View class="rounded-xl border border-border bg-sidebar p-4 gap-3">
+              <View class="flex-row items-center justify-between">
+                <Text class="text-[13px] font-semibold text-foreground">
+                  {activeProv()?.name ?? selectedProvider()} 配置
+                </Text>
+                <Text class="text-[11px] text-muted-foreground">
+                  {activeProv()?.hasKey
+                    ? "已保存密钥"
+                    : activeProv()?.needsKey
+                      ? "未填密钥"
+                      : "免密钥（免费 / 本机）"}
                 </Text>
               </View>
-            )}
-          </If>
 
-          <View class="flex-row items-center justify-between pt-1">
-            <SipButton
-              label="测试连接"
-              loadingLabel="测试连接中…"
-              size="sm"
-              variant="secondary"
-              loading={() => testingId() === selectedProvider()}
-              disabled={() => Boolean(testingId()) && testingId() !== selectedProvider()}
-              onPress={() => runConnectionTest(selectedProvider(), customModel())}
-            />
-            <View class="flex-row items-center gap-2">
-              <SipButton
-                label="仅保存"
-                loadingLabel="保存中…"
-                doneLabel="已保存"
-                size="sm"
-                variant="secondary"
-                loading={() => savingMode() === "save"}
-                done={() => savedDoneMode() === "save"}
-                onPress={() => saveProvider(false)}
+              <If when={activeProv()?.needsKey !== false}>
+                <View class="gap-1">
+                  <Text class="text-[11px] font-medium text-muted-foreground">
+                    API Key（留空则保留现有密钥）
+                  </Text>
+                  <View class="rounded-lg border border-border bg-card px-3 py-2">
+                    <Input
+                      value={apiKeyInput()}
+                      masked
+                      placeholder="sk-..."
+                      onChange={(e) => apiKeyInput.set(e.value)}
+                      class="text-[13px] text-foreground"
+                    />
+                  </View>
+                </View>
+              </If>
+
+              <View class="flex-row gap-3">
+                <View class="flex-1 gap-1">
+                  <Text class="text-[11px] font-medium text-muted-foreground">
+                    接口地址 (Base URL)
+                  </Text>
+                  <View class="rounded-lg border border-border bg-card px-3 py-1.5">
+                    <Input
+                      value={customBaseUrl()}
+                      placeholder={activeProv()?.baseUrl || "https://.../v1"}
+                      onChange={(e) => customBaseUrl.set(e.value)}
+                      class="text-[12px] text-foreground"
+                    />
+                  </View>
+                </View>
+                <View class="flex-1 gap-1">
+                  <Text class="text-[11px] font-medium text-muted-foreground">
+                    默认模型名
+                  </Text>
+                  <View class="rounded-lg border border-border bg-card px-3 py-1.5">
+                    <Input
+                      value={customModel()}
+                      placeholder={activeProv()?.model || "如 deepseek-chat"}
+                      onChange={(e) => customModel.set(e.value)}
+                      class="text-[12px] text-foreground"
+                    />
+                  </View>
+                </View>
+              </View>
+
+              {/* Saved Models + Remote Model Pull / Search / Quick-Add */}
+              <ProviderModelCatalog
+                providerId={() => selectedProvider()}
+                providerName={() => activeProv()?.name ?? selectedProvider()}
+                baseUrl={() => customBaseUrl()}
+                apiKeyDraft={() => apiKeyInput()}
+                selectedModel={() => customModel()}
+                savedModels={() => activeProv()?.models ?? []}
+                onSelectModel={(m) => customModel.set(m)}
+                onUpdateSavedModels={updateProviderModels}
               />
-              <SipButton
-                label="保存并设为默认"
-                loadingLabel="保存中…"
-                doneLabel="已设为默认"
-                size="sm"
-                variant="primary"
-                loading={() => savingMode() === "default"}
-                done={() => savedDoneMode() === "default"}
-                onPress={() => saveProvider(true)}
+
+              <If when={cloudTestResult()}>
+                {(res) => (
+                  <View
+                    class={
+                      res().ok
+                        ? "rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 px-3 py-2"
+                        : "rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 px-3 py-2"
+                    }
+                  >
+                    <Text
+                      class={
+                        res().ok
+                          ? "text-[12px] text-emerald-800 dark:text-emerald-300"
+                          : "text-[12px] text-red-700 dark:text-red-300"
+                      }
+                    >
+                      {res().text}
+                    </Text>
+                  </View>
+                )}
+              </If>
+
+              <View class="flex-row items-center justify-between pt-1">
+                <SipButton
+                  label="测试连接"
+                  loadingLabel="测试连接中…"
+                  size="sm"
+                  variant="secondary"
+                  loading={() => testingId() === selectedProvider()}
+                  disabled={() => Boolean(testingId()) && testingId() !== selectedProvider()}
+                  onPress={() => runConnectionTest(selectedProvider(), customModel())}
+                />
+                <View class="flex-row items-center gap-2">
+                  <SipButton
+                    label="仅保存"
+                    loadingLabel="保存中…"
+                    doneLabel="已保存"
+                    size="sm"
+                    variant="secondary"
+                    loading={() => savingMode() === "save"}
+                    done={() => savedDoneMode() === "save"}
+                    onPress={() => saveProvider(false)}
+                  />
+                  <SipButton
+                    label="保存并设为默认"
+                    loadingLabel="保存中…"
+                    doneLabel="已设为默认"
+                    size="sm"
+                    variant="primary"
+                    loading={() => savingMode() === "default"}
+                    done={() => savedDoneMode() === "default"}
+                    onPress={() => saveProvider(true)}
+                  />
+                </View>
+              </View>
+            </View>
+          </View>
+        </View>
+      </If>
+
+      {/* Tab 2: Per-Scenario Model Assignment */}
+      <If when={activeTab() === "scenarios"}>
+        <SettingsAiScenarios />
+      </If>
+
+      {/* Tab 3: AI Auto-Generation & Background Automation Preferences */}
+      <If when={activeTab() === "automation"}>
+        <View class="gap-5">
+          <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
+            <View class="flex-row items-center gap-2">
+              <Ico icon={SlidersHorizontal} size={14} class={SIP_ACCENT.icon} />
+              <Text class="text-[14px] font-semibold text-foreground">AI 内容生成</Text>
+              <Text class="text-[12px] text-muted-foreground">· 打开单集或阅读页时自动运行</Text>
+            </View>
+            <View class="rounded-xl border border-border bg-sidebar overflow-hidden">
+              <SettingsSwitchRow
+                title="打开卡片自动生成"
+                desc="关闭后仍可查看已有卡片或手动生成"
+                checked={() => Boolean(sipSettings().autoGenerateCards)}
+                onToggle={() =>
+                  void updateSipTypography({ autoGenerateCards: !sipSettings().autoGenerateCards })
+                }
+              />
+              <SettingsSwitchRow
+                borderedTop
+                title="打开精读自动生成"
+                desc="没有精读时，打开单集自动生成"
+                checked={() => Boolean(sipSettings().autoGenerateDeep)}
+                onToggle={() =>
+                  void updateSipTypography({ autoGenerateDeep: !sipSettings().autoGenerateDeep })
+                }
+              />
+              <SettingsSwitchRow
+                borderedTop
+                title="打开导读自动生成"
+                desc="打开单集时补全要点和时间轴"
+                checked={() => Boolean(sipSettings().autoGenerateGuide)}
+                onToggle={() =>
+                  void updateSipTypography({ autoGenerateGuide: !sipSettings().autoGenerateGuide })
+                }
+              />
+            </View>
+          </View>
+
+          <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
+            <View class="flex-row items-center gap-2">
+              <Ico icon={SlidersHorizontal} size={14} class={SIP_ACCENT.icon} />
+              <Text class="text-[14px] font-semibold text-foreground">外语与字幕自动化</Text>
+              <Text class="text-[12px] text-muted-foreground">· 控制外语内容与字幕获取</Text>
+            </View>
+            <View class="rounded-xl border border-border bg-sidebar overflow-hidden">
+              <SettingsSwitchRow
+                title="外语字幕自动翻译"
+                desc="打开英文视频或播客字幕时自动生成中文对照"
+                checked={() => sipSettings().autoTranslateSubtitles !== false}
+                onToggle={() =>
+                  void updateSipTypography({
+                    autoTranslateSubtitles: !(sipSettings().autoTranslateSubtitles !== false),
+                  })
+                }
+              />
+              <SettingsSwitchRow
+                borderedTop
+                title="外语标题自动双语"
+                desc="翻译信息流与节目标题，以及随机漫步的标题和简介"
+                checked={() => sipSettings().autoTranslateTitles !== false}
+                onToggle={() =>
+                  void updateSipTypography({
+                    autoTranslateTitles: !(sipSettings().autoTranslateTitles !== false),
+                  })
+                }
+              />
+              <SettingsSwitchRow
+                borderedTop
+                title="打开节目自动获取字幕"
+                desc="查找官方和社区字幕，关闭后可手动获取"
+                checked={() => sipSettings().autoFetchSubtitles !== false}
+                onToggle={() =>
+                  void updateSipTypography({
+                    autoFetchSubtitles: !(sipSettings().autoFetchSubtitles !== false),
+                  })
+                }
               />
             </View>
           </View>
         </View>
-      </View>
-
-      {/* Section 3.5: Per-Scenario Model Assignment */}
-      <SettingsAiScenarios />
-
-      {/* Section 4: AI Auto-Generation & Background Automation Preferences */}
-      <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
-        <View class="flex-row items-center gap-2">
-          <Ico icon={SlidersHorizontal} size={14} class={SIP_ACCENT.icon} />
-          <Text class="text-[14px] font-semibold text-foreground">
-            自动生成与后台任务
-          </Text>
-          <Text class="text-[12px] text-muted-foreground">· 控制何时自动调用模型或翻译</Text>
-        </View>
-
-        <View class="rounded-xl border border-border bg-sidebar overflow-hidden">
-          {(
-            [
-              {
-                key: "autoGenerateCards" as const,
-                title: "打开卡片自动生成",
-                desc: "关闭后仍可查看已有卡片或手动生成",
-                def: false,
-              },
-              {
-                key: "autoGenerateDeep" as const,
-                title: "打开精读自动生成",
-                desc: "没有精读时，打开单集自动生成",
-                def: false,
-              },
-              {
-                key: "autoGenerateGuide" as const,
-                title: "打开导读自动生成",
-                desc: "打开单集时补全要点和时间轴",
-                def: false,
-              },
-              {
-                key: "autoTranslateSubtitles" as const,
-                title: "外语字幕自动翻译",
-                desc: "打开英文视频或播客字幕时自动生成中文对照",
-                def: true,
-              },
-              {
-                key: "autoTranslateTitles" as const,
-                title: "外语标题自动双语",
-                desc: "翻译信息流与节目标题，以及随机漫步的标题和简介",
-                def: true,
-              },
-              {
-                key: "autoFetchSubtitles" as const,
-                title: "打开节目自动获取字幕",
-                desc: "查找官方和社区字幕，关闭后可手动获取",
-                def: true,
-              },
-            ] as const
-          ).map((item, idx) => {
-            const enabled = () => {
-              const val = sipSettings()[item.key];
-              return val === undefined ? item.def : Boolean(val);
-            };
-            return (
-              <View
-                onPress={() => void updateSipTypography({ [item.key]: !enabled() })}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class={
-                  idx > 0
-                    ? "flex-row items-center justify-between gap-4 border-t border-border px-3.5 py-2.5 hover:bg-accent active:opacity-80"
-                    : "flex-row items-center justify-between gap-4 px-3.5 py-2.5 hover:bg-accent active:opacity-80"
-                }
-              >
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-[13px] font-medium text-foreground">
-                    {item.title}
-                  </Text>
-                  <Text class="text-[11.5px] text-muted-foreground">{item.desc}</Text>
-                </View>
-                <View
-                  class={
-                    enabled()
-                      ? "rounded-full bg-sip-dot justify-center px-0.5"
-                      : "rounded-full bg-[#D8D4CC] dark:bg-[#35332E] justify-center px-0.5"
-                  }
-                  style={{ width: 34, height: 20, flexShrink: 0, alignItems: enabled() ? "flex-end" : "flex-start" }}
-                >
-                  <View class="rounded-full bg-white shadow-sm" style={{ width: 16, height: 16 }} />
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      </View>
+      </If>
     </View>
   );
 }

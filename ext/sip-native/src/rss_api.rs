@@ -948,6 +948,7 @@ pub async fn preview_rss_feed(
         .unwrap_or(&feed_url);
     let (title, site_url, mut articles) = parse_feed_xml(&feed_id, &feed_url, fallback, &body)?;
     articles.truncate(20);
+    state.cache_preview_articles(&articles);
     Ok((feed_url, title, site_url, articles))
 }
 

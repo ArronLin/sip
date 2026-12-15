@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SubCast 的 SQLite 译文缓存、Google 短文本翻译和指定的翻译模型。
- * [OUTPUT]: translate 按需返回漫步标题和摘要的中文译文。允许单项成功。
+ * [OUTPUT]: translate 按需返回漫步标题和摘要的中文译文；translate_lines_batch 与 translate_paragraphs 提供 AI 优先+Google 兜底的批量翻译，允许单项成功。
  * [POS]: 只接收当前条目的预览。与信息流共用标题缓存，不启动字幕或全文任务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -305,24 +305,15 @@ async fn translate_paragraphs_with_llm(
     )
 }
 
-/// Batch paragraph translation endpoint for automatic immersive bilingual reading.
-/// Prefers context-aware LLM translation when any AI provider is ready (separate `bilingual-ai-v2` cache key), falling back cleanly to Google Translate.
-pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
+/// Shared AI-first + Google Translate fallback batch translator (with `bilingual-ai-v2` cache).
+pub(crate) async fn translate_lines_batch(
+    state: &SipState,
+    title: &str,
+    author: &str,
+    raw_list: &[String],
+    force: bool,
+) -> (Vec<Option<String>>, String) {
     let ctx = &state.subcast;
-    let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
-    let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
-    let author = payload.get("author").and_then(Value::as_str).unwrap_or("");
-    let raw_list: Vec<String> = payload
-        .get("paragraphs")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                .take(48)
-                .collect()
-        })
-        .unwrap_or_default();
-
     let cfg = settings::load_effective(ctx).unwrap_or_default();
     let force_google = cfg["translateMode"].as_str() == Some("google");
     let ai_provider = if force_google {
@@ -344,28 +335,29 @@ pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
     {
         let conn = ctx.db.lock();
         for (idx, text) in raw_list.iter().enumerate() {
-            if text.is_empty() || text.chars().count() > 2400 {
+            let trimmed = text.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 2400 {
                 continue;
             }
             if !force {
                 let hit = if prefer_ai {
-                    db::tr_get(&conn, &ai_cache_key(text))
+                    db::tr_get(&conn, &ai_cache_key(trimmed))
                         .ok()
                         .flatten()
-                        .filter(|s| usable(s, text))
+                        .filter(|s| usable(s, trimmed))
                 } else {
-                    db::tr_get(&conn, &ai_cache_key(text))
+                    db::tr_get(&conn, &ai_cache_key(trimmed))
                         .ok()
                         .flatten()
-                        .or_else(|| db::tr_get(&conn, &cache_key(text)).ok().flatten())
-                        .filter(|s| usable(s, text))
+                        .or_else(|| db::tr_get(&conn, &cache_key(trimmed)).ok().flatten())
+                        .filter(|s| usable(s, trimmed))
                 };
                 if let Some(cached) = hit {
                     results[idx] = Some(cached);
                     continue;
                 }
             }
-            pending.push((idx, text.clone()));
+            pending.push((idx, trimmed.to_string()));
         }
     }
 
@@ -410,6 +402,28 @@ pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
             pending.retain(|(idx, _)| results[*idx].is_none());
         }
     }
+
+    (results, used_engine)
+}
+
+/// Batch paragraph translation endpoint for automatic immersive bilingual reading.
+/// Prefers context-aware LLM translation when any AI provider is ready (separate `bilingual-ai-v2` cache key), falling back cleanly to Google Translate.
+pub async fn translate_paragraphs(state: &SipState, payload: &Value) -> Value {
+    let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
+    let author = payload.get("author").and_then(Value::as_str).unwrap_or("");
+    let raw_list: Vec<String> = payload
+        .get("paragraphs")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .take(48)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let (results, used_engine) = translate_lines_batch(state, title, author, &raw_list, force).await;
 
     json!({
         "translations": results,

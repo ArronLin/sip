@@ -400,6 +400,7 @@ const REFERER_PROXY_HOSTS = [
   "jike.city",
   "ruguoapp.com",
   "okjike.com",
+  "jellow.site",
   "xhscdn.com",
   "xiaohongshu.com",
   "bilivideo.com",
@@ -433,7 +434,7 @@ function unwrapLegacyLocalProxy(raw: string): string {
 
 function normalizeCanonicalSocialUrl(raw: string): string {
   let u = unwrapLegacyLocalProxy(raw.trim());
-  if (u.startsWith("http://") && (u.includes("sinaimg.cn") || u.includes("twimg.com") || u.includes("bsky.app") || u.includes("jike.city") || u.includes("ruguoapp.com"))) {
+  if (u.startsWith("http://") && (u.includes("sinaimg.cn") || u.includes("twimg.com") || u.includes("bsky.app") || u.includes("jike.city") || u.includes("ruguoapp.com") || u.includes("jellow.site"))) {
     u = `https://${u.slice("http://".length)}`;
   }
   if (u.includes("cdn.bsky.app/img/") && !/@(jpeg|jpg|png|webp)(\?|$)/i.test(u)) {
@@ -462,6 +463,8 @@ function needsProxyForHost(url: string, kind: "image" | "video"): boolean {
         host.endsWith(".ruguoapp.com") ||
         host === "okjike.com" ||
         host.endsWith(".okjike.com") ||
+        host === "jellow.site" ||
+        host.endsWith(".jellow.site") ||
         host === "xhscdn.com" ||
         host.endsWith(".xhscdn.com") ||
         host === "xiaohongshu.com" ||
@@ -486,6 +489,7 @@ function needsProxyForHost(url: string, kind: "image" | "video"): boolean {
  */
 export function resolveSocialMediaUrl(raw?: string | null, kind: "image" | "video" = "image"): string {
   if (!raw) return "";
+  if (raw.startsWith("jike-video://")) return raw;
   const canonical = normalizeCanonicalSocialUrl(raw);
   if (!canonical) return "";
   if (!/^https?:\/\//i.test(canonical)) return canonical;

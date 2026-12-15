@@ -30,8 +30,8 @@ test("设置页支持切换 5 套界面主题与浅色/深色/跟随系统，侧
 
   await app.waitFor("id:sidebar-color-mode-btn");
   await app.press("text:设置");
-  await app.waitFor("id:settings-nav-reading");
-  await app.press("id:settings-nav-reading");
+  await app.waitFor("id:settings-nav-appearance");
+  await app.press("id:settings-nav-appearance");
   await app.waitFor("id:settings-appearance-card");
   await app.waitFor("text:外观与主题");
 

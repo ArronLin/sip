@@ -8,10 +8,10 @@ assets/hackerbooks.bin: 由打包脚本生成，不提交。公开版含六条�
 assets/starter-books/covers/catalog.json: 记录六张封面的来源、许可与哈希。
 src/hackerbooks.rs: 按键读取内置书目。与发现页、推荐池和封面服务共用一份索引。
 assets/independent-blogs.json: Offline catalog of 1,342 Chinese independent blogs with RSS URLs and tags.
-src/lib.rs: 声明 study 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
-src/router.rs: 将 /media/study 交给 study 模块。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点。提供 `/ai/stream` 队列状态、`/ai/cancel` 任务取消与 `/agents/models`、`/agents/pool/{status,reset}` 路由。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
-src/state.rs: 打开单集库后注册快照触发器。Process-global Tokio runtime, SipRssDb SQLite handle, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), live LLM delta & queue status stream hub (`LlmStreamSink` / `streams` / `stream_statuses`), translation abort registry, and background task progress registry.
-src/rss_db.rs: 持久化分组顺序、各频道倍速和精读语速，以及外文默认双语模式/排印顺序/样式配置。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
+src/lib.rs: 声明 study 与 hn/hn_discussion 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
+src/router.rs: 将 /media/study 交给 study 模块。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点、`/social/jike-following`、`/social/jike-video` 与 `/hn/*`（榜单、讨论缓存、AI 总结、评论翻译）端点。提供 `/ai/stream` 队列状态、`/ai/cancel` 任务取消与 `/agents/models`、`/agents/pool/{status,reset}` 路由。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, HN, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
+src/state.rs: 打开单集库后注册快照触发器。Process-global Tokio runtime, SipRssDb SQLite handle, SubCast CoreCtx, 0600 local API key store (`keys.local.json`), bounded 512-entry in-memory preview article cache & unified `resolve_article`/`resolve_article_or_cache` resolver, live LLM delta & queue status stream hub (`LlmStreamSink` / `streams` / `stream_statuses`), translation abort registry, and background task progress registry.
+src/rss_db.rs: 持久化分组顺序、各频道倍速和精读语速、外文默认双语模式/排印顺序/样式配置，以及 `hn_origin`/`hn_source_mode` 与 `hn_discussions` 讨论缓存表。 Local SQLite persistence for personal RSS feeds, cached Qiaomu/personal/Obsidian articles, unified article_meta (labels/docNote/triage), read/bookmark markers, W3C-extended highlights, local `behavior_events` signals, persisted article AI chat histories (`article_chat:{id}`), article XHS card caches, and SipSettings.
 src/obsidian_db.rs: 保存本地文件夹、划线和笔记。重命名只更新数据库。取消订阅保留笔记。
 src/obsidian_source.rs: 读取 Obsidian 目录建议。确认后索引 Markdown 与划线。监听文件变化，按偏好写回。
 src/query_dsl.rs: 解析文章搜索、划线筛选和导出条件。
@@ -22,13 +22,13 @@ src/mcp_server.rs: Embedded local MCP 2025-03-26 JSON-RPC 2.0 Streamable HTTP se
 src/rss_api.rs: Qiaomu RSS public API client (https://rss.qiaomu.ai), priority-ordered full-text RSS 2.0/Atom 1.0 XML parser (content before summary + multi-node CDATA/XHTML), non-mutating RSS feed preview, and OPML 2.0 import/export.
 src/discovery.rs: Offline/online discovery catalog unifying Qiaomu featured feeds, WeChat RSS, 1,342 independent blogs, and SubCast video/podcast picks.
 src/knowledge.rs: 汇总文章、书籍和媒体划线。内嵌词典 `assets/dict/en.json`（零外部仓库路径依赖）。生词与原句出处一起保存。
-src/cards.rs: 将文章和播客分页绘制为卡片。复用 card_art 字体与绘图函数。
+src/cards.rs: 将文章、社交动态、预览剪藏和播客分页绘制为卡片（支持结构化社交引用/外链/多图提取与防盗链 Referer 下载）。复用 card_art 字体与绘图函数。
 src/models_catalog.rs: Remote LLM catalog fetcher (`/settings/fetch-models`) querying Google Gemini native `/v1beta/models` (with `models/` normalization, pagination, filtering & Gemini 4 newest-first ranking), OpenRouter, OpenAI-compatible gateways, Anthropic, and Ollama `/api/tags`.
 src/recommend_pool.rs: External discovery candidate pool (unsubscribed Featured/WeChat/1,342 Independent Blogs, 62 SubCast Video/Podcast picks, and embedded Hacker Books rankings) backing infinite "换一批" rotation.
 src/reading_cache.rs: 按账号和书籍隔离资料、目录与热门划线。汇总并清理原生缓存。
 src/transcript_history.rs: 保存字幕来源选择、时间映射和手动偏移。 字幕覆盖前保存每集上一版。事务交换字幕、译文、导读与精读。随单集删除快照。
 src/transcription.rs: 约束单集任务并发。按阶段上报进度与剩余时间。转发停止和分段暂停。
-src/media.rs: 返回字幕版本和离线路径。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。精读长文按 articleProvider 路由并归一化 Gemini 设置，支持本地 Agent 模型拉取、池状态/重置与任务取消。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled).
+src/media.rs: 返回字幕版本和离线路径。补译时只合并同版目标行。 单集详情返回上一版标识。同一单集共用转写任务。重新识别跳过共享字幕。按发布时间混排节目。分开本地模型与云端配置。精读长文按 articleProvider 路由并归一化 Gemini 设置，支持本地 Agent 模型拉取、池状态/重置与任务取消；`ask_article` 自动注入 `hn_discussions` 社区讨论与精选评论上下文。 SubCast bridge for live YouTube/Apple Podcasts search, show preview (keep_preview), two-way community shared transcripts/translations/deep-read articles/guides, progressive batch subtitle translation & single-line retranslate, cached bilingual list titles, multi-engine ASR (with qwen3-asr default + CrispASR prewarm), AI deep-read/guide/Q&A, local CLI agents, TTS preview, and unified settings (merging user-added custom provider models + crispasrInstalled).
 src/book_db.rs: 新增 WebDAV 同步字段、同步墓碑表与释放本地缓存。Local SQLite persistence (`sip-books.db`) for Bookshelf items (including rich metadata & attached audio paths), reading progress/timer, named bookmarks, per-book AI chat sessions & drafts, 20 custom quick prompts, appearance/watch-folder preferences KV, and 6 bundled public-domain starter EPUB seeding with deletion guard.
 src/webdav_client.rs: 统一同步传输层（SyncTransport），封装纯 Rust RFC 4918 WebDAV 客户端（含并发限流与坚果云 429 退避）、零配置本机云盘文件夹驱动（LocalSyncClient 原子写入）与 macOS 云盘目录自动探测（iCloud/坚果云本地盘/OneDrive/Dropbox）。
 src/book_webdav.rs: 书籍云同步双向引擎（同时支持本机云盘文件夹与 WebDAV 且数据格式 100% 互通），合并原件、封面、进度、书签、划线、伴读对话与草稿，支持按需下载、可选递归子文件夹扫描、云端目录浏览挑书导入与单书指纹跳读优化。
@@ -44,7 +44,7 @@ src/book_tools.rs: Local book/cover/font importers (copy & link modes), native r
 src/recommender.rs: Pure-local privacy-first cross-media recommender (`/recommend/feed`, `/recommend/event`) with bilingual CJK+EN tokenizer, TF-IDF cosine similarity, Bayesian source affinity, media-aware decay, MMR diversity reranking, 15% serendipity exploration slots, and explainable local reason tags.
 
 src/weread_policy.rs: 按书记录暂停或隐藏。恢复时保留旧笔记。
-src/walk_translation.rs: 缓存标题与摘要译文及文章逐段上下文 AI 优先双语翻译（独立 `bilingual-ai-v2` 缓存键、严格 1:1 JSON 阵列对齐、复用已配置的翻译/聊天 AI 模型并以 Google 翻译作为兜底）。
+src/walk_translation.rs: 缓存标题与摘要译文及文章逐段上下文 AI 优先双语翻译（独立 `bilingual-ai-v2` 缓存键、严格 1:1 JSON 阵列对齐、复用已配置的翻译/聊天 AI 模型并以 Google 翻译作为兜底），并提供 `translate_lines_batch` 供 HN 评论批量翻译复用。
 src/card_art.rs: 共用字体、颜色、文字度量、绘图与 PNG 编码。
 src/quote_poster.rs: 为无浏览器测试提供原生图片渲染。独立保存接口按用户选择写入图片。
 
@@ -55,10 +55,12 @@ src/cohere_worker.rs: 加载 transcribe.cpp。切分语音，把词时间换算�
 assets/transcribe-macos-arm64/: 内置 Apple 芯片运行库和许可声明。权重按需下载。
 
 src/study.rs: 复用 SubCast 的字幕轨、章节、自动校准、离线下载和片段识别。按版本写入单句校订，按播放时间提取原声。
-src/social.rs: 全平台连接器注册表（X / 微博 / Bluesky / 即刻 / 知乎 / Reddit / GitHub / Hacker News / Mastodon / Substack / V2EX / 小红书 / Threads / B 站 / RSSHub），含即刻 `api.ruguoapp.com` Token 直连与自动刷新、知乎 `z_c0` 扫码直连、Reddit/GitHub/HN Algolia/V2EX/Substack 免登录原生解析、`/social/clip-url` 单篇正文抓取与全平台精选推荐。
+src/social.rs: 全平台连接器注册表（X / 微博 / Bluesky / 即刻 / 知乎 / Reddit / GitHub / Hacker News / Mastodon / Substack / V2EX / 小红书 / Threads / B 站 / RSSHub），含即刻 `api.ruguoapp.com` Token 直连与自动刷新、即刻全站搜即友与圈子、`/topic/:id` 圈子订阅、关注列表导入（`/social/jike-following`）及 `/1.0/mediaMeta/interactive` 视频地址解析（`/social/jike-video`）与转发媒体提取、知乎 `z_c0` 扫码直连、Reddit/GitHub/V2EX/Substack 免登录原生解析、`SocialPostMeta.hn` 扩展字段、HN 委托 `hn`/`hn_discussion` 双轨引擎与单篇剪藏、`/social/clip-url` 单篇正文抓取、统一社交/文章 AI 上下文格式化（`format_article_content_with_social` / `build_article_ai_material`）与全平台精选推荐。
+src/hn.rs: Hacker News 双轨引擎核心模型、主题元数据、升温榜/产品雷达/最佳评论启发式算法，以及云端快照（`hn.qiaomu.ai`）+ 本机 Algolia/Firebase 兜底榜单拉取。
+src/hn_discussion.rs: Hacker News 讨论与前 24 条评论双轨拉取、SQLite `hn_discussions` 持久化缓存、本机 AI 中文讨论速读生成、批量评论中文翻译、单帖剪藏及 AI 伴读上下文格式化。
 src/x_client.rs: X Cookie 直连 GraphQL 引擎（UserByScreenName、UserTweets、Bookmarks、DeleteBookmark），适配 2026 `/core/` 用户资料与 `/avatar/image_url` 头像路径、`video_info/variants` MP4 视频流提取、`t.co` 外链与 Link Card 展开，内置动态 queryId 自愈与四道防风控护栏（缺失头像或过期代理缓存自动跳过冷却）。
-src/wk_cookies.rs: 封装 macOS 原生 WKHTTPCookieStore 读取与清理，自动提取 X `auth_token`/`ct0`、微博 `SUB`、即刻 `x-jike-access-token` 与知乎 `z_c0` 登录态。
-src/macos_cookies.m: macOS Objective-C WebKit 桥接，主队列安全读取 `WKWebsiteDataStore.defaultDataStore` Cookie 并按域名清除 Cookie 与 `localStorage`/`sessionStorage`。
+src/wk_cookies.rs: 封装 macOS 原生 WKWebView 会话（Cookie 读取清理与离屏 `fetch_page_via_wkwebview` 提取），自动提取 X / 微博 / 即刻 / 知乎 / 小红书登录态。
+src/macos_cookies.m: macOS Objective-C WebKit 桥接，主队列安全读取/清理 `WKWebsiteDataStore.defaultDataStore` Cookie 与存储，并提供 `sip_wk_fetch_page_json` 离屏 SPA 页面提取。
 src/stats.rs: 聚合播客视频、电子书、微信读书、文章、动态、金句与生词数据。记录跨模态学习心跳并生成 AI 学习画像。
 
 src/x_bookmarks.rs: X 书签 SQLite 持久化（元数据、墓碑防复活、待取消队列、多账号状态）、多格式 JSON 标准化解析、推文/X Article 富文本渲染与结构化 SocialPostMeta（含旧书签图片兜底补全）。

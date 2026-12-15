@@ -1,0 +1,531 @@
+/**
+ * [INPUT]: SelectionSettings 配置常用、更多和隐藏。ArtRatio/ArtToggle 配置金句海报。FONT_OPTIONS 提供中文字体。depends on nsh primitives (signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
+ * [OUTPUT]: exports SettingsReadingSection unifying Typography & Layout, Bilingual & Selection Translation Defaults, Selection Toolbar, and Poster/Card Export Directories
+ * [POS]: Mounted as Settings › 阅读、双语与输出 inside SettingsView
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+import { signal, Text, View } from "nsh";
+import { Input } from "nsh/base";
+import { sipApi } from "../api/client";
+import {
+  notify,
+  sipSettings,
+  unifiedSettings,
+  updateSipTypography,
+} from "../store/appStore";
+import { bookAppearance, updateBookAppearance } from "../store/bookStore";
+import { FONT_OPTIONS } from "../utils/fonts";
+import { SIP_ACCENT } from "../utils/tokens";
+import { ArtRatio, ArtToggle } from "./ArtControls";
+import {
+  Check,
+  Columns2,
+  Ico,
+  ImageIcon,
+  Languages,
+  Rows2,
+  SlidersHorizontal,
+} from "./Icons";
+import { SelectionSettings } from "./SelectionTools";
+import { SipButton } from "./SipButton";
+
+export function SettingsReadingSection() {
+  const s = sipSettings;
+  const cfg = unifiedSettings()?.sip;
+  const logo = signal(cfg?.posterShowLogo !== false);
+  const auto = signal(cfg?.posterAutoSave === true);
+  const ratio = signal(cfg?.posterRatio || "3:4");
+  const folder = signal(cfg?.posterDirectory || "");
+  const cardDirInput = signal(
+    typeof unifiedSettings()?.subcast?.sipCardExportDir === "string"
+      ? String(unifiedSettings()!.subcast.sipCardExportDir)
+      : ""
+  );
+  const savingExport = signal(false);
+  const savedExport = signal(false);
+
+  async function savePosterPatch(patch: {
+    posterRatio?: string;
+    posterShowLogo?: boolean;
+    posterAutoSave?: boolean;
+  }) {
+    const u = unifiedSettings();
+    if (!u) return;
+    try {
+      const saved = await sipApi.saveSettings({
+        sip: { ...u.sip, ...patch },
+      });
+      unifiedSettings.set(saved);
+    } catch (e) {
+      notify(`保存失败：${String(e)}`, "error");
+    }
+  }
+
+  async function saveExportDirs() {
+    const u = unifiedSettings();
+    if (!u || savingExport()) return;
+    savingExport.set(true);
+    try {
+      const saved = await sipApi.saveSettings({
+        sip: {
+          ...u.sip,
+          posterAutoSave: auto(),
+          posterShowLogo: logo(),
+          posterRatio: ratio(),
+          posterDirectory: folder().trim(),
+        },
+        subcast: {
+          ...u.subcast,
+          sipCardExportDir: cardDirInput().trim(),
+        },
+      });
+      unifiedSettings.set(saved);
+      savedExport.set(true);
+      setTimeout(() => savedExport.set(false), 2400);
+      notify("海报与卡片导出设置已保存");
+    } catch (e) {
+      notify(`保存失败：${String(e)}`, "error");
+    } finally {
+      savingExport.set(false);
+    }
+  }
+
+  return (
+    <View class="gap-5">
+      {/* Typography & Media Layout Card */}
+      <View class="rounded-2xl border border-border bg-card p-5 gap-4">
+        <View class="flex-row items-center gap-2">
+          <Ico icon={SlidersHorizontal} size={14} class={SIP_ACCENT.icon} />
+          <Text class="text-[14px] font-semibold text-foreground">正文与字幕排版</Text>
+        </View>
+
+        <View class="flex-row flex-wrap gap-2">
+          <Each of={FONT_OPTIONS}>
+            {(f) => {
+              const active = () => s().fontFamily === f().id;
+              return (
+                <View
+                  onPress={() => void updateSipTypography({ fontFamily: f().id })}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class={
+                    active()
+                      ? "rounded-xl border border-transparent bg-primary hover:opacity-90 px-3.5 py-2 items-center justify-center active:opacity-75"
+                      : "rounded-xl border border-border bg-sidebar hover:bg-accent px-3.5 py-2 items-center justify-center active:opacity-75"
+                  }
+                >
+                  <Text
+                    class={
+                      active()
+                        ? "text-[12px] font-medium text-primary-foreground"
+                        : "text-[12px] text-muted-foreground"
+                    }
+                  >
+                    {f().label}
+                  </Text>
+                </View>
+              );
+            }}
+          </Each>
+        </View>
+
+        <View class="flex-row flex-wrap items-end gap-6 pt-1">
+          <View class="gap-1.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">正文字号</Text>
+            <View class="flex-row items-center gap-2">
+              <View
+                onPress={() => void updateSipTypography({ fontSize: Math.max(14, s().fontSize - 1) })}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3 py-1"
+              >
+                <Text class="text-[12px] text-foreground">A-</Text>
+              </View>
+              <Text class="text-[12px] font-mono text-foreground">{s().fontSize}px</Text>
+              <View
+                onPress={() => void updateSipTypography({ fontSize: Math.min(24, s().fontSize + 1) })}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3 py-1"
+              >
+                <Text class="text-[12px] text-foreground">A+</Text>
+              </View>
+            </View>
+          </View>
+
+          <View class="gap-1.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">字幕字号</Text>
+            <View class="flex-row items-center gap-2">
+              <View
+                onPress={() =>
+                  void updateSipTypography({
+                    subtitleFontSize: Math.max(12, (s().subtitleFontSize || 15) - 1),
+                  })
+                }
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3 py-1"
+              >
+                <Text class="text-[12px] text-foreground">A-</Text>
+              </View>
+              <Text class="text-[12px] font-mono text-foreground">
+                {s().subtitleFontSize || 15}px
+              </Text>
+              <View
+                onPress={() =>
+                  void updateSipTypography({
+                    subtitleFontSize: Math.min(22, (s().subtitleFontSize || 15) + 1),
+                  })
+                }
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg border border-border hover:bg-accent active:opacity-75 px-3 py-1"
+              >
+                <Text class="text-[12px] text-foreground">A+</Text>
+              </View>
+            </View>
+          </View>
+
+          <View class="gap-1.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">视频与字幕布局</Text>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <View
+                onPress={() =>
+                  void updateSipTypography({
+                    videoSubtitleOverlay: !(s().videoSubtitleOverlay !== false),
+                  })
+                }
+                role="button"
+                style={{ cursor: "pointer" }}
+                class={
+                  s().videoSubtitleOverlay !== false
+                    ? "flex-row items-center gap-1.5 rounded-lg border border-transparent bg-primary px-3 py-1.5 active:opacity-75"
+                    : "flex-row items-center gap-1.5 rounded-lg border border-border bg-sidebar hover:bg-accent px-3 py-1.5 active:opacity-75"
+                }
+              >
+                <If when={s().videoSubtitleOverlay !== false}>
+                  <Ico icon={Check} size={11} class="text-emerald-300 dark:text-emerald-700" />
+                </If>
+                <Text
+                  class={
+                    s().videoSubtitleOverlay !== false
+                      ? "text-[12px] font-medium text-primary-foreground"
+                      : "text-[12px] text-muted-foreground"
+                  }
+                >
+                  画面叠加双语字幕
+                </Text>
+              </View>
+
+              <View
+                onPress={() =>
+                  void updateSipTypography({
+                    mediaLayout: s().mediaLayout === "below" ? "side" : "below",
+                  })
+                }
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="flex-row items-center gap-1.5 rounded-lg border border-border bg-sidebar hover:bg-accent active:opacity-75 px-3 py-1.5"
+              >
+                <Ico
+                  icon={s().mediaLayout === "below" ? Rows2 : Columns2}
+                  size={12}
+                  class="text-muted-foreground"
+                />
+                <Text class="text-[12px] text-muted-foreground">
+                  {s().mediaLayout === "below" ? "上播下字幕" : "左播右字幕"}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+      </View>
+
+      {/* Bilingual & Selection Translation Defaults Card */}
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3.5">
+        <View class="flex-row items-center gap-2">
+          <Ico icon={Languages} size={14} class={SIP_ACCENT.icon} />
+          <Text class="text-[14px] font-semibold text-foreground">双语对照与划词翻译</Text>
+        </View>
+
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
+          <View class="gap-0.5">
+            <Text class="text-[12.5px] font-medium text-foreground">外文默认显示模式</Text>
+            <Text class="text-[11px] text-muted-foreground">
+              阅读非中文文章或动态时默认套用，随时可用顶栏或按 T 切换
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
+            <Each
+              of={[
+                { id: "bilingual" as const, label: "双语对照" },
+                { id: "zh" as const, label: "仅中文" },
+                { id: "orig" as const, label: "仅原文" },
+              ]}
+            >
+              {(opt) => {
+                const curMode = () =>
+                  s().bilingualDefaultMode ?? (s().autoBilingual === false ? "orig" : "bilingual");
+                const active = () => curMode() === opt().id;
+                return (
+                  <View
+                    testID={
+                      opt().id === "bilingual"
+                        ? "toggle-auto-bilingual"
+                        : `default-bilingual-${opt().id}`
+                    }
+                    onPress={() =>
+                      void updateSipTypography({
+                        bilingualDefaultMode: opt().id,
+                        autoBilingual: opt().id !== "orig",
+                      })
+                    }
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-card border border-border px-2.5 py-1"
+                        : "rounded-md border border-transparent px-2.5 py-1 hover:opacity-85 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11.5px] font-medium text-foreground"
+                          : "text-[11.5px] text-muted-foreground"
+                      }
+                    >
+                      {opt().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+
+        <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+          <Text class="text-[12.5px] text-muted-foreground">默认译文排印样式</Text>
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
+            <Each
+              of={[
+                { id: "subtle" as const, label: "雅致纯排" },
+                { id: "tint" as const, label: "温润批注" },
+                { id: "paper" as const, label: "柔纸微底" },
+                { id: "blur" as const, label: "学习遮罩" },
+              ]}
+            >
+              {(opt) => {
+                const active = () => (s().bilingualStyle ?? "subtle") === opt().id;
+                return (
+                  <View
+                    onPress={() => void updateSipTypography({ bilingualStyle: opt().id })}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-card border border-border px-2.5 py-1"
+                        : "rounded-md border border-transparent px-2.5 py-1 hover:opacity-85 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11.5px] font-medium text-foreground"
+                          : "text-[11.5px] text-muted-foreground"
+                      }
+                    >
+                      {opt().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+
+        <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+          <Text class="text-[12.5px] text-muted-foreground">字幕双语顺序</Text>
+          <View class="flex-row items-center gap-1 rounded-lg bg-muted p-0.5">
+            <Each
+              of={[
+                { id: "zh-first" as const, label: "中文在上" },
+                { id: "orig-first" as const, label: "原文在上" },
+              ]}
+            >
+              {(opt) => {
+                const active = () => (s().subtitleOrder ?? "zh-first") === opt().id;
+                return (
+                  <View
+                    onPress={() => void updateSipTypography({ subtitleOrder: opt().id })}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-card border border-border px-2.5 py-1"
+                        : "rounded-md border border-transparent px-2.5 py-1 hover:opacity-85 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11.5px] font-medium text-foreground"
+                          : "text-[11.5px] text-muted-foreground"
+                      }
+                    >
+                      {opt().label}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+
+        <View class="flex-row flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+          <Text class="text-[12.5px] text-muted-foreground">划词翻译引擎</Text>
+          <View class="flex-row gap-1.5">
+            <SipButton
+              label="Google 翻译"
+              size="xs"
+              variant={() => (bookAppearance().translateEngine === "google" ? "primary" : "secondary")}
+              onPress={() => void updateBookAppearance({ translateEngine: "google" })}
+            />
+            <SipButton
+              label="AI 语境翻译"
+              size="xs"
+              variant={() => (bookAppearance().translateEngine === "ai" ? "primary" : "secondary")}
+              onPress={() => void updateBookAppearance({ translateEngine: "ai" })}
+            />
+          </View>
+        </View>
+
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
+          <Text class="text-[12.5px] text-muted-foreground">划词目标语言</Text>
+          <View class="flex-row flex-wrap gap-1.5">
+            {(
+              [
+                ["zh-CN", "简体中文"],
+                ["zh-TW", "繁體中文"],
+                ["en", "English"],
+                ["ja", "日本語"],
+              ] as const
+            ).map(([code, lbl]) => (
+              <SipButton
+                label={lbl}
+                size="xs"
+                variant={() => (bookAppearance().translateTo === code ? "primary" : "secondary")}
+                onPress={() => void updateBookAppearance({ translateTo: code })}
+              />
+            ))}
+          </View>
+        </View>
+      </View>
+
+      {/* Selection Toolbar Card */}
+      <View class="rounded-2xl border border-border bg-card p-5 gap-2">
+        <SelectionSettings />
+      </View>
+
+      {/* Poster & Card Export Card */}
+      <View class="rounded-2xl border border-border bg-card p-5 gap-4">
+        <View class="flex-row items-center gap-2">
+          <Ico icon={ImageIcon} size={14} class={SIP_ACCENT.icon} />
+          <Text class="text-[14px] font-semibold text-foreground">金句海报与卡片导出</Text>
+        </View>
+
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[12.5px] text-muted-foreground">海报默认比例</Text>
+          <ArtRatio
+            value={ratio}
+            change={(v) => {
+              ratio.set(v);
+              void savePosterPatch({ posterRatio: v });
+            }}
+          />
+        </View>
+
+        <ArtToggle
+          id="settings-logo"
+          label="默认显示 Sip 标志"
+          value={logo}
+          change={(v) => {
+            logo.set(v);
+            void savePosterPatch({ posterShowLogo: v });
+          }}
+        />
+        <ArtToggle
+          id="settings-auto"
+          label="关闭预览时自动保存最后一张"
+          value={auto}
+          change={(v) => {
+            auto.set(v);
+            void savePosterPatch({ posterAutoSave: v });
+          }}
+        />
+
+        <View class="flex-row gap-3 pt-1 border-t border-border">
+          <View class="flex-1 gap-1.5">
+            <View class="flex-row items-center justify-between">
+              <Text class="text-[11.5px] font-medium text-muted-foreground">海报保存目录</Text>
+              <View
+                onPress={() => void sipApi.openSystemPath(folder().trim() || "~/Downloads")}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-md px-1.5 py-0.5 hover:bg-accent"
+              >
+                <Text class="text-[11px] font-medium text-sip-accent">在访达中打开</Text>
+              </View>
+            </View>
+            <View class="rounded-xl border border-border bg-sidebar px-3 py-1.5">
+              <Input
+                value={folder()}
+                placeholder="~/Downloads"
+                onChange={(e) => folder.set(e.value)}
+                class="text-[12.5px] text-foreground"
+              />
+            </View>
+          </View>
+
+          <View class="flex-1 gap-1.5">
+            <View class="flex-row items-center justify-between">
+              <Text class="text-[11.5px] font-medium text-muted-foreground">知识卡片导出目录</Text>
+              <View
+                onPress={() =>
+                  void sipApi.openSystemPath(cardDirInput().trim() || "~/Downloads/Sip卡片")
+                }
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-md px-1.5 py-0.5 hover:bg-accent"
+              >
+                <Text class="text-[11px] font-medium text-sip-accent">在访达中打开</Text>
+              </View>
+            </View>
+            <View class="rounded-xl border border-border bg-sidebar px-3 py-1.5">
+              <Input
+                value={cardDirInput()}
+                placeholder="~/Downloads/Sip卡片"
+                onChange={(e) => cardDirInput.set(e.value)}
+                class="text-[12.5px] text-foreground"
+              />
+            </View>
+          </View>
+        </View>
+
+        <View class="flex-row justify-end">
+          <SipButton
+            testID="reading-export-save"
+            label="保存导出目录"
+            loadingLabel="保存中…"
+            doneLabel="已保存"
+            size="sm"
+            variant="primary"
+            loading={savingExport}
+            done={savedExport}
+            onPress={() => void saveExportDirs()}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}

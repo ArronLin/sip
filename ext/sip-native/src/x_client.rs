@@ -1020,6 +1020,7 @@ pub fn parse_graphql_user_tweets(
             reposts: legacy.get("retweet_count").and_then(Value::as_i64).unwrap_or(0),
             replies: legacy.get("reply_count").and_then(Value::as_i64).unwrap_or(0),
             is_repost,
+            hn: None,
         };
 
         let summary_text = if !clean_text.is_empty() {

@@ -36,17 +36,19 @@ test("目录与侧栏订阅分离，探索发现和设置页支持统一管理�
   await app.press("id:discover-back-overview-btn");
   await app.waitFor("text:乔木精选推荐栏目");
 
-  // 2. 验证 Cmd+K 输入关键词直接回车触发搜索（不再死路提示未找到）
+  // 2. 验证 Cmd+K 形态 2：输入关键词进入宽屏发现式搜索画布，回车原地搜不误跳，点击卡片打开文章
   await app.press("id:sidebar-cmd-btn");
   await app.waitFor("id:command-input");
   await app.type("id:command-input", "信息源");
-  await app.waitFor("id:cmd-search-local");
+  await app.waitFor("id:cmd-hit-article-art-1");
   await app.keyboard.press("enter");
+  expect(app.shows("id:command-input")).toBe(true);
+  await app.press("id:cmd-hit-article-art-1");
   await app.waitFor("text:AI 信息源怎么只留高信噪比");
 
   // 3. 验证设置页「显示 X 书签」开关能立即控制侧栏显隐
   await app.keyboard.press("mod+,");
-  await app.press("id:settings-nav-reading");
+  await app.press("id:settings-nav-appearance");
   await app.waitFor("id:toggle-show-x-bookmarks");
   expect(app.shows("id:sidebar-x-bookmarks-btn")).toBe(true);
   await app.press("id:toggle-show-x-bookmarks");
@@ -81,11 +83,19 @@ test("目录与侧栏订阅分离，探索发现和设置页支持统一管理�
   await app.waitFor("text:Simon Willison");
   await app.waitFor("text:Next Token");
 
-  // 5. 验证 0-Tab Cmd+K：发现博主原地订阅不关窗、> 纯命令模式、智能链接直达
+  // 5. 验证 形态 2 宽屏 Cmd+K：浮层内 PreviewDrawer 预览与返回不丢结果、原地订阅不关窗、> 纯命令模式、智能链接直达
   await app.press("id:sidebar-cmd-btn");
   await app.waitFor("id:command-input");
   await app.type("id:command-input", "karpathy");
   await app.waitFor("text:Andrej Karpathy");
+  await app.waitFor("id:cmd-discover-preview-soc-x-karpathy");
+  await app.press("id:cmd-discover-preview-soc-x-karpathy");
+  await app.waitFor("id:discover-preview-panel");
+  await app.waitFor("text:返回搜索结果");
+  await app.press("id:preview-back-btn");
+  await app.waitFor("id:command-input");
+  await app.waitFor("text:Andrej Karpathy");
+
   await app.waitFor("id:cmd-discover-sub-soc-x-karpathy");
   await app.press("id:cmd-discover-sub-soc-x-karpathy");
   await app.waitFor("text:已订阅");

@@ -89,9 +89,7 @@ fn guess_image_mime(url: &str, content_type: Option<&str>) -> String {
 /// Builds a self-contained single-file HTML snapshot with inlined base64 images so articles survive link rot.
 pub async fn archive_article_offline(state: &SipState, article_id: &str) -> Result<Value> {
     let art = state
-        .rss_db
-        .lock()
-        .get_article(article_id)?
+        .resolve_article(article_id)?
         .ok_or_else(|| anyhow!("文章不存在：{article_id}"))?;
 
     let mut body_html = art

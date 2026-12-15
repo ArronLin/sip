@@ -80,6 +80,41 @@ export function SocialLoginDialog(props: {
           // Page may be navigating or evaluate unavailable; fall back to cookie store check.
         }
       }
+      if (p === "xiaohongshu" && webViewRef) {
+        try {
+          const authCheck = await webViewRef.evaluate(
+            `(() => {
+              try {
+                const unwrap = (v) => (v && typeof v === "object" ? (v._value ?? v.value ?? v._rawValue ?? v) : v);
+                const st = window.__INITIAL_STATE__ || {};
+                const u = st.user || {};
+                const info = unwrap(u.userInfo) || {};
+                const hasUid = typeof info.userId === "string" && info.userId.trim().length > 0 && !info.guest;
+                const hasSidebarProfile = Boolean(document.querySelector('.user.side-bar-component a[href*="/user/profile/"]'));
+                const hasLoginWall = Boolean(document.querySelector('.login-container, .login-modal'));
+                return { loggedIn: unwrap(u.loggedIn) === true || (hasUid && !hasLoginWall) || (hasSidebarProfile && !hasLoginWall) };
+              } catch {
+                return { loggedIn: false };
+              }
+            })()`,
+            { timeout: 2500 }
+          );
+          const v = authCheck?.value;
+          const loggedIn =
+            Boolean(v && typeof v === "object" && !Array.isArray(v) && (v as Record<string, unknown>).loggedIn);
+          if (!loggedIn) {
+            if (manual) {
+              statusText.set("当前仍为小红书访客态，请先使用小红书 App 扫码完成登录");
+            }
+            return;
+          }
+        } catch {
+          if (manual) {
+            statusText.set("正在等待小红书页面加载完成，请稍后重试");
+          }
+          return;
+        }
+      }
       const res = await sipApi.captureSocialCookie(p);
       if (res.captured) {
         capturedOnce = true;

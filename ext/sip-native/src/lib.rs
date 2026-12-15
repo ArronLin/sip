@@ -25,6 +25,8 @@ mod cards;
 mod quote_poster;
 mod discovery;
 mod hackerbooks;
+mod hn;
+mod hn_discussion;
 mod kindle_sync;
 mod knowledge;
 mod mcp_server;

@@ -168,7 +168,7 @@ pub fn find_ambient_connections(
     limit: usize,
 ) -> Result<Value> {
     let (seed_text, exclude_source_id) = if let Some(aid) = article_id.filter(|s| !s.is_empty()) {
-        let art = state.rss_db.lock().get_article(aid)?;
+        let art = state.resolve_article(aid)?;
         match art {
             Some(a) => {
                 let text = format!(

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。SocialAvatar 提供无头像时的平台首字头像占位。depends on nsh primitives, sipApi, appStore, Icons, format utilities, and DiscoverPreviewTarget
- * [OUTPUT]: 支持乔木精选、RSS、公众号与动态源在线预览（含一键订阅/退订、进入阅读与单篇直读）以及小宇宙单集完整列表预览。exports PreviewDrawer inline full-height preview view for SubCast Media shows (with playable episodes before subscribing), Social feeds, Qiaomu curated columns, and RSS/Blog/WeChat feeds
+ * [OUTPUT]: 支持乔木精选、RSS、公众号与动态源在线预览（含一键订阅/退订、进入阅读、嵌入式 Cmd+K 浮层回调与单篇直读）以及小宇宙单集完整列表预览。exports PreviewDrawer inline full-height preview view for SubCast Media shows (with playable episodes before subscribing), Social feeds, Qiaomu curated columns, and RSS/Blog/WeChat feeds
  * [POS]: Detail preview view rendered inside DiscoverView when inspecting a show, podcast, YouTube channel, or RSS feed
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -34,6 +34,7 @@ import {
   extractSocialThumbnail,
   inferSocialAuthPlatform,
   parseSocialMeta,
+  platformBadgeMeta,
   stripLegacyQuotedTail,
 } from "../utils/socialMeta";
 import {
@@ -59,6 +60,9 @@ function normUrl(u: string): string {
 export function PreviewDrawer(props: {
   target: () => DiscoverPreviewTarget;
   onBack: () => void;
+  backLabel?: string;
+  embedded?: boolean;
+  onOpenContent?: () => void;
 }) {
   const loading = signal(true);
   const refreshing = signal(false);
@@ -319,9 +323,9 @@ export function PreviewDrawer(props: {
     <View testID="discover-preview-panel" class="flex-1 flex-col bg-background overflow-hidden">
       {/* Top Breadcrumb Bar */}
       <View
-        desktop={{ windowDrag: true }}
+        desktop={props.embedded ? undefined : { windowDrag: true }}
         class="flex-row items-center justify-between px-8 border-b border-border bg-background"
-        style={{ paddingTop: 34, paddingBottom: 12 }}
+        style={{ paddingTop: props.embedded ? 12 : 34, paddingBottom: 12 }}
       >
         <View
           testID="preview-back-btn"
@@ -330,7 +334,9 @@ export function PreviewDrawer(props: {
           class="flex-row items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-accent active:opacity-75"
         >
           <Ico icon={ArrowLeft} size={14} class="text-muted-foreground" />
-          <Text class="text-[13px] font-medium text-foreground">返回探索发现</Text>
+          <Text class="text-[13px] font-medium text-foreground">
+            {props.backLabel || "返回探索发现"}
+          </Text>
         </View>
         <View class="flex-row items-center gap-2">
           <If when={refreshing()}>
@@ -401,19 +407,7 @@ export function PreviewDrawer(props: {
                       : props.target().kind === "qiaomu"
                         ? `乔木精选 · ${(props.target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>).divider}`
                       : props.target().kind === "social"
-                        ? socialPlatform() === "weibo"
-                          ? "微博博主"
-                          : socialPlatform() === "bluesky"
-                            ? "Bluesky"
-                            : socialPlatform() === "x"
-                              ? "X (Twitter)"
-                              : socialPlatform() === "xiaohongshu"
-                                ? "小红书"
-                                : socialPlatform() === "zhihu"
-                                  ? "知乎"
-                                  : socialPlatform() === "jike"
-                                    ? "即刻"
-                                    : "动态源"
+                        ? platformBadgeMeta(socialPlatform()).label
                         : previewShow()?.kind === "youtube" ||
                             (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
                           ? "YouTube 视频频道"
@@ -499,23 +493,30 @@ export function PreviewDrawer(props: {
                         onPress={() => {
                           if (props.target().kind === "media") {
                             const sub = subscribedMediaShow();
-                            if (sub) void selectChannel({ mode: "media", showId: sub.id, label: sub.title });
+                            if (sub) {
+                              props.onOpenContent?.();
+                              void selectChannel({ mode: "media", showId: sub.id, label: sub.title });
+                            }
                           } else if (props.target().kind === "social") {
                             const feed = subscribedPersonalFeed();
-                            if (feed)
+                            if (feed) {
+                              props.onOpenContent?.();
                               void selectChannel({
                                 mode: "social",
                                 feedId: feed.id,
                                 label: feed.title,
                               });
+                            }
                           } else {
                             const feed = subscribedPersonalFeed();
-                            if (feed)
+                            if (feed) {
+                              props.onOpenContent?.();
                               void selectChannel({
                                 mode: "personal",
                                 feedId: feed.id,
                                 label: feed.title,
                               });
+                            }
                           }
                         }}
                         role="button"
@@ -568,6 +569,7 @@ export function PreviewDrawer(props: {
                       testID="preview-qiaomu-open-stream"
                       onPress={() => {
                         const t = props.target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>;
+                        props.onOpenContent?.();
                         void selectChannel({ mode: "qiaomu", sourceId: t.sourceId, label: t.title });
                       }}
                       role="button"
@@ -601,6 +603,17 @@ export function PreviewDrawer(props: {
           <If when={!loading() && error()}>
             {(() => {
               const t = props.target();
+              const cleanErr = (error() || "").replace(/^Error:\s*/i, "");
+              const targetUrl =
+                t.kind === "social"
+                  ? t.input
+                  : t.kind === "rss"
+                    ? t.url
+                    : t.kind === "media"
+                      ? t.input
+                      : t.siteUrl || "";
+              const canOpenWeb = targetUrl.startsWith("http://") || targetUrl.startsWith("https://");
+              const needsRsshub = cleanErr.includes("RSSHub") || cleanErr.includes("rsshub.app");
               const authPlat = inferSocialAuthPlatform(
                 error(),
                 t.kind === "social" ? t.input : t.kind === "rss" ? t.url : null
@@ -619,10 +632,10 @@ export function PreviewDrawer(props: {
                           : "";
               return (
                 <View class="rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/25 p-5 flex-col gap-3">
-                  <Text class="text-[13px] text-rose-700 dark:text-rose-300">
-                    {`加载预览失败：${error()}`}
+                  <Text class="text-[13px] text-rose-700 dark:text-rose-300 leading-relaxed">
+                    {`加载预览失败：${cleanErr}`}
                   </Text>
-                  <View class="flex-row items-center gap-2">
+                  <View class="flex-row flex-wrap items-center gap-2">
                     <If when={Boolean(authPlat)}>
                       <View
                         onPress={() => loginPlatform.set(authPlat)}
@@ -635,15 +648,41 @@ export function PreviewDrawer(props: {
                         </Text>
                       </View>
                     </If>
+                    <If when={needsRsshub}>
+                      <View
+                        onPress={() => {
+                          props.onOpenContent?.();
+                          openSettingsPage("feeds");
+                        }}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="rounded-lg bg-primary px-3 py-1.5 hover:opacity-90 active:opacity-75"
+                      >
+                        <Text class="text-[12px] font-medium text-primary-foreground">
+                          配置自建 RSSHub
+                        </Text>
+                      </View>
+                    </If>
                     <View
                       onPress={() => attempt.update((n) => n + 1)}
                       role="button"
                       style={{ cursor: "pointer" }}
-                      class="flex-row items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5"
+                      class="flex-row items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5 hover:opacity-85 active:opacity-75"
                     >
                       <Ico icon={RefreshCw} size={12} class="text-rose-700 dark:text-rose-300" />
                       <Text class="text-[12px] font-medium text-rose-700 dark:text-rose-300">重试</Text>
                     </View>
+                    <If when={canOpenWeb}>
+                      <View
+                        onPress={() => void openUrl(targetUrl)}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 hover:bg-accent active:opacity-75"
+                      >
+                        <Ico icon={ExternalLink} size={12} class="text-muted-foreground" />
+                        <Text class="text-[12px] font-medium text-foreground">在浏览器打开</Text>
+                      </View>
+                    </If>
                   </View>
                 </View>
               );
@@ -675,7 +714,7 @@ export function PreviewDrawer(props: {
                 </If>
                 <View
                   testID="preview-social-config-btn"
-                  onPress={() => openSettingsPage("feeds")}
+                  onPress={() => openSettingsPage("social")}
                   role="button"
                   style={{ cursor: "pointer" }}
                   class="rounded-lg border border-amber-300/90 dark:border-amber-700 bg-white dark:bg-[#1E1C19] px-3 py-1.5 hover:bg-amber-50 dark:hover:bg-[#2A2620] active:opacity-75"
@@ -704,6 +743,7 @@ export function PreviewDrawer(props: {
                           previewEpisodes(),
                           props.target()
                         );
+                        props.onOpenContent?.();
                       } finally {
                         openingEpId.set(null);
                       }
@@ -794,6 +834,7 @@ export function PreviewDrawer(props: {
                             feedUrl,
                             t
                           );
+                          props.onOpenContent?.();
                         } finally {
                           openingArtId.set(null);
                         }

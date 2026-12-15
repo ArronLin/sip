@@ -32,6 +32,9 @@ import type {
   EpisodeDetail,
   GutenbergResult,
   HighlightItem,
+  HnDiscussionBundle,
+  HnTopicId,
+  JikeFollowingResult,
   KindleConfig,
   KindleSyncResult,
   LocalAgentInfo,
@@ -236,7 +239,8 @@ export const sipApi = {
     history: { role: string; content: string }[],
     providerId?: string,
     model?: string,
-    streamKey?: string
+    streamKey?: string,
+    article?: RssArticle
   ) =>
     rpc<{ answer: string; model: string; chat?: ChatTurn[] }>("/rss/article/ask", {
       id,
@@ -245,6 +249,7 @@ export const sipApi = {
       providerId,
       model,
       streamKey,
+      ...(article ? { article } : {}),
     }),
 
   clearArticleChat: (id: string) =>
@@ -375,7 +380,8 @@ export const sipApi = {
     providerId?: string,
     model?: string,
     fast = false,
-    cacheOnly = false
+    cacheOnly = false,
+    article?: RssArticle
   ) =>
     rpc<{
       slides: {
@@ -393,7 +399,15 @@ export const sipApi = {
       source: string;
       notGenerated?: boolean;
       themes: { id: string; name: string; tag: string; bg: string; accent: string; dark: boolean }[];
-    }>("/rss/xhs-generate", { id, regenerate, providerId, model, fast, cacheOnly }),
+    }>("/rss/xhs-generate", {
+      id,
+      regenerate,
+      providerId,
+      model,
+      fast,
+      cacheOnly,
+      ...(article ? { article } : {}),
+    }),
 
   renderXhsSlides: (opts: {
     slides: {
@@ -1175,13 +1189,25 @@ export const sipApi = {
     ),
 
   searchSocialPeople: (query: string, platform = "all") =>
-    rpc<{ results: SocialSearchPerson[]; curatedOnly: boolean; xLiveAvailable?: boolean }>(
+    rpc<{
+      results: SocialSearchPerson[];
+      curatedOnly: boolean;
+      xLiveAvailable?: boolean;
+      jikeLiveAvailable?: boolean;
+      jikeAuthExpired?: boolean;
+    }>(
       "/social/search",
       {
         query,
         platform,
       }
     ),
+
+  getJikeFollowing: (opts: { query?: string; refresh?: boolean } = {}) =>
+    rpc<JikeFollowingResult>("/social/jike-following", opts),
+
+  resolveJikeVideo: (input: string, postType?: string) =>
+    rpc<{ url: string; rawUrl?: string }>("/social/jike-video", { input, postType }),
 
   getReadwiseLeaderboard: (
     opts: { mode?: "threads" | "tweets"; query?: string; limit?: number; refresh?: boolean } = {}
@@ -1214,6 +1240,24 @@ export const sipApi = {
 
   refreshSocial: (feedId?: string) =>
     rpc<{ count?: number; feeds?: number; items?: number }>("/social/refresh", { feedId }),
+
+  // ── Hacker News Dual-Track Native Endpoints ───────────────────────────────
+  fetchHnStories: (opts: { topic: HnTopicId | string; feedId?: string }) =>
+    rpc<{
+      topic: string;
+      label: string;
+      sourceMode: "cloud" | "local" | string;
+      articles: RssArticle[];
+    }>("/hn/stories", opts),
+
+  fetchHnDiscussion: (hnId: string, forceRefresh = false) =>
+    rpc<HnDiscussionBundle>("/hn/discussion", { hnId, forceRefresh }),
+
+  generateHnDiscussion: (hnId: string, force = false) =>
+    rpc<HnDiscussionBundle>("/hn/discussion/generate", { hnId, force }),
+
+  translateHnComments: (hnId: string, force = false) =>
+    rpc<HnDiscussionBundle>("/hn/comments/translate", { hnId, force }),
 
   // ── Cross-Modal Learning Stats & Analytics ────────────────────────────────
   recordLearningHeartbeat: (opts: {

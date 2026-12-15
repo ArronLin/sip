@@ -1,14 +1,14 @@
 /**
- * [INPUT]: study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
- * [OUTPUT]: 提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新（`/rss/personal/batch`）、节目自定义改名（`/media/show/update`）与本地文件夹分组（`/obsidian/source/group`）。节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
+ * [INPUT]: study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, hn, hn_discussion, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
+ * [OUTPUT]: 提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新（`/rss/personal/batch`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。节目列表支持分页。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
  * [POS]: Single unified IPC router bridging TSX UI requests to Rust RSS/SubCast/AI modules
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::{
     ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools,
-    book_webdav, cards, discovery, kindle_sync, knowledge, mcp_server, media, obsidian_source,
-    recommender, rss_api, rss_db::RssDb, social, state::SipState, stats, web_archive, weread_sync,
-    x_bookmarks, x_sync_sources,
+    book_webdav, cards, discovery, hn, hn_discussion, kindle_sync, knowledge, mcp_server, media,
+    obsidian_source, recommender, rss_api, rss_db::RssDb, social, state::SipState, stats,
+    web_archive, weread_sync, x_bookmarks, x_sync_sources,
 };
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -170,11 +170,26 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("缺少文章 id"))?;
             let cached = state.rss_db.lock().get_article(id)?;
+            if cached.is_none() {
+                if let Some(preview_art) = state.get_preview_article(id) {
+                    let chat = state.rss_db.lock().get_article_chat(id);
+                    return Ok(serde_json::to_string(&json!({
+                        "article": preview_art,
+                        "chat": chat,
+                    }))?);
+                }
+            }
             let needs_remote = match &cached {
                 Some(a) if a.origin == "qiaomu" => {
                     a.content_html.is_none() || (!a.has_rewrite && !a.has_translation)
                 }
-                None => !id.starts_with("local:"),
+                None => {
+                    !id.starts_with("local:")
+                        && !id.starts_with("social:")
+                        && !id.starts_with("clip:")
+                        && !id.starts_with("preview:")
+                        && !id.starts_with("hn:")
+                }
                 _ => false,
             };
             let needs_personal_full_refresh = match &cached {
@@ -277,7 +292,8 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 }
             }
             let _ = obsidian_source::writeback_article_to_obsidian(&state, id);
-            let article = state.rss_db.lock().get_article(id)?;
+            state.update_preview_article_meta(id, labels.as_deref(), doc_note, triage_status);
+            let article = state.resolve_article(id)?;
             let all_labels = state.rss_db.lock().list_all_labels();
             json!({ "article": article, "allLabels": all_labels })
         }
@@ -553,6 +569,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                     .rss_db
                     .lock()
                     .update_article_versions(id, Some(&html), None, None, None);
+                state.update_preview_article_html(id, &html);
             }
             json!({ "contentHtml": html })
         }
@@ -792,6 +809,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .get("history")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
+            let article_fallback: Option<crate::rss_db::RssArticle> = payload
+                .get("article")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
             state.rt.block_on(media::ask_article(
                 &state,
                 id,
@@ -800,6 +820,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 provider_id,
                 model,
                 stream_key,
+                article_fallback,
             ))?
         }
         "/rss/article/chat-clear" => {
@@ -1079,6 +1100,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .unwrap_or(false);
             let provider_id = payload.get("providerId").and_then(Value::as_str);
             let model = payload.get("model").and_then(Value::as_str);
+            let article_fallback: Option<crate::rss_db::RssArticle> = payload
+                .get("article")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
             state.rt.block_on(cards::generate_article_xhs_slides(
                 &state,
                 id,
@@ -1087,6 +1111,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 cache_only,
                 provider_id,
                 model,
+                article_fallback,
             ))?
         }
         "/media/xhs-render" => state.rt.block_on(cards::render_xhs_slides(&payload))?,
@@ -1850,6 +1875,23 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .rt
                 .block_on(social::list_readwise_leaderboard(&state, mode, query, limit, refresh))?
         }
+        "/social/jike-following" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let refresh = payload.get("refresh").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .rt
+                .block_on(social::list_jike_following(&state, query, refresh))?
+        }
+        "/social/jike-video" => {
+            let input = payload
+                .get("input")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 input"))?;
+            let post_type = payload.get("postType").and_then(Value::as_str);
+            state
+                .rt
+                .block_on(social::resolve_jike_video_for_post(&state, input, post_type))?
+        }
         "/social/preview" => {
             let input = payload
                 .get("input")
@@ -1898,6 +1940,79 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                     Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items }))
                 }
             })?
+        }
+
+        // ── Hacker News Dual-Track Native Endpoints ──────────────────────────
+        "/hn/stories" => {
+            let topic = payload
+                .get("topic")
+                .and_then(Value::as_str)
+                .unwrap_or("frontpage");
+            let feed_id = payload
+                .get("feedId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("hn-topic:{topic}"));
+            let (label, _av, _site, mut articles, source_mode) = state
+                .rt
+                .block_on(hn::fetch_hn_topic_stories(&state, &feed_id, topic))?;
+            let hydrated: Vec<crate::rss_db::RssArticle> = {
+                let mut db = state.rss_db.lock();
+                let _ = db.upsert_articles(&articles);
+                articles
+                    .drain(..)
+                    .map(|a| db.get_article(&a.id).ok().flatten().unwrap_or(a))
+                    .collect()
+            };
+            json!({
+                "topic": topic,
+                "label": label,
+                "sourceMode": source_mode,
+                "articles": hydrated,
+            })
+        }
+        "/hn/discussion" => {
+            let hn_id = payload
+                .get("hnId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 hnId"))?;
+            let force_refresh = payload
+                .get("forceRefresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let bundle = state
+                .rt
+                .block_on(hn_discussion::get_hn_discussion(&state, hn_id, None, force_refresh))?;
+            serde_json::to_value(bundle)?
+        }
+        "/hn/discussion/generate" => {
+            let hn_id = payload
+                .get("hnId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 hnId"))?;
+            let force = payload
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let bundle = state
+                .rt
+                .block_on(hn_discussion::generate_hn_discussion_summary(&state, hn_id, force))?;
+            serde_json::to_value(bundle)?
+        }
+        "/hn/comments/translate" => {
+            let hn_id = payload
+                .get("hnId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 hnId"))?;
+            let force = payload
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let bundle = state
+                .rt
+                .block_on(hn_discussion::translate_hn_comments(&state, hn_id, force))?;
+            serde_json::to_value(bundle)?
         }
 
         // ── Cross-Modal Learning Stats & Analytics ───────────────────────────

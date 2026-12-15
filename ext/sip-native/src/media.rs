@@ -825,7 +825,7 @@ pub async fn ask_episode(
     Ok(json!({ "answer": answer, "chat": history }))
 }
 
-/// Unified AI Q&A / Summary / Translation for any RSS article using the selected LLM provider or local Agent.
+/// Unified AI Q&A / Summary / Translation for any RSS, Social, or Preview article using the selected LLM provider or local Agent.
 pub async fn ask_article(
     state: &SipState,
     article_id: &str,
@@ -834,11 +834,10 @@ pub async fn ask_article(
     provider_id: Option<&str>,
     model: Option<&str>,
     stream_key: Option<&str>,
+    article_fallback: Option<crate::rss_db::RssArticle>,
 ) -> Result<Value> {
     let article = state
-        .rss_db
-        .lock()
-        .get_article(article_id)?
+        .resolve_article_or_cache(article_id, article_fallback)?
         .ok_or_else(|| anyhow!("文章不存在：{article_id}"))?;
     let resolved = settings::resolve_chat_provider(
         &state.subcast,
@@ -848,16 +847,9 @@ pub async fn ask_article(
     if !settings::provider_ready(&resolved) {
         return Err(anyhow!("当前模型尚未就绪，请在「设置 → AI 模型与本地 Agent」配置密钥或切换为本机 Agent（如 Claude Code / Codex / Gemini）"));
     }
-    let body_source = article
-        .rewrite_body
-        .as_deref()
-        .or(article.translation_md.as_deref())
-        .or(article.content_html.as_deref())
-        .unwrap_or(&article.summary);
-    let trimmed_body: String = body_source.chars().take(24_000).collect();
-
+    let trimmed_body = crate::social::build_article_ai_material(state, &article, 24_000);
     let system = format!(
-        "你是 Sip（细品）AI 阅读学习助手。请基于以下文章内容，用清晰、克制、有深度的中文回答用户问题；不要编造文章中没有的事实。\n\n文章标题：{}\n来源：{}\n\n正文内容：\n{}",
+        "你是 Sip（细品）AI 阅读学习助手。请基于以下文章或动态内容，用清晰、克制、有深度的中文回答用户问题；不要编造内容中没有的事实。\n\n标题：{}\n来源：{}\n\n内容：\n{}",
         article.title_zh.as_deref().unwrap_or(&article.title),
         article.source_name,
         trimmed_body

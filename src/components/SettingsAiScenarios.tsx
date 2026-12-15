@@ -6,6 +6,7 @@
  */
 import { SIP_ACCENT } from "../utils/tokens";
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
   activeChatModel,
@@ -15,9 +16,10 @@ import {
   notify,
   unifiedSettings,
 } from "../store/appStore";
-import { Check, ChevronsUpDown, Cpu, Ico, Layers, Terminal } from "./Icons";
+import { Check, ChevronsUpDown, Cpu, Ico, Layers, Search, Terminal, X } from "./Icons";
 import { Popup, popupAnchor } from "./Popup";
 import { normalizeModelId } from "./ProviderModelCatalog";
+import { splitModelId } from "./SettingsPrimitives";
 
 interface PickerOption {
   value: string;
@@ -25,7 +27,12 @@ interface PickerOption {
   sub?: string;
 }
 
+const MAX_SCENARIO_PICKER_ROWS = 80;
+
 function ScenarioPicker(props: {
+  testID?: string;
+  searchTestID?: string;
+  optTestIDPrefix?: string;
   value: () => string;
   displayLabel: () => string;
   options: () => PickerOption[];
@@ -35,6 +42,7 @@ function ScenarioPicker(props: {
 }) {
   const anchor = popupAnchor();
   const open = signal(false);
+  const query = signal("");
   let lastEsc = escapeDismissTick();
 
   effect(() => {
@@ -42,16 +50,39 @@ function ScenarioPicker(props: {
     if (t !== lastEsc) {
       lastEsc = t;
       open.set(false);
+      query.set("");
     }
   });
+
+  const searchable = computed(() => props.options().length > 8);
+  const filtered = computed(() => {
+    const all = props.options();
+    const q = query().trim().toLowerCase();
+    if (!q) return all;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return all.filter((opt) => {
+      const hay = `${opt.label} ${opt.sub ?? ""} ${opt.value}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+  });
+  const visible = computed(() => filtered().slice(0, MAX_SCENARIO_PICKER_ROWS));
+  const hiddenCount = computed(() => Math.max(0, filtered().length - MAX_SCENARIO_PICKER_ROWS));
+
+  function closePopup() {
+    open.set(false);
+    query.set("");
+  }
 
   return (
     <View class="relative">
       <View
         ref={anchor.ref}
+        testID={props.testID}
         onPress={() => {
           if (props.disabled?.()) return;
-          open.update((v) => !v);
+          const next = !open();
+          open.set(next);
+          if (!next) query.set("");
         }}
         role="button"
         style={{
@@ -68,52 +99,96 @@ function ScenarioPicker(props: {
       </View>
 
       <If when={open()}>
-        <Popup anchor={anchor} close={() => open.set(false)} align="end">
+        <Popup anchor={anchor} close={closePopup} align="end">
           <View
-            class="rounded-xl border border-border bg-card overflow-hidden"
-            style={{ width: Math.max(220, (props.width ?? 176) + 44), maxHeight: 280 }}
+            class="rounded-xl border border-border bg-card overflow-hidden flex-col"
+            style={{ width: Math.max(260, (props.width ?? 176) + 74), maxHeight: 320 }}
           >
-            <Scroll contentClass="p-1.5 gap-0.5">
-              <Each of={props.options()}>
-                {(opt) => {
-                  const selected = () => props.value() === opt().value;
-                  return (
-                    <View
-                      onPress={() => {
-                        open.set(false);
-                        props.onSelect(opt().value);
-                      }}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class={
-                        selected()
-                          ? "flex-row items-center justify-between gap-2 rounded-lg bg-[#FAF5F0] dark:bg-[#2A221A] px-2.5 py-1.5"
-                          : "flex-row items-center justify-between gap-2 rounded-lg hover:bg-accent px-2.5 py-1.5 active:opacity-75"
-                      }
-                    >
-                      <View class="flex-1 min-w-0">
-                        <Text
-                          class={
-                            selected()
-                              ? "line-clamp-1 text-[11.5px] font-medium text-sip-accent"
-                              : "line-clamp-1 text-[11.5px] text-foreground"
-                          }
-                        >
-                          {opt().label}
-                        </Text>
-                        <If when={Boolean(opt().sub)}>
-                          <Text class="line-clamp-1 text-[10px] text-muted-foreground">
-                            {opt().sub}
+            <If when={searchable()}>
+              <View class="flex-row items-center gap-2 border-b border-border bg-sidebar px-2.5 py-1.5">
+                <Ico icon={Search} size={12} class="text-muted-foreground" />
+                <View class="flex-1 min-w-0">
+                  <Input
+                    testID={props.searchTestID}
+                    value={query()}
+                    placeholder={`在 ${props.options().length} 项中搜索…`}
+                    onChange={(e) => query.set(e.value)}
+                    class="text-[11.5px] text-foreground"
+                  />
+                </View>
+                <If when={query().length > 0}>
+                  <View
+                    onPress={() => query.set("")}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="rounded p-0.5 hover:bg-accent active:opacity-75"
+                  >
+                    <Ico icon={X} size={11} class="text-muted-foreground" />
+                  </View>
+                </If>
+                <Text class="text-[10px] font-mono text-muted-foreground" style={{ flexShrink: 0 }}>
+                  {filtered().length}/{props.options().length}
+                </Text>
+              </View>
+            </If>
+            <Scroll class="flex-1" contentClass="p-1.5 gap-0.5">
+              <If
+                when={visible().length > 0}
+                else={
+                  <View class="py-4 items-center">
+                    <Text class="text-[11.5px] text-muted-foreground">没有匹配的选项</Text>
+                  </View>
+                }
+              >
+                <Each of={visible()}>
+                  {(opt, idx) => {
+                    const selected = () => props.value() === opt().value;
+                    return (
+                      <View
+                        testID={props.optTestIDPrefix ? `${props.optTestIDPrefix}-${idx()}` : undefined}
+                        onPress={() => {
+                          closePopup();
+                          props.onSelect(opt().value);
+                        }}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class={
+                          selected()
+                            ? "flex-row items-center justify-between gap-2 rounded-lg bg-[#FAF5F0] dark:bg-[#2A221A] px-2.5 py-1.5"
+                            : "flex-row items-center justify-between gap-2 rounded-lg hover:bg-accent px-2.5 py-1.5 active:opacity-75"
+                        }
+                      >
+                        <View class="flex-1 min-w-0">
+                          <Text
+                            class={
+                              selected()
+                                ? "line-clamp-1 text-[11.5px] font-medium text-sip-accent"
+                                : "line-clamp-1 text-[11.5px] text-foreground"
+                            }
+                          >
+                            {opt().label}
                           </Text>
+                          <If when={Boolean(opt().sub)}>
+                            <Text class="line-clamp-1 text-[10px] text-muted-foreground">
+                              {opt().sub}
+                            </Text>
+                          </If>
+                        </View>
+                        <If when={selected()}>
+                          <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
                         </If>
                       </View>
-                      <If when={selected()}>
-                        <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
-                      </If>
-                    </View>
-                  );
-                }}
-              </Each>
+                    );
+                  }}
+                </Each>
+                <If when={hiddenCount() > 0}>
+                  <View class="py-1.5 items-center">
+                    <Text class="text-[10.5px] text-muted-foreground">
+                      还有 {hiddenCount()} 个，输入关键词继续筛选
+                    </Text>
+                  </View>
+                </If>
+              </If>
             </Scroll>
           </View>
         </Popup>
@@ -371,7 +446,10 @@ export function SettingsAiScenarios() {
 
             const modelDisplay = () => {
               if (isGoogleTranslate()) return "免模型配置";
-              return rawModelVal() || `默认（${fallbackModelName()}）`;
+              const raw = rawModelVal();
+              if (raw) return splitModelId(raw).shortName;
+              const fb = fallbackModelName();
+              return `默认（${splitModelId(fb).shortName}）`;
             };
 
             const modelOptions = computed<PickerOption[]>(() => {
@@ -380,11 +458,16 @@ export function SettingsAiScenarios() {
               const opts: PickerOption[] = [
                 {
                   value: "",
-                  label: `跟随默认（${fallbackModelName()}）`,
+                  label: `跟随默认（${splitModelId(fallbackModelName()).shortName}）`,
                 },
               ];
               for (const id of list) {
-                opts.push({ value: id, label: id });
+                const parts = splitModelId(id);
+                opts.push({
+                  value: id,
+                  label: parts.shortName,
+                  sub: parts.namespace || undefined,
+                });
               }
               return opts;
             });
@@ -413,6 +496,9 @@ export function SettingsAiScenarios() {
 
                 <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
                   <ScenarioPicker
+                    testID={`scenario-provider-${row().id}`}
+                    searchTestID={`scenario-provider-search-${row().id}`}
+                    optTestIDPrefix={`scenario-provider-opt-${row().id}`}
                     value={providerPickerVal}
                     displayLabel={providerDisplay}
                     options={() => providerOptions()}
@@ -437,6 +523,9 @@ export function SettingsAiScenarios() {
                     }}
                   />
                   <ScenarioPicker
+                    testID={`scenario-model-${row().id}`}
+                    searchTestID={`scenario-model-search-${row().id}`}
+                    optTestIDPrefix={`scenario-model-opt-${row().id}`}
                     value={rawModelVal}
                     displayLabel={modelDisplay}
                     options={() => modelOptions()}

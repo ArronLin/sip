@@ -18,6 +18,7 @@ import {
 } from "../store/appStore";
 import type { AgentPoolStatus } from "../types";
 import { Check, Ico, RefreshCw, RotateCcw, Terminal } from "./Icons";
+import { AgentModelSelector } from "./AgentModelSelector";
 import { SipButton } from "./SipButton";
 
 export function SettingsAiAgents() {
@@ -109,7 +110,7 @@ export function SettingsAiAgents() {
     if (!u) return;
     const prevProvs = ((u.subcast.providers as Record<string, Record<string, unknown>>) ?? {});
     const prevOne = prevProvs[agId] ?? {};
-    const nextModel = prevOne.model === modelId ? "" : modelId;
+    const nextModel = modelId.trim();
     try {
       const saved = await sipApi.saveSettings({
         subcast: {
@@ -327,42 +328,21 @@ export function SettingsAiAgents() {
                       />
                     </View>
                   </View>
-                  <If when={(() => {
-                    const provs = (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {};
-                    return Array.isArray(provs[ag().id]?.models) && (provs[ag().id]?.models as unknown[]).length > 0;
-                  })()}>
-                    <View class="flex-row flex-wrap items-center gap-1 pt-0.5">
-                      <Text class="text-[10.5px] text-muted-foreground">可用档位：</Text>
-                      <Each of={(() => {
-                        const provs = (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {};
-                        const raw = provs[ag().id]?.models;
-                        return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
-                      })()}>
-                        {(mdl) => {
-                          const selected = () => {
-                            const provs = (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {};
-                            return provs[ag().id]?.model === mdl();
-                          };
-                          return (
-                            <View
-                              onPress={() => void selectAgentDefaultModel(ag().id, ag().name, mdl())}
-                              role="button"
-                              style={{ cursor: "pointer" }}
-                              class={
-                                selected()
-                                  ? "rounded-md bg-[#E96F1A]/12 border border-sip-dot/40 px-2 py-0.5 active:opacity-75"
-                                  : "rounded-md border border-border bg-card hover:bg-accent px-2 py-0.5 active:opacity-75"
-                              }
-                            >
-                              <Text class={selected() ? "text-[10.5px] font-mono font-medium text-sip-accent" : "text-[10.5px] font-mono text-muted-foreground"}>
-                                {mdl()}
-                              </Text>
-                            </View>
-                          );
-                        }}
-                      </Each>
-                    </View>
-                  </If>
+                  <AgentModelSelector
+                    agentId={() => ag().id}
+                    agentName={() => ag().name}
+                    models={() => {
+                      const provs = (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {};
+                      const raw = provs[ag().id]?.models;
+                      return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+                    }}
+                    selectedModel={() => {
+                      const provs = (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {};
+                      const val = provs[ag().id]?.model;
+                      return typeof val === "string" ? val : "";
+                    }}
+                    onSelectModel={(mdl) => selectAgentDefaultModel(ag().id, ag().name, mdl)}
+                  />
                   <If when={Boolean(rowResult())}>
                     <View
                       class={

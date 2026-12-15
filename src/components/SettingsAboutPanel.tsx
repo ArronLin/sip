@@ -38,12 +38,14 @@ import {
   Wifi,
 } from "./Icons";
 import { SipBrewLogo } from "./SipArt";
-import { ArtRatio, ArtToggle } from "./ArtControls";
 import { SipButton } from "./SipButton";
 
 const SHORTCUTS = [
   ["⌘,", "打开设置"],
   ["⌘K", "命令面板"],
+  ["⌘V", "剪贴板链接直读或预览"],
+  ["⌘F", "字幕内搜索"],
+  ["T", "切换双语 / 中文 / 原文"],
   ["j / k", "下一篇 / 上一篇"],
   ["e", "归档并切下一篇"],
   ["s / m", "收藏 / 已读"],
@@ -125,16 +127,6 @@ export function SettingsGeneralSection() {
       : ""
   );
   const rssOriginInput = signal(unifiedSettings()?.sip.rssOrigin || "https://rss.qiaomu.ai");
-  const cfg = unifiedSettings()?.sip;
-  const logo = signal(cfg?.posterShowLogo !== false);
-  const auto = signal(cfg?.posterAutoSave === true);
-  const ratio = signal(cfg?.posterRatio || "3:4");
-  const folder = signal(cfg?.posterDirectory || "");
-  const cardDirInput = signal(
-    typeof unifiedSettings()?.subcast?.sipCardExportDir === "string"
-      ? String(unifiedSettings()!.subcast.sipCardExportDir)
-      : ""
-  );
   const saving = signal(false);
   const savedDone = signal(false);
   const checkingNet = signal(false);
@@ -146,17 +138,16 @@ export function SettingsGeneralSection() {
     saving.set(true);
     try {
       const saved = await sipApi.saveSettings({
-        sip: { ...u.sip, posterAutoSave:auto(), posterShowLogo:logo(), posterRatio:ratio(), posterDirectory:folder().trim(), rssOrigin: rssOriginInput().trim() || "https://rss.qiaomu.ai" },
+        sip: { ...u.sip, rssOrigin: rssOriginInput().trim() || "https://rss.qiaomu.ai" },
         subcast: {
           ...u.subcast,
           proxy: proxyInput().trim(),
-          sipCardExportDir: cardDirInput().trim(),
         },
       });
       unifiedSettings.set(saved);
       savedDone.set(true);
       setTimeout(() => savedDone.set(false), 2400);
-      notify("通用设置与导出目录已保存");
+      notify("网络与服务设置已保存");
     } catch (e) {
       notify(`保存失败：${String(e)}`, "error");
     } finally {
@@ -203,7 +194,7 @@ export function SettingsGeneralSection() {
         <View class="flex-row items-center gap-2">
           <Ico icon={Globe} size={15} class={SIP_ACCENT.icon} />
           <Text class="text-[14px] font-semibold text-foreground">
-            网络与导出
+            网络与代理
           </Text>
         </View>
         <View class="gap-1.5">
@@ -230,47 +221,6 @@ export function SettingsGeneralSection() {
             />
           </View>
         </View>
-        <View class="gap-1.5">
-          <View class="flex-row items-center justify-between">
-            <Text class="text-[11.5px] font-medium text-muted-foreground">
-              卡片导出目录
-            </Text>
-            <View
-              onPress={() =>
-                void sipApi.openSystemPath(cardDirInput().trim() || "~/Downloads/Sip卡片")
-              }
-              role="button"
-              style={{ cursor: "pointer" }}
-              class="rounded-md px-2 py-0.5 hover:bg-accent"
-            >
-              <Text class="text-[11px] font-medium text-sip-accent">
-                在访达中打开
-              </Text>
-            </View>
-          </View>
-          <View class="rounded-xl border border-border bg-sidebar px-3 py-2">
-            <Input
-              value={cardDirInput()}
-              placeholder="~/Downloads/Sip卡片"
-              onChange={(e) => cardDirInput.set(e.value)}
-              class="text-[13px] text-foreground"
-            />
-          </View>
-        </View>
-        <View class="gap-2 border-t border-border pt-4">
-          <Text class="text-[14px] font-semibold text-foreground">金句海报</Text>
-          <View class="flex-row items-center justify-between">
-            <Text class="text-[12px] text-[#534F48] dark:text-[#D7D3CA]">默认比例</Text>
-            <ArtRatio value={ratio} change={v => ratio.set(v)} />
-          </View>
-          <ArtToggle id="settings-logo" label="默认显示 Sip 标志" value={logo} change={v=>logo.set(v)}/>
-          <ArtToggle id="settings-auto" label="关闭预览时自动保存最后一张" value={auto} change={v=>auto.set(v)}/>
-          <Text class="text-[12px] text-[#534F48] dark:text-[#D7D3CA]">海报保存目录 · 留空使用下载目录</Text>
-          <View class="rounded-xl border border-border px-3 py-2">
-            <Input value={folder()} placeholder="~/Downloads" onChange={e=>folder.set(e.value)}
-              class="text-[13px] text-foreground" />
-          </View>
-        </View>
         <View class="flex-row items-center justify-between">
           <SipButton
             label="一键网络诊断"
@@ -282,7 +232,7 @@ export function SettingsGeneralSection() {
             onPress={runNetworkDiag}
           />
           <SipButton
-            testID="general-save" label="保存通用设置"
+            testID="general-save" label="保存网络设置"
             loadingLabel="保存中…"
             doneLabel="已保存"
             size="md"
@@ -355,12 +305,40 @@ export function SettingsGeneralSection() {
             本机数据存储位置
           </Text>
         </View>
-        <Text class="text-[11px] font-mono text-muted-foreground">
-          Sip 数据与 RSS 库：{unifiedSettings()?.dataDir || "~/Library/Application Support/ai.qiaomu.sip"}
-        </Text>
-        <Text class="text-[11px] font-mono text-muted-foreground">
-          SubCast 共享媒体与模型库：{unifiedSettings()?.subcastDataDir || "~/Library/Application Support/ai.qiaomu.subcast"}
-        </Text>
+        <View class="flex-row items-center justify-between gap-3">
+          <Text class="flex-1 min-w-0 line-clamp-1 text-[11px] font-mono text-muted-foreground">
+            Sip 数据与 RSS 库：{unifiedSettings()?.dataDir || "~/Library/Application Support/ai.qiaomu.sip"}
+          </Text>
+          <View
+            onPress={() =>
+              void sipApi.openSystemPath(
+                unifiedSettings()?.dataDir || "~/Library/Application Support/ai.qiaomu.sip"
+              )
+            }
+            role="button"
+            style={{ cursor: "pointer", flexShrink: 0 }}
+            class="rounded-md px-2 py-0.5 hover:bg-accent"
+          >
+            <Text class="text-[11px] font-medium text-sip-accent">在访达中打开</Text>
+          </View>
+        </View>
+        <View class="flex-row items-center justify-between gap-3">
+          <Text class="flex-1 min-w-0 line-clamp-1 text-[11px] font-mono text-muted-foreground">
+            SubCast 共享媒体与模型库：{unifiedSettings()?.subcastDataDir || "~/Library/Application Support/ai.qiaomu.subcast"}
+          </Text>
+          <View
+            onPress={() =>
+              void sipApi.openSystemPath(
+                unifiedSettings()?.subcastDataDir || "~/Library/Application Support/ai.qiaomu.subcast"
+              )
+            }
+            role="button"
+            style={{ cursor: "pointer", flexShrink: 0 }}
+            class="rounded-md px-2 py-0.5 hover:bg-accent"
+          >
+            <Text class="text-[11px] font-medium text-sip-accent">在访达中打开</Text>
+          </View>
+        </View>
       </View>
     </View>
   );

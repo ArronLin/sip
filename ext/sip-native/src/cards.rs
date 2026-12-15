@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on card_art, tiny_skia, image, reqwest, regex, base64, dirs, bundled CJK fonts (LXGW WenKai, Noto Serif SC, Noto Sans CJK SC, Smiley Sans), subcast_core::{ai, db, llm, ops, settings, ctx::NoopSink}, state::SipState
- * [OUTPUT]: exports blazing-fast Joka-grade 3:4 Xiaohongshu unlimited multi-slide deck generator for both Episodes and RSS Articles (with embedded article photos), cached-stage 1080×1440 renderer, parallel batch exporter, and Finder opener
+ * [INPUT]: depends on card_art, tiny_skia, image, reqwest, regex, base64, dirs, book_server::allowed_proxy_referer, social::{build_article_ai_material, SocialPostMeta}, bundled CJK fonts (LXGW WenKai, Noto Serif SC, Noto Sans CJK SC, Smiley Sans), subcast_core::{ai, db, llm, ops, settings, ctx::NoopSink}, state::SipState
+ * [OUTPUT]: exports blazing-fast Joka-grade 3:4 Xiaohongshu unlimited multi-slide deck generator for Episodes, RSS Articles, Social Posts, and Preview Clips (with social metadata, embedded photos, and anti-hotlink Referer fetching), cached-stage 1080×1440 renderer, parallel batch exporter, and Finder opener
  * [POS]: Native visual card deck engine inside ext/sip-native powering both MediaCompanionPanel and ArticleReader inline "卡片" tabs + full-screen Lightbox
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -53,8 +53,8 @@ static PHOTO_CACHE: Lazy<Mutex<HashMap<String, Option<Arc<Pixmap>>>>> =
 
 static PHOTO_HTTP: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .user_agent("SipReader/1.0")
+        .timeout(Duration::from_secs(6))
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15")
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 });
@@ -235,7 +235,7 @@ pub async fn generate_xhs_slides(
                 } else {
                     ai::transcript_for_model(&t.segments, zh.as_deref(), 22_000)
                 };
-                let system = build_xhs_system_prompt(&show_title, &display_title, false);
+                let system = build_xhs_system_prompt(&show_title, &display_title, false, false);
                 let sink = NoopSink;
                 let req_id = format!("xhs-slides:{}", chrono::Utc::now().timestamp_millis());
                 let msgs = [llm::Message {
@@ -302,14 +302,30 @@ pub async fn generate_xhs_slides(
     }))
 }
 
-fn build_xhs_system_prompt(source_name: &str, title: &str, is_article: bool) -> String {
-    let kind_label = if is_article { "深度文章" } else { "播客/视频字幕" };
+fn build_xhs_system_prompt(
+    source_name: &str,
+    title: &str,
+    is_article: bool,
+    is_social: bool,
+) -> String {
+    let kind_label = if is_social {
+        "社交媒体动态/长文"
+    } else if is_article {
+        "深度文章"
+    } else {
+        "播客/视频字幕"
+    };
+    let count_rule = if is_social {
+        "按内容干货密度自然决定张数（短动态 3-6 张，长帖/讨论 7-15 张）"
+    } else {
+        "按内容干货密度自然决定张数（短内容 5-8 张，长内容 9-18 张）"
+    };
     format!(
         "你是顶级小红书知识博主兼平面排版编辑。请把下面这篇{kind_label}拆解成一套 3:4 竖版小红书图文卡片 PPT（纯 JSON 数组）。\n\
          来源：{source_name}\n\
          标题：{title}\n\n\
          核心要求：\n\
-         1. 按内容干货密度自然决定张数（短内容 5-8 张，长内容 9-18 张），不遗漏核心论点、反常识洞察、案例与关键数据。\n\
+         1. {count_rule}，不遗漏核心论点、反常识洞察、案例与关键数据。\n\
          2. 每张卡片聚焦 1 个独立主题，文字精炼有呼吸感，适合手机一屏阅读。\n\
          3. 严格输出纯 JSON 数组（禁止 markdown 代码块与多余解释），元素格式：\n\
          {{\n\
@@ -366,6 +382,46 @@ fn extract_article_images(art: &RssArticle) -> Vec<String> {
     if let Some(ref c) = art.image {
         let _ = push(c);
     }
+    if let Some(meta) = art
+        .social_meta_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<crate::social::SocialPostMeta>(raw).ok())
+    {
+        for u in &meta.images {
+            if push(u) {
+                return out;
+            }
+        }
+        if let Some(ref p) = meta.video.as_ref().and_then(|v| v.poster.as_ref()) {
+            if push(p) {
+                return out;
+            }
+        }
+        if let Some(ref t) = meta.link_card.as_ref().and_then(|c| c.thumb.as_ref()) {
+            if push(t) {
+                return out;
+            }
+        }
+        for c in &meta.links {
+            if let Some(ref t) = c.thumb {
+                if push(t) {
+                    return out;
+                }
+            }
+        }
+        if let Some(ref q) = meta.quoted {
+            for u in &q.images {
+                if push(u) {
+                    return out;
+                }
+            }
+            if let Some(ref p) = q.video.as_ref().and_then(|v| v.poster.as_ref()) {
+                if push(p) {
+                    return out;
+                }
+            }
+        }
+    }
     for src in [
         art.rewrite_body.as_deref(),
         art.translation_md.as_deref(),
@@ -414,7 +470,7 @@ fn strip_markup_to_paragraphs(raw: &str) -> Vec<String> {
         .replace("&quot;", "\"")
         .replace("&#39;", "'");
 
-    cleaned
+    let lines: Vec<String> = cleaned
         .lines()
         .map(|line| {
             line.trim()
@@ -426,7 +482,18 @@ fn strip_markup_to_paragraphs(raw: &str) -> Vec<String> {
                 .replace("**", "")
                 .replace("__", "")
         })
-        .filter(|s| s.chars().count() >= 10)
+        .collect();
+    let long_lines: Vec<String> = lines
+        .iter()
+        .filter(|s| s.chars().count() >= 4)
+        .cloned()
+        .collect();
+    if !long_lines.is_empty() {
+        return long_lines;
+    }
+    lines
+        .into_iter()
+        .filter(|s| s.chars().count() >= 2)
         .collect()
 }
 
@@ -545,7 +612,7 @@ fn build_article_fallback_slides(title: &str, source_name: &str, paragraphs: &[S
     slides
 }
 
-/// Generates an uncapped, image-enriched Xiaohongshu carousel deck from any RSS article.
+/// Generates an uncapped, image-enriched Xiaohongshu carousel deck from any RSS, Social, or Preview article.
 pub async fn generate_article_xhs_slides(
     state: &SipState,
     article_id: &str,
@@ -554,20 +621,20 @@ pub async fn generate_article_xhs_slides(
     cache_only: bool,
     provider_id: Option<&str>,
     model: Option<&str>,
+    article_fallback: Option<RssArticle>,
 ) -> Result<Value> {
     let cache_key = format!("xhs_article_v2:{article_id}");
-    let (article, cached_slides) = {
-        let db = state.rss_db.lock();
-        let art = db
-            .get_article(article_id)?
-            .ok_or_else(|| anyhow!("文章不存在：{article_id}"))?;
-        let cached: Option<Vec<XhsSlide>> = if regenerate {
-            None
-        } else {
-            db.get_kv(&cache_key)
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-        };
-        (art, cached)
+    let article = state
+        .resolve_article_or_cache(article_id, article_fallback)?
+        .ok_or_else(|| anyhow!("文章不存在：{article_id}"))?;
+    let cached_slides: Option<Vec<XhsSlide>> = if regenerate {
+        None
+    } else {
+        state
+            .rss_db
+            .lock()
+            .get_kv(&cache_key)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
     };
 
     let show_title = article.source_name.trim().to_string();
@@ -618,28 +685,29 @@ pub async fn generate_article_xhs_slides(
         }));
     }
 
-    let raw_body = article
-        .rewrite_body
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| article.translation_md.as_deref().filter(|s| !s.trim().is_empty()))
-        .or_else(|| article.content_html.as_deref().filter(|s| !s.trim().is_empty()))
-        .unwrap_or(&article.summary);
-
-    let paragraphs = strip_markup_to_paragraphs(raw_body);
+    let material_text = crate::social::build_article_ai_material(state, &article, 18_000);
+    let mut paragraphs = strip_markup_to_paragraphs(&material_text);
+    if paragraphs.is_empty() && !display_title.trim().is_empty() {
+        paragraphs.push(display_title.clone());
+    }
     let article_images = extract_article_images(&article);
 
     let mut ai_slides: Option<(Vec<XhsSlide>, String)> = None;
     let mut ai_note: Option<&'static str> = None;
-    if !fast && !paragraphs.is_empty() {
+    if !fast && !material_text.trim().is_empty() {
         if let Ok(resolved) = settings::resolve_chat_provider(
             &state.subcast,
             provider_id.filter(|s| !s.is_empty()),
             model.filter(|s| !s.is_empty()),
         ) {
             if settings::provider_ready(&resolved) {
-                let material: String = paragraphs.join("\n\n").chars().take(18_000).collect();
-                let system = build_xhs_system_prompt(&show_title, &display_title, true);
+                let material = material_text;
+                let system = build_xhs_system_prompt(
+                    &show_title,
+                    &display_title,
+                    true,
+                    article.origin == "social",
+                );
                 let sink = NoopSink;
                 let req_id = format!("xhs-article:{}", chrono::Utc::now().timestamp_millis());
                 let msgs = [llm::Message {
@@ -783,7 +851,7 @@ pub async fn generate_book_xhs_slides(state: &SipState, payload: &Value) -> Resu
             if settings::provider_ready(&resolved) {
                 let mat: String = paragraphs.join("\n\n").chars().take(18_000).collect();
                 let show_t = if book.author.is_empty() { "读书卡片".to_string() } else { book.author.clone() };
-                let system = build_xhs_system_prompt(&show_t, &book.title, true);
+                let system = build_xhs_system_prompt(&show_t, &book.title, true, false);
                 let sink = NoopSink;
                 let req_id = format!("xhs-book:{}", chrono::Utc::now().timestamp_millis());
                 let msgs = [llm::Message {
@@ -869,7 +937,15 @@ async fn prefetch_slide_images(slides: &[XhsSlide]) {
 }
 
 async fn fetch_and_decode_photo(url: &str) -> Option<Arc<Pixmap>> {
-    let resp = PHOTO_HTTP.get(url).send().await.ok()?;
+    let mut req = PHOTO_HTTP
+        .get(url)
+        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+    if let Some(referer) = crate::book_server::allowed_proxy_referer(url) {
+        let origin = referer.trim_end_matches('/');
+        req = req.header("Referer", referer).header("Origin", origin);
+    }
+    let resp = req.send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -1776,4 +1852,96 @@ pub fn open_system_path(path: &str) -> Result<Value> {
         std::process::Command::new("open").arg(&expanded).spawn()?;
     }
     Ok(json!({ "ok": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::social::{SocialLinkCard, SocialPostMeta, SocialQuotedPost, SocialVideoMeta};
+
+    #[test]
+    fn extract_article_images_reads_social_meta_and_quoted_images() {
+        let meta = SocialPostMeta {
+            platform: "xiaohongshu".to_string(),
+            author: "测试".to_string(),
+            handle: "xhs:1".to_string(),
+            images: vec![
+                "https://sns-img-bd.xhscdn.com/p1.jpg".to_string(),
+                "https://sns-img-bd.xhscdn.com/p2.jpg".to_string(),
+            ],
+            video: Some(SocialVideoMeta {
+                url: "https://sns-video-bd.xhscdn.com/v.mp4".to_string(),
+                poster: Some("https://sns-img-bd.xhscdn.com/poster.jpg".to_string()),
+                duration_ms: None,
+                is_gif: false,
+            }),
+            link_card: Some(SocialLinkCard {
+                url: "https://example.com".to_string(),
+                title: "Link".to_string(),
+                description: String::new(),
+                thumb: Some("https://cdn.example.com/thumb.jpg".to_string()),
+                domain: "example.com".to_string(),
+            }),
+            quoted: Some(SocialQuotedPost {
+                author: "Orig".to_string(),
+                handle: "@orig".to_string(),
+                text: "Quoted".to_string(),
+                url: None,
+                images: vec!["https://pbs.twimg.com/media/q1.jpg".to_string()],
+                video: None,
+            }),
+            ..Default::default()
+        };
+        let art = RssArticle {
+            id: "clip:xhs".to_string(),
+            source_id: "preview-clip:xhs".to_string(),
+            source_name: "小红书".to_string(),
+            origin: "social".to_string(),
+            title: "配图笔记".to_string(),
+            title_zh: None,
+            summary: String::new(),
+            link: "https://www.xiaohongshu.com/explore/1".to_string(),
+            image: None,
+            audio_url: None,
+            video_url: None,
+            published: None,
+            published_ts: 0,
+            content_html: Some("<p>看图</p>".to_string()),
+            rewrite_title: None,
+            rewrite_body: None,
+            translation_md: None,
+            is_read: false,
+            is_bookmarked: false,
+            has_rewrite: false,
+            has_translation: false,
+            local_path: None,
+            labels: Vec::new(),
+            doc_note: None,
+            triage_status: String::new(),
+            reading_minutes: 1,
+            highlight_count: 0,
+            social_meta_json: serde_json::to_string(&meta).ok(),
+        };
+        let imgs = extract_article_images(&art);
+        assert_eq!(
+            imgs,
+            vec![
+                "https://sns-img-bd.xhscdn.com/p1.jpg",
+                "https://sns-img-bd.xhscdn.com/p2.jpg",
+                "https://sns-img-bd.xhscdn.com/poster.jpg",
+                "https://cdn.example.com/thumb.jpg",
+                "https://pbs.twimg.com/media/q1.jpg",
+            ]
+        );
+    }
+
+    #[test]
+    fn strip_markup_to_paragraphs_keeps_short_social_posts() {
+        let short_post = "<p>AI 正在改变阅读方式</p><p>试试看</p>";
+        let paras = strip_markup_to_paragraphs(short_post);
+        assert_eq!(paras, vec!["AI 正在改变阅读方式"]);
+
+        let very_short = "<p>早安</p>";
+        assert_eq!(strip_markup_to_paragraphs(very_short), vec!["早安"]);
+    }
 }

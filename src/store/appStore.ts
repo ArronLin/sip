@@ -21,6 +21,7 @@ import type {
   PosterDraft,
   QiaomuSource,
   RssArticle,
+  SettingsPrimarySectionId,
   SettingsSectionId,
   SipColorMode,
   SipSettings,
@@ -84,6 +85,8 @@ const DEFAULT_SIP_SETTINGS: SipSettings = {
   autoFetchSubtitles: true,
   themeId: DEFAULT_SIP_THEME_ID,
   colorMode: DEFAULT_SIP_COLOR_MODE,
+  hnOrigin: "https://hn.qiaomu.ai",
+  hnSourceMode: "hybrid",
 };
 
 // ── Navigation & Readwise Layout State ────────────────────────────────────────
@@ -100,7 +103,8 @@ export const activeChannel = signal<ChannelSelection>({
   label: "今日精选",
 });
 export const settingsOpen = signal(false);
-export const settingsSection = signal<SettingsSectionId>("ai");
+export const settingsSection = signal<SettingsPrimarySectionId>("ai");
+export const settingsSubTab = signal<string>("engines");
 export const onboardingOpen = signal(false);
 export const commandOpen = signal(false);
 export const searchOpen = signal(false);
@@ -668,10 +672,63 @@ export async function switchChatModel(providerId: string, model = "") {
   }
 }
 
-export function openSettingsPage(section: SettingsSectionId = "ai") {
-  settingsSection.set(section);
+const DEFAULT_SETTINGS_SUBTAB: Partial<Record<SettingsPrimarySectionId, string>> = {
+  social: "connectors",
+  books: "library",
+  ai: "engines",
+  voice: "asr",
+};
+
+export function resolveSettingsRoute(
+  target: SettingsSectionId,
+  explicitSubTab?: string
+): { section: SettingsPrimarySectionId; subTab: string } {
+  let section: SettingsPrimarySectionId;
+  let inferredSub = "";
+  switch (target) {
+    case "weread":
+      section = "books";
+      inferredSub = "weread";
+      break;
+    case "x_bookmarks":
+      section = "social";
+      inferredSub = "x_bookmarks";
+      break;
+    case "asr":
+      section = "voice";
+      inferredSub = "asr";
+      break;
+    case "tts":
+      section = "voice";
+      inferredSub = "tts";
+      break;
+    case "mcp":
+      section = "integrations";
+      inferredSub = "";
+      break;
+    default:
+      section = target;
+      inferredSub = DEFAULT_SETTINGS_SUBTAB[target] ?? "";
+      break;
+  }
+  return {
+    section,
+    subTab: explicitSubTab ?? inferredSub,
+  };
+}
+
+export function navigateSettings(section: SettingsSectionId, subTab?: string) {
+  const resolved = resolveSettingsRoute(section, subTab);
+  settingsSection.set(resolved.section);
+  settingsSubTab.set(resolved.subTab);
+}
+
+export function openSettingsPage(section: SettingsSectionId = "ai", subTab?: string) {
+  const resolved = resolveSettingsRoute(section, subTab);
+  settingsSection.set(resolved.section);
+  settingsSubTab.set(resolved.subTab);
   settingsOpen.set(false);
-  void selectChannel({ mode: "settings", section, label: "设置" });
+  void selectChannel({ mode: "settings", section: resolved.section, subTab: resolved.subTab, label: "设置" });
 }
 
 export interface PreviewSessionState {
@@ -730,11 +787,21 @@ export async function searchLibraryFromCommand(rawQuery: string) {
   await loadCurrentStream(false);
 }
 
-export async function openArticleFromCommand(articleId: string) {
+export async function openArticleFromCommand(articleId: string, sourceKind?: string) {
   const cur = activeChannel();
   const streamModes = new Set(["qiaomu", "personal", "social", "obsidian", "x_bookmarks", "bookmarks"]);
-  if (!streamModes.has(cur.mode)) {
-    activeChannel.set({ mode: "qiaomu", label: "今日精选" });
+  const targetChannel: ChannelSelection =
+    sourceKind === "obsidian"
+      ? { mode: "obsidian", label: "本地文件夹" }
+      : sourceKind === "social"
+        ? { mode: "social", label: "全部动态" }
+        : sourceKind === "personal"
+          ? { mode: "personal", label: "全部个人订阅" }
+          : sourceKind === "x_bookmark"
+            ? { mode: "x_bookmarks", label: "X 书签" }
+            : { mode: "qiaomu", label: "今日精选" };
+  if (!streamModes.has(cur.mode) || (sourceKind && cur.mode !== targetChannel.mode)) {
+    activeChannel.set(targetChannel);
   }
   await openArticle(articleId);
 }
@@ -954,7 +1021,9 @@ export async function selectChannel(next: ChannelSelection) {
     return;
   }
   if (next.mode === "settings") {
-    if (next.section) settingsSection.set(next.section);
+    if (next.section) {
+      navigateSettings(next.section, next.subTab);
+    }
     void reloadSettings();
     if (localAgents().length === 0) void scanLocalAgents(true);
     return;
@@ -1125,6 +1194,35 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
     } else if (ch.mode === "social") {
       const targetChannelPlatform = ch.platform;
       const targetFeedId = ch.feedId;
+      if (targetChannelPlatform === "hn" && !targetFeedId) {
+        const res = await sipApi.fetchHnStories({ topic: "frontpage" });
+        if (activeChannel() !== ch) return;
+        const q = searchQuery().trim().toLowerCase();
+        const f = streamFilter();
+        const filtered = res.articles.filter((a) => {
+          if (f === "unread" && a.isRead) return false;
+          if (f === "bookmarked" && !a.isBookmarked) return false;
+          if (q) {
+            const hay = `${a.titleZh ?? ""} ${a.title} ${a.summary} ${a.link}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+        articles.set(filtered);
+        ensureBilingualTitles(
+          filtered
+            .filter((a) => !a.titleZh)
+            .map((a) => ({ id: a.id, text: a.title }))
+        );
+        if (
+          sipSettings().socialViewMode !== "cards" &&
+          filtered.length > 0 &&
+          (!selectedArticleId() || !filtered.some((a) => a.id === selectedArticleId()))
+        ) {
+          void openArticle(filtered[0].id);
+        }
+        return;
+      }
       if (remoteRefresh) {
         await sipApi.refreshSocial(targetFeedId);
         const boot = await sipApi.bootstrap();
@@ -1396,7 +1494,7 @@ export async function openArticle(id: string) {
     if ((previewHit.contentHtml?.length ?? 0) < 260 && previewHit.link && previewHit.origin !== "social") {
       articleLoading.set(true);
       try {
-        const res = await sipApi.fetchArticleFulltext(previewHit.link);
+        const res = await sipApi.fetchArticleFulltext(previewHit.link, previewHit.id);
         if (selectedArticleId() === id && res.contentHtml) {
           const enriched = { ...previewHit, contentHtml: res.contentHtml, isRead: true };
           activeArticle.set(enriched);
@@ -1501,6 +1599,16 @@ export async function openArticle(id: string) {
   }
 }
 
+export function patchArticleContentHtml(id: string, contentHtml: string) {
+  if (!id || !contentHtml) return;
+  articles.update((list) =>
+    list.map((a) => (a.id === id ? { ...a, contentHtml } : a))
+  );
+  activeArticle.update((cur) =>
+    cur && cur.id === id ? { ...cur, contentHtml } : cur
+  );
+}
+
 export async function toggleArticleRead(article: RssArticle) {
   const next = !article.isRead;
   try {
@@ -1580,13 +1688,18 @@ export async function askActiveArticle(question: string) {
     articleChatStream.set({ articleId: art.id, text });
   });
   try {
+    const articleSnap =
+      previewSession() || art.sourceId.startsWith("preview") || art.id.startsWith("clip:")
+        ? art
+        : undefined;
     const res = await sipApi.askArticle(
       art.id,
       q,
       prevHistory.map((m) => ({ role: m.role, content: m.content })),
       activeChatProviderId() || undefined,
       activeChatModel() || undefined,
-      streamKey
+      streamKey,
+      articleSnap
     );
     const nextChat: ChatTurn[] =
       Array.isArray(res.chat) && res.chat.length > 0

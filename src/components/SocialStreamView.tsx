@@ -361,7 +361,7 @@ export function SocialStreamView() {
             onPress={() => openDiscoverPage("social")}
           />
           <View
-            onPress={() => openSettingsPage("feeds")}
+            onPress={() => openSettingsPage("social")}
             role="button"
             style={{ cursor: "pointer" }}
             class="p-1.5 rounded-lg border border-border bg-card hover:bg-accent active:opacity-75"
@@ -542,7 +542,7 @@ export function SocialStreamView() {
                       label="配置 Cookie / API / RSSHub"
                       icon={Settings}
                       variant="secondary"
-                      onPress={() => openSettingsPage("feeds")}
+                      onPress={() => openSettingsPage("social")}
                     />
                   </View>
                 </View>

@@ -270,9 +270,15 @@ if [[ -n "$(git status --porcelain nsh.json 2>/dev/null || true)" ]]; then
 fi
 
 echo "==> 上传到 GitHub Release: $REPO ($TAG)..."
-gh release create "$TAG" "${UPLOAD_ASSETS[@]}" "${UPLOAD_MANIFESTS[@]}" \
+gh release create "$TAG" "${UPLOAD_ASSETS[@]}" \
   --repo "$REPO" \
   --title "Sip · 细品 ${TAG}" \
   --notes-file "$RELEASE_BODY_FILE"
+if [[ ${#UPLOAD_MANIFESTS[@]} -gt 0 ]]; then
+  echo "==> 上传签名更新清单 (latest.json / latest.json.sig)..."
+  gh release upload "$TAG" "${UPLOAD_MANIFESTS[@]}" \
+    --repo "$REPO" \
+    --clobber
+fi
 
 echo "🎉 发布完成！客户端将在下次启动或点击「检查增量更新」时自动拉取 ${TAG}。"

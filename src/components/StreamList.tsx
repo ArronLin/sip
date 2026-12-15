@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。PlatformIcon、SocialAvatar、extractArticleThumbnail 与 extractArticleMediaFlags 渲染统一平台品牌图标、媒体微标与多级缩略图。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState
- * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页，动态条目以矢量品牌图标、媒体微标、兼容紧凑/舒适模式的缩略图与轻文本附件呈现。exports StreamList quiet Readwise-style triage column with 3-button header, self-evident view customization drawer, and conditional filter bar
+ * [OUTPUT]: 节目列表按需绘制，滚到底部加载下一页，动态条目以矢量品牌图标、媒体微标、兼容紧凑/舒适模式的缩略图与轻文本附件呈现；Hacker News 频道展示话题切换芯片（首页精选/升温榜/产品雷达/Show/Launch/AI）与点数/评论热度。exports StreamList quiet Readwise-style triage column with 3-button header, self-evident view customization drawer, and conditional filter bar
  * [POS]: Middle column of SipShell providing calm scannable reading/listening triage with progressive disclosure
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,10 +13,12 @@ import { Menu, type MenuItem } from "nsh/desktop";
 import {
   activeChannel,
   articles,
+  ensureBilingualTitles,
   episodes,
   escapeDismissTick,
   loadCurrentStream,
   markCurrentAllRead,
+  notify,
   openArticle,
   openDiscoverPage,
   openEpisode, loadOlderEpisodes, moreEpisodes, pagingEpisodes,
@@ -37,6 +39,8 @@ import {
   translatedTitles,
   updateSipTypography,
 } from "../store/appStore";
+import { sipApi } from "../api/client";
+import type { HnTopicId } from "../types";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   extractArticleMediaFlags,
@@ -55,6 +59,7 @@ import {
   Check,
   CheckCircle2,
   Ellipsis,
+  ExternalLink,
   Feather,
   FolderSync,
   Headphones,
@@ -71,13 +76,28 @@ import {
   Tv,
   X,
 } from "./Icons";
-import { SipListSkeleton } from "./SipArt";
+import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipEmptyState } from "./SipEmptyState";
 import { xDeleteDialogTarget, xFolders } from "../store/xBookmarks";
+
+const HN_TOPICS: { id: HnTopicId; label: string }[] = [
+  { id: "frontpage", label: "首页精选" },
+  { id: "rising", label: "升温榜" },
+  { id: "productRadar", label: "产品雷达" },
+  { id: "active", label: "热议" },
+  { id: "show", label: "Show HN" },
+  { id: "launches", label: "Launch HN" },
+  { id: "claude", label: "Claude" },
+  { id: "gpt", label: "GPT" },
+  { id: "skill", label: "Skill" },
+];
 
 export function StreamList() {
   const menuOpenAnchor = popupAnchor();
   const menuOpen = signal(false);
+  const hnTopic = signal<HnTopicId>("frontpage");
+  const hnSort = signal<"default" | "points" | "comments">("default");
+  const hnTopicLoading = signal(false);
   let lastEscTick = escapeDismissTick();
 
   effect(() => {
@@ -91,6 +111,63 @@ export function StreamList() {
   const isMedia = computed(() => activeChannel().mode === "media");
   const isSocial = computed(() => activeChannel().mode === "social");
   const isCompact = computed(() => sipSettings().listDensity === "compact");
+
+  const activeHnFeed = computed(() => {
+    const ch = activeChannel();
+    if (ch.mode !== "social") return null;
+    if (ch.feedId) {
+      const f = socialFeeds().find((p) => p.id === ch.feedId);
+      if (f?.platform === "hn") return f;
+    }
+    if (ch.platform === "hn") return { id: undefined, url: "", title: ch.label };
+    return null;
+  });
+  const isHnView = computed(
+    () => Boolean(activeHnFeed()) || (isSocial() && socialPlatformFilter() === "hn")
+  );
+
+  let lastChannelKey = "";
+  effect(() => {
+    const ch = activeChannel();
+    const key = `${ch.mode}:${"feedId" in ch ? ch.feedId ?? "" : ""}:${"platform" in ch ? ch.platform ?? "" : ""}`;
+    if (key !== lastChannelKey) {
+      lastChannelKey = key;
+      const f = activeHnFeed();
+      const url = (f?.url || "").toLowerCase();
+      const initial: HnTopicId = url.includes("/show")
+        ? "show"
+        : url.includes("/launches")
+          ? "launches"
+          : url.includes("/active")
+            ? "active"
+            : "frontpage";
+      hnTopic.set(initial);
+      hnSort.set("default");
+    }
+  });
+
+  async function switchHnTopic(topic: HnTopicId) {
+    if (hnTopicLoading()) return;
+    hnTopic.set(topic);
+    hnTopicLoading.set(true);
+    try {
+      const feedId = activeHnFeed()?.id;
+      const res = await sipApi.fetchHnStories({ topic, feedId });
+      articles.set(res.articles);
+      ensureBilingualTitles(
+        res.articles
+          .filter((a) => !a.titleZh)
+          .map((a) => ({ id: a.id, text: a.title }))
+      );
+      if (res.articles.length > 0 && !res.articles.some((a) => a.id === selectedArticleId())) {
+        void openArticle(res.articles[0].id);
+      }
+    } catch (e) {
+      notify(`切换 HN 榜单失败：${String(e)}`, "error");
+    } finally {
+      hnTopicLoading.set(false);
+    }
+  }
 
   const subscribedPlatforms = computed(() => {
     const present = new Set<string>();
@@ -117,12 +194,22 @@ export function StreamList() {
     const channelPlat = ch.mode === "social" && !ch.feedId ? ch.platform : undefined;
     const pf = channelPlat || socialPlatformFilter();
     const originalOnly = Boolean(sipSettings().socialOriginalOnly);
-    return list.filter((a) => {
+    const filtered = list.filter((a) => {
       const m = parseSocialMeta(a.socialMetaJson);
       if (pf && pf !== "all" && m?.platform !== pf) return false;
       if (originalOnly && m?.isRepost) return false;
       return true;
     });
+    if (isHnView() && hnSort() !== "default") {
+      const sortBy = hnSort();
+      return [...filtered].sort((a, b) => {
+        const ma = parseSocialMeta(a.socialMetaJson);
+        const mb = parseSocialMeta(b.socialMetaJson);
+        if (sortBy === "points") return (mb?.likes ?? 0) - (ma?.likes ?? 0);
+        return (mb?.replies ?? 0) - (ma?.replies ?? 0);
+      });
+    }
+    return filtered;
   });
 
   const showFilterRow = computed(() => {
@@ -474,6 +561,71 @@ export function StreamList() {
             </Each>
           </View>
         </If>
+        {/* Hacker News Topic & Sort Bar (no extra sidebar entries) */}
+        <If when={isHnView()}>
+          <View class="gap-1.5 px-3.5 py-2 border-b border-border">
+            <View class="flex-row items-center flex-wrap gap-1">
+              <Each of={HN_TOPICS}>
+                {(t) => {
+                  const active = () => hnTopic() === t().id;
+                  return (
+                    <View
+                      role="button"
+                      style={{ cursor: hnTopicLoading() ? "default" : "pointer" }}
+                      onPress={() => void switchHnTopic(t().id)}
+                      class={
+                        active()
+                          ? "rounded-md bg-card border border-border px-2 py-0.5 flex-row items-center gap-1"
+                          : "rounded-md border border-transparent px-2 py-0.5 hover:bg-accent active:opacity-75"
+                      }
+                    >
+                      <If when={active() && hnTopicLoading()}>
+                        <SipSpinner size={10} color={SIP_ACCENT.mark} />
+                      </If>
+                      <Text
+                        class={
+                          active()
+                            ? "text-[11px] font-medium text-foreground"
+                            : "text-[11px] text-muted-foreground"
+                        }
+                      >
+                        {t().label}
+                      </Text>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+            <View class="flex-row items-center justify-between">
+              <Text class="text-[10.5px] text-muted-foreground">
+                {hnTopicLoading() ? "正在同步 HN 榜单…" : "排序"}
+              </Text>
+              <View class="flex-row items-center gap-1">
+                <Each of={[{ id: "default", label: "默认" }, { id: "points", label: "高分" }, { id: "comments", label: "热议" }] as const}>
+                  {(s) => {
+                    const active = () => hnSort() === s().id;
+                    return (
+                      <View
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        onPress={() => hnSort.set(s().id)}
+                        class={
+                          active()
+                            ? "rounded bg-card border border-border px-1.5 py-0.5"
+                            : "rounded border border-transparent px-1.5 py-0.5 hover:bg-accent"
+                        }
+                      >
+                        <Text class={active() ? "text-[10.5px] font-medium text-foreground" : "text-[10.5px] text-muted-foreground"}>
+                          {s().label}
+                        </Text>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </View>
+            </View>
+          </View>
+        </If>
         {/* X Bookmarks Folder Filter Chips */}
         <If when={activeChannel().mode === "x_bookmarks" && xFolders().length > 0}>
           <View class="flex-row items-center flex-wrap gap-1 px-3.5 py-1.5 border-b border-border">
@@ -788,19 +940,52 @@ export function StreamList() {
                                   {cleanSummary()}
                                 </Text>
                               </If>
-                              <If when={Boolean(sMeta()?.quoted) || Boolean(linkDomain())}>
-                                <View class="flex-row items-center gap-1.5 pt-0.5 min-w-0">
-                                  <If when={Boolean(sMeta()?.quoted)}>
-                                    <Text class="line-clamp-1 text-[11px] text-muted-foreground">
-                                      {`↳ ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`}
-                                    </Text>
-                                  </If>
-                                  <If when={Boolean(linkDomain())}>
-                                    <View class="flex-row items-center gap-0.5 min-w-0">
-                                      <Ico icon={Link2} size={10} class="text-muted-foreground" />
+                              <If when={Boolean(sMeta()?.quoted) || Boolean(linkDomain()) || sMeta()?.platform === "hn"}>
+                                <View class="flex-row items-center justify-between gap-1.5 pt-0.5 min-w-0">
+                                  <View class="flex-row items-center gap-1.5 flex-wrap flex-1 min-w-0">
+                                    <If when={Boolean(sMeta()?.quoted)}>
                                       <Text class="line-clamp-1 text-[11px] text-muted-foreground">
-                                        {linkDomain()}
+                                        {`↳ ${sMeta()!.quoted!.author || sMeta()!.quoted!.handle}`}
                                       </Text>
+                                    </If>
+                                    <If when={Boolean(linkDomain())}>
+                                      <View class="flex-row items-center gap-0.5 min-w-0">
+                                        <Ico icon={Link2} size={10} class="text-muted-foreground" />
+                                        <Text class="line-clamp-1 text-[11px] text-muted-foreground">
+                                          {linkDomain()}
+                                        </Text>
+                                      </View>
+                                    </If>
+                                    <If when={sMeta()?.platform === "hn"}>
+                                      <Text class="text-[11px] font-mono text-muted-foreground">
+                                        {`▲ ${sMeta()!.likes} · 💬 ${sMeta()!.replies}`}
+                                      </Text>
+                                      <If when={Boolean(sMeta()!.hn?.articleReady)}>
+                                        <View class="rounded bg-[#FFF3EB] dark:bg-[#2F2117] px-1.5 py-0.5">
+                                          <Text class="text-[10px] font-medium text-[#C85A17] dark:text-[#FFA266]">
+                                            速读
+                                          </Text>
+                                        </View>
+                                      </If>
+                                      <If when={Boolean(sMeta()!.hn?.reason)}>
+                                        <View class="rounded bg-muted px-1.5 py-0.5">
+                                          <Text class="text-[10px] text-muted-foreground">
+                                            {sMeta()!.hn!.reason}
+                                          </Text>
+                                        </View>
+                                      </If>
+                                    </If>
+                                  </View>
+                                  <If when={sMeta()?.platform === "hn" && Boolean(item().link)}>
+                                    <View
+                                      role="button"
+                                      style={{ cursor: "pointer", flexShrink: 0 }}
+                                      onPress={() => {
+                                        void openUrl(item().link);
+                                      }}
+                                      class="rounded-md p-1 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] active:opacity-75"
+                                    >
+                                      <Ico icon={ExternalLink} size={11} class="text-muted-foreground" />
                                     </View>
                                   </If>
                                 </View>

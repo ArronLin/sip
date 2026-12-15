@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on src/macos_cookies.m C ABI on macOS and serde/serde_json
- * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, and extract_platform_cookie for X (auth_token + ct0), Weibo (SUB + SUBP), Jike (x-jike-access-token), Zhihu (z_c0), and Xiaohongshu (web_session + a1)
+ * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, fetch_page_via_wkwebview, and extract_platform_cookie for X (auth_token + ct0), Weibo (SUB + SUBP), Jike (x-jike-access-token), Zhihu (z_c0), and Xiaohongshu (web_session + full XHS cookies)
  * [POS]: Native WebKit cookie bridge in ext/sip-native powering one-click in-app X/Weibo/Jike login without DevTools or Keychain prompts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -26,6 +26,11 @@ mod ffi {
     unsafe extern "C" {
         fn sip_read_wk_cookies_json() -> *mut c_char;
         fn sip_clear_wk_cookies(domains_csv: *const c_char) -> c_int;
+        fn sip_wk_fetch_page_json(
+            url_cstr: *const c_char,
+            js_expr_cstr: *const c_char,
+            timeout_ms: c_int,
+        ) -> *mut c_char;
         fn sip_free_cstr(ptr: *mut c_char);
     }
 
@@ -47,6 +52,20 @@ mod ffi {
         };
         unsafe { sip_clear_wk_cookies(c.as_ptr()) as i32 }
     }
+
+    pub fn fetch_page_json(url: &str, js_expr: &str, timeout_ms: i32) -> Option<String> {
+        let c_url = CString::new(url).ok()?;
+        let c_js = CString::new(js_expr).ok()?;
+        unsafe {
+            let ptr = sip_wk_fetch_page_json(c_url.as_ptr(), c_js.as_ptr(), timeout_ms as c_int);
+            if ptr.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            sip_free_cstr(ptr);
+            if s.trim().is_empty() { None } else { Some(s) }
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -57,6 +76,18 @@ mod ffi {
     pub fn clear_domains(_csv: &str) -> i32 {
         0
     }
+    pub fn fetch_page_json(_url: &str, _js_expr: &str, _timeout_ms: i32) -> Option<String> {
+        None
+    }
+}
+
+pub fn fetch_page_via_wkwebview(
+    url: &str,
+    js_expr: &str,
+    timeout_ms: i32,
+) -> Option<serde_json::Value> {
+    let raw = ffi::fetch_page_json(url, js_expr, timeout_ms)?;
+    serde_json::from_str::<serde_json::Value>(&raw).ok()
 }
 
 pub fn read_all_wk_cookies() -> Vec<WkCookieItem> {
@@ -161,20 +192,18 @@ pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Opti
                 return None;
             }
             let mut parts = vec![format!("web_session={web_sess}")];
-            for extra in [
-                "a1",
-                "webId",
-                "gid",
-                "xsecappid",
-                "webBuild",
-                "abRequestId",
-                "loadts",
-                "websectiga",
-                "sec_poison_id",
-            ] {
-                if let Some(val) = pick_cookie(cookies, extra, &["www.xiaohongshu.com", "xiaohongshu.com"]) {
-                    parts.push(format!("{extra}={val}"));
+            let mut seen = std::collections::HashSet::new();
+            seen.insert("web_session".to_string());
+            for c in cookies {
+                if !domain_matches(&c.domain, "xiaohongshu.com") {
+                    continue;
                 }
+                let name = c.name.trim();
+                let val = c.value.trim();
+                if name.is_empty() || val.is_empty() || !seen.insert(name.to_string()) {
+                    continue;
+                }
+                parts.push(format!("{name}={val}"));
             }
             Some(parts.join("; "))
         }

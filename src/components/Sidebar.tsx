@@ -196,6 +196,11 @@ export function Sidebar() {
     }));
   });
 
+  const isHnChannelActive = () => {
+    const ch = activeChannel();
+    return ch.mode === "social" && ch.platform === "hn" && !ch.feedId;
+  };
+
   function isSocialBucketExpanded(key: string): boolean {
     return expandedSocialBuckets()[key] === true;
   }
@@ -1288,6 +1293,37 @@ export function Sidebar() {
                     );
                   }}
                 </Each>
+                {/* Built-in zero-subscription Hacker News entry */}
+                <View
+                  testID="sidebar-qiaomu-hn"
+                  role="button"
+                  style={{ minHeight: 31, paddingLeft: 22, cursor: "pointer" }}
+                  onPress={() =>
+                    void selectChannel({
+                      mode: "social",
+                      platform: "hn",
+                      label: "Hacker News 速读",
+                    })
+                  }
+                  class={
+                    isHnChannelActive()
+                      ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2.5 py-1"
+                      : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2.5 py-1 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
+                  }
+                >
+                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                    <PlatformIcon platform="hn" size={14} variant="badge" />
+                    <Text
+                      class={
+                        isHnChannelActive()
+                          ? "line-clamp-1 text-[12.5px] font-medium text-foreground"
+                          : "line-clamp-1 text-[12.5px] text-muted-foreground"
+                      }
+                    >
+                      Hacker News 速读
+                    </Text>
+                  </View>
+                </View>
               </View>
             </If>
 
@@ -1419,6 +1455,45 @@ export function Sidebar() {
                     }}
                     onPress={() => void selectChannel({ mode: "social", label: "全部动态" })}
                   />
+                  <If
+                    when={
+                      !(
+                        socialSidebarView() === "platform" &&
+                        socialPlatformBuckets().some((b) => b.pid === "hn")
+                      )
+                    }
+                  >
+                    <View
+                      testID="sidebar-social-hn"
+                      role="button"
+                      style={{ minHeight: 31, paddingLeft: 22, cursor: "pointer" }}
+                      onPress={() =>
+                        void selectChannel({
+                          mode: "social",
+                          platform: "hn",
+                          label: "Hacker News",
+                        })
+                      }
+                      class={
+                        isHnChannelActive()
+                          ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2.5 py-1"
+                          : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2.5 py-1 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
+                      }
+                    >
+                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                        <PlatformIcon platform="hn" size={14} variant="badge" />
+                        <Text
+                          class={
+                            isHnChannelActive()
+                              ? "line-clamp-1 text-[12.5px] font-medium text-foreground"
+                              : "line-clamp-1 text-[12.5px] text-muted-foreground"
+                          }
+                        >
+                          Hacker News
+                        </Text>
+                      </View>
+                    </View>
+                  </If>
 
                   <If when={socialSidebarView() === "platform"}>
                     <Each of={socialPlatformBuckets()}>

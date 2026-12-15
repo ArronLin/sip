@@ -144,31 +144,43 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   // Open standalone full-page Settings Center via Cmd+, and verify all redesigned concise sections
   await app.keyboard.press("mod+,");
   await app.waitFor("id:settings-nav-ai");
-  await app.press("id:settings-nav-reading");
-  await app.waitFor("text:侧栏与列表显示");
+  await app.press("id:settings-nav-appearance");
+  await app.waitFor("text:侧栏功能模块");
   await app.waitFor("text:显示「生词本」");
   expect(app.shows("text:显示「稍后再读」")).toBe(false);
+  await app.press("id:settings-nav-reading");
+  await app.waitFor("text:双语对照与划词翻译");
+  await app.waitFor("text:金句海报与卡片导出");
   await app.waitFor("text:选文工具栏");
   for(const place of ["bar","more","off"])await app.waitFor("id:tool-quote-"+place);
   await app.press("id:settings-nav-ai");
   await app.waitFor("text:本机 AI Agent");
-  expect(app.shows("text:一键全部改用 DeepSeek")).toBe(true);
+  expect(app.shows("text:一键切 DeepSeek")).toBe(true);
+  await app.press("id:settings-tab-scenarios");
+  await app.waitFor("text:按场景分配模型");
+  await app.press("id:settings-tab-automation");
+  await app.waitFor("text:AI 内容生成");
 
-  await app.press("id:settings-nav-asr");
+  await app.press("id:settings-nav-voice");
   await app.waitFor("text:本机离线模型");
   expect(app.shows("text:云端语音识别服务配置")).toBe(true);
-
-  await app.press("id:settings-nav-tts");
+  await app.press("id:settings-tab-tts");
   await app.waitFor("text:朗读引擎");
   expect(app.shows("text:试听朗读")).toBe(true);
 
-  await app.press("id:settings-nav-mcp");
+  await app.press("id:settings-nav-social");
+  await app.waitFor("id:social-settings-card");
+  await app.press("id:settings-tab-x_bookmarks");
+  await app.waitFor("text:X 书签同步");
+
+  await app.press("id:settings-nav-integrations");
   await app.waitFor("text:试试这样问");
   await app.waitFor("text:搜索阅读记录");
   expect(app.shows("text:测试 MCP")).toBe(false);
   await app.press("id:mcp-instructions");
   expect(app.clipboard()?.includes("mcp-server.json")).toBe(true);
   expect(app.clipboard()?.includes("Bearer ")).toBe(false);
+  expect(app.shows("text:同步生词到 Anki")).toBe(true);
   await app.press("id:settings-nav-books");
   await app.waitFor("id:watch-add");
   await app.press("id:settings-nav-general");
@@ -279,13 +291,14 @@ test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Insp
   expect(app.shows("id:shelf-discovery")).toBe(false);
   await app.press("id:shelf-sidebar-toggle");
 
-  // 4. Verify Settings › 书籍与设备 (Storage copy/link, AnkiConnect, Calibre, Kindle)
+  // 4. Verify Settings › 书库与同步 (Storage copy/link, Calibre, Kindle, WeRead tab)
   await app.press("text:设置");
   await app.waitFor("id:settings-nav-books");
   await app.press("id:settings-nav-books");
   await app.waitFor("text:书籍存储");
-  expect(app.shows("text:同步生词到 Anki")).toBe(true);
   expect(app.shows("text:从 Calibre 导入")).toBe(true);
+  await app.press("id:settings-tab-weread");
+  await app.waitFor("id:weread-options");
 
   // 5. Verify Highlights book filter & Vocab AnkiConnect sync button (via Sidebar or Cmd+K)
   if (app.shows("text:金句")) {

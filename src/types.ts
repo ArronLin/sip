@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 定义单集时间和章节。 (pure domain types matching ext/sip-native JSON serialization)
- * [OUTPUT]: previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SocialVideoMeta/SocialLinkCard/BilingualDisplayMode/BilingualOrder/BilingualStyle/autoBilingual、本地文件夹预览、多目录导入、单书同步策略、海报预览与偏好、漫步来源标记。exports TypeScript interfaces for RSS, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
+ * [OUTPUT]: previousTranscript 表示可交换的上一版标识。showRates 与 readRate 分开记录倍速。useCohere 是 Sip 独有的转写偏好。包含 SocialVideoMeta/SocialLinkCard/HnMeta/HnDiscussionBundle/BilingualDisplayMode/BilingualOrder/BilingualStyle/autoBilingual、本地文件夹预览、多目录导入、单书同步策略、海报预览与偏好、漫步来源标记。exports TypeScript interfaces for RSS, HN, SubCast Media, Transcripts, AI, Highlights, Posters, Vocab, Discovery, Tasks, and Settings
  * [POS]: Shared type contract between src/api/client.ts, src/store/appStore.ts, and all UI components
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -78,8 +78,113 @@ export interface SocialPlatformSpec {
   supportsSearch: boolean;
 }
 
+export type HnTopicId =
+  | "frontpage"
+  | "rising"
+  | "productRadar"
+  | "active"
+  | "show"
+  | "launches"
+  | "claude"
+  | "gpt"
+  | "skill";
+
+export interface HnMeta {
+  hnId: string;
+  commentsUrl: string;
+  domain: string;
+  topicId: string;
+  topicLabel: string;
+  articleReady: boolean;
+  commentsCount: number;
+  bestCount: number;
+  reason?: string | null;
+  sourceMode: "cloud" | "local" | string;
+  isSelfPost: boolean;
+}
+
+export interface HnStory {
+  id: string;
+  hnId?: string | null;
+  title: string;
+  titleZh?: string;
+  summaryZh?: string;
+  url: string;
+  commentsUrl: string;
+  domain: string;
+  author: string;
+  points?: number | null;
+  comments?: number | null;
+  publishedAt?: string | null;
+  publishedTs: number;
+  topicId: string;
+  topicLabel: string;
+  storyText?: string;
+  reason?: string | null;
+}
+
+export interface HnComment {
+  id: string;
+  author: string;
+  textHtml: string;
+  textPlain: string;
+  url: string;
+  publishedAt?: string | null;
+}
+
+export interface HnBestComment extends HnComment {
+  score: number;
+}
+
+export interface HnCommentTranslation {
+  id: string;
+  textZh: string;
+  status: string;
+  model?: string | null;
+}
+
+export interface HnDiscussionQuote {
+  author: string;
+  point: string;
+  quote: string;
+}
+
+export interface HnDiscussionSection {
+  heading: string;
+  body: string;
+}
+
+export interface HnDiscussionArticle {
+  storyId: string;
+  status: "generated" | "cached" | "fallback" | "disabled" | "error" | string;
+  title: string;
+  lead: string;
+  sections: HnDiscussionSection[];
+  highlights: string[];
+  commentQuotes: HnDiscussionQuote[];
+  disagreements: string[];
+  takeaways: string[];
+  sourceCommentCount: number;
+  model: string;
+  updatedAt: string;
+  signature: string;
+  error?: string | null;
+}
+
+export interface HnDiscussionBundle {
+  hnId: string;
+  story: HnStory;
+  comments: HnComment[];
+  translations: Record<string, HnCommentTranslation>;
+  bestComments: HnBestComment[];
+  article: HnDiscussionArticle | null;
+  commentsStatus: string;
+  sourceMode: "cloud" | "local" | string;
+  fetchedAt: number;
+}
+
 export interface SocialPostMeta {
-  platform: "x" | "weibo" | "bluesky" | "jike" | "mastodon" | "rsshub" | string;
+  platform: "x" | "weibo" | "bluesky" | "jike" | "mastodon" | "rsshub" | "hn" | string;
   author: string;
   handle: string;
   avatar?: string | null;
@@ -93,6 +198,7 @@ export interface SocialPostMeta {
   reposts: number;
   replies: number;
   isRepost: boolean;
+  hn?: HnMeta | null;
 }
 
 export interface SocialSearchPerson {
@@ -107,6 +213,19 @@ export interface SocialSearchPerson {
   category: string;
   curated: boolean;
   subscribed: boolean;
+}
+
+export interface JikeFollowingResult {
+  loggedIn: boolean;
+  authExpired?: boolean;
+  accountName?: string | null;
+  accountAvatar?: string | null;
+  users: SocialSearchPerson[];
+  topics: SocialSearchPerson[];
+  totalUsers: number;
+  totalTopics: number;
+  hasMoreUsers?: boolean;
+  hasMoreTopics?: boolean;
 }
 
 export interface SocialConfigStatus {
@@ -604,6 +723,8 @@ export interface SipSettings {
   socialSidebarView?: "people" | "platform" | "group";
   socialOriginalOnly?: boolean;
   mutedSocialFeedIds?: string[];
+  hnOrigin?: string;
+  hnSourceMode?: "hybrid" | "local";
 }
 
 export interface ProviderPreset {
@@ -701,7 +822,25 @@ export interface UnifiedSettings {
   subcastDataDir?: string;
 }
 
-export type SettingsSectionId = "reading" | "feeds" | "weread" | "x_bookmarks" | "mcp" | "books" | "ai" | "asr" | "tts" | "general" | "about";
+export type SettingsPrimarySectionId =
+  | "appearance"
+  | "reading"
+  | "feeds"
+  | "social"
+  | "books"
+  | "ai"
+  | "voice"
+  | "integrations"
+  | "general"
+  | "about";
+
+export type SettingsSectionId =
+  | SettingsPrimarySectionId
+  | "weread"
+  | "x_bookmarks"
+  | "asr"
+  | "tts"
+  | "mcp";
 
 export interface BookServerInfo {
   baseUrl: string;
@@ -1237,4 +1376,4 @@ export type ChannelSelection =
   | { mode: "media"; fromWalk?: boolean; showId?: string; label: string }
   | { mode: "highlights"; label: string }
   | { mode: "vocab"; label: string }
-  | { mode: "settings"; section?: SettingsSectionId; label: string };
+  | { mode: "settings"; section?: SettingsSectionId; subTab?: string; label: string };
