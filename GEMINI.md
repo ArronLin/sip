@@ -18,6 +18,7 @@ scripts/ - prepare.sh 核验内嵌 subcast-core 与压缩词典并补齐示例�
 <config>
 .gitattributes - 保留离线阅读脚本内嵌数据的原始字节。
 README.md - 双语使用指南与首次构建入口。
+scripts/sync-release.py - 正式发布后同步官网与 README。
 LICENSE - Sip 自有代码使用 AGPL-3.0-only。
 NOTICE.md - 外部组件、字体、书籍和数据来源。
 CONTRIBUTING.md - 复现开发环境和离线引擎构建。

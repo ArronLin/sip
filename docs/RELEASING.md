@@ -70,7 +70,7 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test
    - 基于各自已装订的 `Sip.app` 与 `/Applications` 软链生成 `Sip-<ver>-macos-arm64.dmg` 与 `Sip-<ver>-macos-x86_64.dmg`。
    - `codesign --force --sign ... --timestamp` 签名 DMG。
    - `xcrun notarytool submit` → `xcrun stapler staple` → `spctl -a -t open --context context:primary-signature -v`。
-   - 分别复制稳定直链文件名 `Sip-macos-arm64.dmg` 与 `Sip-macos-x86_64.dmg`（供 README 与官网 `/releases/latest/download/Sip-macos-*.dmg` 使用）。
+   - 分别复制稳定直链文件名 `Sip-macos-arm64.dmg` 与 `Sip-macos-x86_64.dmg`（供对应完整版本的下载链接使用）。
 6. 结合 `~/.config/sip-release-keys/archives/` 中的旧版双架构归档运行 `nsh update-manifest`，生成 `zstd` 差分补丁、签名 `latest.json` 与 `latest.json.sig`，并在 Release 说明末尾追加 `### SHA-256`。
 7. 先提交并推送 `nsh.json` 到 `main`，再上传到 `joeseesun/sip` GitHub Release（**先上传安装包、归档和补丁，最后上传 `latest.json` 与 `latest.json.sig`**）。
 
@@ -111,3 +111,16 @@ curl -fsSL https://github.com/joeseesun/sip/releases/latest/download/latest.json
 - **Pipefail SIGPIPE 141**：不要写 `xcrun notarytool ... | grep -q "status: Accepted"`，先用变量捕获完整输出 `out=$(xcrun notarytool ... 2>&1) || true`，再对 `$out` 做匹配。
 - **公证顺序颠倒**：必须在 `stapler staple Sip.app` 之后再打 `.tar.gz` 与 `.dmg`，否则应用内更新收到的包或镜像里的 `.app` 离线无票据。
 - **清单抢跑**：不要把 `latest.json` 放在大文件之前上传，否则在线客户端检查更新时会因为 `.tar.gz` / `.patch` 尚未就绪而 404。
+
+## 官网与 README 同步
+
+正式仓库的 app 和 ota 发布在签名清单上传后运行 scripts/sync-release.py。dry-run 和其他仓库跳过同步。
+在同级目录保留 sip-website。两仓使用 main。官网工作区和客户端 README 须干净。
+准备 Python 3.9+、Node.js 20+、npm、Chrome 与两个仓库的推送权限。保留 .nsh/release-out 直到核验完成。
+
+脚本对照 GitHub 最新正式版校验本地产物。完整版本需要双架构 DMG。热更新沿用对应完整版本的 DMG 和校验值。
+官网提交 src/release.json 和 public/og.png。部署通过后更新 README 的 sip:version、sip:notes 标记与三个位置的双架构链接。
+保留标记和截图。发布说明写入 GitHub Release，页面链接到该版本。
+
+失败后先核对 git status 和官网部署记录。推送失败时先补推本次提交。部署失败时重跑对应 Actions 任务。
+运行 `python3 scripts/sync-release.py <已发布标签>` 重试。加 `--check` 只读验证。不要重跑打包命令。

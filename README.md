@@ -3,44 +3,46 @@
 </p>
 <h1 align="center">Sip · 细品</h1>
 <p align="center">
-  <strong>在 Mac 上读订阅、听播客、翻电子书。用一句话，找回一篇文章或一段原声。</strong><br>
-  A native Mac reader for feeds, podcasts and books. Find a passage or replay a line from a transcript.
+  <strong>像读书一样读播客。选中一句字幕，听原声，做笔记。</strong><br>
+  Read a podcast like a book. Click a line to hear it again, or save it beside your reading notes.
 </p>
 <p align="center">
   <a href="https://sip.qiaomu.ai/"><strong>官网 · Website</strong></a>　·　
-  <a href="https://github.com/joeseesun/sip/releases/tag/v0.3.4">v0.3.4</a>　·　
+  <!-- sip:version --><a href="https://github.com/joeseesun/sip/releases/tag/v0.3.4">v0.3.4</a><!-- /sip:version -->　·　
   <a href="#english">English</a>　·　
   <a href="#从源码运行">从源码运行 · Build</a>　·　
   <a href="https://github.com/joeseesun/sip/issues">反馈 · Issues</a>
 </p>
 <p align="center">
   <strong>下载 · Download for Mac</strong>　
-  <a href="https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg"><strong>Apple Silicon ↓</strong></a>　·　
-  <a href="https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-x86_64.dmg"><strong>Intel ↓</strong></a>
+  <a href="https://github.com/joeseesun/sip/releases/download/v0.3.4/Sip-macos-arm64.dmg"><strong>Apple Silicon ↓</strong></a>　·　
+  <a href="https://github.com/joeseesun/sip/releases/download/v0.3.4/Sip-macos-x86_64.dmg"><strong>Intel ↓</strong></a>
 </p>
 
 ![Sip 三栏阅读界面，左侧选择订阅，中间浏览文章，右侧阅读《我们为什么会重读一本书》](docs/images/workspace.webp)
 
-## v0.3.4 · 把长文和播客整理成知识卡片
+## 一篇长文，留下哪几句？
 
-打开一篇文章或一期播客，点「卡片」。Sip 会提炼要点，给每页配上标题和原文金句。生成时能看到进度，随时可以取消。v0.3.4 在生成时收起顶栏里重复的模型名，给操作按钮留出空间。
+读完一篇访谈，点「卡片」。Sip 把要点和原话放在一起。逐页看一遍，挑出你想分享的那几张。
 
 <p align="center">
   <img src="docs/images/cards-progress.webp" width="46%" alt="生成进度 52%，正在打磨每页标题、要点与犀利金句">
   <img src="docs/images/card-sample.webp" width="39%" alt="图文卡片示例，第 12 页「三家该怎么选」">
 </p>
 
-- **本机 Agent** 支持 Antigravity CLI、Claude Code、Codex、Kimi 和 Qwen。「测试」会实际调用模型。修复了生成超过 45 秒被中断、简单分段结果被误存为 AI 卡片的问题。
-- **按任务选模型** 可以给知识卡片、双语对照和章节切分分别指定模型。问答设置不再覆盖卡片设置。
-- **Hacker News** 精简了精读页，评论可自动翻译，原文和译文对照阅读。
+为知识卡片、双语对照和章节切分分别选择模型。可以直接用 Mac 上已配置的 Codex、Claude Code 或 Kimi。
 
-[完整更新记录与 SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.3.4)
+<!-- sip:notes -->
+
+[更新记录 · Release notes · v0.3.4](https://github.com/joeseesun/sip/releases/tag/v0.3.4) · [安装包校验 · SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.3.4)
+
+<!-- /sip:notes -->
 
 <a id="tour"></a>
 
-## 从发现到重读 · A visual tour
+## 在 Sip 里读一篇文章 · A visual tour
 
-### 挑一篇想读的文章 · Discover
+### 从一条推荐开始 · Discover
 
 导入 OPML，订阅 RSS、社交动态或本地 Markdown 文件夹。打开「为你推荐」，按文章、音视频或电子书筛选。点「更多类似」或「不感兴趣」，告诉 Sip 下次想看什么。
 
@@ -75,7 +77,7 @@
 
 ## 第一次打开 Sip
 
-在「关于本机」查看芯片或处理器。M 系列（macOS 14+）选 [Apple Silicon](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg)，Intel 处理器选 [Intel](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-x86_64.dmg)。打开 DMG，把 Sip 拖进「应用程序」。
+在「关于本机」查看芯片或处理器。M 系列（macOS 14+）选 [Apple Silicon](https://github.com/joeseesun/sip/releases/download/v0.3.4/Sip-macos-arm64.dmg)，Intel 处理器选 [Intel](https://github.com/joeseesun/sip/releases/download/v0.3.4/Sip-macos-x86_64.dmg)。打开 DMG，把 Sip 拖进「应用程序」。
 
 打开「电子书架」，选《道德经》或 *Alice in Wonderland*。**随附的 6 本书可以离线读，无需配置 AI。** 使用本机转写前需下载模型。本机 Agent 也可能调用付费云服务。
 
@@ -139,9 +141,9 @@ Sip 自有代码使用 [AGPL-3.0-only](LICENSE)。第三方组件、字体、书
 
 ## English
 
-**Sip brings RSS, social feeds, Markdown folders, ebooks and podcasts into one native Mac app.** [Visit the website](https://sip.qiaomu.ai/) or download the DMG for [Apple Silicon](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg) (macOS 14+) or [Intel](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-x86_64.dmg). Drag Sip to Applications. All six included books work offline without an AI key.
+**Sip brings RSS, social feeds, Markdown folders, ebooks and podcasts into one native Mac app.** [Visit the website](https://sip.qiaomu.ai/) or download the DMG for [Apple Silicon](https://github.com/joeseesun/sip/releases/download/v0.3.4/Sip-macos-arm64.dmg) (macOS 14+) or [Intel](https://github.com/joeseesun/sip/releases/download/v0.3.4/Sip-macos-x86_64.dmg). Drag Sip to Applications. All six included books work offline without an AI key.
 
-**[Cards in v0.3.4](https://github.com/joeseesun/sip/releases/tag/v0.3.4)** — Turn articles and episodes into illustrated cards with Antigravity CLI, Claude Code, Codex, Kimi or Qwen. Track progress or cancel a run. The toolbar hides the duplicate model name during generation to keep controls clear. Choose separate models for cards, bilingual reading and chapter breaks. Hacker News comments now support automatic side-by-side translation.
+**Keep a few lines from a long read.** Turn an article or a podcast into illustrated cards. Review the quotes alongside the key points and export the cards you want to share.
 
 **[Take the visual tour](#tour)**
 
