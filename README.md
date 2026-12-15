@@ -8,7 +8,7 @@
 </p>
 <p align="center">
   <a href="https://sip.qiaomu.ai/"><strong>官网 · Website</strong></a>　·　
-  <a href="https://github.com/joeseesun/sip/releases/tag/v0.3.3">v0.3.3</a>　·　
+  <a href="https://github.com/joeseesun/sip/releases/tag/v0.3.4">v0.3.4</a>　·　
   <a href="#english">English</a>　·　
   <a href="#从源码运行">从源码运行 · Build</a>　·　
   <a href="https://github.com/joeseesun/sip/issues">反馈 · Issues</a>
@@ -21,9 +21,9 @@
 
 ![Sip 三栏阅读界面，左侧选择订阅，中间浏览文章，右侧阅读《我们为什么会重读一本书》](docs/images/workspace.webp)
 
-## v0.3.3 · 把长文和播客整理成知识卡片
+## v0.3.4 · 把长文和播客整理成知识卡片
 
-打开一篇文章或一期播客，点「卡片」。Sip 会提炼要点，给每页配上标题和原文金句。生成时能看到进度，随时可以取消。
+打开一篇文章或一期播客，点「卡片」。Sip 会提炼要点，给每页配上标题和原文金句。生成时能看到进度，随时可以取消。v0.3.4 在生成时收起顶栏里重复的模型名，给操作按钮留出空间。
 
 <p align="center">
   <img src="docs/images/cards-progress.webp" width="46%" alt="生成进度 52%，正在打磨每页标题、要点与犀利金句">
@@ -34,7 +34,7 @@
 - **按任务选模型** 可以给知识卡片、双语对照和章节切分分别指定模型。问答设置不再覆盖卡片设置。
 - **Hacker News** 精简了精读页，评论可自动翻译，原文和译文对照阅读。
 
-[完整更新记录与 SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.3.3)
+[完整更新记录与 SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.3.4)
 
 <a id="tour"></a>
 
@@ -141,7 +141,7 @@ Sip 自有代码使用 [AGPL-3.0-only](LICENSE)。第三方组件、字体、书
 
 **Sip brings RSS, social feeds, Markdown folders, ebooks and podcasts into one native Mac app.** [Visit the website](https://sip.qiaomu.ai/) or download the DMG for [Apple Silicon](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg) (macOS 14+) or [Intel](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-x86_64.dmg). Drag Sip to Applications. All six included books work offline without an AI key.
 
-**[New in v0.3.3](https://github.com/joeseesun/sip/releases/tag/v0.3.3)** — Turn articles and episodes into illustrated cards with Antigravity CLI, Claude Code, Codex, Kimi or Qwen. Track progress or cancel a run. Choose separate models for cards, bilingual reading and chapter breaks. Hacker News comments now support automatic side-by-side translation.
+**[Cards in v0.3.4](https://github.com/joeseesun/sip/releases/tag/v0.3.4)** — Turn articles and episodes into illustrated cards with Antigravity CLI, Claude Code, Codex, Kimi or Qwen. Track progress or cancel a run. The toolbar hides the duplicate model name during generation to keep controls clear. Choose separate models for cards, bilingual reading and chapter breaks. Hacker News comments now support automatic side-by-side translation.
 
 **[Take the visual tour](#tour)**
 
