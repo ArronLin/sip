@@ -3,60 +3,60 @@
 </p>
 <h1 align="center">Sip · 细品</h1>
 <p align="center">
-  <strong>在 Mac 上读文章、刷动态、听播客、翻电子书。再遇见你划过的那句话。</strong><br>
-  Read feeds, social streams and books, follow podcasts line by line, and rediscover what you saved.
+  <strong>在 Mac 上读订阅、听播客、翻电子书。用一句话，找回一篇文章或一段原声。</strong><br>
+  A native Mac reader for feeds, podcasts and books. Find a passage or replay a line from a transcript.
 </p>
 <p align="center">
-  <a href="https://github.com/joeseesun/sip/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/joeseesun/sip?color=e66832&amp;label=Sip"></a>
-  <img alt="macOS 14 or later, Apple Silicon" src="https://img.shields.io/badge/macOS_14%2B-Apple_Silicon-353535">
-  <a href="LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-42624e"></a>
+  <a href="https://sip.qiaomu.ai/"><strong>官网 · Website</strong></a>　·　
+  <a href="https://github.com/joeseesun/sip/releases/tag/v0.3.3">v0.3.3</a>　·　
+  <a href="#english">English</a>　·　
+  <a href="#从源码运行">从源码运行 · Build</a>　·　
+  <a href="https://github.com/joeseesun/sip/issues">反馈 · Issues</a>
 </p>
 <p align="center">
-  <strong><a href="https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg">下载 Mac 版</a></strong> ·
-  <a href="https://sip.qiaomu.ai/">官网</a> ·
-  <a href="#从源码运行">从源码运行</a> ·
-  <a href="https://github.com/joeseesun/sip/issues">反馈</a> ·
-  中文 / <a href="#english">English</a>
+  <strong>下载 · Download for Mac</strong>　
+  <a href="https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg"><strong>Apple Silicon ↓</strong></a>　·　
+  <a href="https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-x86_64.dmg"><strong>Intel ↓</strong></a>
 </p>
 
-![Sip 三栏阅读界面，左边是订阅，中间是文章列表，右边正在读《我们为什么会重读一本书》](docs/images/workspace.webp)
+![Sip 三栏阅读界面，左侧选择订阅，中间浏览文章，右侧阅读《我们为什么会重读一本书》](docs/images/workspace.webp)
 
-## 还记得上次划线的那一页吗？
+## v0.3.3 · 把长文和播客整理成知识卡片
 
-听访谈时记住了一句话，想重听，却忘了在第几分钟。读书时划了线，合上书，就再也没翻到那一页。
+打开一篇文章或一期播客，点「卡片」。Sip 会提炼要点，给每页配上标题和原文金句。生成时能看到进度，随时可以取消。
 
-在 Sip 里，点一句字幕就能听到当时的原声。读到好句子，可以把它收进「金句」，也可以做成一张图。隔几天打开「随机漫步」，那句话也许会和今天刚读的文章碰在一起。
+<p align="center">
+  <img src="docs/images/cards-progress.webp" width="46%" alt="生成进度 52%，正在打磨每页标题、要点与犀利金句">
+  <img src="docs/images/card-sample.webp" width="39%" alt="图文卡片示例，第 12 页「三家该怎么选」">
+</p>
 
-### 先翻一本书
+- **本机 Agent** 支持 Antigravity CLI、Claude Code、Codex、Kimi 和 Qwen。「测试」会实际调用模型。修复了生成超过 45 秒被中断、简单分段结果被误存为 AI 卡片的问题。
+- **按任务选模型** 可以给知识卡片、双语对照和章节切分分别指定模型。问答设置不再覆盖卡片设置。
+- **Hacker News** 精简了精读页，评论可自动翻译，原文和译文对照阅读。
 
-1. [下载 DMG](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg)，打开后把 **Sip** 拖进「应用程序」。需要 Apple 芯片和 macOS 14 或更高版本。
-2. 打开「电子书架」，选《道德经》或 *Alice in Wonderland*。**随书附带 6 本经典作品，断网也能读，无需 AI 密钥。**
-3. 点 **Aa** 换一张阅读纸，试试霞鹜文楷。也可以直接把自己的 EPUB 或 PDF 拖进书架。
+[完整更新记录与 SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.3.3)
 
-<details>
-<summary>核对安装包与版本</summary>
+<a id="tour"></a>
 
-在下载目录运行下面的命令，把结果与[对应版本](https://github.com/joeseesun/sip/releases)的 SHA-256 对照。应用内可从「设置 → 关于 → 检查增量更新」升级。
+## 从发现到重读 · A visual tour
 
-```sh
-shasum -a 256 Sip-macos-arm64.dmg
-```
+### 挑一篇想读的文章 · Discover
 
-</details>
+导入 OPML，订阅 RSS、社交动态或本地 Markdown 文件夹。打开「为你推荐」，按文章、音视频或电子书筛选。点「更多类似」或「不感兴趣」，告诉 Sip 下次想看什么。
 
-## 从一句话出发
+![为你推荐的文章列表，每条推荐下方都有推荐理由和反馈按钮](docs/images/for-you.webp)
 
-| 你想做的事 | 在 Sip 里试试 |
-| --- | --- |
-| 读自己挑的作者 | 在「探索发现」浏览乔木精选、导入 OPML，或浏览 1,342 个中文独立博客。全类型订阅（精选 / RSS / 动态 / 播客 / 本地 Markdown 文件夹）均支持改名、跨模态分组、退订与批量恢复。 |
-| 刷博主与热藏榜 | 在三栏 / 卡片工作台订阅 X、即刻、微博、知乎、Bluesky、Reddit、GitHub 等创作者；支持自适应自然比例画廊、X Cookie 原生中文搜人、单篇直读与逐行双语对照。发现页内置 **Readwise X 高被引创作者榜**，原地预览后一键订阅。 |
-| 听懂一句外语 | 在「全部音视频」打开节目，搜索双语字幕，点一句回听。重新识别后能切回上一版，连同译文和导读一起恢复。 |
-| 对照两份笔记 | 将本地书与微信读书中的同一本书关联，按章节查看热门划线；也支持 **WebDAV / 坚果云 / iCloud / Alist** 双向同步书架进度与云端选书。 |
-| 记住一个词 | 在正文或字幕里查词，保存例句和出处。复习时可用生词本，也可通过 AnkiConnect 发送到 Anki。不需要生词本、金句、X 书签、动态或学习统计时，可在设置里逐项隐藏。 |
-| 翻翻旧收藏 | 「随机漫步」一次带回一条书摘、一篇文章、一期节目或一个生词；按 `⌘K` 输入关键词回车，直接全文搜索本地文章、笔记与书库，也可一键转到探索发现。 |
-| 换一套阅读纸 | 内置 **霜银琥珀**（默认）、**素纸纯墨**、**云石深靛**、**骨瓷朱印**、**雨霁天青** 五套四字配色主题，支持浅色 / 深色 / 跟随系统切换。 |
+### 对照原文追问 · Ask alongside the text
 
-### 一句话，四种排法
+选中一段话，在旁边问「这句话在全文里起什么作用？」。回答和原文并排显示，方便回到上下文核对。
+
+<p align="center">
+  <img src="docs/images/ai-companion.webp" width="76%" alt="左侧阅读 The Structure of Technological Search，右侧 AI 对话解释开篇判断的作用">
+</p>
+
+### 留下一句话 · Save a quote
+
+把划线收进「金句」，从 48 款海报里挑一种排版，复制图片或保存为 PNG。
 
 <p align="center">
   <img src="docs/images/verse.jpg" width="23%" alt="山水竖笺">
@@ -65,21 +65,31 @@ shasum -a 256 Sip-macos-arm64.dmg
   <img src="docs/images/forest.jpg" width="23%" alt="墨绿书房">
 </p>
 
-这是「金句」里 48 款海报样式中的四款。选好字体、画幅和是否显示 Sip 标志后，复制图片或保存 PNG。想分享整篇文章或一期播客，可以用「卡片」整理成一组图文。
+### 再听一句，再读一页 · Revisit
 
-### 把问题留在原文旁边
+| 场景 | 试试看 |
+| --- | --- |
+| 播客与视频 | 搜索双语字幕，点一句回听原声。查词时连同例句和出处一起保存，也可以发送到 Anki。 |
+| EPUB 与 PDF | 拖入书架，用 **Aa** 调整排版。可关联微信读书划线，或用 WebDAV 同步阅读进度。 |
+| 找回旧收藏 | 记得关键词就按 `⌘K` 搜文章、笔记和书库。没想好读什么，就打开「随机漫步」重温一条书摘、一期节目或一个生词。 |
 
-<img align="right" src="docs/images/ai-companion.webp" width="45%" alt="左侧是文章原文，右侧是针对所选段落的 AI 对话">
+## 第一次打开 Sip
 
-读到让你停下来的那句话，选中它，试着问一个具体的问题。
+在「关于本机」查看芯片或处理器。M 系列（macOS 14+）选 [Apple Silicon](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg)，Intel 处理器选 [Intel](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-x86_64.dmg)。打开 DMG，把 Sip 拖进「应用程序」。
 
-> 这句话在全文里起什么作用？请找出作者后面用到的两个例子。
+打开「电子书架」，选《道德经》或 *Alice in Wonderland*。**随附的 6 本书可以离线读，无需配置 AI。** 使用本机转写前需下载模型。本机 Agent 也可能调用付费云服务。
 
-在「设置」里选择已登录的 Codex、Claude Code 等命令行工具，或配置 DeepSeek、OpenRouter 等服务。使用本机工具仍可能调用云端模型，费用和额度取决于所选服务。
+<details>
+<summary>核对安装包与版本</summary>
 
-转写可以选择本机模型，首次使用要下载模型文件。阅读本地书、划线、制作金句海报都可以不配置 AI。
+在下载目录运行对应命令，与[对应版本](https://github.com/joeseesun/sip/releases)中同架构 DMG 的 SHA-256 对照。已安装的用户可在「设置 → 关于」检查更新。
 
-<br clear="right">
+```sh
+shasum -a 256 Sip-macos-arm64.dmg   # Apple Silicon
+shasum -a 256 Sip-macos-x86_64.dmg  # Intel
+```
+
+</details>
 
 ## 数据和隐私
 
@@ -129,13 +139,15 @@ Sip 自有代码使用 [AGPL-3.0-only](LICENSE)。第三方组件、字体、书
 
 ## English
 
-**Sip is a native reader for Apple Silicon Macs running macOS 14 or later.** Follow RSS feeds, social creators (X, Jike, Weibo, Zhihu, Bluesky, Reddit, GitHub) with adaptive natural-ratio galleries and bilingual line-by-line reading, explore the Readwise X Leaderboard inside Discover, open Markdown folders, read EPUBs and PDFs synced over WebDAV/iCloud, and search bilingual transcripts. Click a line to replay the original audio, press `⌘K` to search local content or Discover immediately, switch across five curated light/dark themes, or hide sidebar modules you don't need. Random Walk brings back a passage, article, episode or word you saved.
+**Sip brings RSS, social feeds, Markdown folders, ebooks and podcasts into one native Mac app.** [Visit the website](https://sip.qiaomu.ai/) or download the DMG for [Apple Silicon](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg) (macOS 14+) or [Intel](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-x86_64.dmg). Drag Sip to Applications. All six included books work offline without an AI key.
 
-[Download for Mac](https://github.com/joeseesun/sip/releases/latest/download/Sip-macos-arm64.dmg) · [Release notes](https://github.com/joeseesun/sip/releases) · [Website](https://sip.qiaomu.ai/) · [Report a bug](https://github.com/joeseesun/sip/issues)
+**[New in v0.3.3](https://github.com/joeseesun/sip/releases/tag/v0.3.3)** — Turn articles and episodes into illustrated cards with Antigravity CLI, Claude Code, Codex, Kimi or Qwen. Track progress or cancel a run. Choose separate models for cards, bilingual reading and chapter breaks. Hacker News comments now support automatic side-by-side translation.
 
-1. Open the DMG and drag Sip to Applications. Compare the download’s SHA-256 with the matching release asset if you want to verify it.
-2. Open the bookshelf and choose *Alice in Wonderland*. Six complete books are available offline. No AI key is required.
-3. Try a different typeface with **Aa**, drop in your own EPUB, or save a quote as a poster.
+**[Take the visual tour](#tour)**
+
+- Import OPML, browse recommendations and ask questions beside the original text.
+- Search bilingual transcripts and click a line to replay it. Save words with their context or send them to Anki.
+- Drop an EPUB or PDF onto the bookshelf. Turn a highlight into a poster, search with `⌘K` or let Random Walk bring back a forgotten passage.
 
 **Privacy and costs.** Reading history and notes are stored locally. Sip shares media data with the local SubCast installation by default. Community sharing is on by default. Eligible transcripts, guides, deep reads and AI card decks may be uploaded to SubCast. Avoid those features for confidential material. Translation and AI providers may receive the selected text and context. Cloud transcription sends audio. Local CLI agents may still use paid cloud services. Local transcription requires a model download.
 
