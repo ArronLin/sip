@@ -475,7 +475,12 @@ async fn deepseek_tts(req: &TtsRequest, text: &str) -> Result<Vec<u8>> {
     let base = req.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty())
         .unwrap_or("https://api.deepseek.com").trim_end_matches('/');
     let url = if base.ends_with("/tools/tts") { base.to_string() } else { format!("{base}/v1/tools/tts") };
-    let voice = if req.voice.trim().is_empty() { "stella" } else { req.voice.trim() };
+    let raw_voice = req.voice.trim();
+    let voice = match raw_voice.to_ascii_lowercase().as_str() {
+        "stella" => "stella",
+        "tide" => "tide",
+        _ => "stella",
+    };
     let resp = net::client().post(&url)
         .bearer_auth(&key)
         .json(&json!({ "text": text, "voice_id": voice, "format": "wav", "filter_markdown": true }))

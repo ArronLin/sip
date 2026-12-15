@@ -61,7 +61,7 @@ src/wk_cookies.rs: 封装 macOS 原生 WKHTTPCookieStore 读取与清理，自�
 src/macos_cookies.m: macOS Objective-C WebKit 桥接，主队列安全读取 `WKWebsiteDataStore.defaultDataStore` Cookie 并按域名清除 Cookie 与 `localStorage`/`sessionStorage`。
 src/stats.rs: 聚合播客视频、电子书、微信读书、文章、动态、金句与生词数据。记录跨模态学习心跳并生成 AI 学习画像。
 
-src/x_bookmarks.rs: X 书签 SQLite 持久化（元数据、墓碑防复活、待取消队列、多账号状态）、多格式 JSON 标准化解析与推文/X Article 富文本渲染。
+src/x_bookmarks.rs: X 书签 SQLite 持久化（元数据、墓碑防复活、待取消队列、多账号状态）、多格式 JSON 标准化解析、推文/X Article 富文本渲染与结构化 SocialPostMeta（含旧书签图片兜底补全）。
 
 src/x_sync_sources.rs: 零外部 CLI 依赖的 X 书签同步引擎（Sip 原生 X GraphQL 书签拉取与取消收藏、官方 X API v2 OAuth 2.0 PKCE 本机回调、JSON 文件导入、外链正文抓取离线归档）。
 

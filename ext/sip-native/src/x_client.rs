@@ -1135,6 +1135,7 @@ pub async fn fetch_x_user_via_cookie(
     let mut resolved_name = format!("@{clean}");
     let mut resolved_avatar: Option<String> = None;
 
+    let mut unavailable_msg: Option<String> = None;
     if rest_id.is_none() {
         let vars = json!({
             "screen_name": clean,
@@ -1172,12 +1173,29 @@ pub async fn fetch_x_user_via_cookie(
                         GUARD.lock().rest_id_cache.insert(key_low.clone(), id.to_string());
                         break;
                     }
+                    if user_res.get("__typename").and_then(Value::as_str) == Some("UserUnavailable") {
+                        unavailable_msg = Some(format!(
+                            "该 X 账号 @{clean} 已被封禁或注销（账号本身不可用）"
+                        ));
+                        break;
+                    }
+                } else if v.get("data").is_some_and(Value::is_object) {
+                    unavailable_msg = Some(format!(
+                        "该 X 账号 @{clean} 不存在或已改名（账号本身不可用）"
+                    ));
+                    break;
                 }
             }
         }
     }
 
-    let uid = rest_id.ok_or_else(|| anyhow!("未能解析 X 用户 @{clean} 的 ID（请检查用户名或登录状态）"))?;
+    let uid = rest_id.ok_or_else(|| {
+        if let Some(msg) = unavailable_msg {
+            anyhow!("{msg}")
+        } else {
+            anyhow!("未能解析 X 用户 @{clean} 的 ID（请检查用户名或登录状态）")
+        }
+    })?;
 
     // Step 2: Fetch chronological UserTweets
     let tweet_vars = json!({

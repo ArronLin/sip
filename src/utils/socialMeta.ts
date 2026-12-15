@@ -245,7 +245,7 @@ export interface ArticleMediaFlags {
 
 const SKIP_HTML_IMAGE_RE = /(?:spacer|pixel|tracking|1x1|favicon|emoji|twemoji|\.svg(?:$|\?))/i;
 
-function extractHtmlImageUrls(html?: string | null): string[] {
+export function extractHtmlImageUrls(html?: string | null): string[] {
   if (!html) return [];
   const results: string[] = [];
   const seen = new Set<string>();
@@ -265,6 +265,16 @@ function extractHtmlImageUrls(html?: string | null): string[] {
 
 export function extractFirstHtmlImage(html?: string | null): string | null {
   return extractHtmlImageUrls(html)[0] ?? null;
+}
+
+/** Strips `<img>` tags and solo image wrapper `<p>`/`<figure>` blocks so TextView never prints image alt text placeholders. */
+export function stripHtmlImages(html: string): string {
+  if (!html) return "";
+  return html
+    .replace(/<figure\b[^>]*>\s*<img\b[^>]*>\s*(?:<figcaption\b[^>]*>[\s\S]*?<\/figcaption>)?\s*<\/figure>/gi, "")
+    .replace(/<p\b[^>]*>\s*<img\b[^>]*\/?>\s*<\/p>/gi, "")
+    .replace(/<img\b[^>]*\/?>/gi, "")
+    .trim();
 }
 
 /**
@@ -604,10 +614,31 @@ export function prepareSocialArticleView(
   meta: SocialPostMeta | null,
   resolvedHeadline: string
 ): PreparedSocialView {
-  const rawSource = stripLegacyQuotedTail(
+  let rawSource = stripLegacyQuotedTail(
     art.contentHtml || art.summary || "",
     Boolean(meta?.quoted)
   );
+  if ((meta && (meta.images.length > 0 || Boolean(meta.video))) || art.origin === "x_bookmark") {
+    rawSource = stripHtmlImages(rawSource);
+  }
+  if (art.origin === "x_bookmark" && meta) {
+    // Strip render_x_bookmark_html author prefix / video link / trailing link list already shown in structured UI cards
+    rawSource = rawSource
+      .replace(/^<div class="x-bookmark-body">\s*/i, "")
+      .replace(/\s*<\/div>\s*$/i, "")
+      .replace(/^\s*<p><strong>[^<]*<\/strong>(?:[^<]|<em>[^<]*<\/em>)*<\/p>\s*/i, "")
+      .trim();
+    if (meta.video) {
+      rawSource = rawSource
+        .replace(/<p>\s*<a\b[^>]*>(?:打开原视频流（MP4）|打开 GIF 动图)<\/a>\s*<\/p>/gi, "")
+        .trim();
+    }
+    if (meta.links && meta.links.length > 0) {
+      rawSource = rawSource
+        .replace(/<hr\s*\/?>\s*<p><strong>关联链接<\/strong><\/p>\s*<ul>[\s\S]*?<\/ul>/i, "")
+        .trim();
+    }
+  }
   const plain = extractSocialPlainText(rawSource);
   const lines = plain
     .split(/\n+/)
@@ -656,6 +687,9 @@ export function inferSocialAuthPlatform(
   hintUrl?: string | null,
 ): "x" | "weibo" | "jike" | "zhihu" | null {
   const msg = String(err ?? "").toLowerCase();
+  if (msg.includes("账号本身不可用") || msg.includes("不存在或已改名") || msg.includes("已被封禁")) {
+    return null;
+  }
   const hint = (hintUrl ?? "").toLowerCase();
   const hasFailSignal =
     msg.includes("登录") ||

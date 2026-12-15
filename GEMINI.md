@@ -3,7 +3,7 @@ Native Shell (nsh 0.9) + TSX (Solid Signals) + Embedded WKWebView Book Engine (`
 
 <directory>
 .github/ - 缺陷、建议与 PR 模板。
-docs/ - README 使用的界面截图和海报样张。
+docs/ - 发布与 Apple 公证手册（RELEASING.md）及 README 使用的界面截图和海报样张。
 licenses/ - 随源码分发的第三方许可。NOTICE.md 说明来源。
 tests/ - 本地订阅、播放器、大书架、随机漫步和选文工具回归测试。使用独立合成数据。
 design-previews/ - 本地设计样机及选型记录。客户端不打包样机。

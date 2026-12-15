@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on rusqlite, serde, serde_json, chrono, regex, once_cell, state::SipState, rss_db::RssArticle
- * [OUTPUT]: exports X bookmark SQLite persistence (meta, tombstones, pending unbookmarks, per-account sync state), multi-format JSON normalizer, editorial HTML renderer, idempotent ingestion, and two-mode delete/restore APIs
+ * [INPUT]: depends on rusqlite, serde, serde_json, chrono, regex, once_cell, state::SipState, rss_db::RssArticle, social
+ * [OUTPUT]: exports X bookmark SQLite persistence (meta, tombstones, pending unbookmarks, per-account sync state), multi-format JSON normalizer, editorial HTML & SocialPostMeta renderer/hydrator, idempotent ingestion, and two-mode delete/restore APIs
  * [POS]: Core local-first X (Twitter) Bookmarks storage and domain engine in ext/sip-native
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -20,6 +20,8 @@ pub const X_SOURCE_PREFIX: &str = "x:";
 static RE_TWEET_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"/status/(\d+)").unwrap());
 static RE_URL: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"https?://[^\s<>()]+").unwrap());
+static RE_IMG_SRC: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?is)<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')"#).unwrap());
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -602,6 +604,288 @@ pub fn render_x_bookmark_html(item: &XBookmarkInput) -> String {
     out
 }
 
+fn push_unique_social_img(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
+    let unescaped = raw.trim().replace("&amp;", "&");
+    if unescaped.is_empty() || unescaped.starts_with("data:") {
+        return;
+    }
+    let norm = crate::social::normalize_social_media_url(&unescaped);
+    if !norm.is_empty() && seen.insert(norm.clone()) {
+        out.push(norm);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_social_meta_from_parts(
+    author_name: &str,
+    author_handle: &str,
+    author_avatar: Option<&str>,
+    media: &[XMediaItem],
+    quoted: Option<&XQuotedTweet>,
+    external_urls: &[XExternalUrl],
+    metrics: Option<&XMetrics>,
+    fallback_html: Option<&str>,
+    fallback_video_url: Option<&str>,
+) -> Option<String> {
+    let mut images = Vec::new();
+    let mut seen_imgs = HashSet::new();
+    let mut video: Option<crate::social::SocialVideoMeta> = None;
+
+    for m in media {
+        if m.kind == "video" || m.kind == "animated_gif" {
+            if video.is_none() && !m.url.trim().is_empty() {
+                let norm_url = crate::social::normalize_social_media_url(m.url.trim());
+                if !norm_url.is_empty() {
+                    let poster = m
+                        .preview_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(crate::social::normalize_social_media_url)
+                        .filter(|s| !s.is_empty());
+                    video = Some(crate::social::SocialVideoMeta {
+                        url: norm_url,
+                        poster,
+                        duration_ms: None,
+                        is_gif: m.kind == "animated_gif",
+                    });
+                }
+            }
+        } else if !m.url.trim().is_empty() {
+            push_unique_social_img(&mut images, &mut seen_imgs, &m.url);
+        }
+    }
+
+    if video.is_none() {
+        if let Some(vurl) = fallback_video_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let norm_url = crate::social::normalize_social_media_url(vurl);
+            if !norm_url.is_empty() {
+                video = Some(crate::social::SocialVideoMeta {
+                    url: norm_url,
+                    poster: None,
+                    duration_ms: None,
+                    is_gif: false,
+                });
+            }
+        }
+    }
+
+    if images.is_empty() {
+        if let Some(html) = fallback_html {
+            for cap in RE_IMG_SRC.captures_iter(html) {
+                let src = cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str()).unwrap_or("");
+                let low = src.to_ascii_lowercase();
+                if low.contains("profile_images/")
+                    || low.contains("spacer")
+                    || low.contains("1x1")
+                    || low.contains(".svg")
+                {
+                    continue;
+                }
+                push_unique_social_img(&mut images, &mut seen_imgs, src);
+                if images.len() >= 12 {
+                    break;
+                }
+            }
+        }
+    }
+
+    let quoted_meta = quoted.and_then(|q| {
+        let mut q_imgs = Vec::new();
+        let mut q_seen = HashSet::new();
+        let mut q_video: Option<crate::social::SocialVideoMeta> = None;
+        for qm in &q.media {
+            if qm.kind == "video" || qm.kind == "animated_gif" {
+                if q_video.is_none() && !qm.url.trim().is_empty() {
+                    let norm_url = crate::social::normalize_social_media_url(qm.url.trim());
+                    if !norm_url.is_empty() {
+                        q_video = Some(crate::social::SocialVideoMeta {
+                            url: norm_url,
+                            poster: qm
+                                .preview_url
+                                .as_deref()
+                                .map(crate::social::normalize_social_media_url)
+                                .filter(|s| !s.is_empty()),
+                            duration_ms: None,
+                            is_gif: qm.kind == "animated_gif",
+                        });
+                    }
+                }
+            } else if !qm.url.trim().is_empty() {
+                push_unique_social_img(&mut q_imgs, &mut q_seen, &qm.url);
+            }
+        }
+        if q.text.trim().is_empty() && q.url.trim().is_empty() && q_imgs.is_empty() && q_video.is_none() {
+            return None;
+        }
+        let q_handle = if q.author_handle.trim().is_empty() {
+            String::new()
+        } else {
+            format!("@{}", normalize_handle(&q.author_handle))
+        };
+        let q_author = if !q.author_name.trim().is_empty() {
+            q.author_name.trim().to_string()
+        } else if !q_handle.is_empty() {
+            q_handle.clone()
+        } else {
+            "引用原帖".to_string()
+        };
+        Some(crate::social::SocialQuotedPost {
+            author: q_author,
+            handle: q_handle,
+            text: q.text.clone(),
+            url: if q.url.trim().is_empty() { None } else { Some(q.url.clone()) },
+            images: q_imgs,
+            video: q_video,
+        })
+    });
+
+    let mut links = Vec::new();
+    let mut seen_links = HashSet::new();
+    for u in external_urls {
+        let trimmed = u.url.trim();
+        let low = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty()
+            || low.contains("://x.com/")
+            || low.contains("://twitter.com/")
+            || low.contains("://t.co/")
+            || !seen_links.insert(trimmed.to_string())
+        {
+            continue;
+        }
+        let title = u
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| u.display_url.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or(trimmed)
+            .to_string();
+        links.push(crate::social::SocialLinkCard {
+            url: trimmed.to_string(),
+            title,
+            description: u.description.clone().unwrap_or_default(),
+            thumb: None,
+            domain: crate::social::domain_from_url(trimmed),
+        });
+    }
+
+    let clean_handle = normalize_handle(author_handle);
+    let handle = if clean_handle.is_empty() {
+        String::new()
+    } else {
+        format!("@{clean_handle}")
+    };
+    let author = if !author_name.trim().is_empty() {
+        author_name.trim().to_string()
+    } else if !handle.is_empty() {
+        handle.clone()
+    } else {
+        "X 书签".to_string()
+    };
+    let avatar = author_avatar
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(crate::social::normalize_social_media_url)
+        .filter(|s| !s.is_empty());
+
+    let has_media_or_card = !images.is_empty()
+        || video.is_some()
+        || quoted_meta.is_some()
+        || !links.is_empty()
+        || !handle.is_empty()
+        || avatar.is_some();
+    if !has_media_or_card {
+        return None;
+    }
+
+    let meta = crate::social::SocialPostMeta {
+        platform: "x".to_string(),
+        author,
+        handle,
+        avatar,
+        images,
+        video,
+        quoted: quoted_meta,
+        link_card: links.first().cloned(),
+        links,
+        repost_by: None,
+        likes: metrics.map(|m| m.likes).unwrap_or(0),
+        reposts: metrics.map(|m| m.retweets).unwrap_or(0),
+        replies: metrics.map(|m| m.replies).unwrap_or(0),
+        is_repost: false,
+    };
+    serde_json::to_string(&meta).ok()
+}
+
+pub fn build_x_bookmark_social_meta(item: &XBookmarkInput) -> Option<String> {
+    build_social_meta_from_parts(
+        &item.author_name,
+        &item.author_handle,
+        item.author_avatar.as_deref(),
+        &item.media,
+        item.quoted.as_ref(),
+        &item.external_urls,
+        item.metrics.as_ref(),
+        None,
+        None,
+    )
+}
+
+/// Hydrates legacy X Bookmark articles whose `social_meta_json` was null on earlier syncs.
+pub fn hydrate_x_bookmark_article(conn: &rusqlite::Connection, art: &mut RssArticle) {
+    if art.origin != X_ORIGIN || art.social_meta_json.is_some() {
+        return;
+    }
+    let Some(tid) = tweet_id_from_article_id(&art.id) else {
+        return;
+    };
+    let row: Option<(String, String, Option<String>, String, Option<String>, String, Option<String>)> = conn
+        .query_row(
+            "SELECT author_name, author_handle, author_avatar, media_json, quoted_json, external_urls_json, metrics_json
+             FROM x_bookmarks_meta WHERE tweet_id = ?1",
+            params![tid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+
+    if let Some((a_name, a_handle, a_avatar, media_json, quoted_json, ext_json, metrics_json)) = row {
+        let media = serde_json::from_str::<Vec<XMediaItem>>(&media_json).unwrap_or_default();
+        let quoted = quoted_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<XQuotedTweet>(s).ok());
+        let external_urls = serde_json::from_str::<Vec<XExternalUrl>>(&ext_json).unwrap_or_default();
+        let metrics = metrics_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<XMetrics>(s).ok());
+        art.social_meta_json = build_social_meta_from_parts(
+            &a_name,
+            &a_handle,
+            a_avatar.as_deref(),
+            &media,
+            quoted.as_ref(),
+            &external_urls,
+            metrics.as_ref(),
+            art.content_html.as_deref(),
+            art.video_url.as_deref(),
+        );
+    } else {
+        art.social_meta_json = build_social_meta_from_parts(
+            &art.source_name,
+            "",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+            art.content_html.as_deref(),
+            art.video_url.as_deref(),
+        );
+    }
+}
+
 pub fn ingest_bookmarks(
     state: &SipState,
     items: &[XBookmarkInput],
@@ -787,7 +1071,7 @@ pub fn ingest_bookmarks(
             triage_status: "inbox".to_string(),
             reading_minutes,
             highlight_count: 0,
-            social_meta_json: None,
+            social_meta_json: build_x_bookmark_social_meta(&item),
         });
 
         labels_to_apply.push((article_id.clone(), labels, reading_minutes));
@@ -1865,5 +2149,79 @@ mod tests {
         ensure_x_tables_conn(&conn).unwrap();
         assert_eq!(tweet_id_from_article_id("x:12345"), Some("12345".into()));
         assert_eq!(article_id_for_tweet("12345"), "x:12345");
+    }
+
+    #[test]
+    fn hydrates_social_meta_with_images_for_new_and_legacy_x_bookmarks() {
+        let item = XBookmarkInput {
+            tweet_id: "1999999999999".to_string(),
+            account_handle: "vista8".to_string(),
+            author_name: "向阳乔木".to_string(),
+            author_handle: "vista8".to_string(),
+            author_avatar: Some("https://pbs.twimg.com/profile_images/1/a.jpg".to_string()),
+            text: "大一统阅读器 Sip 开发进度 80%".to_string(),
+            url: "https://x.com/vista8/status/1999999999999".to_string(),
+            media: vec![
+                XMediaItem {
+                    kind: "photo".to_string(),
+                    url: "https://pbs.twimg.com/media/pic1.jpg".to_string(),
+                    preview_url: None,
+                    alt_text: None,
+                },
+                XMediaItem {
+                    kind: "photo".to_string(),
+                    url: "https://pbs.twimg.com/media/pic2.jpg".to_string(),
+                    preview_url: None,
+                    alt_text: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let meta_raw = build_x_bookmark_social_meta(&item).expect("social meta");
+        let parsed: crate::social::SocialPostMeta = serde_json::from_str(&meta_raw).unwrap();
+        assert_eq!(parsed.platform, "x");
+        assert_eq!(parsed.images.len(), 2);
+
+        // Simulate legacy article with social_meta_json = None and images only inside content_html
+        let dir = tempfile::tempdir().unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("legacy.db")).unwrap();
+        ensure_x_tables_conn(&conn).unwrap();
+        let mut legacy = RssArticle {
+            id: "x:1888888888888".to_string(),
+            source_id: "x_account:vista8".to_string(),
+            source_name: "X 作者".to_string(),
+            origin: X_ORIGIN.to_string(),
+            title: "Legacy bookmark".to_string(),
+            title_zh: None,
+            summary: "".to_string(),
+            link: "https://x.com/vista8/status/1888888888888".to_string(),
+            image: None,
+            audio_url: None,
+            video_url: None,
+            published: None,
+            published_ts: 1,
+            content_html: Some(
+                r#"<div class="x-bookmark-body"><p><strong>X 作者</strong></p><p><img src="https://pbs.twimg.com/media/old1.jpg" alt="X 配图" /></p><p><img src="https://pbs.twimg.com/media/old2.jpg" alt="X 配图" /></p></div>"#.to_string(),
+            ),
+            rewrite_title: None,
+            rewrite_body: None,
+            translation_md: None,
+            is_read: false,
+            is_bookmarked: false,
+            has_rewrite: false,
+            has_translation: false,
+            local_path: None,
+            labels: vec![],
+            doc_note: None,
+            triage_status: "inbox".to_string(),
+            reading_minutes: 1,
+            highlight_count: 0,
+            social_meta_json: None,
+        };
+        hydrate_x_bookmark_article(&conn, &mut legacy);
+        let hydrated: crate::social::SocialPostMeta =
+            serde_json::from_str(legacy.social_meta_json.as_deref().expect("hydrated")).unwrap();
+        assert_eq!(hydrated.images.len(), 2);
+        assert!(hydrated.images[0].contains("old1.jpg"));
     }
 }

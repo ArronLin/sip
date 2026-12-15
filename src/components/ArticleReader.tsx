@@ -79,7 +79,14 @@ import {
   extractTranslatableBlocks,
   isNonChineseText,
 } from "../utils/bilingual";
-import { parseSocialMeta, platformBadgeMeta, prepareSocialArticleView } from "../utils/socialMeta";
+import {
+  extractHtmlImageUrls,
+  parseSocialMeta,
+  platformBadgeMeta,
+  prepareSocialArticleView,
+  resolveSocialMediaUrl,
+  stripHtmlImages,
+} from "../utils/socialMeta";
 import { BilingualArticleBody } from "./BilingualArticleBody";
 import { ReadingType } from "./ReadingType";
 import { SocialAvatar } from "./SocialAvatar";
@@ -377,14 +384,28 @@ export function ArticleReader() {
     if (!plain) return;
     ttsLoading.set(true);
     try {
-      const sub = (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>;
+      const u = unifiedSettings();
+      const sub = (u?.subcast ?? {}) as Record<string, unknown>;
       const engine =
         (typeof sub.ttsEngine === "string" && sub.ttsEngine && sub.ttsEngine !== "system"
           ? sub.ttsEngine
           : "edge");
-      const voice = typeof sub.ttsVoice === "string" ? sub.ttsVoice : undefined;
+      const preset = u?.ttsPresets?.find((p) => p.id === engine);
+      const svcMap = (sub.ttsServices as Record<string, { voice?: string }> | undefined) ?? {};
+      const svcVoice = typeof svcMap[engine]?.voice === "string" ? svcMap[engine]!.voice!.trim() : "";
+      const globalVoice = typeof sub.ttsVoice === "string" ? sub.ttsVoice.trim() : "";
+      const voice = svcVoice || preset?.voice || globalVoice || undefined;
       const rate = typeof sub.ttsRate === "number" ? sub.ttsRate : 1.0;
-      const res = await sipApi.ttsPreview({ engine, voice, rate, text: plain });
+      const res = await sipApi.ttsPreview({
+        engine,
+        protocol: preset?.protocol,
+        voice,
+        model: preset?.model,
+        baseUrl: preset?.baseUrl,
+        resource: preset?.resource ?? undefined,
+        rate,
+        text: plain,
+      });
       stopTts();
       const fileUrl = res.path.startsWith("file://") ? res.path : `file://${res.path}`;
       ttsPlayer = new AudioPlayer(fileUrl, { rate: 1 });
@@ -491,16 +512,30 @@ export function ArticleReader() {
     return prepareSocialArticleView(art, socialMeta(), resolvedTitle);
   });
 
+  const xBookmarkFallbackImages = computed(() => {
+    const art = activeArticle();
+    if (!art || art.origin !== "x_bookmark" || Boolean(socialMeta())) return [];
+    const urls = extractHtmlImageUrls(art.contentHtml)
+      .map((u) => resolveSocialMediaUrl(u, "image"))
+      .filter(Boolean);
+    if (urls.length > 0) return urls;
+    if (art.image && !art.image.includes("profile_images/")) {
+      const resolved = resolveSocialMediaUrl(art.image, "image");
+      return resolved ? [resolved] : [];
+    }
+    return [];
+  });
+
   const rawOriginalHtml = computed(() => {
     const art = activeArticle();
     if (!art) return "";
     if (isSocialArticle() && socialPrepared()) {
       return socialPrepared()!.bodyForTextView;
     }
-    return (
+    const raw =
       art.contentHtml ||
-      `<p>${art.summary || "暂无正文内容，可在右上角「⋯」打开原文。"}</p>`
-    );
+      `<p>${art.summary || "暂无正文内容，可在右上角「⋯」打开原文。"}</p>`;
+    return art.origin === "x_bookmark" ? stripHtmlImages(raw) : raw;
   });
 
   const isForeignBody = computed(() => {
@@ -1888,6 +1923,37 @@ export function ArticleReader() {
                       </View>
                     );
                   })()}
+                </If>
+
+                {/* Fallback Media Gallery / Video for unhydrated legacy X Bookmarks */}
+                <If
+                  when={
+                    art().origin === "x_bookmark" &&
+                    !socialMeta() &&
+                    (Boolean(art().videoUrl) ||
+                      (sipSettings().showImages && xBookmarkFallbackImages().length > 0))
+                  }
+                >
+                  <View class="gap-4">
+                    <If when={Boolean(art().videoUrl)}>
+                      <SocialVideoPlayer
+                        video={{
+                          url: art().videoUrl!,
+                          poster: xBookmarkFallbackImages()[0] || art().image || null,
+                        }}
+                        originUrl={art().link}
+                      />
+                    </If>
+                    <If when={sipSettings().showImages && xBookmarkFallbackImages().length > 0}>
+                      <AdaptiveMediaGrid
+                        images={xBookmarkFallbackImages()}
+                        maxCount={9}
+                        maxSingleHeight={500}
+                        testID="x-bookmark-image-item"
+                        onOpen={(idx) => openLightbox(xBookmarkFallbackImages(), idx)}
+                      />
+                    </If>
+                  </View>
                 </If>
 
                 {/* Readwise-Style End-of-Article Flow Bar */}

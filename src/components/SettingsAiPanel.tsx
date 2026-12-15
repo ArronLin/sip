@@ -163,6 +163,13 @@ export function SettingsAiPanel() {
     if (!u || savingMode() !== "none") return;
     savingMode.set("deepseek");
     try {
+      const prevTts =
+        ((u.subcast.ttsServices as Record<string, Record<string, unknown>>) ?? {});
+      const prevDsVoice =
+        typeof prevTts.deepseek?.voice === "string" && prevTts.deepseek.voice.trim()
+          ? prevTts.deepseek.voice.trim()
+          : "stella";
+      const deepseekVoice = prevDsVoice === "tide" ? "tide" : "stella";
       const saved = await sipApi.saveSettings({
         subcast: {
           ...u.subcast,
@@ -175,6 +182,14 @@ export function SettingsAiPanel() {
           translateMode: "auto",
           asrEngine: "deepseek",
           ttsEngine: "deepseek",
+          ttsVoice: deepseekVoice,
+          ttsServices: {
+            ...prevTts,
+            deepseek: {
+              ...(prevTts.deepseek ?? {}),
+              voice: deepseekVoice,
+            },
+          },
         },
       });
       unifiedSettings.set(saved);

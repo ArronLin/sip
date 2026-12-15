@@ -2119,6 +2119,9 @@ async fn fetch_x_user(
             }
             Err(e) => {
                 let msg = e.to_string();
+                if msg.contains("账号本身不可用") {
+                    return Err(anyhow::anyhow!(msg));
+                }
                 errs.push(format!("X Cookie {msg}"));
                 x_cookie_err = Some(msg);
             }
@@ -4082,13 +4085,15 @@ fn known_readwise_x_profile(handle_low: &str) -> Option<(&'static str, &'static 
         "sahilbloom" => ("Sahil Bloom", "Curiosity Chronicle 主理人，商业洞察、心智模型与长期复利方法论。"),
         "dickiebush" => ("Dickie Bush", "Ship 30 for 30 联合创始人，数字写作与个人成长长推。"),
         "justinsaas" => ("Justin Welsh", "Solo 创业者导师，一人公司架构与内容变现体系。"),
+        "shaneaparrish" | "farnamstreet" => ("Shane Parrish (Farnam Street)", "清晰思考、心智模型与长期决策阅读札记。"),
+        "iammarkmanson" | "markmanson" => ("Mark Manson", "《The Subtle Art of Not Giving a F*ck》作者，反直觉自我成长观察。"),
+        "_alexbrogan" | "alexbrogan" => ("Alex Brogan", "Faster Than Normal 作者，心理偏误、决策模型与人物传记笔记。"),
         "david_perell" => ("David Perell", "Write of Passage 创始人，写作思考、阅读札记与文化观察。"),
         "dotey" => ("宝玉", "高质量中文 AI 译介、大模型论文与工程实践长推。"),
         "alexandbooks_" => ("Alex & Books", "书评与精读博主，经典非虚构书籍核心笔记整理。"),
         "matt_gray_" => ("Matt Gray", "Founder OS 创始人，创始人系统化运营与增长手册。"),
         "shreyas" => ("Shreyas Doshi", "前 Stripe/Twitter 产品负责人，硅谷经典产品思维框架与组织洞察。"),
         "aliabdaal" => ("Ali Abdaal", "《Feel-Good Productivity》作者，高效学习、生产力与创作体系。"),
-        "_alexbrogan" => ("Alex Brogan", "Faster Than Normal 作者，心理偏误、决策模型与人物传记笔记。"),
         "gregisenberg" => ("Greg Isenberg", "AI 时代社区驱动型 SaaS 与独立创业点子拆解。"),
         "systemsunday" => ("Ben Meer", "System Sunday 作者，生活操作系统与习惯养成清单。"),
         "nicolascole77" => ("Nicolas Cole", "《The Art and Business of Online Writing》作者，数字写作框架。"),
@@ -4110,7 +4115,6 @@ fn known_readwise_x_profile(handle_low: &str) -> Option<(&'static str, &'static 
         "wes_kao" => ("Wes Kao", "Maven 联合创始人，高质量表达、管理沟通与课程设计。"),
         "paulg" => ("Paul Graham", "Y Combinator 联合创始人，创业与独立思考随笔。"),
         "jamesclear" => ("James Clear", "《原子习惯》作者，习惯养成与微习惯行为设计。"),
-        "shaneaparrish" => ("Shane Parrish", "Farnam Street 创始人，清晰思考、决策模型与阅读札记。"),
         "alexhormozi" => ("Alex Hormozi", "《$100M Offers》作者，商业定价与增长实战。"),
         "ryanholiday" => ("Ryan Holiday", "当代斯多葛哲学作家，日常反思与历史人物笔记。"),
         "tferriss" => ("Tim Ferriss", "《每周工作4小时》作者，世界级跨界人物访谈精选。"),
@@ -4122,6 +4126,18 @@ fn known_readwise_x_profile(handle_low: &str) -> Option<(&'static str, &'static 
         "vista8" => ("向阳乔木", "AI 产品深度实测、独立开发与创作方法论。"),
         _ => return None,
     })
+}
+
+fn normalize_readwise_x_handle(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('@');
+    let low = trimmed.to_ascii_lowercase();
+    match low.as_str() {
+        "" | "orangebook_" | "raaveee1" => None,
+        "shaneaparrish" => Some("farnamstreet".to_string()),
+        "iammarkmanson" => Some("MarkManson".to_string()),
+        "_alexbrogan" => Some("alexbrogan".to_string()),
+        _ => Some(trimmed.to_string()),
+    }
 }
 
 fn format_readwise_saves(saves: u64) -> String {
@@ -4145,9 +4161,11 @@ pub(crate) fn parse_readwise_leaderboard_html(html: &str, mode: &str) -> Vec<Soc
     for cap in ENTRY_RE.captures_iter(html) {
         let Some(handle_m) = cap.get(1) else { continue };
         let Some(saves_m) = cap.get(2) else { continue };
-        let handle = handle_m.as_str().trim();
+        let Some(handle) = normalize_readwise_x_handle(handle_m.as_str()) else {
+            continue;
+        };
         let low = handle.to_ascii_lowercase();
-        if low.is_empty() || !seen.insert(low.clone()) {
+        if !seen.insert(low.clone()) {
             continue;
         }
         let saves: u64 = saves_m.as_str().parse().unwrap_or(0);
@@ -4180,12 +4198,12 @@ pub(crate) fn parse_readwise_leaderboard_html(html: &str, mode: &str) -> Vec<Soc
 fn bundled_readwise_leaderboard(mode: &str) -> Vec<SocialSearchPerson> {
     let entries: &[(&str, u64)] = if mode == "tweets" {
         &[
-            ("orangebook_", 19077), ("navalismhq", 16556), ("sahilbloom", 15904), ("dickiebush", 14456),
+            ("navalismhq", 16556), ("sahilbloom", 15904), ("dickiebush", 14456),
             ("naval", 13740), ("alexhormozi", 13376), ("jamesclear", 11892), ("david_perell", 11729),
-            ("fortelabs", 11500), ("shaneaparrish", 10866), ("elonmusk", 10293), ("raaveee1", 9803),
+            ("fortelabs", 11500), ("farnamstreet", 10866), ("elonmusk", 10293),
             ("paulg", 9749), ("kapilguptamd", 9568), ("ryanholiday", 9196), ("dotey", 8613),
             ("thedankoe", 8552), ("drgurner", 8407), ("gregisenberg", 7929), ("rainmaker1973", 7800),
-            ("justinsaas", 7438), ("iammarkmanson", 7089), ("emollick", 6802), ("shreyas", 6786),
+            ("justinsaas", 7438), ("MarkManson", 7089), ("emollick", 6802), ("shreyas", 6786),
             ("tferriss", 6476), ("adammgrant", 5703), ("levelsio", 5203), ("karpathy", 5018),
             ("balajis", 4910), ("founderspodcast", 4877), ("robertgreene", 4841),
         ]
@@ -4193,7 +4211,7 @@ fn bundled_readwise_leaderboard(mode: &str) -> Vec<SocialSearchPerson> {
         &[
             ("sahilbloom", 23449), ("dickiebush", 14722), ("justinsaas", 8686), ("david_perell", 7843),
             ("dotey", 7134), ("alexandbooks_", 6906), ("matt_gray_", 6629), ("shreyas", 6506),
-            ("aliabdaal", 6466), ("_alexbrogan", 6065), ("gregisenberg", 6013), ("systemsunday", 5718),
+            ("aliabdaal", 6466), ("alexbrogan", 6065), ("gregisenberg", 6013), ("systemsunday", 5718),
             ("theholisticpsyc", 5642), ("nicolascole77", 5571), ("blakeaburge", 5527), ("codie_sanchez", 5352),
             ("brianferoldi", 5241), ("fortelabs", 4814), ("heyeaslo", 4778), ("culturaltutor", 4691),
             ("fitfounder", 4645), ("prathkum", 4594), ("george__mack", 4519), ("sweatystartup", 4469),
@@ -4204,31 +4222,32 @@ fn bundled_readwise_leaderboard(mode: &str) -> Vec<SocialSearchPerson> {
         ]
     };
     let kind_label = if mode == "tweets" { "单推榜" } else { "长推榜" };
-    entries
-        .iter()
-        .enumerate()
-        .map(|(idx, (handle, saves))| {
-            let rank = idx + 1;
-            let known = known_readwise_x_profile(&handle.to_ascii_lowercase());
-            let name = known.map(|(n, _)| n.to_string()).unwrap_or_else(|| format!("@{handle}"));
-            let bio = known
-                .map(|(_, b)| b.to_string())
-                .unwrap_or_else(|| format!("Readwise 全球高被引 X {kind_label} 第 {rank} 位"));
-            SocialSearchPerson {
-                id: format!("readwise:{mode}:{handle}"),
-                platform: "x".to_string(),
-                name,
-                handle: format!("@{handle}"),
-                bio,
-                avatar: None,
-                followers: Some(format_readwise_saves(*saves)),
-                input_url: format!("https://x.com/{handle}"),
-                category: format!("Readwise #{rank} · {kind_label}"),
-                curated: true,
-                subscribed: false,
-            }
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (raw_handle, saves) in entries {
+        let Some(handle) = normalize_readwise_x_handle(raw_handle) else {
+            continue;
+        };
+        let rank = out.len() + 1;
+        let known = known_readwise_x_profile(&handle.to_ascii_lowercase());
+        let name = known.map(|(n, _)| n.to_string()).unwrap_or_else(|| format!("@{handle}"));
+        let bio = known
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_else(|| format!("Readwise 全球高被引 X {kind_label} 第 {rank} 位"));
+        out.push(SocialSearchPerson {
+            id: format!("readwise:{mode}:{handle}"),
+            platform: "x".to_string(),
+            name,
+            handle: format!("@{handle}"),
+            bio,
+            avatar: None,
+            followers: Some(format_readwise_saves(*saves)),
+            input_url: format!("https://x.com/{handle}"),
+            category: format!("Readwise #{rank} · {kind_label}"),
+            curated: true,
+            subscribed: false,
+        });
+    }
+    out
 }
 
 pub async fn list_readwise_leaderboard(
@@ -5415,20 +5434,24 @@ mod tests {
     fn parses_readwise_leaderboard_html_entries() {
         let html = r#"
             <ol>
+                <li><a href="https://twitter.com/@orangebook_">@orangebook_</a> (19077 saves)</li>
                 <li><a href="https://twitter.com/@sahilbloom">@sahilbloom</a> (23449 saves)</li>
+                <li><a href="https://twitter.com/@shaneaparrish">@shaneaparrish</a> (10866 saves)</li>
                 <li><a href="https://x.com/dotey">@dotey</a> (7134 saves)</li>
                 <li><a href="https://twitter.com/@somehandle">@somehandle</a> (1200 saves)</li>
             </ol>
         "#;
         let items = parse_readwise_leaderboard_html(html, "threads");
-        assert_eq!(items.len(), 3);
+        assert_eq!(items.len(), 4);
         assert_eq!(items[0].handle, "@sahilbloom");
         assert_eq!(items[0].name, "Sahil Bloom");
         assert_eq!(items[0].input_url, "https://x.com/sahilbloom");
         assert_eq!(items[0].followers.as_deref(), Some("2.3万 次 Readwise 收藏"));
         assert_eq!(items[0].category, "Readwise #1 · 长推榜");
-        assert_eq!(items[1].name, "宝玉");
-        assert_eq!(items[1].followers.as_deref(), Some("7134 次 Readwise 收藏"));
-        assert_eq!(items[2].name, "@somehandle");
+        assert_eq!(items[1].handle, "@farnamstreet");
+        assert!(items[1].name.contains("Farnam Street"));
+        assert_eq!(items[2].name, "宝玉");
+        assert_eq!(items[2].followers.as_deref(), Some("7134 次 Readwise 收藏"));
+        assert_eq!(items[3].name, "@somehandle");
     }
 }

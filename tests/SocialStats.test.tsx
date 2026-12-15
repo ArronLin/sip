@@ -12,6 +12,8 @@ import {
   extractSocialThumbnail,
   inferSocialAuthPlatform,
   parseSocialMeta,
+  prepareSocialArticleView,
+  stripHtmlImages,
 } from "../src/utils/socialMeta";
 
 test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订阅与设置开关", async () => {
@@ -216,6 +218,12 @@ test("inferSocialAuthPlatform 准确识别即刻/微博/X 鉴权与读取失败�
   expect(inferSocialAuthPlatform("未能从 X 拉取书签（可能登录态已过期）")).toBe("x");
   expect(inferSocialAuthPlatform("无法读取该知乎主页（需要知乎登录态）")).toBe("zhihu");
   expect(inferSocialAuthPlatform("404 Not Found", "https://web.okjike.com/u/123")).toBe("jike");
+  expect(
+    inferSocialAuthPlatform(
+      "该 X 账号 @orangebook_ 不存在或已改名（账号本身不可用）",
+      "https://x.com/orangebook_"
+    )
+  ).toBeNull();
   expect(inferSocialAuthPlatform("RSS 解析超时", "https://example.com/feed.xml")).toBeNull();
 });
 
@@ -295,4 +303,45 @@ test("extractArticleThumbnail 与 extractArticleMediaFlags 支持 HTML 首图兜
   expect(qFlags.hasVideo).toBe(true);
   expect(qFlags.videoDurationMs).toBe(42000);
   expect(qFlags.hasQuoted).toBe(true);
+});
+
+test("X 书签剔除「X 配图」<img> 文本占位，并由结构化 socialMeta 与 AdaptiveMediaGrid 展示配图", () => {
+  const xArt = {
+    id: "x:2001",
+    sourceId: "x_account:vista8",
+    sourceName: "X 书签",
+    origin: "x_bookmark" as const,
+    title: "大一统阅读器 Sip 开发进度 80%",
+    summary: "1. RSS 2. 播客",
+    link: "https://x.com/vista8/status/2001",
+    image: "https://pbs.twimg.com/media/one.jpg",
+    audioUrl: null,
+    videoUrl: null,
+    published: null,
+    publishedTs: 1797242400000,
+    contentHtml:
+      '<div class="x-bookmark-body">\n<p><strong>X 作者</strong></p>\n<p>大一统阅读器 Sip 开发进度 80%</p>\n<p><img src="https://pbs.twimg.com/media/one.jpg" alt="X 配图" /></p>\n<p><img src="https://pbs.twimg.com/media/two.jpg" alt="X 配图" /></p>\n</div>',
+    isRead: false,
+    isBookmarked: false,
+    hasRewrite: false,
+    hasTranslation: false,
+    socialMetaJson: JSON.stringify({
+      platform: "x",
+      author: "X 书签",
+      handle: "",
+      avatar: null,
+      images: [
+        "https://pbs.twimg.com/media/one.jpg",
+        "https://pbs.twimg.com/media/two.jpg",
+      ],
+    }),
+  };
+
+  expect(stripHtmlImages(xArt.contentHtml!).includes("X 配图")).toBe(false);
+  const meta = parseSocialMeta(xArt.socialMetaJson);
+  expect(meta?.images.length).toBe(2);
+  const prepared = prepareSocialArticleView(xArt, meta, xArt.title);
+  expect(prepared.bodyForTextView.includes("X 配图")).toBe(false);
+  expect(prepared.bodyForTextView.includes("<strong>X 作者</strong>")).toBe(false);
+  expect(prepared.bodyForTextView.includes("大一统阅读器 Sip 开发进度 80%")).toBe(true);
 });

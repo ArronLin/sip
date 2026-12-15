@@ -1328,7 +1328,7 @@ impl RssDb {
     }
 
     pub fn get_article(&self, id: &str) -> Result<Option<RssArticle>> {
-        self.conn
+        let mut res = self.conn
             .query_row(
                 "SELECT a.id, a.source_id,
                         COALESCE(NULLIF(qs.custom_name,''), NULLIF(pf.title,''), NULLIF(os.name,''), NULLIF(a.source_name,''), qs.name, a.source_id) AS sname,
@@ -1391,8 +1391,11 @@ impl RssDb {
                     })
                 },
             )
-            .optional()
-            .map_err(Into::into)
+            .optional()?;
+        if let Some(ref mut art) = res {
+            crate::x_bookmarks::hydrate_x_bookmark_article(&self.conn, art);
+        }
+        Ok(res)
     }
 
     pub fn set_read(&self, id: &str, read: bool) -> Result<()> {

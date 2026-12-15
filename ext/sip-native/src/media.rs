@@ -1113,6 +1113,36 @@ pub async fn test_llm_connection(
     }))
 }
 
+/// Drops leftover voice IDs from another TTS engine (e.g. Doubao voice sent to DeepSeek) and falls back to the preset voice.
+pub(crate) fn sanitize_tts_voice(protocol: &str, raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return fallback.to_string();
+    }
+    let low = trimmed.to_ascii_lowercase();
+    match protocol.to_ascii_lowercase().as_str() {
+        "deepseek" => match low.as_str() {
+            "stella" | "tide" => low,
+            _ => if fallback.eq_ignore_ascii_case("tide") { "tide".into() } else { "stella".into() },
+        },
+        "edge" => {
+            if trimmed.contains("Neural") {
+                trimmed.to_string()
+            } else {
+                fallback.to_string()
+            }
+        }
+        "doubao" => {
+            if matches!(low.as_str(), "stella" | "tide") || trimmed.contains("Neural") {
+                fallback.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        _ => trimmed.to_string(),
+    }
+}
+
 pub async fn tts_preview(state: &SipState, payload: &Value) -> Result<Value> {
     let engine = payload.get("engine").and_then(Value::as_str).unwrap_or("edge");
     let preset = settings::TTS_PRESETS.iter().find(|t| t.id == engine);
@@ -1122,12 +1152,9 @@ pub async fn tts_preview(state: &SipState, payload: &Value) -> Result<Value> {
         .filter(|s| !s.is_empty())
         .or_else(|| preset.map(|p| p.protocol))
         .unwrap_or("edge");
-    let voice = payload
-        .get("voice")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| preset.map(|p| p.voice))
-        .unwrap_or("zh-CN-YunxiNeural");
+    let fallback_voice = preset.map(|p| p.voice).unwrap_or("zh-CN-YunxiNeural");
+    let raw_voice = payload.get("voice").and_then(Value::as_str).unwrap_or("");
+    let voice = sanitize_tts_voice(protocol, raw_voice, fallback_voice);
     let text = payload
         .get("text")
         .and_then(Value::as_str)
@@ -1520,4 +1547,19 @@ pub fn save_unified_settings(state: &SipState, payload: &Value) -> Result<Value>
         }
     }
     get_unified_settings(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_tts_voice;
+
+    #[test]
+    fn sanitizes_cross_engine_tts_voice() {
+        assert_eq!(sanitize_tts_voice("deepseek", "zh_male_liufei_uranus_bigtts", "stella"), "stella");
+        assert_eq!(sanitize_tts_voice("deepseek", "Tide", "stella"), "tide");
+        assert_eq!(sanitize_tts_voice("edge", "stella", "zh-CN-YunxiNeural"), "zh-CN-YunxiNeural");
+        assert_eq!(sanitize_tts_voice("edge", "zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural"), "zh-CN-XiaoxiaoNeural");
+        assert_eq!(sanitize_tts_voice("doubao", "stella", "zh_female_vv_uranus_bigtts"), "zh_female_vv_uranus_bigtts");
+        assert_eq!(sanitize_tts_voice("doubao", "zh_male_taocheng_uranus_bigtts", "zh_female_vv_uranus_bigtts"), "zh_male_taocheng_uranus_bigtts");
+    }
 }

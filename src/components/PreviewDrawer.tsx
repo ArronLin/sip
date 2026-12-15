@@ -1,5 +1,5 @@
 /**
- * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives, sipApi, appStore, Icons, format utilities, and DiscoverPreviewTarget
+ * [INPUT]: SIP_ACCENT 提供品牌橙。SocialAvatar 提供无头像时的平台首字头像占位。depends on nsh primitives, sipApi, appStore, Icons, format utilities, and DiscoverPreviewTarget
  * [OUTPUT]: 支持乔木精选、RSS、公众号与动态源在线预览（含一键订阅/退订、进入阅读与单篇直读）以及小宇宙单集完整列表预览。exports PreviewDrawer inline full-height preview view for SubCast Media shows (with playable episodes before subscribing), Social feeds, Qiaomu curated columns, and RSS/Blog/WeChat feeds
  * [POS]: Detail preview view rendered inside DiscoverView when inspecting a show, podcast, YouTube channel, or RSS feed
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -49,6 +49,7 @@ import {
   Tv,
 } from "./Icons";
 import { SipListSkeleton } from "./SipArt";
+import { SocialAvatar } from "./SocialAvatar";
 import { SocialLoginDialog } from "./SocialLoginDialog";
 
 function normUrl(u: string): string {
@@ -354,18 +355,31 @@ export function PreviewDrawer(props: {
               when={displayCover()}
               else={
                 <View class="w-24 h-24 rounded-xl bg-muted items-center justify-center border border-[#E5E0D6] dark:border-[#302D28]">
-                  <Ico
-                    icon={
-                      props.target().kind === "rss" || props.target().kind === "qiaomu"
-                        ? Rss
-                        : props.target().kind === "media" &&
-                            (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
-                          ? Tv
-                          : Headphones
+                  <If
+                    when={props.target().kind === "social"}
+                    else={
+                      <Ico
+                        icon={
+                          props.target().kind === "rss" || props.target().kind === "qiaomu"
+                            ? Rss
+                            : props.target().kind === "media" &&
+                                (props.target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
+                              ? Tv
+                              : Headphones
+                        }
+                        size={28}
+                        class="text-[#9A3412] dark:text-[#F59E0B]"
+                      />
                     }
-                    size={28}
-                    class="text-[#9A3412] dark:text-[#F59E0B]"
-                  />
+                  >
+                    <SocialAvatar
+                      avatar={null}
+                      author={displayTitle()}
+                      platform={socialPlatform()}
+                      size={56}
+                      ringBgClass="border-muted"
+                    />
+                  </If>
                 </View>
               }
             >
