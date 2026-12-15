@@ -489,7 +489,8 @@ export function MediaCardDeckPanel(props: {
             <Text class="text-[12px] font-semibold text-foreground">
               {images().length > 0 ? `${currentIdx() + 1} / ${images().length} 张` : "金句图文卡片"}
             </Text>
-            <If when={sourceLabel() !== ""}>
+            {/* 生成进度舞台已展示模型时，顶栏不再重复（避免与右侧按钮挤压遮挡） */}
+            <If when={sourceLabel() !== "" && !generating() && !(rendering() && images().length === 0)}>
               <Text class="line-clamp-1 text-[10.5px] text-muted-foreground">{`· ${sourceLabel()}`}</Text>
             </If>
           </View>
