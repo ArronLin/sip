@@ -188,10 +188,111 @@ pub(crate) fn extract_weibo_supertopic_id(raw: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn parse_weibo_home_config(html: &str) -> Option<WeiboAccountInfo> {
+    let marker = html.find("window.$CONFIG")?;
+    let after_marker = &html[marker..];
+    let eq_rel = after_marker.find('=')?;
+    let after_eq = &after_marker[eq_rel + 1..];
+    let brace_rel = after_eq.find('{')?;
+    let json_slice = &after_eq[brace_rel..];
+
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut end_idx = None;
+    for (i, ch) in json_slice.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end_idx = Some(i + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let raw_json = &json_slice[..end_idx?];
+    let v: Value = serde_json::from_str(raw_json).ok()?;
+    let user_obj = v.get("user").and_then(Value::as_object)?;
+    let uid = user_obj
+        .get("idstr")
+        .or_else(|| user_obj.get("id"))
+        .or_else(|| v.get("uid"))
+        .and_then(|x| {
+            x.as_str()
+                .map(str::trim)
+                .map(String::from)
+                .or_else(|| x.as_i64().map(|n| n.to_string()))
+        })
+        .unwrap_or_default();
+    if uid.is_empty() || uid == "0" || !uid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+
+    let screen_name = user_obj
+        .get("screen_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("uid:{uid}"));
+    let avatar = user_obj
+        .get("avatar_hd")
+        .or_else(|| user_obj.get("avatar_large"))
+        .or_else(|| user_obj.get("profile_image_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    Some(WeiboAccountInfo {
+        uid,
+        screen_name,
+        avatar,
+    })
+}
+
 pub(crate) async fn fetch_weibo_current_user(
     state: &SipState,
     cookie: &str,
 ) -> Result<Option<WeiboAccountInfo>> {
+    // Strategy 1 (Desktop primary): weibo.com injects `window.$CONFIG` with `uid` + `user` only for valid sessions
+    if let Ok(home_resp) = state
+        .http
+        .get("https://weibo.com/")
+        .header("User-Agent", DESKTOP_UA)
+        .header("Accept", "text/html,application/xhtml+xml")
+        .header("Referer", "https://weibo.com/")
+        .header("Cookie", cookie)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        if home_resp.status().is_success() {
+            if let Ok(html) = home_resp.text().await {
+                if let Some(mut info) = parse_weibo_home_config(&html) {
+                    info.avatar = info.avatar.map(|s| proxy_if_needed(state, &s));
+                    return Ok(Some(info));
+                }
+            }
+        }
+    }
+
+    // Strategy 2 (Mobile fallback for m.weibo.cn-only sessions)
     let cfg_resp = apply_weibo_mobile_headers(
         state.http.get("https://m.weibo.cn/api/config"),
         Some(cookie),
@@ -257,54 +358,7 @@ pub(crate) async fn fetch_weibo_current_user(
         }
     }
 
-    // Fallback check against desktop side profile card endpoint
-    let Ok(side_resp) = apply_weibo_desktop_headers(
-        state.http.get("https://weibo.com/ajax/side/cards/showProfile"),
-        cookie,
-        "https://weibo.com/",
-    )
-    .timeout(Duration::from_secs(6))
-    .send()
-    .await
-    else {
-        return Ok(None);
-    };
-    if !side_resp.status().is_success() {
-        return Ok(None);
-    }
-    let body = side_resp.text().await.unwrap_or_default();
-    let Ok(v) = serde_json::from_str::<Value>(&body) else {
-        return Ok(None);
-    };
-    if v.get("ok").and_then(Value::as_i64) != Some(1) {
-        return Ok(None);
-    }
-    let u = v.pointer("/data/user").unwrap_or(&Value::Null);
-    let uid = u
-        .get("idstr")
-        .or_else(|| u.get("id"))
-        .and_then(|x| x.as_str().map(String::from).or_else(|| x.as_i64().map(|n| n.to_string())))
-        .unwrap_or_default();
-    if uid.is_empty() {
-        return Ok(None);
-    }
-    let screen_name = u
-        .get("screen_name")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&uid)
-        .to_string();
-    let avatar = u
-        .get("avatar_hd")
-        .or_else(|| u.get("profile_image_url"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(|s| proxy_if_needed(state, s));
-    Ok(Some(WeiboAccountInfo {
-        uid,
-        screen_name,
-        avatar,
-    }))
+    Ok(None)
 }
 
 async fn fetch_desktop_longtext_one(state: &SipState, cookie: &str, bid: &str) -> Option<String> {
@@ -1450,5 +1504,17 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].category, "微博搜索");
         assert_eq!(hits[1].category, "微博超话");
+    }
+
+    #[test]
+    fn parses_weibo_home_window_config_and_rejects_guest_html() {
+        let html = r#"<html><script>window.$CONFIG = {"uid":1620605960,"user":{"idstr":"1620605960","screen_name":"向阳乔木","avatar_hd":"https://tva1.sinaimg.cn/a.jpg?a=1;b=2"}};</script></html>"#;
+        let acct = parse_weibo_home_config(html).expect("should parse logged-in $CONFIG");
+        assert_eq!(acct.uid, "1620605960");
+        assert_eq!(acct.screen_name, "向阳乔木");
+        assert_eq!(acct.avatar.as_deref(), Some("https://tva1.sinaimg.cn/a.jpg?a=1;b=2"));
+
+        assert!(parse_weibo_home_config("<html><title>Sina Visitor System</title></html>").is_none());
+        assert!(parse_weibo_home_config(r#"<script>window.$CONFIG = {"uid":0,"user":{}};</script>"#).is_none());
     }
 }
