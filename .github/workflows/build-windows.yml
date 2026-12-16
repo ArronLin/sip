@@ -1,0 +1,125 @@
+name: Build Windows Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing GitHub Release tag to attach the Windows zip to (e.g. v0.3.6). Leave blank to upload as a workflow artifact only."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Windows x86_64 (nsh package)
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust (stable MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ext/sip-native -> target
+            ext/subcast-core -> target
+
+      - name: Install LLVM 18 for bindgen
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "18.1.8"
+          directory: ${{ runner.temp }}\llvm18
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Native Shell (nsh)
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          $nshDirs = @(
+            "$env:USERPROFILE\.local\bin",
+            "$env:USERPROFILE\.nsh\bin",
+            "$env:LOCALAPPDATA\nsh\bin"
+          )
+          foreach ($d in $nshDirs) {
+            if (Test-Path "$d\nsh.exe") {
+              Add-Content -Path $env:GITHUB_PATH -Value $d
+              $env:PATH = "$d;$env:PATH"
+            }
+          }
+          nsh --version
+
+      - name: Prepare sample book catalog
+        shell: pwsh
+        run: |
+          python scripts/pack-hackerbooks.py --sample
+
+      - name: Type-check and test Rust translation core
+        shell: pwsh
+        env:
+          LIBCLANG_PATH: ${{ runner.temp }}\llvm18\bin
+        run: |
+          nsh check
+          cargo test --manifest-path ext/subcast-core/Cargo.toml translate
+
+      - name: Package Windows x86_64 zip
+        shell: pwsh
+        env:
+          LIBCLANG_PATH: ${{ runner.temp }}\llvm18\bin
+        run: |
+          nsh package --target windows
+          $zip = Get-ChildItem -Path ".nsh\out" -Filter "Sip-*-windows-x86_64.zip" | Select-Object -First 1
+          if (-not $zip) {
+            Write-Error "Expected Sip-*-windows-x86_64.zip in .nsh\out, found:"
+            Get-ChildItem -Path ".nsh\out"
+            exit 1
+          }
+          $hash = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaFile = "$($zip.FullName).sha256"
+          "$hash  $($zip.Name)" | Out-File -FilePath $shaFile -Encoding ascii -NoNewline
+          Write-Host "Built: $($zip.FullName) ($([math]::Round($zip.Length / 1MB, 2)) MB)"
+          Write-Host "SHA256: $hash"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_path=$($zip.FullName)"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zip_name=$($zip.Name)"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "sha_path=$shaFile"
+        id: pkg
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sip-windows-x86_64
+          path: |
+            ${{ steps.pkg.outputs.zip_path }}
+            ${{ steps.pkg.outputs.sha_path }}
+          retention-days: 14
+
+      - name: Attach Windows zip to GitHub Release
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          Write-Host "Uploading ${{ steps.pkg.outputs.zip_name }} to release $env:TARGET_TAG ..."
+          gh release upload "$env:TARGET_TAG" `
+            "${{ steps.pkg.outputs.zip_path }}" `
+            "${{ steps.pkg.outputs.sha_path }}" `
+            --clobber

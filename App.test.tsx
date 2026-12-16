@@ -215,7 +215,7 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   await app.press("id:about-replay-onboarding-btn");
   await app.waitFor("id:onboarding-overlay");
   expect(app.shows("id:onboarding-splash")).toBe(false);
-  expect(app.shows("text:离线转写")).toBe(true);
+  expect(app.shows("text:AI 与离线转写")).toBe(true);
   await app.press("id:onboarding-skip-btn");
   await app.waitFor("text:检查增量更新");
 

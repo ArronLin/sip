@@ -85,7 +85,7 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.press("text:OpenAI just released a new reasoning model with native tool execution.");
   await app.waitFor("id:article-bilingual-bar");
   await app.waitFor("id:bilingual-article-body");
-  await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
+  await app.waitFor("text:OpenAI just released a new reasoning model with native tool execution.\nOpenAI 刚刚发布了支持原生工具调用的新推理模型。");
   await app.waitFor("id:social-video-play-btn");
   await app.waitFor("id:social-video-expand-btn");
   await app.wait(150);
@@ -98,7 +98,7 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.press("id:bilingual-mode-orig");
   await app.waitFor("id:bilingual-mode-bilingual");
   await app.press("id:bilingual-mode-bilingual");
-  await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
+  await app.waitFor("text:OpenAI just released a new reasoning model with native tool execution.\nOpenAI 刚刚发布了支持原生工具调用的新推理模型。");
   await app.press("text:Aa");
   await app.waitFor("id:aa-bilingual-style-blur");
   await app.press("id:aa-bilingual-style-blur");
@@ -111,7 +111,7 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.press("id:aa-bilingual-style-subtle");
   await app.keyboard.press("escape");
   await app.press("id:bilingual-retranslate-btn");
-  await app.waitFor("text:OpenAI 刚刚发布了支持原生工具调用的新推理模型。");
+  await app.waitFor("text:OpenAI just released a new reasoning model with native tool execution.\nOpenAI 刚刚发布了支持原生工具调用的新推理模型。");
   await app.press("id:social-link-reader-btn");
   await app.waitFor("text:这是在线抓取的外链正文全文字段。");
 

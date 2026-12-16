@@ -5,6 +5,15 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { colorScheme, setColorScheme, setTheme, signal, type Theme } from "nsh";
+import { platform } from "os";
+
+const isWindows = platform() === "windows";
+
+/** Crisp ClearType-hinted UI font stacks on Windows (prevents Segoe UI -> SimSun CJK fallback). */
+export const WINDOWS_UI_FONT_SANS =
+  '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
+export const WINDOWS_UI_FONT_MONO =
+  '"Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace';
 
 export type SipThemeId =
   | "frost-amber"
@@ -77,6 +86,14 @@ function mapPaletteToCssVars(p: SipThemePalette, isDark: boolean): Record<string
 export function buildNshTheme(light: SipThemePalette, dark: SipThemePalette): Theme {
   return {
     cssVars: {
+      ...(isWindows
+        ? {
+            theme: {
+              "font-sans": WINDOWS_UI_FONT_SANS,
+              "font-mono": WINDOWS_UI_FONT_MONO,
+            },
+          }
+        : {}),
       light: mapPaletteToCssVars(light, false),
       dark: mapPaletteToCssVars(dark, true),
     },
@@ -300,12 +317,12 @@ export const SIP_ACCENT = {
 } as const;
 
 export const SIP_LAYOUT = {
-  /** Matches App.tsx titleBar={{ style: "hidden", height: 36 }} */
-  TITLEBAR_SAFE_H: 36,
+  /** Matches App.tsx titleBar={{ style: "hidden", height: 36 }} on macOS; compact top pad under native Windows title bar */
+  TITLEBAR_SAFE_H: isWindows ? 10 : 36,
   /** Unified top header bar height across all columns & studio views */
   TOP_BAR_H: 48,
-  /** Safe left inset when Sidebar is hidden so traffic lights never overlap content */
-  TRAFFIC_LIGHT_SAFE_LEFT: 84,
+  /** Safe left inset when Sidebar is hidden so macOS traffic lights never overlap content */
+  TRAFFIC_LIGHT_SAFE_LEFT: isWindows ? 12 : 84,
   /** Collapsed icon-rail width: cleanly frames macOS traffic lights (x ≈ 14..66pt) with 14pt balanced margins and centers icons at 40pt */
   COLLAPSED_RAIL_W: 80,
   /** Unified toolbar button height (28px) for crisp horizontal visual alignment */

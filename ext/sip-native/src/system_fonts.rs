@@ -82,6 +82,14 @@ const KNOWN_CJK_FAMILY_KEYWORDS: &[&str] = &[
     "Alibaba",
     "MiSans",
     "HarmonyOS",
+    "Microsoft YaHei",
+    "YaHei",
+    "DengXian",
+    "YouYuan",
+    "SimHei",
+    "SimSun",
+    "KaiTi",
+    "FangSong",
 ];
 
 fn hash_family_id(family: &str) -> String {
@@ -286,6 +294,9 @@ fn prefer_candidate(a: &FaceCandidate, b: &FaceCandidate) -> bool {
 pub fn scan_system_fonts() -> (Vec<SystemFontEntry>, HashMap<String, PathBuf>) {
     let mut db = Database::new();
     db.load_system_fonts();
+    #[cfg(target_os = "windows")]
+    let user_fonts_dir = dirs::data_local_dir().map(|d| d.join("Microsoft").join("Windows").join("Fonts"));
+    #[cfg(not(target_os = "windows"))]
     let user_fonts_dir = dirs::home_dir().map(|h| h.join("Library").join("Fonts"));
     let mut by_family: HashMap<String, FaceCandidate> = HashMap::new();
 

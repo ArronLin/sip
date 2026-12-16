@@ -520,7 +520,7 @@ export interface AiArtifactFontConfig {
 }
 
 const DEFAULT_ARTIFACT_FONT_FALLBACK =
-  `"LXGW WenKai", "Noto Sans SC", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif`;
+  `"LXGW WenKai", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif`;
 
 function resolveArtifactFontStack(font?: AiArtifactFontConfig): string {
   const chosen = (font?.fontFamily || "").trim();

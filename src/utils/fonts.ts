@@ -5,16 +5,50 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { registerFont, signal } from "nsh";
+import { platform } from "os";
 import { sipApi } from "../api/client";
 import type { BookAppearance, CustomFontEntry, SystemFontEntry } from "../types";
 import WENKAI_FAMILY from "../../assets/fonts/wenkai.woff2";
 
+const isWindows = platform() === "windows";
+
+/** Clean Windows sans-serif stack preventing DirectWrite fallback to legacy SimSun (宋体). */
+const WINDOWS_SANS_FALLBACK =
+  '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
+
+const WINDOWS_ENGLISH_FALLBACKS: Record<string, string> = {
+  Charter: 'Charter, Cambria, Georgia, serif',
+  "Iowan Old Style": '"Iowan Old Style", Cambria, Georgia, serif',
+  Baskerville: 'Baskerville, Georgia, serif',
+  "Helvetica Neue": '"Helvetica Neue", "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif',
+};
+
 export const FONT_OPTIONS = [
   { id: "LXGW WenKai", label: "霞鹜文楷", family: WENKAI_FAMILY, alwaysBundled: true },
-  { id: "Noto Serif SC", label: "思源宋体", family: "Songti SC", alwaysBundled: false },
-  { id: "Noto Sans SC", label: "思源黑体", family: "PingFang SC", alwaysBundled: false },
-  { id: "Zhuque Fangsong", label: "朱雀仿宋", family: "STFangsong", alwaysBundled: false },
-  { id: "PingFang SC", label: "苹方系统", family: "PingFang SC", alwaysBundled: true },
+  {
+    id: "Noto Serif SC",
+    label: "思源宋体",
+    family: isWindows ? WENKAI_FAMILY : "Songti SC",
+    alwaysBundled: false,
+  },
+  {
+    id: "Noto Sans SC",
+    label: "思源黑体",
+    family: isWindows ? WINDOWS_SANS_FALLBACK : "PingFang SC",
+    alwaysBundled: false,
+  },
+  {
+    id: "Zhuque Fangsong",
+    label: "朱雀仿宋",
+    family: isWindows ? WENKAI_FAMILY : "STFangsong",
+    alwaysBundled: false,
+  },
+  {
+    id: "PingFang SC",
+    label: isWindows ? "微软雅黑 (系统)" : "苹方系统",
+    family: isWindows ? WINDOWS_SANS_FALLBACK : "PingFang SC",
+    alwaysBundled: true,
+  },
 ] as const;
 
 export const FOLLOW_ZH_FONT = "__follow_zh__";
@@ -176,6 +210,9 @@ export function resolveFontFamily(id: string): string {
   const custom = registeredCustomFamilies()[id];
   if (custom) return custom;
   const trimmed = (id || "").trim();
+  if (isWindows && trimmed && WINDOWS_ENGLISH_FALLBACKS[trimmed]) {
+    return WINDOWS_ENGLISH_FALLBACKS[trimmed];
+  }
   if (trimmed && trimmed !== "system" && trimmed !== FOLLOW_ZH_FONT) return trimmed;
   return WENKAI_FAMILY;
 }

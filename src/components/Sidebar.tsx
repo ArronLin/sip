@@ -385,7 +385,7 @@ export function Sidebar() {
                 <Text testID="brand-zh" style={{fontFamily:resolveFontFamily("Zhuque Fangsong"),fontSize:18.5,fontWeight:"600",position:"relative",top:-1.5}}
                   class="text-foreground">细品</Text>
               }>
-                <Text testID="brand-en" style={{fontFamily:"Arial Rounded MT Bold",fontSize:19,fontWeight:"700"}}
+                <Text testID="brand-en" style={{fontFamily:'"Arial Rounded MT Bold", "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif',fontSize:19,fontWeight:"700"}}
                   class="text-foreground">Sip</Text>
               </If>
             </View>
