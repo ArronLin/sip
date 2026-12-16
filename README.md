@@ -8,7 +8,7 @@
 </p>
 <p align="center">
   <a href="https://sip.qiaomu.ai/"><strong>官网 · Website</strong></a>　·　
-  <!-- sip:version --><a href="https://github.com/joeseesun/sip/releases/tag/v0.3.7">v0.3.7</a><!-- /sip:version -->　·　
+  <!-- sip:version --><a href="https://github.com/joeseesun/sip/releases/tag/v0.3.7-ota.17">v0.3.7-ota.17</a><!-- /sip:version -->　·　
   <a href="#english">English</a>　·　
   <a href="#从源码运行">从源码运行 · Build</a>　·　
   <a href="https://github.com/joeseesun/sip/issues">反馈 · Issues</a>
@@ -34,7 +34,7 @@
 
 <!-- sip:notes -->
 
-[更新记录 · Release notes · v0.3.7](https://github.com/joeseesun/sip/releases/tag/v0.3.7) · [安装包校验 · SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.3.7)
+[更新记录 · Release notes · v0.3.7-ota.17](https://github.com/joeseesun/sip/releases/tag/v0.3.7-ota.17) · [安装包校验 · SHA-256](https://github.com/joeseesun/sip/releases/tag/v0.3.7)
 
 <!-- /sip:notes -->
 
