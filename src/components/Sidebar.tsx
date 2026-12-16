@@ -258,6 +258,13 @@ export function Sidebar() {
 
           <Scroll class="flex-1 w-full" contentClass="items-center gap-1 py-3">
             <RailIconBtn
+              icon={Compass}
+              kubai="compass"
+              label="探索发现"
+              active={() => activeChannel().mode === "discover"}
+              onPress={() => openDiscoverPage()}
+            />
+            <RailIconBtn
               icon={Inbox}
               kubai="inbox"
               label="今日精选"
@@ -268,13 +275,6 @@ export function Sidebar() {
               onPress={() => void selectChannel({ mode: "qiaomu", label: "今日精选" })}
             />
             <RailIconBtn
-              icon={Sun}
-              kubai="sun"
-              label="为你推荐"
-              active={() => activeChannel().mode === "recommend"}
-              onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
-            />
-            <RailIconBtn
               icon={Shuffle}
               kubai="shuffle"
               label="随机漫步"
@@ -282,11 +282,11 @@ export function Sidebar() {
               onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
             />
             <RailIconBtn
-              icon={Compass}
-              kubai="compass"
-              label="探索发现"
-              active={() => activeChannel().mode === "discover"}
-              onPress={() => openDiscoverPage()}
+              icon={Sun}
+              kubai="sun"
+              label="为你推荐"
+              active={() => activeChannel().mode === "recommend"}
+              onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
             />
             <RailIconBtn
               icon={BookOpen}
@@ -421,6 +421,13 @@ export function Sidebar() {
           {/* Group 1: 每日阅读与随机漫步 */}
           <View class="gap-0.5">
             <NavRow
+              label="探索发现"
+              icon={Compass}
+              kubai="compass"
+              active={() => activeChannel().mode === "discover"}
+              onPress={() => openDiscoverPage()}
+            />
+            <NavRow
               label="今日精选"
               icon={Inbox}
               kubai="inbox"
@@ -431,21 +438,19 @@ export function Sidebar() {
               onPress={() => void selectChannel({ mode: "qiaomu", label: "今日精选" })}
             />
             <NavRow
-              label="为你推荐"
-              icon={Sun}
-              kubai="sun"
-              active={() => activeChannel().mode === "recommend"}
-              onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
-            />
-            <NavRow
               label="随机漫步"
               icon={Shuffle}
               kubai="shuffle"
               active={() => activeChannel().mode === "walk"}
               onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
             />
-            <NavRow label="探索发现" icon={Compass} kubai="compass" active={()=>activeChannel().mode === "discover"}
-              onPress={()=>openDiscoverPage()}/>
+            <NavRow
+              label="为你推荐"
+              icon={Sun}
+              kubai="sun"
+              active={() => activeChannel().mode === "recommend"}
+              onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
+            />
           </View>
 
           {/* 书房 */}

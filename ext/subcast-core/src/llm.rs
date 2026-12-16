@@ -426,7 +426,7 @@ async fn chat_chatgpt_siwc(
         });
     let raw_model = p.model.trim();
     let model = if raw_model.is_empty() || raw_model.eq_ignore_ascii_case("default") {
-        "gpt-5.4"
+        crate::settings::CHATGPT_FALLBACK_MODELS[0]
     } else {
         raw_model
     };
@@ -518,7 +518,37 @@ pub async fn chat_with_thinking(
     mut on_delta: impl FnMut(&str),
 ) -> Result<String> {
     if p.protocol == "chatgpt-siwc" || p.id == "chatgpt" {
-        return chat_chatgpt_siwc(p, system, messages, thinking_mode, cancel, on_delta).await;
+        let mut last_err = match chat_chatgpt_siwc(p, system, messages, thinking_mode, cancel, &mut on_delta).await {
+            Ok(out) => return Ok(out),
+            Err(err) => err,
+        };
+        let is_unsupported = |e: &anyhow::Error| {
+            let msg = e.to_string().to_ascii_lowercase();
+            msg.contains("not supported")
+                || msg.contains("model_not_found")
+                || msg.contains("does not exist")
+                || msg.contains("not available")
+        };
+        if is_unsupported(&last_err) {
+            for &cand in crate::settings::CHATGPT_FALLBACK_MODELS {
+                if cand.eq_ignore_ascii_case(p.model.trim()) {
+                    continue;
+                }
+                let mut fallback = p.clone();
+                fallback.model = cand.into();
+                match chat_chatgpt_siwc(&fallback, system, messages, thinking_mode, cancel, &mut on_delta).await {
+                    Ok(out) => return Ok(out),
+                    Err(err) => {
+                        let keep_trying = is_unsupported(&err);
+                        last_err = err;
+                        if !keep_trying {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return Err(last_err);
     }
     let key = get_key(&p.id);
     let anthropic = p.protocol == "anthropic";

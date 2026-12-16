@@ -6,6 +6,7 @@
  */
 import { colorScheme, computed, lifecycle, signal, Storage } from "nsh";
 import { checkForPackage, checkForUpdate } from "nsh/updater";
+import { platform } from "os";
 import { bumpSettingsWriteEpoch, getSettingsWriteEpoch, sipApi } from "../api/client";
 import { formatAiMemoryPrefix } from "../utils/aiMemoryPrompt";
 import type { AiArtifact } from "../utils/aiArtifacts";
@@ -239,6 +240,7 @@ export const availableUpdate = signal<{
 } | null>(null);
 
 export async function checkQuietUpdateOnStartup() {
+  if (platform() === "windows") return;
   try {
     const pkg = await checkForPackage({ locale: "zh-CN" }).catch(() => null);
     if (pkg) {
@@ -515,13 +517,13 @@ export async function resetTypographyScope(scope: "article" | "read" | "chat" | 
   notify("已恢复默认排版");
 }
 
-/** Returns true when at least one cloud LLM API key OR a ready local CLI Agent is configured. */
+/** Returns true when at least one AI provider (with key or keyless like Magpie/Ollama) OR a ready local CLI Agent is available. */
 export const hasAiReady = computed<boolean>(() => {
   const u = unifiedSettings();
-  const hasCloudKey = Boolean(u?.providers?.some((p) => p.hasKey));
+  const hasProviderReady = Boolean(u?.providers?.some((p) => p.hasKey || !p.needsKey));
   const hasReadyAgent = localAgents().some((a) => a.login === "ready");
   const pickedAgent = activeChatProviderId().startsWith("cli-");
-  return hasCloudKey || hasReadyAgent || pickedAgent;
+  return hasProviderReady || hasReadyAgent || pickedAgent;
 });
 
 // ── Stream List State ─────────────────────────────────────────────────────────
@@ -1152,12 +1154,49 @@ export function navigateSettings(section: SettingsSectionId, subTab?: string) {
   settingsSubTab.set(resolved.subTab);
 }
 
+export interface SettingsReturnTarget {
+  channel: ChannelSelection;
+  preview: PreviewSessionState | null;
+  articleId: string | null;
+  article: RssArticle | null;
+  streamFilter: ReturnType<typeof streamFilter>;
+  streamModality: ReturnType<typeof streamModality>;
+}
+
+export const settingsReturnTarget = signal<SettingsReturnTarget | null>(null);
+
 export function openSettingsPage(section: SettingsSectionId = "ai", subTab?: string) {
+  const cur = activeChannel();
+  if (cur.mode !== "settings") {
+    settingsReturnTarget.set({
+      channel: cur,
+      preview: previewSession(),
+      articleId: selectedArticleId(),
+      article: activeArticle(),
+      streamFilter: streamFilter(),
+      streamModality: streamModality(),
+    });
+  }
   const resolved = resolveSettingsRoute(section, subTab);
   settingsSection.set(resolved.section);
   settingsSubTab.set(resolved.subTab);
   settingsOpen.set(false);
   void selectChannel({ mode: "settings", section: resolved.section, subTab: resolved.subTab, label: "设置" });
+}
+
+export async function returnFromSettings() {
+  const snap = settingsReturnTarget();
+  settingsReturnTarget.set(null);
+  if (!snap || snap.channel.mode === "settings") {
+    await selectChannel({ mode: "qiaomu", label: "今日精选" });
+    return;
+  }
+  activeChannel.set(snap.channel);
+  streamFilter.set(snap.streamFilter);
+  streamModality.set(snap.streamModality);
+  previewSession.set(snap.preview);
+  selectedArticleId.set(snap.articleId);
+  activeArticle.set(snap.article);
 }
 
 export interface PreviewSessionState {
@@ -1503,11 +1542,12 @@ export async function selectChannel(next: ChannelSelection) {
     pendingDiscoverReturn.set(null);
   }
   if (
-    next.mode === "obsidian" ||
-    current.mode === "obsidian" ||
-    next.mode === "x_bookmarks" ||
-    current.mode === "x_bookmarks" ||
-    current.mode === "social"
+    next.mode !== "settings" &&
+    (next.mode === "obsidian" ||
+      current.mode === "obsidian" ||
+      next.mode === "x_bookmarks" ||
+      current.mode === "x_bookmarks" ||
+      current.mode === "social")
   ) {
     selectedArticleId.set(null);
     activeArticle.set(null);

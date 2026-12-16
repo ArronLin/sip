@@ -16,11 +16,17 @@ import {
   openEpisode,
   selectChannel,
   sidebarVisible,
+  sipSettings,
 } from "../store/appStore";
 import { walk, kinds, type Filter, type Encounter } from "../store/walk";
 import { createWalkTranslation, walkLanguages } from "../store/walkTranslation";
 import { formatDuration } from "../utils/format";
-import { SIP_LAYOUT } from "../utils/tokens";
+import {
+  resolveEnglishFontFamily,
+  resolveEnglishFontSize,
+  resolveFontFamily,
+} from "../utils/fonts";
+import { activeThemePalette, SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { ArrowLeft, Ico, PanelLeftClose, PanelLeftOpen, Shuffle } from "./Icons";
 import { SipButton } from "./SipButton";
 import { SipEmptyState } from "./SipEmptyState";
@@ -244,6 +250,19 @@ function Content(p: {
   }
   const article = e.kind === "article";
   const tr = createWalkTranslation(e);
+  const s = () => sipSettings();
+  const origFirst = () => (s().bilingualOrder ?? "orig-first") === "orig-first";
+  const bStyle = () => s().bilingualStyle ?? "subtle";
+  const zhFont = () => resolveFontFamily(s().fontFamily);
+  const enFont = () => resolveEnglishFontFamily(s().englishFontFamily, s().fontFamily);
+  const baseFs = () => s().fontSize || 17;
+  const enFs = () => resolveEnglishFontSize(baseFs(), s().englishFontSizeOffset);
+  const zhSubFs = () => Math.max(13, Math.round(baseFs() * 0.92));
+  const blurRevealed = signal(false);
+  const zhSecondaryCls = () =>
+    bStyle() === "tint"
+      ? SIP_ACCENT.text
+      : "text-[#79736C] dark:text-[#BBB6AD]";
   const duration = article ? "" : formatDuration(e.episode.duration);
   const baseWordSource = (sentence: string, sentenceZh?: string): WordSource => ({
     sentence,
@@ -292,55 +311,112 @@ function Content(p: {
           </View>
         </If>
       </View>
-      <View class="gap-1.5">
+      <View class="gap-1">
         <WalkRichText
           testID="walk-title-text"
-          text={tr.title()}
-          source={baseWordSource(tr.title())}
+          text={origFirst() && tr.titleOriginal() ? tr.titleOriginal() : tr.title()}
+          source={baseWordSource(
+            origFirst() && tr.titleOriginal() ? tr.titleOriginal() : tr.title(),
+            origFirst() && tr.titleOriginal() ? tr.title() : undefined,
+          )}
           fontSize={27}
           lineHeight={40}
           fontWeight="600"
           color={headingColor()}
           onSelecting={() => p.onSelect(null)}
-          onSelected={selectText(tr.title())}
+          onSelected={selectText(
+            origFirst() && tr.titleOriginal() ? tr.titleOriginal() : tr.title(),
+          )}
         />
         <If when={!!tr.titleOriginal()}>
           <WalkRichText
             testID="walk-title-orig"
-            text={tr.titleOriginal()}
-            source={baseWordSource(tr.titleOriginal(), tr.title())}
-            fontSize={16}
-            lineHeight={24}
+            text={origFirst() ? tr.title() : tr.titleOriginal()}
+            source={baseWordSource(
+              origFirst() ? tr.title() : tr.titleOriginal(),
+              origFirst() ? tr.titleOriginal() : tr.title(),
+            )}
+            fontSize={15.5}
+            lineHeight={23}
             fontWeight="500"
-            color={origColor()}
+            color={
+              origFirst() && bStyle() === "tint"
+                ? activeThemePalette(colorScheme()).accentText
+                : origColor()
+            }
             onSelecting={() => p.onSelect(null)}
-            onSelected={selectText(tr.titleOriginal(), tr.title())}
+            onSelected={selectText(
+              origFirst() ? tr.title() : tr.titleOriginal(),
+              origFirst() ? tr.titleOriginal() : tr.title(),
+            )}
           />
         </If>
       </View>
       <If when={!!tr.summary()}>
-        <View class="gap-2">
+        <View class="gap-1">
           <WalkRichText
             testID="walk-summary-text"
-            text={tr.summary()}
-            source={baseWordSource(tr.summary())}
-            fontSize={18}
-            lineHeight={32}
+            text={origFirst() && tr.summaryOriginal() ? tr.summaryOriginal() : tr.summary()}
+            source={baseWordSource(
+              origFirst() && tr.summaryOriginal() ? tr.summaryOriginal() : tr.summary(),
+              origFirst() && tr.summaryOriginal() ? tr.summary() : undefined,
+            )}
+            fontSize={origFirst() && tr.summaryOriginal() ? enFs() : baseFs()}
+            lineHeight={Math.round(
+              (origFirst() && tr.summaryOriginal() ? enFs() : baseFs()) * 1.65,
+            )}
             color={bodyColor()}
             onSelecting={() => p.onSelect(null)}
-            onSelected={selectText(tr.summary())}
+            onSelected={selectText(
+              origFirst() && tr.summaryOriginal() ? tr.summaryOriginal() : tr.summary(),
+            )}
           />
           <If when={!!tr.summaryOriginal()}>
-            <WalkRichText
-              testID="walk-summary-orig"
-              text={tr.summaryOriginal()}
-              source={baseWordSource(tr.summaryOriginal(), tr.summary())}
-              fontSize={15}
-              lineHeight={24}
-              color={origColor()}
-              onSelecting={() => p.onSelect(null)}
-              onSelected={selectText(tr.summaryOriginal(), tr.summary())}
-            />
+            {(() => {
+              if (origFirst() && bStyle() === "blur" && !blurRevealed()) {
+                return (
+                  <View
+                    onPress={() => blurRevealed.set(true)}
+                    role="button"
+                    style={{ cursor: "pointer", alignSelf: "flex-start" }}
+                    class="rounded-lg bg-secondary hover:bg-accent px-3 py-1.5 active:opacity-75 mt-0.5"
+                  >
+                    <Text class="text-[12px] text-muted-foreground">点击显现中文对照</Text>
+                  </View>
+                );
+              }
+              const subFs = origFirst() ? zhSubFs() : Math.max(13, Math.round(enFs() * 0.92));
+              const subColor =
+                origFirst() && bStyle() === "tint"
+                  ? activeThemePalette(colorScheme()).accentText
+                  : origColor();
+              const subNode = (
+                <WalkRichText
+                  testID="walk-summary-orig"
+                  text={origFirst() ? tr.summary() : tr.summaryOriginal()}
+                  source={baseWordSource(
+                    origFirst() ? tr.summary() : tr.summaryOriginal(),
+                    origFirst() ? tr.summaryOriginal() : tr.summary(),
+                  )}
+                  fontSize={subFs}
+                  lineHeight={Math.round(subFs * 1.58)}
+                  color={subColor}
+                  onSelecting={() => p.onSelect(null)}
+                  onSelected={selectText(
+                    origFirst() ? tr.summary() : tr.summaryOriginal(),
+                    origFirst() ? tr.summaryOriginal() : tr.summary(),
+                  )}
+                />
+              );
+              if (origFirst() && bStyle() === "paper") {
+                return (
+                  <View class="rounded-lg border border-border/70 bg-card/80 px-3 py-2 mt-0.5">
+                    {subNode}
+                  </View>
+                );
+              }
+              return subNode;
+            })()}
           </If>
         </View>
       </If>

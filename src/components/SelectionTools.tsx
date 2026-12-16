@@ -60,7 +60,7 @@ export function SelectionSettings(props:{embedded?:boolean}={}){
 type Panel="more"|"color"|"note"|null;
 type Actions={passage:()=>Passage;close:()=>void;ask?:()=>void;read?:()=>void;afterNote?:()=>void};
 const current=signal<Passage|null>(null);
-const translation=signal(""),pending=signal(false),engine=signal<"google"|"ai">("google"),target=signal("zh-CN");
+const translation=signal(""),pending=signal(false),engine=signal<"auto"|"microsoft"|"google"|"google2"|"yandex"|"deepl"|"ai">("auto"),target=signal("zh-CN");
 let version=0;
 export const translatingSelection=()=>!!current();
 export function closeTranslation(){
@@ -105,18 +105,18 @@ async function collect(p:Passage,kind:"quote"|"note"|"color",color="amber",note=
   }finally{saving.delete(key);}
 }
 
-function defaultSelectionEngine():"google"|"ai"{
+function defaultSelectionEngine():"auto"|"microsoft"|"google"|"google2"|"yandex"|"deepl"|"ai"{
   const sub=(unifiedSettings()?.subcast??{}) as Record<string,unknown>;
   const bm=typeof sub.bilingualTranslateMode==="string"?sub.bilingualTranslateMode.trim():"";
-  if(bm==="google")return "google";
+  if(bm==="google")return "auto";
   if(bm==="auto"||bm==="llm"||bm==="ai")return "ai";
   const bp=typeof sub.bilingualProvider==="string"?sub.bilingualProvider.trim():"";
   if(bp)return "ai";
   const tm=typeof sub.translateMode==="string"?sub.translateMode.trim():"";
-  if(tm==="google")return "google";
+  if(tm==="google")return "auto";
   const tp=typeof sub.translateProvider==="string"?sub.translateProvider.trim():"";
   if(tp)return "ai";
-  return "google";
+  return "auto";
 }
 
 export function selectionAction(id:Tool,a:Actions){
@@ -297,7 +297,7 @@ export function SelectionTranslation(){
           <>
             <HeaderSegment
               prefix="translation-engine"
-              options={[{id:"google",label:"Google"},{id:"ai",label:"AI"}]}
+              options={[{id:"auto",label:"智能"},{id:"microsoft",label:"微软"},{id:"google",label:"Google"},{id:"google2",label:"G2"},{id:"ai",label:"AI"}]}
               value={engine}
               onSelect={v=>{resetCopied();engine.set(v);void translate(snapshot());}}
             />

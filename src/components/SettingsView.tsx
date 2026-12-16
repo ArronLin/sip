@@ -8,6 +8,8 @@ import { computed, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import {
   navigateSettings,
+  returnFromSettings,
+  settingsReturnTarget,
   settingsSection,
   sidebarVisible,
 } from "../store/appStore";
@@ -15,6 +17,7 @@ import type { SettingsPrimarySectionId } from "../types";
 import { SHOW_XHS_UI_ENTRY } from "../utils/socialMeta";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
+  ArrowLeft,
   BookOpen,
   Cpu,
   Folder,
@@ -317,6 +320,27 @@ export function SettingsView() {
           <Text class="text-[15px] font-semibold text-foreground">设置</Text>
           <Text class="text-[12px] text-muted-foreground">· {currentMeta().label}</Text>
         </View>
+        <If when={() => Boolean(settingsReturnTarget())}>
+          <View
+            testID="settings-back-btn"
+            role="button"
+            onPress={() => void returnFromSettings()}
+            tooltip={
+              <SipTooltip
+                label={() => {
+                  const t = settingsReturnTarget();
+                  const label = t?.preview?.title || t?.article?.title || t?.channel.label || "原页面";
+                  return `返回「${label}」`;
+                }}
+              />
+            }
+            style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
+            class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-accent active:opacity-75 px-2.5"
+          >
+            <Ico icon={ArrowLeft} size={13.5} class="text-foreground" />
+            <Text class="text-[12px] font-medium text-foreground">返回浏览</Text>
+          </View>
+        </If>
       </View>
 
       {/* 2-Column Settings Body: Searchable 4-Group Rail + Clean White Canvas */}

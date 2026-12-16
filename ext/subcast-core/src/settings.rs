@@ -44,9 +44,11 @@ pub struct TtsServicePreset {
     pub needs_key: bool,
 }
 
+pub const CHATGPT_FALLBACK_MODELS: &[&str] = &["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"];
+
 // i18n-ignore-start (mirrored from src/lib/settings.ts presets)
 pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
-    ProviderPreset { id: "chatgpt", name: "ChatGPT（账号登录）", group: "account", protocol: "chatgpt-siwc", base_url: "https://api.openai.com/v1", model: "gpt-5.4", needs_key: true, models: &["gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex"] },
+    ProviderPreset { id: "chatgpt", name: "ChatGPT（账号登录）", group: "account", protocol: "chatgpt-siwc", base_url: "https://api.openai.com/v1", model: "gpt-6.3-astra", needs_key: true, models: &["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna", "gpt-6.1-terra"] },
     ProviderPreset { id: "deepseek", name: "DeepSeek", group: "provider", protocol: "openai", base_url: "https://api.deepseek.com/v1", model: "deepseek-flash", needs_key: true, models: &["deepseek-flash", "deepseek-v4-pro"] },
     ProviderPreset { id: "siliconflow", name: "硅基流动", group: "relay", protocol: "openai", base_url: "https://api.siliconflow.cn/v1", model: "deepseek-ai/deepseek-v4-flash", needs_key: true, models: &["deepseek-ai/deepseek-v4-flash", "deepseek-ai/deepseek-v4-pro"] },
     ProviderPreset { id: "tokendance", name: "TokenDance", group: "relay", protocol: "openai", base_url: "https://tokendance.space/gateway/v1", model: "deepseek-v4-flash", needs_key: true, models: &["deepseek-v4-flash", "qwen3.8-flash", "kimi-k3"] },
@@ -355,22 +357,28 @@ fn resolve_id_from_settings(
             .or_else(|| preset.map(|pr| pr.base_url))
             .unwrap_or("")
             .to_string();
-        let raw_model = model_override
-            .filter(|m| !m.is_empty())
-            .or_else(|| p["model"].as_str().filter(|m| !m.is_empty()))
-            .or_else(|| preset.map(|pr| pr.model))
-            .unwrap_or("");
-        let model = normalize_model_id(id, &base_url, raw_model);
-        let effort = effort_override
-            .filter(|e| !e.is_empty())
-            .or_else(|| p["effort"].as_str().filter(|e| !e.is_empty()))
-            .map(str::to_string);
         let group = p["group"]
             .as_str()
             .filter(|x| !x.trim().is_empty())
             .or_else(|| preset.map(|pr| pr.group))
             .unwrap_or("provider")
             .to_string();
+        let raw_model = pick_compatible_model(
+            id,
+            &protocol,
+            &base_url,
+            &group,
+            &[
+                model_override.filter(|m| !m.is_empty()),
+                p["model"].as_str().filter(|m| !m.is_empty()),
+                preset.map(|pr| pr.model),
+            ],
+        );
+        let model = normalize_model_id(id, &base_url, raw_model);
+        let effort = effort_override
+            .filter(|e| !e.is_empty())
+            .or_else(|| p["effort"].as_str().filter(|e| !e.is_empty()))
+            .map(str::to_string);
         let needs_key = p["needsKey"]
             .as_bool()
             .unwrap_or_else(|| preset.map(|pr| pr.needs_key).unwrap_or(group != "local"));
@@ -383,7 +391,13 @@ fn resolve_id_from_settings(
         }
     }
     if let Some(preset) = preset {
-        let raw_model = model_override.filter(|m| !m.is_empty()).unwrap_or(preset.model);
+        let raw_model = pick_compatible_model(
+            preset.id,
+            preset.protocol,
+            preset.base_url,
+            preset.group,
+            &[model_override.filter(|m| !m.is_empty()), Some(preset.model)],
+        );
         return Some(ResolvedProvider {
             provider: llm::Provider {
                 id: preset.id.into(),
@@ -407,6 +421,90 @@ pub fn provider_ready(r: &ResolvedProvider) -> bool {
     !r.provider.model.is_empty()
         && !r.provider.base_url.is_empty()
         && (!r.needs_key || llm::get_key(&r.provider.id).is_some_and(|k| !k.is_empty()))
+}
+
+/// Guards official single-vendor endpoints (ChatGPT/Codex, OpenAI, Anthropic, Google Gemini, DeepSeek)
+/// against stale foreign-vendor model IDs left over after switching providers or inheriting global defaults.
+/// Open relays / aggregators / local / custom gateways accept any model ID.
+pub fn is_model_compatible_with_provider(
+    id: &str,
+    protocol: &str,
+    base_url: &str,
+    group: &str,
+    model: &str,
+) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty() {
+        return false;
+    }
+    if matches!(group, "relay" | "local")
+        || matches!(
+            id,
+            "openrouter" | "siliconflow" | "tokendance" | "opencode-go" | "ollama" | "magpie"
+        )
+        || id.starts_with("custom")
+    {
+        return true;
+    }
+    // Strip optional vendor prefix like "google/gemini-..." when inspecting model family
+    let tail = m.rsplit('/').next().unwrap_or(&m);
+    let url = base_url.to_ascii_lowercase();
+
+    let is_openai_family = tail.starts_with("gpt-")
+        || tail.starts_with("o1")
+        || tail.starts_with("o3")
+        || tail.starts_with("o4")
+        || tail.starts_with("codex")
+        || tail.starts_with("chatgpt-");
+    let is_claude_family = tail.starts_with("claude-");
+    let is_gemini_family = tail.starts_with("gemini-") || tail.starts_with("gemma-");
+    let is_deepseek_family = tail.starts_with("deepseek-");
+    let is_other_cn_family = tail.starts_with("qwen")
+        || tail.starts_with("glm-")
+        || tail.starts_with("kimi-")
+        || tail.starts_with("moonshot-")
+        || tail.starts_with("minimax-")
+        || tail.starts_with("doubao-")
+        || tail.starts_with("abab");
+
+    if id == "chatgpt" || protocol == "chatgpt-siwc" || id == "cli-codex" {
+        return is_openai_family;
+    }
+    if id == "openai" || url.contains("api.openai.com") {
+        return !(is_claude_family || is_gemini_family || is_deepseek_family || is_other_cn_family);
+    }
+    if id == "anthropic" || protocol == "anthropic" || id == "cli-claude" || url.contains("api.anthropic.com") {
+        return !(is_openai_family || is_gemini_family || is_deepseek_family || is_other_cn_family);
+    }
+    if id == "google-gemini" || id == "cli-gemini" || url.contains("generativelanguage.googleapis.com") {
+        return !(is_openai_family || is_claude_family || is_deepseek_family || is_other_cn_family);
+    }
+    if id == "deepseek" || url.contains("api.deepseek.com") {
+        return !(is_openai_family || is_claude_family || is_gemini_family || is_other_cn_family);
+    }
+    true
+}
+
+fn pick_compatible_model<'a>(
+    id: &str,
+    protocol: &str,
+    base_url: &str,
+    group: &str,
+    candidates: &[Option<&'a str>],
+) -> &'a str {
+    for cand in candidates.iter().flatten() {
+        let trimmed = cand.trim();
+        if !trimmed.is_empty() && is_model_compatible_with_provider(id, protocol, base_url, group, trimmed) {
+            return trimmed;
+        }
+    }
+    candidates
+        .iter()
+        .rev()
+        .flatten()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
 }
 
 fn is_lightweight_auxiliary_task(task_provider_key: &str) -> bool {
@@ -767,5 +865,25 @@ mod tests {
         assert_eq!(resolved.provider.protocol, "chatgpt-siwc");
         assert_eq!(resolved.provider.base_url, "https://api.openai.com/v1");
         assert_eq!(resolved.provider.model, "gpt-5.4");
+    }
+
+    #[test]
+    fn rejects_foreign_vendor_stale_model_for_official_providers_but_allows_relays() {
+        let s = json!({
+            "defaultProvider": "chatgpt",
+            "defaultModel": "gemini-4-neon-low",
+            "cardsModel": "gemini-4-neon-low",
+            "providers": {
+                "chatgpt": { "model": "gpt-6.3-astra" },
+                "openrouter": { "model": "google/gemini-4-neon-low", "group": "relay" }
+            }
+        });
+        let cards = resolve_task_provider(&s, "cardsProvider", "cardsModel", None, None).unwrap();
+        assert_eq!(cards.provider.id, "chatgpt");
+        assert_eq!(cards.provider.model, "gpt-6.3-astra");
+
+        let relay = resolve_task_provider(&s, "cardsProvider", "cardsModel", Some("openrouter"), Some("google/gemini-4-neon-low")).unwrap();
+        assert_eq!(relay.provider.id, "openrouter");
+        assert_eq!(relay.provider.model, "google/gemini-4-neon-low");
     }
 }

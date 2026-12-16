@@ -7,6 +7,7 @@
 import { SIP_ACCENT } from "../utils/tokens";
 import { effect, Image, openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
+import { platform } from "os";
 import {
   checkForPackage,
   checkForUpdate,
@@ -583,6 +584,13 @@ export function SettingsAboutSection() {
 
   async function handleCheckIncrementalUpdate() {
     if (checking()) return;
+    if (platform() === "windows") {
+      updateState.set({
+        kind: "latest",
+        msg: "Windows 版请从 GitHub Releases 下载最新安装包，暂不支持在线增量更新。",
+      });
+      return;
+    }
     checking.set(true);
     updateState.set({ kind: "idle" });
     try {

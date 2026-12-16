@@ -1729,7 +1729,7 @@ fn default_cloud_model_efforts(provider_id: &str, models: &[String]) -> serde_js
     for m in models {
         let ml = m.to_ascii_lowercase();
         let levels: Option<&[&str]> = match provider_id {
-            "openai" | "chatgpt" if ml.starts_with("gpt-5") || ml.starts_with("o3") || ml.starts_with("o4") => {
+            "openai" | "chatgpt" if ml.starts_with("gpt-6") || ml.starts_with("gpt-5") || ml.starts_with("o3") || ml.starts_with("o4") => {
                 Some(&["low", "medium", "high"])
             }
             "google-gemini" if ml.starts_with("gemini-4") || ml.starts_with("gemini-3") || ml.starts_with("gemini-2.5") => {
