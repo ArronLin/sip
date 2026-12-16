@@ -7,7 +7,7 @@
 import { SIP_ACCENT } from "../utils/tokens";
 import { computed, effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { sipApi } from "../api/client";
+import { isUnknownRouteError, sipApi } from "../api/client";
 import { notify, unifiedSettings } from "../store/appStore";
 import { BrandIcon } from "./BrandIcon";
 import { Check, Ico, ImageIcon, RefreshCw } from "./Icons";
@@ -25,6 +25,48 @@ const IMAGE_ENGINES = [
 ] as const;
 
 const ASPECT_RATIOS = ["1:1", "16:9", "3:4", "4:3", "9:16"] as const;
+
+const IMAGE_MODEL_HINTS = [
+  "image",
+  "imagen",
+  "seedream",
+  "dall-e",
+  "flux",
+  "jimeng",
+  "kolors",
+  "cogview",
+  "ideogram",
+  "recraft",
+  "wanx",
+  "midjourney",
+];
+
+const FALLBACK_IMAGE_MODELS: Record<string, Array<{ id: string; name: string }>> = {
+  "google-gemini": [
+    { id: "gemini-2.5-flash-image", name: "Gemini 2.5 Flash Image (Nano Banana)" },
+    { id: "gemini-3-pro-image-preview", name: "Gemini 3 Pro Image Preview" },
+    { id: "imagen-4.0-generate-001", name: "Imagen 4.0" },
+  ],
+  doubao: [
+    { id: "doubao-seedream-4-0-250828", name: "Seedream 4.0" },
+    { id: "doubao-seedream-3-0-t2i-250415", name: "Seedream 3.0" },
+  ],
+  openai: [
+    { id: "gpt-image-1", name: "GPT Image 1" },
+    { id: "dall-e-3", name: "DALL·E 3" },
+  ],
+  siliconflow: [
+    { id: "Kwai-Kolors/Kolors", name: "Kwai Kolors" },
+    { id: "black-forest-labs/FLUX.1-schnell", name: "FLUX.1 Schnell" },
+  ],
+  "cli-codex": [{ id: "codex-image", name: "Codex 内置生图" }],
+  "image-custom": [{ id: "jimeng-3.0", name: "即梦 3.0（按自定义接口填写）" }],
+};
+
+function isLikelyImageModelId(id: string): boolean {
+  const low = id.toLowerCase();
+  return IMAGE_MODEL_HINTS.some((h) => low.includes(h));
+}
 
 export function SettingsImageGenCard() {
   const sub = computed(() => (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>);
@@ -61,11 +103,13 @@ export function SettingsImageGenCard() {
     if (fetchingModels()) return;
     fetchingModels.set(true);
     fetchError.set("");
+    const baseUrl = pid === "image-custom" ? customBaseUrl().trim() || undefined : undefined;
+    const apiKey = pid === "image-custom" ? customApiKey().trim() || undefined : undefined;
     try {
       const res = await sipApi.fetchImageModels({
         providerId: pid,
-        baseUrl: pid === "image-custom" ? customBaseUrl().trim() || undefined : undefined,
-        apiKey: pid === "image-custom" ? customApiKey().trim() || undefined : undefined,
+        baseUrl,
+        apiKey,
       });
       remoteModels.set(res.models ?? []);
       if (res.models.length > 0 && !modelInput().trim()) {
@@ -73,6 +117,29 @@ export function SettingsImageGenCard() {
       }
       notify(`已拉取 ${res.models.length} 个可用生图模型`);
     } catch (e) {
+      if (isUnknownRouteError(e)) {
+        // Graceful fallback for older native shells that received an OTA TSX update before upgrading the full app
+        let list: Array<{ id: string; name: string }> = [];
+        try {
+          const legacy = await sipApi.fetchProviderModels(pid, baseUrl, apiKey);
+          list = (legacy.models ?? [])
+            .filter((m) => isLikelyImageModelId(m.id))
+            .map((m) => ({ id: m.id, name: m.name || m.id }));
+        } catch {
+          // fall through to curated defaults
+        }
+        if (list.length === 0) {
+          list = FALLBACK_IMAGE_MODELS[pid] ?? [];
+        }
+        if (list.length > 0) {
+          remoteModels.set(list);
+          if (!modelInput().trim()) {
+            modelInput.set(list[0]!.id);
+          }
+          notify(`已加载 ${list.length} 个推荐生图模型（建议在「关于与更新」升级完整版）`);
+          return;
+        }
+      }
       const msg = String(e).replace(/^Error:\s*/, "");
       fetchError.set(msg);
       notify(`拉取生图模型失败：${msg}`, "error");

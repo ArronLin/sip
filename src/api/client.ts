@@ -104,9 +104,29 @@ export type SaveSettingsPayload = {
 let saveSettingsImpl = (payload: SaveSettingsPayload) =>
   rpc<UnifiedSettings>("/settings/save", payload);
 
+export const LEGACY_KERNEL_UPGRADE_HINT =
+  "当前 Sip 原生内核版本较旧，不支持此新功能，请前往「设置 → 关于与更新」升级到最新版本并重启";
+
+export function isUnknownRouteError(err: unknown): boolean {
+  const msg = String(err ?? "");
+  return (
+    msg.includes("未知接口路由") ||
+    msg.includes("原生内核版本较旧") ||
+    /unknown route/i.test(msg)
+  );
+}
+
 async function rpc<T>(route: string, body: Record<string, unknown> = {}): Promise<T> {
-  const raw = await SipEngine.request(route, JSON.stringify(body));
-  return JSON.parse(raw) as T;
+  try {
+    const raw = await SipEngine.request(route, JSON.stringify(body));
+    return JSON.parse(raw) as T;
+  } catch (err) {
+    const msg = String(err ?? "");
+    if (msg.includes("未知接口路由") || /unknown route/i.test(msg)) {
+      throw new Error(LEGACY_KERNEL_UPGRADE_HINT);
+    }
+    throw err;
+  }
 }
 
 export const sipApi = {
@@ -263,10 +283,12 @@ export const sipApi = {
     ),
 
   batchMarkSourcesRead: (sourceIds: string[]) =>
-    rpc<{ count: number; personalFeeds: PersonalFeed[]; obsidianSources?: ObsidianSource[] }>(
-      "/rss/sources/batch-read",
-      { sourceIds }
-    ),
+    rpc<{
+      count: number;
+      personalFeeds: PersonalFeed[];
+      obsidianSources?: ObsidianSource[];
+      qiaomuSources?: QiaomuSource[];
+    }>("/rss/sources/batch-read", { sourceIds }),
 
   deletePersonalFeed: (id: string) =>
     rpc<{ personalFeeds: PersonalFeed[] }>("/rss/personal/delete", { id }),
@@ -827,8 +849,44 @@ export const sipApi = {
   setEpisodeFavorite: (id: string, favorite: boolean) =>
     rpc<{ ok: boolean; isFavorite: boolean }>("/media/favorite", { id, favorite }),
 
-  setEpisodeProgress: (id: string, seconds: number) =>
-    rpc<{ ok: boolean }>("/media/progress", { id, seconds }),
+  setEpisodeProgress: (
+    id: string,
+    seconds: number,
+    options?: { completed?: boolean; duration?: number }
+  ) =>
+    rpc<{
+      ok: boolean;
+      episodeId?: string;
+      showId?: string;
+      progress?: number;
+      duration?: number | null;
+      watchedOverride?: string | null;
+      isWatched?: boolean;
+      unplayed?: number;
+    }>("/media/progress", {
+      id,
+      seconds,
+      completed: options?.completed ?? false,
+      duration: options?.duration,
+    }),
+
+  setEpisodeWatched: (id: string, watched: "done" | "unseen" | null) =>
+    rpc<{
+      ok: boolean;
+      episodeId?: string;
+      showId?: string;
+      progress?: number;
+      duration?: number | null;
+      watchedOverride?: string | null;
+      isWatched?: boolean;
+      unplayed?: number;
+    }>("/media/episode/watched", { id, watched }),
+
+  markShowWatched: (showId: string) =>
+    rpc<{ ok: boolean; count: number; showId: string; shows: MediaShow[] }>(
+      "/media/show/watched",
+      { showId }
+    ),
 
   listAsrModels: () => rpc<{ models: LocalAsrModel[] }>("/media/models"),
 
