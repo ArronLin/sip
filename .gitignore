@@ -13,6 +13,7 @@ keys.local.json
 *.db
 *.db-*
 *.sqlite*
+!/ext/sip-native/assets/dict/en.sqlite.gz
 *.dmg
 *.nshpkg
 *.patch

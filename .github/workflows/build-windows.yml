@@ -86,6 +86,7 @@ jobs:
           LIBCLANG_PATH: ${{ runner.temp }}\llvm18\bin
         run: |
           nsh package --target windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $zip = Get-ChildItem -Path ".nsh\out" -Filter "Sip-*-windows-x86_64.zip" | Select-Object -First 1
           if (-not $zip) {
             Write-Error "Expected Sip-*-windows-x86_64.zip in .nsh\out, found:"
