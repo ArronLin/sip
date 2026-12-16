@@ -225,6 +225,14 @@ impl SipState {
                     }
                     let _ = save_local_keys_file(&hook_state.data_dir, &guard);
                 }));
+                subcast_core::asr::set_cookie_provider(Box::new(|| {
+                    Box::pin(async {
+                        tokio::task::spawn_blocking(crate::wk_cookies::write_youtube_temp_cookie_file)
+                            .await
+                            .ok()
+                            .flatten()
+                    })
+                }));
                 crate::obsidian_source::start_or_refresh_watcher(Arc::clone(&arc));
                 crate::mcp_server::start_mcp_server(Arc::clone(&arc));
                 Ok(arc)

@@ -39,6 +39,8 @@ import {
 } from "./Icons";
 import { SipBrewLogo } from "./SipArt";
 import { SipButton } from "./SipButton";
+import { bilibiliAuth, openBilibiliLogin, refreshBilibiliAuthStatus } from "./BilibiliLoginDialog";
+import { openYouTubeLogin, refreshYouTubeAuthStatus, youtubeSignedIn } from "./YouTubeLoginDialog";
 import { isLabEnabled, LAB_ITEMS, labsUnlocked, setLabEnabled, unlockLabs } from "../utils/labs";
 
 const SHORTCUTS = [
@@ -63,6 +65,16 @@ const SHORTCUTS = [
 ] as const;
 
 const CHANGELOG_ITEMS = [
+  {
+    ver: "v0.3.7",
+    date: "2026-12-16",
+    notes: [
+      "新增 B 站原生视听引擎与一键登录：支持扫码登录 B 站、一键导入我的关注列表、WBI 搜索 UP 主与单视频、订阅 UP 主节目更新，以及原生高清视频播放、B 站官方/AI 字幕拉取与音频下载转写精读。",
+      "完善 YouTube 账号与搜索闭环：支持一键导入我的 YouTube 订阅频道、频道与单条视频双模式搜索，并在代理触发校验时自动复用本机 WebKit 登录态。",
+      "设置中心「社交平台」新增 YouTube 与 B 站一级标签页，Cmd+K 全局搜索与探索发现同步接入双平台实时检索并统一为「整行预览 + 一键订阅」交互。",
+      "多项体验与稳定性打磨：AI 信息图卡片与问答体验增强、本地文件夹与书籍元数据导入优化、社交与音频流稳定性提升。",
+    ],
+  },
   {
     ver: "v0.3.6",
     date: "2026-12-15",
@@ -169,7 +181,40 @@ export function SettingsGeneralSection() {
   const savedDone = signal(false);
   const checkingNet = signal(false);
   const netResults = signal<NetworkCheckItem[]>([]);
+  const ytSigningOut = signal(false);
+  const biliSigningOut = signal(false);
   let hydratedGeneral = Boolean(unifiedSettings());
+
+  void refreshYouTubeAuthStatus();
+  void refreshBilibiliAuthStatus();
+
+  async function handleBilibiliSignOut() {
+    if (biliSigningOut()) return;
+    biliSigningOut.set(true);
+    try {
+      await sipApi.bilibiliSignOut();
+      bilibiliAuth.set({ signedIn: false });
+      notify("已退出 B 站登录");
+    } catch (e) {
+      notify(`退出失败：${String(e)}`, "error");
+    } finally {
+      biliSigningOut.set(false);
+    }
+  }
+
+  async function handleYouTubeSignOut() {
+    if (ytSigningOut()) return;
+    ytSigningOut.set(true);
+    try {
+      await sipApi.youtubeSignOut();
+      youtubeSignedIn.set(false);
+      notify("已退出 YouTube 登录");
+    } catch (e) {
+      notify(`退出失败：${String(e)}`, "error");
+    } finally {
+      ytSigningOut.set(false);
+    }
+  }
 
   effect(() => {
     const u = unifiedSettings();
@@ -319,6 +364,120 @@ export function SettingsGeneralSection() {
             </Each>
           </View>
         </If>
+      </View>
+
+      {/* Optional YouTube Account (for datacenter proxy bot-check fallback) */}
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3">
+        <View class="flex-row items-center justify-between gap-3">
+          <View class="flex-1 min-w-0 gap-1">
+            <View class="flex-row items-center gap-2">
+              <Text class="text-[14px] font-semibold text-foreground">YouTube 账号（可选）</Text>
+              <If when={youtubeSignedIn() !== null}>
+                <View
+                  class={
+                    youtubeSignedIn()
+                      ? "rounded-full px-2 py-0.5 bg-emerald-500/12"
+                      : "rounded-full px-2 py-0.5 bg-muted"
+                  }
+                >
+                  <Text
+                    class={
+                      youtubeSignedIn()
+                        ? "text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+                        : "text-[11px] text-muted-foreground"
+                    }
+                  >
+                    {youtubeSignedIn() ? "已登录" : "未登录"}
+                  </Text>
+                </View>
+              </If>
+            </View>
+            <Text class="text-[12px] leading-[18px] text-muted-foreground">
+              登录后可在「发现 → 视频与播客」一键导入已订阅频道、搜索频道与单条视频，并在代理节点触发机器人验证时自动复用会话。凭证仅保存在本机。
+            </Text>
+          </View>
+          <If
+            when={Boolean(youtubeSignedIn())}
+            else={
+              <SipButton
+                testID="youtube-settings-login-btn"
+                size="sm"
+                variant="secondary"
+                label="登录 YouTube"
+                onPress={() => openYouTubeLogin()}
+              />
+            }
+          >
+            <SipButton
+              testID="youtube-settings-logout-btn"
+              size="sm"
+              variant="secondary"
+              label="退出登录"
+              loadingLabel="退出中…"
+              loading={ytSigningOut}
+              onPress={() => void handleYouTubeSignOut()}
+            />
+          </If>
+        </View>
+      </View>
+
+      {/* Optional Bilibili Account (for search, followings import, 1080p stream & subtitles) */}
+      <View class="rounded-2xl border border-border bg-card p-5 gap-3">
+        <View class="flex-row items-center justify-between gap-3">
+          <View class="flex-1 min-w-0 gap-1">
+            <View class="flex-row items-center gap-2">
+              <Text class="text-[14px] font-semibold text-foreground">B 站账号（可选）</Text>
+              <If when={bilibiliAuth() !== null}>
+                <View
+                  class={
+                    bilibiliAuth()?.signedIn
+                      ? "rounded-full px-2 py-0.5 bg-emerald-500/12"
+                      : "rounded-full px-2 py-0.5 bg-muted"
+                  }
+                >
+                  <Text
+                    class={
+                      bilibiliAuth()?.signedIn
+                        ? "text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+                        : "text-[11px] text-muted-foreground"
+                    }
+                  >
+                    {bilibiliAuth()?.signedIn
+                      ? bilibiliAuth()?.uname
+                        ? `已登录 · ${bilibiliAuth()?.uname}`
+                        : "已登录"
+                      : "未登录"}
+                  </Text>
+                </View>
+              </If>
+            </View>
+            <Text class="text-[12px] leading-[18px] text-muted-foreground">
+              登录后可在「发现 → 视频与播客」搜索 UP 主与视频、一键导入关注列表，并解锁 B 站高清播放流与官方/AI 字幕。凭证仅保存在本机 WebKit 沙盒内。
+            </Text>
+          </View>
+          <If
+            when={Boolean(bilibiliAuth()?.signedIn)}
+            else={
+              <SipButton
+                testID="bilibili-settings-login-btn"
+                size="sm"
+                variant="secondary"
+                label="登录 B 站"
+                onPress={() => openBilibiliLogin()}
+              />
+            }
+          >
+            <SipButton
+              testID="bilibili-settings-logout-btn"
+              size="sm"
+              variant="secondary"
+              label="退出登录"
+              loadingLabel="退出中…"
+              loading={biliSigningOut}
+              onPress={() => void handleBilibiliSignOut()}
+            />
+          </If>
+        </View>
       </View>
 
       {/* Keyboard Shortcuts Reference (compact 2-column grid) */}

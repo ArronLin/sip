@@ -29,6 +29,8 @@ import type {
   MediaShow,
   RssArticle,
 } from "../types";
+import { openBilibiliLogin } from "./BilibiliLoginDialog";
+import { openYouTubeLogin } from "./YouTubeLoginDialog";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   extractSocialPlainText,
@@ -467,6 +469,12 @@ export function PreviewDrawer(props: {
                         ? `乔木精选 · ${(target() as Extract<DiscoverPreviewTarget, { kind: "qiaomu" }>).divider}`
                       : target().kind === "social"
                         ? platformBadgeMeta(socialPlatform()).label
+                        : previewShow()?.kind === "bilibili" ||
+                            (target().kind === "media" &&
+                              /bilibili\.com|b23\.tv|^bv[0-9a-z]{10}$/i.test(
+                                (target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).input.trim()
+                              ))
+                          ? "B 站 UP 主"
                         : previewShow()?.kind === "youtube" ||
                             (target() as Extract<DiscoverPreviewTarget, { kind: "media" }>).isVideo
                           ? "YouTube 视频频道"
@@ -673,6 +681,19 @@ export function PreviewDrawer(props: {
                       : t.siteUrl || "";
               const canOpenWeb = targetUrl.startsWith("http://") || targetUrl.startsWith("https://");
               const needsRsshub = cleanErr.includes("RSSHub") || cleanErr.includes("rsshub.app");
+              const isBiliMedia =
+                t.kind === "media" &&
+                /bilibili\.com|b23\.tv|^bv[0-9a-z]{10}$/i.test(t.input.trim());
+              const isYtMedia =
+                t.kind === "media" &&
+                !isBiliMedia &&
+                (t.isVideo || /youtube\.com|youtu\.be/i.test(t.input));
+              const needsBiliLogin =
+                isBiliMedia &&
+                (cleanErr.includes("412") || cleanErr.includes("风控") || cleanErr.includes("登录"));
+              const needsYtLogin =
+                isYtMedia &&
+                (cleanErr.includes("登录") || cleanErr.includes("机器人") || cleanErr.includes("Sign in"));
               const authPlat = inferSocialAuthPlatform(
                 error(),
                 t.kind === "social" ? t.input : t.kind === "rss" ? t.url : null
@@ -695,6 +716,30 @@ export function PreviewDrawer(props: {
                     {`加载预览失败：${cleanErr}`}
                   </Text>
                   <View class="flex-row flex-wrap items-center gap-2">
+                    <If when={needsBiliLogin}>
+                      <View
+                        onPress={() => openBilibiliLogin(() => void loadPreview(t))}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="rounded-lg bg-primary px-3 py-1.5 hover:opacity-90 active:opacity-75"
+                      >
+                        <Text class="text-[12px] font-medium text-primary-foreground">
+                          扫码登录 B 站
+                        </Text>
+                      </View>
+                    </If>
+                    <If when={needsYtLogin}>
+                      <View
+                        onPress={() => openYouTubeLogin(() => void loadPreview(t))}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="rounded-lg bg-primary px-3 py-1.5 hover:opacity-90 active:opacity-75"
+                      >
+                        <Text class="text-[12px] font-medium text-primary-foreground">
+                          登录 YouTube
+                        </Text>
+                      </View>
+                    </If>
                     <If when={Boolean(authPlat)}>
                       <View
                         onPress={() => loginPlatform.set(authPlat)}

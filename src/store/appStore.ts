@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on signal/computed/colorScheme/Storage from "nsh", sipApi from ../api/client, types from ../types, theme helpers from ../utils/tokens, font helpers from ../utils/fonts
- * [OUTPUT]: 导出 `isProviderReadyInSettings` 并在 `syncChatModelFromSettings` 中自动越过未配置 Key 的旧服务商同步到就绪的默认引擎/本机 Agent；跨全类型频道切换与窗口前后台切换时完整刷盘文章阅读心跳（`flushActiveReadTracker`/`handleAppLifecycleChange`），阅读或切换已读态实时同步个人源/动态源/本地文件夹未读角标（`adjustSourceUnread`），文章与收藏列表支持 `offset` 分页加载与 `J` 键按可见筛选列表导航预取（`loadOlderArticles`/`moreArticles`/`pagingArticles`/`navigateStream`），单源刷新免 `/bootstrap` 直更订阅计数，并提供 `openHighlightFromCommand`/`pendingHighlightFocus` 直达深层金句定位与短摘要单次异步全文补抓。管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、按需水合文章原位回写（`applyHydratedArticle`）、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [OUTPUT]: 新增全频道分级后台自动刷新（`startAutoFeedRefresh`/`runBackgroundFeedRefresh`：今日精选/个人 RSS/本地文件夹每 15 分钟、社交动态/音视频每 30 分钟静默同步并在有真实新增时无感更新列表）与全通道精准新增计数提示；导出 `isProviderReadyInSettings` 并在 `syncChatModelFromSettings` 中自动越过未配置 Key 的旧服务商同步到就绪的默认引擎/本机 Agent；跨全类型频道切换与窗口前后台切换时完整刷盘文章阅读心跳（`flushActiveReadTracker`/`handleAppLifecycleChange`），阅读或切换已读态实时同步个人源/动态源/本地文件夹未读角标（`adjustSourceUnread`），文章与收藏列表支持 `offset` 分页加载与 `J` 键按可见筛选列表导航预取（`loadOlderArticles`/`moreArticles`/`pagingArticles`/`navigateStream`），单源刷新免 `/bootstrap` 直更订阅计数，并提供 `openHighlightFromCommand`/`pendingHighlightFocus` 直达深层金句定位与短摘要单次异步全文补抓。管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、按需水合文章原位回写（`applyHydratedArticle`）、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1422,6 +1422,15 @@ export async function bootstrapApp() {
       void scanLocalAgents(true);
       void checkQuietUpdateOnStartup();
     }, 1200);
+
+    // Wave 3 (+4500ms): start periodic background auto-refresh across channels
+    setTimeout(() => {
+      startAutoFeedRefresh();
+      const hasPersonalRss = personalFeeds().some((f) => f.feedKind !== "social");
+      if (hasPersonalRss) {
+        void runBackgroundFeedRefresh({ includeSlowChannels: false, skipQiaomu: true });
+      }
+    }, 4500);
   } catch (e) {
     streamError.set(`初始化失败：${String(e)}`);
   } finally {
@@ -1676,15 +1685,25 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         void openEpisode(selectedEpisodeId()!);
       }
     } else if (ch.mode === "all") {
+      let totalAdded = 0;
       if (remoteRefresh) {
-        await Promise.allSettled([
+        const [qRes, pRes, sRes] = await Promise.allSettled([
+          sipApi.syncQiaomu({ limit: 100 }).then((res) => {
+            if (res.sources.length > 0) qiaomuSources.set(res.sources);
+            return typeof res.sync.added === "number" ? res.sync.added : 0;
+          }),
           sipApi.refreshPersonal().then((refRes) => {
             if (refRes?.personalFeeds) personalFeeds.set(refRes.personalFeeds);
+            return typeof refRes?.added === "number" ? refRes.added : 0;
           }),
           sipApi.refreshSocial().then((refRes) => {
             if (refRes?.personalFeeds) personalFeeds.set(refRes.personalFeeds);
+            return typeof refRes?.added === "number" ? refRes.added : 0;
           }),
         ]);
+        for (const r of [qRes, pRes, sRes]) {
+          if (r.status === "fulfilled") totalAdded += r.value;
+        }
       }
       if (isStale()) return;
       const artGen = ++articlePageGen;
@@ -1704,6 +1723,9 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(res.articles[0].id);
+      }
+      if (remoteRefresh) {
+        notify(totalAdded > 0 ? `已更新，新增 ${totalAdded} 篇新内容` : "已是最新，暂无新内容");
       }
     } else if (ch.mode === "qiaomu") {
       if (remoteRefresh) {
@@ -1738,8 +1760,10 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         streamLoading.set(false);
         return;
       }
+      let personalAdded = 0;
       if (remoteRefresh) {
         const refRes = await sipApi.refreshPersonal(ch.feedId);
+        personalAdded = typeof refRes?.added === "number" ? refRes.added : 0;
         if (refRes?.personalFeeds) {
           personalFeeds.set(refRes.personalFeeds);
         } else {
@@ -1765,6 +1789,11 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(res.articles[0].id);
+      }
+      if (remoteRefresh) {
+        notify(
+          personalAdded > 0 ? `已更新，新增 ${personalAdded} 篇新内容` : "已是最新，暂无新内容"
+        );
       }
     } else if (ch.mode === "social") {
       const targetChannelPlatform = ch.platform;
@@ -1801,8 +1830,10 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         }
         return;
       }
+      let socialAdded = 0;
       if (remoteRefresh) {
         const refRes = await sipApi.refreshSocial(targetFeedId);
+        socialAdded = typeof refRes?.added === "number" ? refRes.added : 0;
         if (refRes?.personalFeeds) {
           personalFeeds.set(refRes.personalFeeds);
         } else {
@@ -1835,6 +1866,11 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(firstMatch.id);
+      }
+      if (remoteRefresh) {
+        notify(
+          socialAdded > 0 ? `已更新，新增 ${socialAdded} 条新动态` : "已是最新，暂无新动态"
+        );
       }
     } else if (ch.mode === "obsidian") {
       if (remoteRefresh) {
@@ -1939,8 +1975,9 @@ export async function syncQiaomuCurrent(showFeedback: boolean) {
     if (!selectedArticleId() && list.articles.length > 0) {
       void openArticle(list.articles[0].id);
     }
+    const added = typeof res.sync.added === "number" ? res.sync.added : res.sync.count;
     if (showFeedback) {
-      notify(`已同步 ${res.sync.count} 篇最新内容`);
+      notify(added > 0 ? `已更新，新增 ${added} 篇新内容` : "已是最新，暂无新内容");
     }
   } catch (e) {
     if (showFeedback && activeChannel() === ch) {
@@ -1950,6 +1987,151 @@ export async function syncQiaomuCurrent(showFeedback: boolean) {
   } finally {
     if (showFeedback && activeChannel() === ch) streamLoading.set(false);
   }
+}
+
+// ── Tiered Background Auto-Refresh Across Channels ───────────────────────────
+const AUTO_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let autoRefreshInFlight = false;
+let autoRefreshTickCount = 0;
+
+async function refreshVisibleArticleStreamSilently(expectedChannel: ChannelSelection) {
+  if (activeChannel() !== expectedChannel || searchQuery().trim()) return;
+  const params = buildArticleListParams(expectedChannel, 0);
+  if (!params) return;
+  const artGen = ++articlePageGen;
+  const list = await sipApi.listArticles(params);
+  if (artGen !== articlePageGen || activeChannel() !== expectedChannel) return;
+  moreArticles.set(Boolean(list.hasMore));
+  articles.set(list.articles);
+  ensureBilingualTitles(
+    list.articles
+      .filter((a) => !a.titleZh)
+      .map((a) => ({ id: a.id, text: a.title }))
+  );
+}
+
+export async function runBackgroundFeedRefresh(opts?: {
+  includeSlowChannels?: boolean;
+  skipQiaomu?: boolean;
+}) {
+  if (autoRefreshInFlight || streamLoading()) return;
+  autoRefreshInFlight = true;
+  const includeSlow = opts?.includeSlowChannels ?? true;
+  const skipQiaomu = opts?.skipQiaomu ?? false;
+  let qiaomuAdded = 0;
+  let personalAdded = 0;
+  let socialAdded = 0;
+  let mediaUpdated = false;
+  try {
+    const fastTasks: Promise<void>[] = [];
+    if (!skipQiaomu) {
+      fastTasks.push(
+        sipApi
+          .syncQiaomu({ limit: 100 })
+          .then((res) => {
+            if (res.sources.length > 0) qiaomuSources.set(res.sources);
+            qiaomuAdded = typeof res.sync.added === "number" ? res.sync.added : 0;
+          })
+          .catch(() => {})
+      );
+    }
+    if (personalFeeds().some((f) => f.feedKind !== "social")) {
+      fastTasks.push(
+        sipApi
+          .refreshPersonal()
+          .then((res) => {
+            if (res?.personalFeeds) personalFeeds.set(res.personalFeeds);
+            personalAdded = typeof res?.added === "number" ? res.added : 0;
+          })
+          .catch(() => {})
+      );
+    }
+    if (obsidianSources().length > 0) {
+      fastTasks.push(
+        sipApi
+          .scanObsidianSource()
+          .then((res) => {
+            obsidianSources.set(res.sources);
+          })
+          .catch(() => {})
+      );
+    }
+    if (includeSlow) {
+      if (personalFeeds().some((f) => f.feedKind === "social")) {
+        fastTasks.push(
+          sipApi
+            .refreshSocial()
+            .then((res) => {
+              if (res?.personalFeeds) personalFeeds.set(res.personalFeeds);
+              socialAdded = typeof res?.added === "number" ? res.added : 0;
+            })
+            .catch(() => {})
+        );
+      }
+      if (mediaShows().length > 0) {
+        const prevCount = mediaShows().reduce((acc, s) => acc + (s.unplayed || 0), 0);
+        fastTasks.push(
+          sipApi
+            .refreshMedia()
+            .then((res) =>
+              sipApi.listShows().then((s) => ({
+                shows: s.shows,
+                added: typeof res?.added === "number" ? res.added : 0,
+              }))
+            )
+            .then(({ shows, added }) => {
+              mediaShows.set(shows);
+              const nextCount = shows.reduce((acc, sh) => acc + (sh.unplayed || 0), 0);
+              if (added > 0 || nextCount > prevCount) mediaUpdated = true;
+            })
+            .catch(() => {})
+        );
+      }
+    }
+    await Promise.allSettled(fastTasks);
+
+    const ch = activeChannel();
+    if (ch.mode === "qiaomu" && qiaomuAdded > 0) {
+      await refreshVisibleArticleStreamSilently(ch);
+      notify(`今日精选已自动更新，新增 ${qiaomuAdded} 篇新内容`);
+    } else if (ch.mode === "personal" && personalAdded > 0) {
+      await refreshVisibleArticleStreamSilently(ch);
+      notify(`个人订阅已自动更新，新增 ${personalAdded} 篇新内容`);
+    } else if (ch.mode === "social" && socialAdded > 0) {
+      await refreshVisibleArticleStreamSilently(ch);
+      notify(`社交动态已自动更新，新增 ${socialAdded} 条新动态`);
+    } else if (ch.mode === "all") {
+      const total = qiaomuAdded + personalAdded + socialAdded;
+      if (total > 0) {
+        await refreshVisibleArticleStreamSilently(ch);
+        notify(`已自动更新，新增 ${total} 篇新内容`);
+      }
+    } else if (ch.mode === "media" && mediaUpdated && !searchQuery().trim()) {
+      const targetShowId = ch.showId;
+      const res = await sipApi.listEpisodes(targetShowId, 80);
+      if (activeChannel() === ch) {
+        moreEpisodes.set(res.hasMore);
+        episodes.set(res.episodes);
+        ensureBilingualTitles(res.episodes.map((e) => ({ id: e.id, text: e.title })));
+        notify("音视频订阅已自动更新");
+      }
+    }
+  } finally {
+    autoRefreshInFlight = false;
+  }
+}
+
+export function startAutoFeedRefresh() {
+  if (autoRefreshTimer) return;
+  autoRefreshTimer = setInterval(() => {
+    autoRefreshTickCount += 1;
+    // Fast channels (今日精选 / 个人 RSS / 本地文件夹) every 15 min;
+    // Slow / rate-limited channels (社交动态 / 音视频) every 30 min.
+    void runBackgroundFeedRefresh({
+      includeSlowChannels: autoRefreshTickCount % 2 === 0,
+    });
+  }, AUTO_REFRESH_INTERVAL_MS);
 }
 
 // ── Keyboard Navigation (j / k / e / s / l) ───────────────────────────────────
@@ -3104,7 +3286,8 @@ export async function refreshSingleSource(
       const res = await sipApi.syncQiaomu({ sourceId: id, limit: 50 });
       if (res.sources.length > 0) qiaomuSources.set(res.sources);
       if (activeChannel().mode === "qiaomu") void loadCurrentStream(false);
-      notify(`已刷新「${label}」（${res.sync.count} 篇）`);
+      const added = typeof res.sync.added === "number" ? res.sync.added : res.sync.count;
+      notify(added > 0 ? `「${label}」新增 ${added} 篇新内容` : `「${label}」已是最新，暂无新内容`);
     } else if (kind === "rss") {
       const res = await sipApi.refreshPersonal(id);
       if (res?.personalFeeds) {
@@ -3114,7 +3297,8 @@ export async function refreshSingleSource(
         personalFeeds.set(boot.personalFeeds);
       }
       if (activeChannel().mode === "personal") void loadCurrentStream(false);
-      notify(`已刷新「${label}」（${res.count ?? 0} 篇）`);
+      const added = typeof res.added === "number" ? res.added : (res.count ?? 0);
+      notify(added > 0 ? `「${label}」新增 ${added} 篇新内容` : `「${label}」已是最新，暂无新内容`);
     } else if (kind === "social") {
       const res = await sipApi.refreshSocial(id);
       if (res?.personalFeeds) {
@@ -3126,7 +3310,8 @@ export async function refreshSingleSource(
       if (activeChannel().mode === "social" || activeChannel().mode === "personal") {
         void loadCurrentStream(false);
       }
-      notify(`已刷新「${label}」（${res.count ?? 0} 条）`);
+      const added = typeof res.added === "number" ? res.added : (res.count ?? 0);
+      notify(added > 0 ? `「${label}」新增 ${added} 条新动态` : `「${label}」已是最新，暂无新动态`);
     } else if (kind === "show") {
       await sipApi.refreshMedia(id);
       const s = await sipApi.listShows();

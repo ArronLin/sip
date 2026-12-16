@@ -78,6 +78,17 @@ import { normalizeSubColor } from "../utils/subtitleColors";
 import { isLiveGap, pieceAt, segmentProgress, wrapCjkLines } from "../utils/subtitlePieces";
 import { isCjk } from "../utils/subtitleText";
 import { SubtitleStyleEditor } from "./SubtitleStyleEditor";
+import { openBilibiliLogin } from "./BilibiliLoginDialog";
+import { openYouTubeLogin } from "./YouTubeLoginDialog";
+
+const isBiliVideoId = (vid?: string | null): boolean => Boolean(vid && vid.startsWith("bili:"));
+const videoWatchUrl = (vid: string, startSec = 0): string => {
+  if (vid.startsWith("bili:")) {
+    const bvid = vid.slice(5);
+    return `https://www.bilibili.com/video/${bvid}${startSec > 5 ? `?t=${Math.floor(startSec)}` : ""}`;
+  }
+  return `https://www.youtube.com/watch?v=${vid}${startSec > 5 ? `&t=${Math.floor(startSec)}s` : ""}`;
+};
 import {
   Bookmark,
   ChevronDown,
@@ -148,6 +159,7 @@ export function MediaWorkspace() {
   const embedReady = signal(false);
   const embedError = signal<string | null>(null);
   const embedReloadNonce = signal(0);
+  const nativeAuthRequired = signal(false);
 
   const moreMenuOpenAnchor = popupAnchor();
   const moreMenuOpen = signal(false);
@@ -347,6 +359,7 @@ export function MediaWorkspace() {
     nativeStreamMode.set(null);
     nativeLoadedOnce=false;
     embedError.set(null);
+    nativeAuthRequired.set(false);
     embedReady.set(false);
     embedStarted=false;
     embedStartSec.set(Math.floor(currentTime()));
@@ -775,7 +788,7 @@ export function MediaWorkspace() {
 
   async function failoverNativeVideo(videoId:string,failedMode?:YoutubeStreamMode|null){
     const curMode=failedMode!==undefined?failedMode:nativeStreamMode();
-    const next=nextNativeStreamMode(curMode);
+    const next = isBiliVideoId(videoId) ? null : nextNativeStreamMode(curMode);
     if(next){
       await loadNativeVideoStream(videoId,next,true);
       return;
@@ -803,7 +816,7 @@ export function MediaWorkspace() {
       switchToEmbedMode();
       return;
     }
-    const mode=startMode ?? "native-hls";
+    const mode = isBiliVideoId(videoId) ? "mp4" : (startMode ?? "native-hls");
     const req=++playRequestId;
     clearAllMediaTimers();
     playAnchorSec=currentTime();
@@ -811,6 +824,7 @@ export function MediaWorkspace() {
     nativeStreamMode.set(mode);
     nativeLoadedOnce=false;
     embedError.set(null);
+    nativeAuthRequired.set(false);
     embedReady.set(false);
     paused.set(false);
     resolvingStream.set(true);
@@ -835,7 +849,8 @@ export function MediaWorkspace() {
         resolvingStream.set(false);
         videoBuffering.set(false);
         paused.set(true);
-        notify("YouTube 要求验证登录，请在设置中登录 YouTube 或在浏览器打开","error");
+        nativeAuthRequired.set(true);
+        notify("YouTube 要求验证登录，请点击「登录 YouTube 并重试」或在浏览器打开","error");
         return;
       }
       const next=nextNativeStreamMode(mode);
@@ -1812,9 +1827,28 @@ export function MediaWorkspace() {
                         <View
                           onPress={() => {
                             const vid = det()?.episode.videoId;
+                            openYouTubeLogin(() => {
+                              embedError.set(null);
+                              embedReady.set(false);
+                              embedStarted = false;
+                              embedFallbackAttempted = false;
+                              if (vid) {
+                                sessionPreferNative.add(vid);
+                                void loadNativeVideoStream(vid, "native-hls", true);
+                              }
+                            });
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg border border-white/25 px-3 py-1.5 hover:bg-white/10 active:opacity-75"
+                        >
+                          <Text class="text-[12px] font-medium text-white">登录 YouTube</Text>
+                        </View>
+                        <View
+                          onPress={() => {
+                            const vid = det()?.episode.videoId;
                             if (!vid) return;
-                            const s = Math.floor(currentTime());
-                            void openUrl(`https://www.youtube.com/watch?v=${vid}${s > 5 ? `&t=${s}s` : ""}`);
+                            void openUrl(videoWatchUrl(vid, currentTime()));
                           }}
                           role="button"
                           style={{ cursor: "pointer" }}
@@ -1840,24 +1874,73 @@ export function MediaWorkspace() {
                   <If when={Boolean(posterUrl())}>
                     <Image src={posterUrl()} class="w-full h-full object-cover" />
                   </If>
-                  <View class="absolute inset-0 bg-black/38 items-center justify-center gap-2.5">
-                    <View class="w-14 h-14 rounded-full bg-white/95 items-center justify-center">
-                      <If
-                        when={resolvingStream()}
-                        else={<Ico icon={Play} size={22} class="text-foreground" />}
-                      >
-                        <SipSpinner
-                          size={24}
-                          color="#181715"
-                          trackColor="rgba(24,23,21,0.16)"
-                          strokeWidth={2.5}
-                        />
-                      </If>
+                  <If
+                    when={nativeAuthRequired()}
+                    else={
+                      <View class="absolute inset-0 bg-black/38 items-center justify-center gap-2.5">
+                        <View class="w-14 h-14 rounded-full bg-white/95 items-center justify-center">
+                          <If
+                            when={resolvingStream()}
+                            else={<Ico icon={Play} size={22} class="text-foreground" />}
+                          >
+                            <SipSpinner
+                              size={24}
+                              color="#181715"
+                              trackColor="rgba(24,23,21,0.16)"
+                              strokeWidth={2.5}
+                            />
+                          </If>
+                        </View>
+                        <Text class="text-[12px] font-medium text-white">
+                          {resolvingStream() ? "正在解析高清视频流…（再次点击可取消）" : "点击播放视频"}
+                        </Text>
+                      </View>
+                    }
+                  >
+                    <View
+                      class="absolute inset-0 items-center justify-center px-6 gap-3"
+                      style={{ backgroundColor: "rgba(12, 11, 10, 0.88)", zIndex: 13 }}
+                    >
+                      <Text class="text-[13.5px] font-medium text-white text-center">
+                        当前代理节点触发 YouTube 机器人验证，登录后可继续播放
+                      </Text>
+                      <View class="flex-row flex-wrap items-center justify-center gap-2">
+                        <View
+                          onPress={() => {
+                            const vid = det()?.episode.videoId;
+                            if (isBiliVideoId(vid)) {
+                              openBilibiliLogin(() => {
+                                nativeAuthRequired.set(false);
+                                if (vid) void loadNativeVideoStream(vid, "mp4", true);
+                              });
+                              return;
+                            }
+                            openYouTubeLogin(() => {
+                              nativeAuthRequired.set(false);
+                              if (vid) void loadNativeVideoStream(vid, "native-hls", true);
+                            });
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg bg-white px-3.5 py-1.5 hover:opacity-90 active:opacity-75"
+                        >
+                          <Text class="text-[12px] font-medium text-[#14161A]">登录 YouTube 并重试</Text>
+                        </View>
+                        <View
+                          onPress={() => {
+                            const vid = det()?.episode.videoId;
+                            if (!vid) return;
+                            void openUrl(videoWatchUrl(vid, currentTime()));
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg border border-white/25 px-3 py-1.5 hover:bg-white/10 active:opacity-75"
+                        >
+                          <Text class="text-[12px] font-medium text-white">在浏览器打开</Text>
+                        </View>
+                      </View>
                     </View>
-                    <Text class="text-[12px] font-medium text-white">
-                      {resolvingStream() ? "正在解析高清视频流…（再次点击可取消）" : "点击播放视频"}
-                    </Text>
-                  </View>
+                  </If>
                 </View>
               }
             >
@@ -2287,7 +2370,7 @@ export function MediaWorkspace() {
                         onPress={() => {
                           moreMenuOpen.set(false);
                           const ep = det().episode;
-                          void openUrl(ep.link || `https://www.youtube.com/watch?v=${ep.videoId}`);
+                          void openUrl(ep.link || (ep.videoId ? videoWatchUrl(ep.videoId) : ""));
                         }}
                         role="button"
                         class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-muted"

@@ -65,6 +65,8 @@ import {
   Tv,
 } from "./Icons";
 import { resolveFontFamily } from "../utils/fonts";
+import type { KubaiIconName } from "../utils/kubaiIconsData";
+import { KubaiIcon } from "./KubaiIcon";
 import { SidebarSubscriptions } from "./SidebarSubscriptions";
 import { SipBrewLogo } from "./SipArt";
 import { SipTooltip } from "./SipTooltip";
@@ -73,6 +75,7 @@ export function Sidebar() {
   const personalTreeOpen = signal(false);
   const booksTreeOpen = signal(false);
   const bookFileDragOver = signal(false);
+  const themeBtnHovered = signal(false);
 
   const runningGlobalTask = computed(
     () =>
@@ -86,6 +89,7 @@ export function Sidebar() {
     testID?: string;
     label: string | (() => string);
     icon: string;
+    kubai?: KubaiIconName | (() => KubaiIconName);
     active: () => boolean;
     badge?: () => string;
     accentBadge?: boolean;
@@ -93,11 +97,14 @@ export function Sidebar() {
     onContextMenu?: (e: { pagePosition: { x: number; y: number } }) => void;
     onPress: () => void;
   }) {
+    const hovered = signal(false);
     return (
       <View
         testID={props.testID}
         onPress={props.onPress}
         onContextMenu={props.onContextMenu}
+        onMouseEnter={() => hovered.set(true)}
+        onMouseLeave={() => hovered.set(false)}
         role="button"
         style={{
           minHeight: 31,
@@ -111,12 +118,24 @@ export function Sidebar() {
         }
       >
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <View style={{ flexShrink: 0 }}>
-            <Ico
-              icon={props.icon}
-              size={14}
-              class={props.active() ? SIP_ACCENT.text : "text-muted-foreground"}
-            />
+          <View style={{ flexShrink: 0, width: 15, height: 15 }} class="items-center justify-center">
+            <If
+              when={Boolean(props.kubai)}
+              else={
+                <Ico
+                  icon={props.icon}
+                  size={14}
+                  class={props.active() ? SIP_ACCENT.text : "text-muted-foreground"}
+                />
+              }
+            >
+              <KubaiIcon
+                name={props.kubai!}
+                size={15}
+                active={props.active}
+                hovered={hovered}
+              />
+            </If>
           </View>
           <Text
             class={
@@ -154,16 +173,20 @@ export function Sidebar() {
 
   function RailIconBtn(props: {
     icon: string;
+    kubai?: KubaiIconName | (() => KubaiIconName);
     label: string;
     shortcut?: string;
     active: () => boolean;
     onPress: () => void;
     testID?: string;
   }) {
+    const hovered = signal(false);
     return (
       <View
         testID={props.testID}
         onPress={props.onPress}
+        onMouseEnter={() => hovered.set(true)}
+        onMouseLeave={() => hovered.set(false)}
         role="button"
         tooltip={<SipTooltip label={props.label} shortcut={props.shortcut} placement="right" />}
         style={{ width: 36, height: 36, cursor: "pointer" }}
@@ -173,11 +196,23 @@ export function Sidebar() {
             : "rounded-xl border border-transparent hover:bg-accent active:opacity-75 items-center justify-center"
         }
       >
-        <Ico
-          icon={props.icon}
-          size={16}
-          class={props.active() ? SIP_ACCENT.text : "text-muted-foreground"}
-        />
+        <If
+          when={Boolean(props.kubai)}
+          else={
+            <Ico
+              icon={props.icon}
+              size={16}
+              class={props.active() ? SIP_ACCENT.text : "text-muted-foreground"}
+            />
+          }
+        >
+          <KubaiIcon
+            name={props.kubai!}
+            size={17}
+            active={props.active}
+            hovered={hovered}
+          />
+        </If>
       </View>
     );
   }
@@ -224,6 +259,7 @@ export function Sidebar() {
           <Scroll class="flex-1 w-full" contentClass="items-center gap-1 py-3">
             <RailIconBtn
               icon={Inbox}
+              kubai="inbox"
               label="今日精选"
               active={() => {
                 const ch = activeChannel();
@@ -233,24 +269,28 @@ export function Sidebar() {
             />
             <RailIconBtn
               icon={Sun}
+              kubai="sun"
               label="为你推荐"
               active={() => activeChannel().mode === "recommend"}
               onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
             />
             <RailIconBtn
               icon={Shuffle}
+              kubai="shuffle"
               label="随机漫步"
               active={() => activeChannel().mode === "walk"}
               onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
             />
             <RailIconBtn
               icon={Compass}
+              kubai="compass"
               label="探索发现"
               active={() => activeChannel().mode === "discover"}
               onPress={() => openDiscoverPage()}
             />
             <RailIconBtn
               icon={BookOpen}
+              kubai="book-open"
               label="我的书架"
               active={() =>
                 activeChannel().mode === "books" || activeChannel().mode === "book-reader"
@@ -259,6 +299,7 @@ export function Sidebar() {
             />
             <RailIconBtn
               icon={Bookmark}
+              kubai="bookmark"
               label="收藏"
               active={() =>
                 activeChannel().mode === "bookmarks" || activeChannel().mode === "x_bookmarks"
@@ -268,6 +309,7 @@ export function Sidebar() {
             <If when={sipSettings().showHighlights || sipSettings().showVocab || sipSettings().showStats !== false}>
               <RailIconBtn
                 icon={BookMarked}
+                kubai="book-text"
                 label="知识本"
                 active={() => {
                   const m = activeChannel().mode;
@@ -279,6 +321,7 @@ export function Sidebar() {
             <View class="w-6 my-1 border-t border-border" />
             <RailIconBtn
               icon={Folder}
+              kubai="folder"
               label="全部订阅"
               active={() => activeChannel().mode === "all" || activeChannel().mode === "personal"}
               onPress={() => {
@@ -289,6 +332,7 @@ export function Sidebar() {
             <If when={sipSettings().showSocial !== false}>
               <RailIconBtn
                 icon={MessageCircle}
+                kubai="message-circle"
                 label="全部动态"
                 active={() => activeChannel().mode === "social"}
                 onPress={() => void selectChannel({ mode: "social", label: "全部动态" })}
@@ -296,6 +340,7 @@ export function Sidebar() {
             </If>
             <RailIconBtn
               icon={Tv}
+              kubai="tv"
               label="全部音视频"
               active={() => activeChannel().mode === "media"}
               onPress={() => void selectChannel({ mode: "media", label: "全部音视频" })}
@@ -306,12 +351,14 @@ export function Sidebar() {
             <RailIconBtn
               testID="sidebar-collapsed-color-mode-btn"
               icon={colorScheme() === "dark" ? Sun : Moon}
+              kubai={() => (colorScheme() === "dark" ? "sun" : "moon")}
               label="切换深浅外观"
               active={() => false}
               onPress={() => void toggleAppColorMode()}
             />
             <RailIconBtn
               icon={Settings}
+              kubai="settings"
               label="设置"
               shortcut="⌘,"
               active={() => activeChannel().mode === "settings"}
@@ -376,6 +423,7 @@ export function Sidebar() {
             <NavRow
               label="今日精选"
               icon={Inbox}
+              kubai="inbox"
               active={() => {
                 const ch = activeChannel();
                 return ch.mode === "qiaomu" && !ch.divider && !ch.sourceId;
@@ -385,16 +433,18 @@ export function Sidebar() {
             <NavRow
               label="为你推荐"
               icon={Sun}
+              kubai="sun"
               active={() => activeChannel().mode === "recommend"}
               onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
             />
             <NavRow
               label="随机漫步"
               icon={Shuffle}
+              kubai="shuffle"
               active={() => activeChannel().mode === "walk"}
               onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
             />
-            <NavRow label="探索发现" icon={Compass} active={()=>activeChannel().mode === "discover"}
+            <NavRow label="探索发现" icon={Compass} kubai="compass" active={()=>activeChannel().mode === "discover"}
               onPress={()=>openDiscoverPage()}/>
           </View>
 
@@ -426,6 +476,7 @@ export function Sidebar() {
               <NavRow
                 label={bookFileDragOver() ? "松开导入电子书架" : "电子书架"}
                 icon={BookOpen}
+                kubai="book-open"
                 active={() => {
                   const ch = activeChannel();
                   return (
@@ -474,6 +525,7 @@ export function Sidebar() {
               testID="sidebar-saved-btn"
               label="收藏"
               icon={Bookmark}
+              kubai="bookmark"
               badge={() =>
                 sipSettings().showXBookmarks !== false && xBookmarkCount() > 0
                   ? String(xBookmarkCount())
@@ -507,6 +559,7 @@ export function Sidebar() {
                 testID="sidebar-knowledge-btn"
                 label="知识本"
                 icon={BookMarked}
+                kubai="book-text"
                 badge={() => {
                   if (sipSettings().showVocab && dueVocabCount() > 0) {
                     return String(dueVocabCount());
@@ -583,6 +636,7 @@ export function Sidebar() {
             <NavRow
               label="设置"
               icon={Settings}
+              kubai="settings"
               active={() => activeChannel().mode === "settings"}
               badge={() => (availableUpdate() ? "有更新" : "")}
               accentBadge
@@ -630,6 +684,8 @@ export function Sidebar() {
           <View
             testID="sidebar-color-mode-btn"
             onPress={() => void toggleAppColorMode()}
+            onMouseEnter={() => themeBtnHovered.set(true)}
+            onMouseLeave={() => themeBtnHovered.set(false)}
             tooltip={<SipTooltip label="切换深浅外观（右键选主题）" placement="top" align="end" />}
             onContextMenu={(e) => {
               const items: MenuItem[] = [
@@ -661,10 +717,10 @@ export function Sidebar() {
             style={{ width: 28, height: 28, cursor: "pointer", flexShrink: 0 }}
             class="rounded-lg border border-transparent hover:bg-accent active:opacity-75 items-center justify-center"
           >
-            <Ico
-              icon={colorScheme() === "dark" ? Sun : Moon}
-              size={14}
-              class="text-muted-foreground"
+            <KubaiIcon
+              name={() => (colorScheme() === "dark" ? "sun" : "moon")}
+              size={15}
+              hovered={themeBtnHovered}
             />
           </View>
         </View>

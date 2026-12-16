@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on state::SipState, rss_db::RssArticle, social::{clean_social_text, domain_from_url, normalize_social_media_url, plain_social_text_to_html, KEY_X_COOKIE, SocialLinkCard, SocialPostMeta, SocialQuotedPost, SocialVideoMeta}, social_filter::{is_nsfw_post_text, is_x_tweet_sensitive, is_x_user_sensitive}, x_bookmarks::{XBookmarkInput, XExternalUrl, XMediaItem, XMetrics, XQuotedTweet}, reqwest, regex, serde_json, chrono, tokio
- * [OUTPUT]: exports X Cookie direct GraphQL client (UserByScreenName, UserTweets, Bookmarks, DeleteBookmark, native typeahead user search), self-healing queryId discovery, and 4-layer account safety guardrails (per-handle cooldown, serial jitter pacing, 429/401/403 circuit breaker)
+ * [OUTPUT]: exports X Cookie direct GraphQL client (UserByScreenName, UserTweets, Bookmarks, DeleteBookmark, TweetResultByRestId, native typeahead user search), single-tweet structured clipper (FxTwitter -> Syndication -> GraphQL with MP4 video/media/quote/card extraction), self-healing queryId discovery, and 4-layer account safety guardrails (per-handle cooldown, serial jitter pacing, 429/401/403 circuit breaker)
  * [POS]: Dedicated X authenticated timeline & bookmarks engine in ext/sip-native isolating GraphQL protocol and anti-rate-limit protections
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -45,6 +45,11 @@ const FALLBACK_BOOKMARKS_QIDS: &[&str] = &[
     "xLjCVdfNFzrPYl2OCLinKZ",
 ];
 const FALLBACK_DELETE_BOOKMARK_QIDS: &[&str] = &["Wlmlj2-xzyS1GN3a6cj-mQ"];
+const FALLBACK_TWEET_RESULT_QIDS: &[&str] = &[
+    "zAz976NF5LPeVutVeUaaig",
+    "0hWvDhmW8YQ-S_ib3azIrw",
+    "aFvUsJm2c-oDkJV75blV6g",
+];
 
 const HANDLE_COOLDOWN_SECS: u64 = 15 * 60; // Guardrail 1: 15-min per-handle cooldown
 const SERIAL_PACE_MS: u64 = 2200; // Guardrail 2: >= 2.2s serial spacing between requests
@@ -68,6 +73,7 @@ struct XGuardState {
     qid_user_tweets: Option<String>,
     qid_bookmarks: Option<String>,
     qid_delete_bookmark: Option<String>,
+    qid_tweet_result: Option<String>,
     op_features: HashMap<String, String>,
     qid_fetched_at: Option<Instant>,
     /// Circuit breaker (epoch secs) when X returns 429 / 401 / 403
@@ -308,6 +314,7 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
     let mut found_t: Option<String> = None;
     let mut found_bm: Option<String> = None;
     let mut found_del_bm: Option<String> = None;
+    let mut found_tweet_res: Option<String> = None;
     let mut found_features: HashMap<String, String> = HashMap::new();
 
     // Stage 1: Community-maintained twitter-openapi placeholder.json (complete queryId + exact feature flags)
@@ -320,7 +327,13 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
     {
         if resp.status().is_success() {
             if let Ok(v) = resp.json::<Value>().await {
-                for op in ["UserByScreenName", "UserTweets", "Bookmarks", "DeleteBookmark"] {
+                for op in [
+                    "UserByScreenName",
+                    "UserTweets",
+                    "Bookmarks",
+                    "DeleteBookmark",
+                    "TweetResultByRestId",
+                ] {
                     if let Some(entry) = v.get(op) {
                         if let Some(qid) = entry
                             .get("queryId")
@@ -332,6 +345,7 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
                                 "UserTweets" => found_t = Some(qid.to_string()),
                                 "Bookmarks" => found_bm = Some(qid.to_string()),
                                 "DeleteBookmark" => found_del_bm = Some(qid.to_string()),
+                                "TweetResultByRestId" => found_tweet_res = Some(qid.to_string()),
                                 _ => {}
                             }
                         }
@@ -352,7 +366,7 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
             Regex::new(r#"https://abs\.twimg\.com/(?:responsive-web/client-web|x-web/x-web)[^"'\s<>]+\.js"#).unwrap()
         });
         static QID_RE: Lazy<Regex> = Lazy::new(|| {
-            Regex::new(r#"queryId:\s*"([A-Za-z0-9_-]+)"[^}]{0,200}operationName:\s*"(UserByScreenName|UserTweets|Bookmarks|DeleteBookmark)""#).unwrap()
+            Regex::new(r#"queryId:\s*"([A-Za-z0-9_-]+)"[^}]{0,200}operationName:\s*"(UserByScreenName|UserTweets|Bookmarks|DeleteBookmark|TweetResultByRestId)""#).unwrap()
         });
         for page_url in ["https://x.com/i/jf/", "https://x.com/"] {
             let Ok(resp) = state.http().get(page_url).timeout(Duration::from_secs(8)).send().await else {
@@ -380,6 +394,9 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
                                 "UserTweets" if found_t.is_none() => found_t = Some(qid),
                                 "Bookmarks" if found_bm.is_none() => found_bm = Some(qid),
                                 "DeleteBookmark" if found_del_bm.is_none() => found_del_bm = Some(qid),
+                                "TweetResultByRestId" if found_tweet_res.is_none() => {
+                                    found_tweet_res = Some(qid)
+                                }
                                 _ => {}
                             }
                         }
@@ -406,10 +423,18 @@ async fn discover_live_query_ids(state: &SipState, force: bool) -> (Vec<String>,
         if let Some(ref d) = found_del_bm {
             g.qid_delete_bookmark = Some(d.clone());
         }
+        if let Some(ref tr) = found_tweet_res {
+            g.qid_tweet_result = Some(tr.clone());
+        }
         for (k, v) in found_features {
             g.op_features.insert(k, v);
         }
-        if found_u.is_some() || found_t.is_some() || found_bm.is_some() || found_del_bm.is_some() {
+        if found_u.is_some()
+            || found_t.is_some()
+            || found_bm.is_some()
+            || found_del_bm.is_some()
+            || found_tweet_res.is_some()
+        {
             g.qid_fetched_at = Some(Instant::now());
         }
     }
@@ -567,6 +592,9 @@ fn parse_x_created_at_ms(raw: &str) -> i64 {
         return dt.timestamp_millis();
     }
     if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(s) {
+        return dt.timestamp_millis();
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
         return dt.timestamp_millis();
     }
     0
@@ -1741,6 +1769,960 @@ pub async fn search_x_users_via_cookie(state: &SipState, query: &str) -> Result<
     Ok(parse_x_typeahead_users(&v))
 }
 
+fn tweet_result_qids() -> Vec<String> {
+    let g = GUARD.lock();
+    let mut out = Vec::new();
+    if let Some(ref q) = g.qid_tweet_result {
+        out.push(q.clone());
+    }
+    for &f in FALLBACK_TWEET_RESULT_QIDS {
+        if !out.iter().any(|x| x == f) {
+            out.push(f.to_string());
+        }
+    }
+    out
+}
+
+/// Extracts `(optional_handle, tweet_id)` from an X/Twitter single-post URL.
+pub(crate) fn extract_x_status_target(url: &str) -> Option<(Option<String>, String)> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if !(host == "x.com"
+        || host.ends_with(".x.com")
+        || host == "twitter.com"
+        || host.ends_with(".twitter.com")
+        || host == "fxtwitter.com"
+        || host == "vxtwitter.com"
+        || host == "fixupx.com")
+    {
+        return None;
+    }
+    let segs: Vec<&str> = parsed
+        .path_segments()
+        .map(|it| it.filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let status_idx = segs
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case("status") || s.eq_ignore_ascii_case("statuses"))?;
+    let tid = segs.get(status_idx + 1).copied()?;
+    if tid.is_empty() || !tid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let handle = if status_idx == 1 {
+        let candidate = segs[0].trim_start_matches('@');
+        if !candidate.is_empty()
+            && !candidate.eq_ignore_ascii_case("i")
+            && !candidate.eq_ignore_ascii_case("web")
+        {
+            Some(candidate.to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Some((handle, tid.to_string()))
+}
+
+fn pick_best_mp4_from_variants(variants: &[Value]) -> Option<String> {
+    let mut best_mp4: Option<(i64, String)> = None;
+    let mut hls_fallback: Option<String> = None;
+    for var in variants {
+        let url = var.get("url").and_then(Value::as_str).unwrap_or("");
+        if url.is_empty() {
+            continue;
+        }
+        let ct = var
+            .get("content_type")
+            .or_else(|| var.get("type"))
+            .or_else(|| var.get("container"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if ct.contains("mp4") {
+            let br = var.get("bitrate").and_then(Value::as_i64).unwrap_or(0);
+            if best_mp4.as_ref().is_none_or(|(cur, _)| br >= *cur) {
+                best_mp4 = Some((br, url.to_string()));
+            }
+        } else if ct.contains("mpegURL") || ct.contains("m3u8") || url.contains(".m3u8") {
+            hls_fallback = Some(url.to_string());
+        }
+    }
+    best_mp4.map(|(_, u)| u).or(hls_fallback)
+}
+
+fn extract_fxtwitter_media(
+    media: &Value,
+    proxy_fn: &dyn Fn(&str) -> String,
+) -> (Vec<String>, Option<SocialVideoMeta>, Option<SocialLinkCard>) {
+    let mut images = Vec::new();
+    let mut video: Option<SocialVideoMeta> = None;
+
+    let mut items: Vec<&Value> = Vec::new();
+    if let Some(arr) = media.get("all").and_then(Value::as_array) {
+        items.extend(arr.iter());
+    } else {
+        if let Some(arr) = media.get("videos").and_then(Value::as_array) {
+            items.extend(arr.iter());
+        }
+        if let Some(arr) = media.get("photos").and_then(Value::as_array) {
+            items.extend(arr.iter());
+        }
+    }
+
+    for item in items.into_iter().take(6) {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("photo");
+        if kind == "video" || kind == "gif" || kind == "animated_gif" {
+            let best_url = item
+                .get("formats")
+                .and_then(Value::as_array)
+                .and_then(|arr| pick_best_mp4_from_variants(arr))
+                .or_else(|| {
+                    item.get("url")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                });
+            let poster = item
+                .get("thumbnail_url")
+                .and_then(Value::as_str)
+                .map(|u| proxy_fn(u))
+                .filter(|s| !s.is_empty());
+            let duration_ms = item
+                .get("duration")
+                .and_then(Value::as_f64)
+                .filter(|d| *d > 0.0)
+                .map(|d| (d * 1000.0).round() as i64);
+            if let Some(v_url) = best_url {
+                if video.is_none() {
+                    video = Some(SocialVideoMeta {
+                        url: v_url,
+                        poster,
+                        duration_ms,
+                        is_gif: kind == "gif" || kind == "animated_gif",
+                    });
+                }
+                continue;
+            }
+        }
+        if let Some(u) = item
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            if images.len() < 4 {
+                images.push(proxy_fn(u));
+            }
+        }
+    }
+
+    let external_card = media.get("external").and_then(|ext| {
+        let url = ext.get("url").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+        let domain = domain_from_url(url);
+        Some(SocialLinkCard {
+            url: url.to_string(),
+            title: domain.clone(),
+            description: String::new(),
+            thumb: None,
+            domain,
+        })
+    });
+
+    (images, video, external_card)
+}
+
+fn build_clipped_x_article(
+    tid: &str,
+    author_name: String,
+    uname: String,
+    avatar: Option<String>,
+    clean_text: String,
+    title_override: Option<String>,
+    images: Vec<String>,
+    video: Option<SocialVideoMeta>,
+    quoted: Option<SocialQuotedPost>,
+    links: Vec<SocialLinkCard>,
+    likes: i64,
+    reposts: i64,
+    replies: i64,
+    published_raw: Option<String>,
+    published_ts: i64,
+    fallback_url: &str,
+) -> (String, Option<String>, RssArticle) {
+    let link = if !uname.is_empty() && !tid.is_empty() {
+        format!("https://x.com/{uname}/status/{tid}")
+    } else {
+        fallback_url.to_string()
+    };
+    let author_feed_url = (!uname.is_empty()).then(|| format!("https://x.com/{uname}"));
+    let ts = if published_ts > 0 {
+        published_ts
+    } else {
+        chrono::Utc::now().timestamp_millis()
+    };
+    let meta = SocialPostMeta {
+        platform: "x".to_string(),
+        author: author_name.clone(),
+        handle: if uname.is_empty() {
+            "x.com".to_string()
+        } else {
+            format!("@{uname}")
+        },
+        avatar,
+        images: images.clone(),
+        video: video.clone(),
+        quoted: quoted.clone(),
+        link_card: links.first().cloned(),
+        links: links.clone(),
+        repost_by: None,
+        likes,
+        reposts,
+        replies,
+        is_repost: false,
+        hn: None,
+        ..Default::default()
+    };
+    let summary_text = if !clean_text.is_empty() {
+        clean_text.chars().take(280).collect()
+    } else if let Some(ref q) = quoted {
+        format!(
+            "引用 {}：{}",
+            q.author,
+            q.text.chars().take(180).collect::<String>()
+        )
+    } else if let Some(c) = links.first() {
+        c.title.clone()
+    } else {
+        String::new()
+    };
+    let cover_img = images
+        .first()
+        .cloned()
+        .or_else(|| video.as_ref().and_then(|v| v.poster.clone()))
+        .or_else(|| links.first().and_then(|c| c.thumb.clone()));
+    let title = title_override
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| make_post_title(&clean_text, &author_name));
+    let id_suffix = if !tid.is_empty() {
+        tid.to_string()
+    } else {
+        crate::rss_api::sha256_short(&link)
+    };
+    let reading_minutes = ((clean_text.chars().count() / 350).max(1)) as i32;
+    let article = RssArticle {
+        id: format!("clip:x:{id_suffix}"),
+        source_id: format!("preview-clip:x:{id_suffix}"),
+        source_name: format!("X · {author_name}"),
+        origin: "social".to_string(),
+        title,
+        title_zh: None,
+        summary: summary_text,
+        link,
+        image: cover_img,
+        audio_url: None,
+        video_url: video.as_ref().map(|v| v.url.clone()),
+        published: published_raw.or_else(|| Some(chrono::Utc::now().to_rfc3339())),
+        published_ts: ts,
+        content_html: Some(plain_social_text_to_html(&clean_text)),
+        rewrite_title: None,
+        rewrite_body: None,
+        translation_md: None,
+        is_read: false,
+        is_bookmarked: false,
+        has_rewrite: false,
+        has_translation: false,
+        local_path: None,
+        labels: vec!["X".to_string()],
+        doc_note: None,
+        triage_status: String::new(),
+        reading_minutes,
+        highlight_count: 0,
+        social_meta_json: serde_json::to_string(&meta).ok(),
+    };
+    (author_name, author_feed_url, article)
+}
+
+/// Parses an `api.fxtwitter.com` single-tweet payload into a structured `RssArticle` with MP4 video/media/quote support.
+pub fn parse_fxtwitter_tweet(
+    proxy_fn: impl Fn(&str) -> String,
+    payload: &Value,
+    fallback_url: &str,
+) -> Option<(String, Option<String>, RssArticle)> {
+    let tw = payload.get("tweet")?;
+    let tid = tw.get("id").and_then(Value::as_str).unwrap_or("");
+    let author = tw.get("author").unwrap_or(&Value::Null);
+    let uname = author
+        .get("screen_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let author_name = author
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            if uname.is_empty() {
+                "X".to_string()
+            } else {
+                format!("@{uname}")
+            }
+        });
+    let avatar = author
+        .get("avatar_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|u| proxy_fn(&u.replace("_normal", "_400x400")));
+
+    let (mut images, video, ext_card) = tw
+        .get("media")
+        .map(|m| extract_fxtwitter_media(m, &proxy_fn))
+        .unwrap_or_default();
+
+    let quoted = tw.get("quote").and_then(|qt| {
+        if !qt.is_object() {
+            return None;
+        }
+        let q_author = qt.get("author").unwrap_or(&Value::Null);
+        let q_uname = q_author
+            .get("screen_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let q_name = q_author
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if q_uname.is_empty() { "Quoted" } else { q_uname });
+        let (q_imgs, q_video, _) = qt
+            .get("media")
+            .map(|m| extract_fxtwitter_media(m, &proxy_fn))
+            .unwrap_or_default();
+        let q_text = clean_social_text(
+            qt.get("text").and_then(Value::as_str).unwrap_or(""),
+            !q_imgs.is_empty() || q_video.is_some(),
+        );
+        if q_text.is_empty() && q_imgs.is_empty() && q_video.is_none() {
+            return None;
+        }
+        let q_url = qt
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                let q_tid = qt.get("id").and_then(Value::as_str).unwrap_or("");
+                if !q_uname.is_empty() && !q_tid.is_empty() {
+                    Some(format!("https://x.com/{q_uname}/status/{q_tid}"))
+                } else {
+                    None
+                }
+            });
+        Some(SocialQuotedPost {
+            author: q_name.to_string(),
+            handle: if q_uname.is_empty() {
+                String::new()
+            } else {
+                format!("@{q_uname}")
+            },
+            text: q_text,
+            url: q_url,
+            images: q_imgs,
+            video: q_video,
+            ..Default::default()
+        })
+    });
+
+    let mut title_override: Option<String> = None;
+    let mut raw_text = tw
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    // Support X Articles embedded in FxTwitter payload when present
+    if let Some(art) = tw.get("article").filter(|v| v.is_object()) {
+        if let Some(t) = art
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            title_override = Some(t.to_string());
+        }
+        if let Some(blocks) = art.pointer("/content/blocks").and_then(Value::as_array) {
+            let paras: Vec<&str> = blocks
+                .iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str).map(str::trim))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !paras.is_empty() {
+                raw_text = paras.join("\n\n");
+            }
+        }
+        if images.is_empty() {
+            if let Some(cover) = art
+                .pointer("/cover_media/media_info/original_img_url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                images.push(proxy_fn(cover));
+            }
+        }
+    }
+
+    let mut links: Vec<SocialLinkCard> = Vec::new();
+    if let Some(card) = ext_card {
+        links.push(card);
+    }
+    if let Some(facets) = tw.pointer("/raw_text/facets").and_then(Value::as_array) {
+        let quoted_url = quoted.as_ref().and_then(|q| q.url.as_deref());
+        for f in facets {
+            if f.get("type").and_then(Value::as_str) != Some("url") {
+                continue;
+            }
+            let Some(u) = f
+                .get("replacement")
+                .or_else(|| f.get("original"))
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with("http"))
+            else {
+                continue;
+            };
+            if quoted_url == Some(u) || links.iter().any(|l| l.url == u) {
+                continue;
+            }
+            let domain = domain_from_url(u);
+            let title = f
+                .get("display")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&domain)
+                .to_string();
+            links.push(SocialLinkCard {
+                url: u.to_string(),
+                title,
+                description: String::new(),
+                thumb: None,
+                domain,
+            });
+        }
+    }
+
+    let clean_text = clean_social_text(
+        &raw_text,
+        !images.is_empty() || video.is_some() || quoted.is_some(),
+    );
+    if clean_text.is_empty() && images.is_empty() && video.is_none() && quoted.is_none() {
+        return None;
+    }
+
+    let created_raw = tw
+        .get("created_at")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let ts = tw
+        .get("created_timestamp")
+        .and_then(Value::as_i64)
+        .filter(|t| *t > 0)
+        .map(|t| t * 1000)
+        .unwrap_or_else(|| {
+            created_raw
+                .as_deref()
+                .map(parse_x_created_at_ms)
+                .unwrap_or(0)
+        });
+
+    Some(build_clipped_x_article(
+        tid,
+        author_name,
+        uname,
+        avatar,
+        clean_text,
+        title_override,
+        images,
+        video,
+        quoted,
+        links,
+        tw.get("likes").and_then(Value::as_i64).unwrap_or(0),
+        tw.get("retweets").and_then(Value::as_i64).unwrap_or(0),
+        tw.get("replies").and_then(Value::as_i64).unwrap_or(0),
+        created_raw,
+        ts,
+        fallback_url,
+    ))
+}
+
+fn extract_syndication_media(
+    tw: &Value,
+    proxy_fn: &dyn Fn(&str) -> String,
+) -> (Vec<String>, Option<SocialVideoMeta>) {
+    let mut images = Vec::new();
+    let mut video: Option<SocialVideoMeta> = None;
+
+    if let Some(arr) = tw.get("mediaDetails").and_then(Value::as_array) {
+        for m in arr.iter().take(6) {
+            let kind = m.get("type").and_then(Value::as_str).unwrap_or("photo");
+            let poster = m
+                .get("media_url_https")
+                .or_else(|| m.get("media_url"))
+                .and_then(Value::as_str)
+                .map(|u| proxy_fn(u))
+                .filter(|s| !s.is_empty());
+            if kind == "video" || kind == "animated_gif" {
+                let best_url = m
+                    .pointer("/video_info/variants")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| pick_best_mp4_from_variants(arr));
+                if let Some(v_url) = best_url {
+                    let duration_ms = m.pointer("/video_info/duration_millis").and_then(Value::as_i64);
+                    if video.is_none() {
+                        video = Some(SocialVideoMeta {
+                            url: v_url,
+                            poster,
+                            duration_ms,
+                            is_gif: kind == "animated_gif",
+                        });
+                    }
+                    continue;
+                }
+            }
+            if let Some(p) = poster {
+                if images.len() < 4 {
+                    images.push(p);
+                }
+            }
+        }
+    }
+
+    if video.is_none() {
+        if let Some(v) = tw.get("video").filter(|v| v.is_object()) {
+            let best_url = v
+                .get("variants")
+                .and_then(Value::as_array)
+                .and_then(|arr| pick_best_mp4_from_variants(arr));
+            if let Some(v_url) = best_url {
+                let poster = v
+                    .get("poster")
+                    .and_then(Value::as_str)
+                    .map(|u| proxy_fn(u))
+                    .filter(|s| !s.is_empty());
+                let duration_ms = v.get("durationMs").and_then(Value::as_i64);
+                video = Some(SocialVideoMeta {
+                    url: v_url,
+                    poster,
+                    duration_ms,
+                    is_gif: false,
+                });
+            }
+        }
+    }
+
+    if images.is_empty() {
+        if let Some(photos) = tw.get("photos").and_then(Value::as_array) {
+            for p in photos.iter().take(4) {
+                if let Some(u) = p.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    images.push(proxy_fn(u));
+                }
+            }
+        }
+    }
+
+    (images, video)
+}
+
+/// Parses an official `cdn.syndication.twimg.com/tweet-result` JSON payload into a structured `RssArticle`.
+pub fn parse_syndication_tweet(
+    proxy_fn: impl Fn(&str) -> String,
+    payload: &Value,
+    fallback_url: &str,
+) -> Option<(String, Option<String>, RssArticle)> {
+    let tid = payload.get("id_str").and_then(Value::as_str).unwrap_or("");
+    let user = payload.get("user").unwrap_or(&Value::Null);
+    let uname = user
+        .get("screen_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let author_name = user
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            if uname.is_empty() {
+                "X".to_string()
+            } else {
+                format!("@{uname}")
+            }
+        });
+    let avatar = user
+        .get("profile_image_url_https")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|u| proxy_fn(&u.replace("_normal", "_400x400")));
+
+    let (images, video) = extract_syndication_media(payload, &proxy_fn);
+
+    let quoted = payload.get("quoted_tweet").and_then(|qt| {
+        if !qt.is_object() {
+            return None;
+        }
+        let q_user = qt.get("user").unwrap_or(&Value::Null);
+        let q_uname = q_user
+            .get("screen_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let q_name = q_user
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if q_uname.is_empty() { "Quoted" } else { q_uname });
+        let (q_imgs, q_video) = extract_syndication_media(qt, &proxy_fn);
+        let q_text = clean_social_text(
+            qt.get("text").and_then(Value::as_str).unwrap_or(""),
+            !q_imgs.is_empty() || q_video.is_some(),
+        );
+        if q_text.is_empty() && q_imgs.is_empty() && q_video.is_none() {
+            return None;
+        }
+        let q_tid = qt.get("id_str").and_then(Value::as_str).unwrap_or("");
+        Some(SocialQuotedPost {
+            author: q_name.to_string(),
+            handle: if q_uname.is_empty() {
+                String::new()
+            } else {
+                format!("@{q_uname}")
+            },
+            text: q_text,
+            url: if !q_uname.is_empty() && !q_tid.is_empty() {
+                Some(format!("https://x.com/{q_uname}/status/{q_tid}"))
+            } else {
+                None
+            },
+            images: q_imgs,
+            video: q_video,
+            ..Default::default()
+        })
+    });
+
+    let mut raw_text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut links: Vec<SocialLinkCard> = Vec::new();
+    let quoted_url = quoted.as_ref().and_then(|q| q.url.as_deref());
+    if let Some(urls) = payload.pointer("/entities/urls").and_then(Value::as_array) {
+        for u in urls {
+            let short = u.get("url").and_then(Value::as_str).unwrap_or("");
+            let expanded = u.get("expanded_url").and_then(Value::as_str).unwrap_or("");
+            let display = u.get("display_url").and_then(Value::as_str).unwrap_or("");
+            if !short.is_empty() && !expanded.is_empty() {
+                if quoted_url == Some(expanded) {
+                    raw_text = raw_text.replace(short, "");
+                } else {
+                    raw_text = raw_text.replace(short, expanded);
+                    let domain = domain_from_url(expanded);
+                    if !links.iter().any(|l| l.url == expanded) {
+                        links.push(SocialLinkCard {
+                            url: expanded.to_string(),
+                            title: if display.is_empty() {
+                                domain.clone()
+                            } else {
+                                display.to_string()
+                            },
+                            description: String::new(),
+                            thumb: None,
+                            domain,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if let Some(media) = payload.pointer("/entities/media").and_then(Value::as_array) {
+        for m in media {
+            if let Some(short) = m.get("url").and_then(Value::as_str) {
+                raw_text = raw_text.replace(short, "");
+            }
+        }
+    }
+
+    let clean_text = clean_social_text(
+        &raw_text,
+        !images.is_empty() || video.is_some() || quoted.is_some(),
+    );
+    if clean_text.is_empty() && images.is_empty() && video.is_none() && quoted.is_none() {
+        return None;
+    }
+
+    let created_raw = payload
+        .get("created_at")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let ts = created_raw
+        .as_deref()
+        .map(parse_x_created_at_ms)
+        .unwrap_or(0);
+
+    Some(build_clipped_x_article(
+        tid,
+        author_name,
+        uname,
+        avatar,
+        clean_text,
+        None,
+        images,
+        video,
+        quoted,
+        links,
+        payload
+            .get("favorite_count")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        0,
+        payload
+            .get("conversation_count")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        created_raw,
+        ts,
+        fallback_url,
+    ))
+}
+
+/// Parses an X GraphQL `TweetResultByRestId` payload into a structured `RssArticle`.
+pub fn parse_graphql_single_tweet(
+    proxy_fn: impl Fn(&str) -> String,
+    payload: &Value,
+    fallback_url: &str,
+) -> Option<(String, Option<String>, RssArticle)> {
+    let res_node = payload.pointer("/data/tweetResult/result")?;
+    let outer_tw = unwrap_tweet_result(res_node)?;
+    let outer_legacy = outer_tw.get("legacy").unwrap_or(&Value::Null);
+    let tw = outer_legacy
+        .pointer("/retweeted_status_result/result")
+        .and_then(unwrap_tweet_result)
+        .unwrap_or(outer_tw);
+    let legacy = tw.get("legacy").unwrap_or(&Value::Null);
+    let tid = tw
+        .get("rest_id")
+        .or_else(|| legacy.get("id_str"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let user_res = tw.pointer("/core/user_results/result").unwrap_or(&Value::Null);
+    let (author_name, uname, avatar) = extract_x_user_profile(user_res, "", "X");
+    let raw_text = extract_tweet_text(tw);
+    let (images, video, _) = extract_x_media(legacy, &proxy_fn);
+    let quoted = tw
+        .pointer("/quoted_status_result/result")
+        .and_then(unwrap_tweet_result)
+        .and_then(|qt| {
+            let qt_legacy = qt.get("legacy").unwrap_or(&Value::Null);
+            let qt_raw = extract_tweet_text(qt);
+            let (qt_imgs, qt_video, _) = extract_x_media(qt_legacy, &proxy_fn);
+            let (qt_text, _) = expand_x_urls_and_cards(qt, &qt_raw, None);
+            if qt_text.is_empty() && qt_imgs.is_empty() && qt_video.is_none() {
+                return None;
+            }
+            let q_user_res = qt.pointer("/core/user_results/result").unwrap_or(&Value::Null);
+            let (q_name, q_uname, _) = extract_x_user_profile(q_user_res, "", "Quoted");
+            let q_tid = qt
+                .get("rest_id")
+                .or_else(|| qt_legacy.get("id_str"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Some(SocialQuotedPost {
+                author: q_name,
+                handle: if q_uname.is_empty() {
+                    String::new()
+                } else {
+                    format!("@{q_uname}")
+                },
+                text: qt_text,
+                url: if !q_uname.is_empty() && !q_tid.is_empty() {
+                    Some(format!("https://x.com/{q_uname}/status/{q_tid}"))
+                } else {
+                    None
+                },
+                images: qt_imgs,
+                video: qt_video,
+                ..Default::default()
+            })
+        });
+    let quoted_url = quoted.as_ref().and_then(|q| q.url.as_deref());
+    let (expanded_text, links) = expand_x_urls_and_cards(tw, &raw_text, quoted_url);
+    let clean_text = clean_social_text(
+        &expanded_text,
+        !images.is_empty() || video.is_some() || quoted.is_some(),
+    );
+    if clean_text.is_empty() && images.is_empty() && video.is_none() && quoted.is_none() {
+        return None;
+    }
+    let created_raw = legacy.get("created_at").and_then(Value::as_str).map(String::from);
+    let ts = created_raw
+        .as_deref()
+        .map(parse_x_created_at_ms)
+        .unwrap_or(0);
+    Some(build_clipped_x_article(
+        tid,
+        author_name,
+        uname,
+        avatar,
+        clean_text,
+        None,
+        images,
+        video,
+        quoted,
+        links,
+        legacy.get("favorite_count").and_then(Value::as_i64).unwrap_or(0),
+        legacy.get("retweet_count").and_then(Value::as_i64).unwrap_or(0),
+        legacy.get("reply_count").and_then(Value::as_i64).unwrap_or(0),
+        created_raw,
+        ts,
+        fallback_url,
+    ))
+}
+
+async fn fetch_x_single_via_cookie(
+    state: &SipState,
+    tweet_id: &str,
+    fallback_url: &str,
+) -> Result<(String, Option<String>, RssArticle)> {
+    let raw_secret = state
+        .local_keys
+        .lock()
+        .get(KEY_X_COOKIE)
+        .cloned()
+        .unwrap_or_default();
+    let parsed = parse_x_cookie(&raw_secret).ok_or_else(|| anyhow!("未登录 X 账号"))?;
+    let (open, _, reason) = circuit_status();
+    if open {
+        return Err(anyhow!("X 直连冷却中：{reason}"));
+    }
+    let (ct0, cookie_hdr) = ensure_ct0(state, &parsed).await?;
+    let _ = discover_live_query_ids(state, false).await;
+    let qids = tweet_result_qids();
+    let vars = json!({
+        "tweetId": tweet_id,
+        "withCommunity": false,
+        "includePromotedContent": false,
+        "withVoice": false
+    })
+    .to_string();
+    let feats = tweets_features_json_for("TweetResultByRestId");
+    let field_toggles = json!({
+        "withArticleRichContentState": true,
+        "withArticlePlainText": false
+    })
+    .to_string();
+    for qid in qids {
+        let url = format!(
+            "https://x.com/i/api/graphql/{qid}/TweetResultByRestId?variables={}&features={}&fieldToggles={}",
+            urlencoding::encode(&vars),
+            urlencoding::encode(&feats),
+            urlencoding::encode(&field_toggles)
+        );
+        if let Ok((200, v)) = x_gql_get(state, &url, &cookie_hdr, &ct0).await {
+            if let Some(parsed_art) =
+                parse_graphql_single_tweet(normalize_social_media_url, &v, fallback_url)
+            {
+                return Ok(parsed_art);
+            }
+        }
+    }
+    Err(anyhow!("X GraphQL 未返回有效推文"))
+}
+
+/// Clips a single X status URL into a structured `RssArticle` (preserving MP4 video, photos, quote, avatar, and link cards).
+/// Tier order: 1. FxTwitter public API -> 2. X official Syndication API -> 3. Logged-in X Cookie GraphQL `TweetResultByRestId`.
+pub(crate) async fn clip_x_single_post(state: &SipState, raw_url: &str) -> Result<Value> {
+    let (handle_opt, tweet_id) =
+        extract_x_status_target(raw_url).ok_or_else(|| anyhow!("非单条 X 推文链接"))?;
+    let handle_seg = handle_opt.as_deref().unwrap_or("i");
+
+    // Tier 1: FxTwitter (fast, zero Cookie risk, supports full Note Tweets, X Articles, MP4 videos & quotes)
+    let fx_url = format!("https://api.fxtwitter.com/{handle_seg}/status/{tweet_id}");
+    if let Ok(resp) = state
+        .http()
+        .get(&fx_url)
+        .header("User-Agent", "Sip/1.0")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                if let Some((author_name, author_feed_url, article)) =
+                    parse_fxtwitter_tweet(normalize_social_media_url, &v, raw_url)
+                {
+                    state.cache_preview_article(article.clone());
+                    return Ok(json!({
+                        "article": article,
+                        "authorFeedUrl": author_feed_url,
+                        "authorName": author_name,
+                        "platform": "x",
+                    }));
+                }
+            }
+        }
+    }
+
+    // Tier 2: X official Syndication CDN (first-party, zero Cookie risk, full MP4 video_info/variants)
+    let syn_url = format!(
+        "https://cdn.syndication.twimg.com/tweet-result?id={tweet_id}&lang=zh&token=a"
+    );
+    if let Ok(resp) = state
+        .http()
+        .get(&syn_url)
+        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                if let Some((author_name, author_feed_url, article)) =
+                    parse_syndication_tweet(normalize_social_media_url, &v, raw_url)
+                {
+                    state.cache_preview_article(article.clone());
+                    return Ok(json!({
+                        "article": article,
+                        "authorFeedUrl": author_feed_url,
+                        "authorName": author_name,
+                        "platform": "x",
+                    }));
+                }
+            }
+        }
+    }
+
+    // Tier 3: Logged-in X Cookie GraphQL TweetResultByRestId (handles protected/age-gated tweets)
+    if let Ok((author_name, author_feed_url, article)) =
+        fetch_x_single_via_cookie(state, &tweet_id, raw_url).await
+    {
+        state.cache_preview_article(article.clone());
+        return Ok(json!({
+            "article": article,
+            "authorFeedUrl": author_feed_url,
+            "authorName": author_name,
+            "platform": "x",
+        }));
+    }
+
+    Err(anyhow!("未能通过结构化接口提取该 X 推文"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2111,5 +3093,132 @@ mod tests {
             parse_graphql_user_tweets(normalize_social_media_url, "social:demo", "demo", "@demo", None, &sample);
         assert_eq!(arts.len(), 1);
         assert_eq!(arts[0].id, "social:x:102");
+    }
+
+    #[test]
+    fn extracts_x_status_targets_across_url_variants() {
+        assert_eq!(
+            extract_x_status_target("https://x.com/vista8/status/2133109274297663938"),
+            Some((Some("vista8".into()), "2133109274297663938".into()))
+        );
+        assert_eq!(
+            extract_x_status_target("https://twitter.com/vista8/status/2133109274297663938/video/1?s=20"),
+            Some((Some("vista8".into()), "2133109274297663938".into()))
+        );
+        assert_eq!(
+            extract_x_status_target("https://x.com/i/web/status/2133109274297663938"),
+            Some((None, "2133109274297663938".into()))
+        );
+        assert_eq!(extract_x_status_target("https://x.com/vista8"), None);
+    }
+
+    #[test]
+    fn parses_fxtwitter_video_tweet_with_highest_bitrate_mp4_and_poster() {
+        let payload = json!({
+            "code": 200,
+            "tweet": {
+                "id": "2133109274297663938",
+                "url": "https://x.com/vista8/status/2133109274297663938",
+                "text": "Seedance 2.6 效果演示片，全是回忆啊。",
+                "created_at": "Wed Dec 16 07:57:36 +0000 2026",
+                "created_timestamp": 1797407856,
+                "likes": 10,
+                "retweets": 2,
+                "replies": 16,
+                "author": {
+                    "name": "向阳乔木",
+                    "screen_name": "vista8",
+                    "avatar_url": "https://pbs.twimg.com/profile_images/1/ava_normal.jpg"
+                },
+                "media": {
+                    "all": [{
+                        "type": "video",
+                        "url": "https://video.twimg.com/amplify_video/1/vid/1920x1080/hd.mp4",
+                        "thumbnail_url": "https://pbs.twimg.com/amplify_video_thumb/1/img/poster.jpg",
+                        "duration": 171.933,
+                        "formats": [
+                            { "url": "https://video.twimg.com/amplify_video/1/pl/hls.m3u8", "container": "m3u8" },
+                            { "url": "https://video.twimg.com/amplify_video/1/vid/480x270/sd.mp4", "bitrate": 256000, "container": "mp4" },
+                            { "url": "https://video.twimg.com/amplify_video/1/vid/1920x1080/hd.mp4", "bitrate": 10368000, "container": "mp4" }
+                        ]
+                    }]
+                }
+            }
+        });
+        let (author_name, feed_url, art) = parse_fxtwitter_tweet(
+            normalize_social_media_url,
+            &payload,
+            "https://x.com/vista8/status/2133109274297663938",
+        )
+        .expect("should parse fxtwitter video tweet");
+        assert_eq!(author_name, "向阳乔木");
+        assert_eq!(feed_url.as_deref(), Some("https://x.com/vista8"));
+        assert_eq!(art.id, "clip:x:2133109274297663938");
+        assert_eq!(
+            art.video_url.as_deref(),
+            Some("https://video.twimg.com/amplify_video/1/vid/1920x1080/hd.mp4")
+        );
+        let meta: SocialPostMeta =
+            serde_json::from_str(art.social_meta_json.as_deref().unwrap()).unwrap();
+        let vid = meta.video.expect("video meta should be present");
+        assert_eq!(
+            vid.url,
+            "https://video.twimg.com/amplify_video/1/vid/1920x1080/hd.mp4"
+        );
+        assert_eq!(
+            vid.poster.as_deref(),
+            Some("https://pbs.twimg.com/amplify_video_thumb/1/img/poster.jpg")
+        );
+        assert_eq!(vid.duration_ms, Some(171933));
+        assert!(!vid.is_gif);
+        assert_eq!(
+            meta.avatar.as_deref(),
+            Some("https://pbs.twimg.com/profile_images/1/ava_400x400.jpg")
+        );
+    }
+
+    #[test]
+    fn parses_syndication_video_tweet_with_iso_timestamp_and_variants() {
+        let payload = json!({
+            "id_str": "2133109274297663938",
+            "created_at": "2026-12-16T07:57:36.000Z",
+            "favorite_count": 10,
+            "conversation_count": 16,
+            "text": "演示视频 https://t.co/HlyCZQbjrg",
+            "entities": {
+                "media": [{ "url": "https://t.co/HlyCZQbjrg" }]
+            },
+            "user": {
+                "name": "向阳乔木",
+                "screen_name": "vista8",
+                "profile_image_url_https": "https://pbs.twimg.com/profile_images/1/ava_normal.jpg"
+            },
+            "mediaDetails": [{
+                "type": "video",
+                "media_url_https": "https://pbs.twimg.com/amplify_video_thumb/1/img/poster.jpg",
+                "video_info": {
+                    "duration_millis": 171933,
+                    "variants": [
+                        { "content_type": "application/x-mpegURL", "url": "https://video.twimg.com/1.m3u8" },
+                        { "bitrate": 832000, "content_type": "video/mp4", "url": "https://video.twimg.com/mid.mp4" },
+                        { "bitrate": 10368000, "content_type": "video/mp4", "url": "https://video.twimg.com/1080p.mp4" }
+                    ]
+                }
+            }]
+        });
+        let (author_name, feed_url, art) = parse_syndication_tweet(
+            normalize_social_media_url,
+            &payload,
+            "https://x.com/vista8/status/2133109274297663938",
+        )
+        .expect("should parse syndication video tweet");
+        assert_eq!(author_name, "向阳乔木");
+        assert_eq!(feed_url.as_deref(), Some("https://x.com/vista8"));
+        assert_eq!(art.video_url.as_deref(), Some("https://video.twimg.com/1080p.mp4"));
+        assert!(art.published_ts > 0);
+        assert_eq!(art.content_html.as_deref(), Some("<p>演示视频</p>"));
+        let meta: SocialPostMeta =
+            serde_json::from_str(art.social_meta_json.as_deref().unwrap()).unwrap();
+        assert_eq!(meta.video.unwrap().duration_ms, Some(171933));
     }
 }

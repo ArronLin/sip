@@ -16,6 +16,43 @@ use serde_json::{json, Value};
 pub const KEY_WEIBO_COOKIE: &str = "social_weibo_cookie";
 pub const KEY_TWITTERAPI_KEY: &str = "social_twitterapi_key";
 pub const KEY_X_COOKIE: &str = "social_x_cookie";
+pub const KEY_LAB_BYPASS_BLUESKY_FILTER: &str = "lab_bluesky_bypass_filter";
+
+pub fn bluesky_filter_bypassed(state: &SipState) -> bool {
+    state
+        .rss_db
+        .lock()
+        .get_kv(KEY_LAB_BYPASS_BLUESKY_FILTER)
+        .as_deref()
+        == Some("1")
+}
+
+pub fn set_bluesky_filter_bypassed(state: &SipState, enabled: bool) -> Result<()> {
+    state
+        .rss_db
+        .lock()
+        .set_kv(KEY_LAB_BYPASS_BLUESKY_FILTER, if enabled { "1" } else { "0" })
+}
+
+pub(crate) fn bluesky_filter_reasons(
+    labels: Option<&Value>,
+    query: &str,
+    name: &str,
+    handle: &str,
+    bio: &str,
+) -> Vec<&'static str> {
+    let mut reasons = Vec::new();
+    if crate::social_filter::has_bluesky_nsfw_label(labels) {
+        reasons.push("官方NSFW标签");
+    }
+    if crate::social_filter::is_nsfw_profile(name, handle, bio) {
+        reasons.push("本地NSFW规则");
+    }
+    if !bluesky_actor_matches_query(query, name, handle, bio) {
+        reasons.push("中文子串未命中");
+    }
+    reasons
+}
 pub const KEY_JIKE_COOKIE: &str = "social_jike_cookie";
 pub const KEY_ZHIHU_COOKIE: &str = "social_zhihu_cookie";
 pub const KEY_XHS_COOKIE: &str = "social_xhs_cookie";
@@ -3123,6 +3160,7 @@ async fn fetch_bluesky_user(
     let mut display_name = format!("@{clean}");
     let mut avatar: Option<String> = None;
     let mut out = Vec::new();
+    let bypass_filter = bluesky_filter_bypassed(state);
 
     for item in &feed {
         let Some(post) = item.get("post") else {
@@ -3134,11 +3172,12 @@ async fn fetch_bluesky_user(
             continue;
         }
         let author = post.get("author").unwrap_or(&Value::Null);
-        if crate::social_filter::has_bluesky_nsfw_label(post.get("labels"))
-            || crate::social_filter::has_bluesky_nsfw_label(author.get("labels"))
-            || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/record/labels/values"))
-            || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/embed/record/labels"))
-            || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/embed/record/record/labels"))
+        if !bypass_filter
+            && (crate::social_filter::has_bluesky_nsfw_label(post.get("labels"))
+                || crate::social_filter::has_bluesky_nsfw_label(author.get("labels"))
+                || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/record/labels/values"))
+                || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/embed/record/labels"))
+                || crate::social_filter::has_bluesky_nsfw_label(post.pointer("/embed/record/record/labels")))
         {
             continue;
         }
@@ -3196,7 +3235,7 @@ async fn fetch_bluesky_user(
             }
         }
         let link_urls: Vec<String> = links.iter().map(|l| l.url.clone()).collect();
-        if crate::social_filter::is_nsfw_post_text(&text, &link_urls) {
+        if !bypass_filter && crate::social_filter::is_nsfw_post_text(&text, &link_urls) {
             continue;
         }
         let cover_image = images
@@ -5228,7 +5267,7 @@ pub async fn subscribe_social(
     Ok((feed, count))
 }
 
-pub async fn refresh_social_feed(state: &SipState, feed: &PersonalFeed) -> Result<usize> {
+pub async fn refresh_social_feed(state: &SipState, feed: &PersonalFeed) -> Result<(usize, usize)> {
     let target = resolve_social_target(&feed.url)
         .ok_or_else(|| anyhow!("无法解析动态订阅地址：{}", feed.url))?;
     match fetch_by_target(state, &feed.id, &target, false).await {
@@ -5250,8 +5289,8 @@ pub async fn refresh_social_feed(state: &SipState, feed: &PersonalFeed) -> Resul
             updated.last_error = None;
             let mut db = state.rss_db.lock();
             db.upsert_personal_feed(&updated)?;
-            db.upsert_articles(&outcome.articles)?;
-            Ok(count)
+            let added = db.upsert_articles(&outcome.articles)?;
+            Ok((count, added))
         }
         Err(e) => {
             let msg = e.to_string();
@@ -5261,7 +5300,7 @@ pub async fn refresh_social_feed(state: &SipState, feed: &PersonalFeed) -> Resul
     }
 }
 
-pub async fn refresh_all_social_feeds(state: &SipState) -> Result<(usize, usize)> {
+pub async fn refresh_all_social_feeds(state: &SipState) -> Result<(usize, usize, usize)> {
     let feeds: Vec<PersonalFeed> = state
         .rss_db
         .lock()
@@ -5271,6 +5310,7 @@ pub async fn refresh_all_social_feeds(state: &SipState) -> Result<(usize, usize)
         .collect();
     let mut ok = 0usize;
     let mut total = 0usize;
+    let mut total_added = 0usize;
     let now_ms = chrono::Utc::now().timestamp_millis();
     for feed in feeds {
         if feed.platform == "xiaohongshu"
@@ -5279,12 +5319,13 @@ pub async fn refresh_all_social_feeds(state: &SipState) -> Result<(usize, usize)
         {
             continue;
         }
-        if let Ok(n) = refresh_social_feed(state, &feed).await {
+        if let Ok((n, added)) = refresh_social_feed(state, &feed).await {
             ok += 1;
             total += n;
+            total_added += added;
         }
     }
-    Ok((ok, total))
+    Ok((ok, total, total_added))
 }
 
 pub fn social_picks() -> Vec<SocialSearchPerson> {
@@ -5787,12 +5828,10 @@ async fn search_bluesky_live(state: &SipState, query: &str, max_items: usize) ->
         return Vec::new();
     };
     let actors = v.get("actors").and_then(Value::as_array).cloned().unwrap_or_default();
+    let bypass_filter = bluesky_filter_bypassed(state);
     actors
         .into_iter()
         .filter_map(|a| {
-            if crate::social_filter::has_bluesky_nsfw_label(a.get("labels")) {
-                return None;
-            }
             let handle = a.get("handle").and_then(Value::as_str)?;
             let name = a
                 .get("displayName")
@@ -5800,12 +5839,15 @@ async fn search_bluesky_live(state: &SipState, query: &str, max_items: usize) ->
                 .filter(|s| !s.is_empty())
                 .unwrap_or(handle);
             let bio = a.get("description").and_then(Value::as_str).unwrap_or("").to_string();
-            if !bluesky_actor_matches_query(query, name, handle, &bio) {
+            let reasons = bluesky_filter_reasons(a.get("labels"), query, name, handle, &bio);
+            if !bypass_filter && !reasons.is_empty() {
                 return None;
             }
-            if crate::social_filter::is_nsfw_profile(name, handle, &bio) {
-                return None;
-            }
+            let category = if bypass_filter && !reasons.is_empty() {
+                format!("Bluesky · [原过滤: {}]", reasons.join(" / "))
+            } else {
+                "Bluesky 搜索".to_string()
+            };
             let avatar = a.get("avatar").and_then(Value::as_str).map(String::from);
             Some(SocialSearchPerson {
                 id: format!("bsky:{handle}"),
@@ -5816,7 +5858,7 @@ async fn search_bluesky_live(state: &SipState, query: &str, max_items: usize) ->
                 avatar,
                 followers: None,
                 input_url: format!("https://bsky.app/profile/{handle}"),
-                category: "Bluesky 搜索".to_string(),
+                category,
                 curated: false,
                 subscribed: false,
             })
@@ -6537,6 +6579,7 @@ pub async fn search_people(
         }
     );
 
+    let bypass_bsky = bluesky_filter_bypassed(state);
     for mut p in x_hits
         .into_iter()
         .chain(jike_hits)
@@ -6545,7 +6588,9 @@ pub async fn search_people(
         .chain(xhs_hits)
         .chain(bsky_hits)
     {
-        if crate::social_filter::is_nsfw_profile(&p.name, &p.handle, &p.bio) {
+        if !(bypass_bsky && p.platform == "bluesky")
+            && crate::social_filter::is_nsfw_profile(&p.name, &p.handle, &p.bio)
+        {
             continue;
         }
         let key = p.input_url.to_ascii_lowercase();
@@ -6605,6 +6650,7 @@ pub async fn search_people(
     for p in &mut results {
         if !p.curated
             && !p.category.contains("认证")
+            && !p.category.contains("[原过滤:")
             && p.category != "直达账号"
             && crate::social_filter::is_fan_or_mirror_account(&p.name, &p.handle, &p.bio)
         {
@@ -6957,6 +7003,12 @@ pub async fn clip_single_url(state: &SipState, raw_url: &str) -> Result<Value> {
 
     if platform == "xiaohongshu" {
         return crate::xiaohongshu::clip_xiaohongshu_note(state, &url).await;
+    }
+
+    if platform == "x" {
+        if let Ok(res) = crate::x_client::clip_x_single_post(state, &url).await {
+            return Ok(res);
+        }
     }
 
     let mut req = state
@@ -7423,6 +7475,27 @@ mod tests {
         assert!(bluesky_actor_matches_query("玉伯", "玉伯", "yubo.bsky.social", ""));
         assert!(bluesky_actor_matches_query("玉伯", "Lifesinger", "yubo.bsky.social", "这里是玉伯"));
         assert!(bluesky_actor_matches_query("karpathy", "Andrej Karpathy", "karpathy.bsky.social", ""));
+    }
+
+    #[test]
+    fn bluesky_filter_reasons_reports_all_matched_rules() {
+        let reasons = bluesky_filter_reasons(
+            Some(&json!([{"val": "porn"}])),
+            "玉伯",
+            "Bella女王",
+            "bellabdsm.bsky.social",
+            "#BDSM #戀足",
+        );
+        assert_eq!(reasons, vec!["官方NSFW标签", "本地NSFW规则", "中文子串未命中"]);
+
+        let clean = bluesky_filter_reasons(
+            Some(&json!([])),
+            "玉伯",
+            "玉伯",
+            "yubo.bsky.social",
+            "技术博客",
+        );
+        assert!(clean.is_empty());
     }
 
     #[test]

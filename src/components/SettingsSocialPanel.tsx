@@ -26,9 +26,12 @@ import { SipButton } from "./SipButton";
 import { SocialLoginDialog } from "./SocialLoginDialog";
 import { SocialMorePlatformsTab } from "./SocialMorePlatformsTab";
 import { SocialPlatformTab, type ManagedSocialPlatform } from "./SocialPlatformTab";
+import { SocialVideoTab, YouTubeBrandIcon } from "./SocialVideoTab";
 import { SocialXTab } from "./SocialXTab";
+import { bilibiliAuth, refreshBilibiliAuthStatus } from "./BilibiliLoginDialog";
+import { refreshYouTubeAuthStatus, youtubeSignedIn } from "./YouTubeLoginDialog";
 
-export type SocialTabId = "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "more";
+export type SocialTabId = "x" | "weibo" | "jike" | "zhihu" | "youtube" | "bilibili" | "xiaohongshu" | "more";
 type LoginPlatformId = "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu";
 type TestPlatformId =
   | "weibo"
@@ -48,6 +51,8 @@ const SOCIAL_TABS: { id: SocialTabId; label: string }[] = [
   { id: "weibo", label: "微博" },
   { id: "jike", label: "即刻" },
   { id: "zhihu", label: "知乎" },
+  { id: "youtube", label: "YouTube" },
+  { id: "bilibili", label: "B 站" },
   ...(SHOW_XHS_UI_ENTRY ? [{ id: "xiaohongshu" as const, label: "小红书" }] : []),
   { id: "more", label: "更多平台" },
 ];
@@ -73,6 +78,8 @@ export function SettingsSocialPanel() {
     }
   }
   void loadConfig();
+  if (youtubeSignedIn() === null) void refreshYouTubeAuthStatus();
+  if (bilibiliAuth() === null) void refreshBilibiliAuthStatus();
 
   const socialVisible = () => sipSettings().showSocial !== false;
 
@@ -83,6 +90,8 @@ export function SettingsSocialPanel() {
       raw === "weibo" ||
       raw === "jike" ||
       raw === "zhihu" ||
+      raw === "youtube" ||
+      raw === "bilibili" ||
       (SHOW_XHS_UI_ENTRY && raw === "xiaohongshu") ||
       raw === "more"
     ) {
@@ -103,6 +112,10 @@ export function SettingsSocialPanel() {
         return Boolean(c.jikeCookieConfigured);
       case "zhihu":
         return Boolean(c.zhihuCookieConfigured);
+      case "youtube":
+        return Boolean(youtubeSignedIn());
+      case "bilibili":
+        return Boolean(bilibiliAuth()?.signedIn);
       case "xiaohongshu":
         return Boolean(c.xhsCookieConfigured);
       default:
@@ -183,6 +196,8 @@ export function SettingsSocialPanel() {
       testingPlatform.set("");
       if (platform === "x") {
         void loadConfig();
+  if (youtubeSignedIn() === null) void refreshYouTubeAuthStatus();
+  if (bilibiliAuth() === null) void refreshBilibiliAuthStatus();
       }
     }
   }
@@ -208,16 +223,21 @@ export function SettingsSocialPanel() {
                 }
               >
                 <If
-                  when={tab().id !== "more"}
+                  when={tab().id === "more"}
                   else={
-                    <Ico
-                      icon={Globe}
-                      size={13}
-                      class={active() ? "text-foreground" : "text-muted-foreground"}
-                    />
+                    <If
+                      when={tab().id === "youtube"}
+                      else={<PlatformIcon platform={tab().id} size={14} variant="badge" />}
+                    >
+                      <YouTubeBrandIcon size={14} />
+                    </If>
                   }
                 >
-                  <PlatformIcon platform={tab().id} size={14} variant="badge" />
+                  <Ico
+                    icon={Globe}
+                    size={13}
+                    class={active() ? "text-foreground" : "text-muted-foreground"}
+                  />
                 </If>
                 <Text
                   class={
@@ -305,6 +325,10 @@ export function SettingsSocialPanel() {
           }
           onSavePatch={savePatch}
         />
+      </If>
+
+      <If when={activeTab() === "youtube" || activeTab() === "bilibili"}>
+        <SocialVideoTab platform={activeTab() as "youtube" | "bilibili"} />
       </If>
 
       <If when={activeTab() === "more"}>

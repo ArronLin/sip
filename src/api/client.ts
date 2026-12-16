@@ -185,7 +185,7 @@ export const sipApi = {
   ) =>
     rpc<{
       sources: QiaomuSource[];
-      sync: { count: number; hasMore: boolean; nextCursor: string | null };
+      sync: { count: number; added?: number; hasMore: boolean; nextCursor: string | null };
     }>("/rss/qiaomu/sync", opts),
 
   listArticles: (opts: {
@@ -222,7 +222,7 @@ export const sipApi = {
     }),
 
   refreshPersonal: (feedId?: string) =>
-    rpc<{ count?: number; feeds?: number; items?: number; personalFeeds?: PersonalFeed[] }>(
+    rpc<{ count?: number; added?: number; feeds?: number; items?: number; personalFeeds?: PersonalFeed[] }>(
       "/rss/personal/refresh",
       { feedId }
     ),
@@ -388,6 +388,110 @@ export const sipApi = {
       duration?: number;
       expiresAt?: number;
     }>("/media/video-stream", { videoId, fresh, ...(mode ? { mode } : {}) }),
+
+  youtubeAuthStatus: () => rpc<{ signedIn: boolean }>("/media/youtube-auth/status"),
+  youtubeAuthRefresh: () =>
+    rpc<{ ok: boolean; signedIn: boolean }>("/media/youtube-auth/refresh"),
+  youtubeSignOut: () =>
+    rpc<{ ok: boolean; signedIn: boolean; cleared?: number }>("/media/youtube-auth/sign-out"),
+  youtubeSearch: (query: string, mode: "channel" | "video" = "channel", limit = 16) =>
+    rpc<{
+      results: Array<{
+        kind: "channel" | "video";
+        id?: string;
+        videoId?: string;
+        title: string;
+        author: string;
+        authorUrl?: string | null;
+        intro?: string;
+        cover?: string | null;
+        feedUrl: string;
+        duration?: number | null;
+        viewsText?: string;
+        publishedText?: string;
+        source: "youtube";
+        isVideo: true;
+        subscribed: boolean;
+      }>;
+      signedIn: boolean;
+    }>("/media/youtube/search", { query, mode, limit }),
+  youtubeSubscriptions: () =>
+    rpc<{
+      items: Array<{
+        id: string;
+        title: string;
+        author: string;
+        authorUrl?: string | null;
+        intro?: string;
+        cover?: string | null;
+        feedUrl: string;
+        source: "youtube";
+        subscribed: boolean;
+      }>;
+      total: number;
+    }>("/media/youtube/subscriptions"),
+
+  bilibiliAuthStatus: () =>
+    rpc<{
+      signedIn: boolean;
+      mid?: string | null;
+      uname?: string | null;
+      face?: string | null;
+    }>("/media/bilibili-auth/status"),
+  bilibiliAuthRefresh: () =>
+    rpc<{
+      signedIn: boolean;
+      mid?: string | null;
+      uname?: string | null;
+      face?: string | null;
+    }>("/media/bilibili-auth/refresh"),
+  bilibiliSignOut: () =>
+    rpc<{ ok: boolean; signedIn: boolean; cleared?: number }>("/media/bilibili-auth/sign-out"),
+  bilibiliSearch: (query: string, mode: "channel" | "video" = "channel", limit = 16) =>
+    rpc<{
+      results: Array<{
+        kind: "channel" | "video";
+        videoId?: string;
+        bvid?: string;
+        title: string;
+        author: string;
+        authorUrl?: string | null;
+        intro?: string;
+        cover?: string | null;
+        feedUrl: string;
+        duration?: number | null;
+        views?: number | null;
+        publishedAt?: number | null;
+        episodes?: number | null;
+        followers?: number | null;
+        source: "bilibili";
+        isVideo: true;
+        subscribed: boolean;
+      }>;
+      signedIn: boolean;
+    }>("/media/bilibili/search", { query, mode, limit }),
+  bilibiliFollowings: (page = 1, pageSize = 50) =>
+    rpc<{
+      items: Array<{
+        id: string;
+        title: string;
+        author: string;
+        authorUrl?: string | null;
+        intro?: string;
+        cover?: string | null;
+        feedUrl: string;
+        source: "bilibili";
+        subscribed: boolean;
+      }>;
+      total: number;
+      page: number;
+      hasMore: boolean;
+    }>("/media/bilibili/followings", { page, pageSize }),
+  setBlueskyFilterBypass: (enabled?: boolean) =>
+    rpc<{ bypassBlueskyFilter: boolean }>(
+      "/labs/bluesky-filter",
+      enabled === undefined ? {} : { enabled }
+    ),
 
   fetchTranscript: (id: string) =>
     rpc<{
@@ -1597,7 +1701,7 @@ export const sipApi = {
     }),
 
   refreshSocial: (feedId?: string) =>
-    rpc<{ count?: number; feeds?: number; items?: number; personalFeeds?: PersonalFeed[] }>(
+    rpc<{ count?: number; added?: number; feeds?: number; items?: number; personalFeeds?: PersonalFeed[] }>(
       "/social/refresh",
       { feedId }
     ),

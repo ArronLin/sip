@@ -30,6 +30,9 @@ pub fn looks_like_media_input(input: &str) -> bool {
     {
         return true;
     }
+    if crate::bilibili::is_bilibili_media_input(s) {
+        return true;
+    }
     // Accept bare host/path like "youtube.com/@lexfridman" or "weekly.tw93.fun/rss.xml"
     s.contains('.') && !s.starts_with('.') && !s.ends_with('.')
 }
@@ -162,6 +165,16 @@ pub async fn preview_media(state: &SipState, input: &str, cached_only: bool) -> 
     if trimmed.is_empty() {
         return Err(anyhow!("缺少要预览的频道地址"));
     }
+    if crate::bilibili::is_bilibili_media_input(trimmed) {
+        let mut val = crate::bilibili::preview_media_input(state, trimmed).await?;
+        let is_single = val["kind"].as_str() == Some("single");
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("fetchedAt".into(), json!(chrono::Utc::now().timestamp_millis()));
+            obj.insert("cached".into(), json!(false));
+            obj.insert("isSingle".into(), json!(is_single));
+        }
+        return Ok(val);
+    }
     if cached_only {
         if let Some(p) = ops::cached_show(&state.subcast, trimmed)? {
             return Ok(json!({
@@ -263,7 +276,10 @@ fn mixed_episode_page_includes_unplayed_and_preserves_ties() -> Result<()> {
 pub async fn subscribe_media(state: &SipState, input: &str) -> Result<Value> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err(anyhow!("请输入 YouTube 频道/视频链接、Apple Podcasts、小宇宙或播客 RSS"));
+        return Err(anyhow!("请输入 YouTube 频道/视频链接、B 站 UP 主/BV 链接、Apple Podcasts、小宇宙或播客 RSS"));
+    }
+    if crate::bilibili::is_bilibili_media_input(trimmed) {
+        return crate::bilibili::subscribe_media_input(state, trimmed).await;
     }
     if !looks_like_media_input(trimmed) {
         return Err(anyhow!(
@@ -278,13 +294,32 @@ pub async fn subscribe_media(state: &SipState, input: &str) -> Result<Value> {
 }
 
 pub async fn refresh_show(state: &SipState, show_id: &str) -> Result<Value> {
-    let show = ops::refresh_show(&state.subcast, show_id).await?;
+    let existing = db::get_show(&state.subcast.db.lock(), show_id)?;
+    let show = if let Some(s) = existing.filter(|s| s.kind == "bilibili") {
+        crate::bilibili::refresh_uploader_show(state, &s).await?
+    } else {
+        ops::refresh_show(&state.subcast, show_id).await?
+    };
     let episodes = db::list_episodes(&state.subcast.db.lock(), Some(show_id), 60)?;
     Ok(json!({ "show": show, "episodes": episodes }))
 }
 
 pub async fn refresh_all_shows(state: &SipState) -> Result<Value> {
-    let refreshed = ops::refresh_all(&state.subcast).await?;
+    let mut refreshed = ops::refresh_all(&state.subcast).await.unwrap_or(ops::Refreshed {
+        shows: 0,
+        new_episodes: 0,
+        skipped: false,
+    });
+    let bili_shows: Vec<_> = db::list_shows(&state.subcast.db.lock())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.kind == "bilibili")
+        .collect();
+    for s in bili_shows {
+        if crate::bilibili::refresh_uploader_show(state, &s).await.is_ok() {
+            refreshed.shows += 1;
+        }
+    }
     Ok(json!(refreshed))
 }
 
@@ -354,6 +389,9 @@ pub async fn resolve_video_stream(
     mode: Option<&str>,
     fresh: bool,
 ) -> Result<Value> {
+    if crate::bilibili::strip_bili_video_id(video_id).is_some() {
+        return crate::bilibili::resolve_video_stream(state, video_id).await;
+    }
     let sink = NoopSink;
     let stream = ops::youtube_stream(&state.subcast, video_id, mode, fresh, &sink).await?;
     Ok(json!(stream))
@@ -364,6 +402,35 @@ pub async fn fetch_official_or_shared_transcript(
     episode_id: &str,
 ) -> Result<Value> {
     let eid = resolve_episode_id(state, episode_id)?;
+    // 0. Native Bilibili official / AI subtitles (fast path for bili:BV... videos)
+    let bili_vid = {
+        let conn = state.subcast.db.lock();
+        db::get_episode_resolved(&conn, &eid)
+            .ok()
+            .flatten()
+            .and_then(|e| e.video_id)
+            .filter(|v| crate::bilibili::strip_bili_video_id(v).is_some())
+    };
+    if let Some(vid) = bili_vid {
+        if let Ok(Some(t)) = crate::bilibili::fetch_subtitle_transcript(state, &eid, &vid).await {
+            let ep_id = t.episode_id.clone();
+            return Ok(json!({
+                "episodeId": ep_id,
+                "transcript": t,
+                "source": t.source,
+                "hasSharedGuide": false,
+                "hasSharedArticle": false,
+            }));
+        }
+        return Ok(json!({
+            "episodeId": eid,
+            "transcript": null,
+            "source": "none",
+            "hasSharedGuide": false,
+            "hasSharedArticle": false,
+        }));
+    }
+
     // 1. Prioritize SubCast community shared transcript + shared guide + shared deep-read article!
     let (shared_tr, shared_g, shared_art) = tokio::join!(
         ops::shared_transcript(&state.subcast, &eid, Some("zh-CN")),
@@ -588,6 +655,32 @@ fn start_job(
             tasks: bg.tasks.clone(), task_id:key.clone(), kind:"transcribe".into(),
         });
         let result=job.run(&bg.subcast,async {
+            let bili_vid = {
+                let conn = bg.subcast.db.lock();
+                db::get_episode_resolved(&conn, &id)
+                    .ok()
+                    .flatten()
+                    .and_then(|e| e.video_id)
+                    .filter(|v| crate::bilibili::strip_bili_video_id(v).is_some())
+            };
+            if let Some(vid) = bili_vid {
+                if !skip_shared {
+                    bg.update_task(&key, "transcribe", "fetch", 0.08, "正在检查 B 站官方/AI 字幕…", false, None);
+                    if let Ok(Some(t)) = crate::bilibili::fetch_subtitle_transcript(&bg, &id, &vid).await {
+                        return Ok(t);
+                    }
+                }
+                if let Some(_bvid) = crate::bilibili::strip_bili_video_id(&vid) {
+                    if subcast_core::offline::find(&bg.subcast.data, &id)
+                        .or_else(|| subcast_core::offline::cached(&bg.subcast.data, &id))
+                        .is_none()
+                    {
+                        let dest = subcast_core::offline::cache_path(&bg.subcast.data, &id, "audio.m4a");
+                        bg.update_task(&key, "transcribe", "download", 0.15, "正在下载 B 站音频流用于语音识别…", false, None);
+                        crate::bilibili::download_audio_for_asr(&vid, &dest).await?;
+                    }
+                }
+            }
             let cloud=asr_cloud(&bg,&engine)?;
             let lang=if language.is_empty() {"auto"} else {&language};
             if cloud.is_none() && model==crate::cohere::ID {

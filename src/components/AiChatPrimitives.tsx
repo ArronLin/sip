@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (cleanup, computed, signal, Text, View), Clipboard from "nsh", Icons, SipSpinner, appStore.notify
- * [OUTPUT]: exports AiThinkingPill (with Work Rhythm Bar), AiQuestionNavRail, classifyRhythmStep, AiAnswerActionBar, AiSourceStack, AiComposerModeBar, AiFollowUpChips, parseImageCommand, detectImageIntent, extractAnswerSources, buildDiagramPromptFromAnswer
+ * [OUTPUT]: exports AiThinkingPill, AiQuestionNavRail, classifyRhythmStep, AiAnswerActionBar, AiSourceStack, AiComposerModeBar, AiFollowUpChips, parseImageCommand, detectImageIntent, extractAnswerSources, buildDiagramPromptFromAnswer
  * [POS]: Shared Designme.dev-inspired conversational AI primitives reused across ArticleReader, MediaCompanionPanel, and BookReaderInspector
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -269,7 +269,7 @@ function rhythmBarColor(kind: RhythmStepKind): string {
   }
 }
 
-/** Live Thinking / Status Pill with Cindy-style Work Rhythm Bar, tabular elapsed timer & expandable step trail. */
+/** Live Thinking / Status Pill with tabular elapsed timer & expandable step trail. */
 export function AiThinkingPill(props: {
   label: () => string;
   steps?: () => string[];
@@ -284,11 +284,6 @@ export function AiThinkingPill(props: {
   cleanup(() => clearInterval(timer));
 
   const stepList = computed(() => props.steps?.() ?? []);
-  const rhythmBars = computed(() =>
-    stepList()
-      .slice(-24)
-      .map((s) => classifyRhythmStep(s)),
-  );
 
   return (
     <View class="self-start rounded-2xl border border-border bg-card px-3.5 py-2.5 gap-1.5 max-w-[92%]">
@@ -302,22 +297,6 @@ export function AiThinkingPill(props: {
       >
         <SipSpinner size={13} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
         <Text class="text-[12px] font-medium text-foreground">{props.label()}</Text>
-        <If when={rhythmBars().length > 0}>
-          <View class="flex-row items-end gap-[2px] h-[14px] px-1">
-            <Each of={rhythmBars()}>
-              {(bar) => (
-                <View
-                  class="rounded-full"
-                  style={{
-                    width: 2,
-                    height: bar().height,
-                    backgroundColor: rhythmBarColor(bar().kind),
-                  }}
-                />
-              )}
-            </Each>
-          </View>
-        </If>
         <Text
           class="text-[11px] text-muted-foreground"
           style={{ fontVariant: ["tabular-nums"] }}
@@ -343,7 +322,7 @@ export function AiThinkingPill(props: {
                     class="rounded-full shrink-0"
                     style={{
                       width: 4,
-                      height: Math.max(4, Math.round(meta().height * 0.7)),
+                      height: 4,
                       backgroundColor: rhythmBarColor(meta().kind),
                     }}
                   />

@@ -101,6 +101,8 @@ import { SentenceAnalysisDialog, closeSentenceAnalysis, sentenceAnalysisVisible 
 import { WordCard, closeWordCard, wordCardVisible } from "./WordCard";
 import { Sidebar } from "./Sidebar";
 import { SocialLoginDialog } from "./SocialLoginDialog";
+import { BilibiliLoginDialog } from "./BilibiliLoginDialog";
+import { YouTubeLoginDialog } from "./YouTubeLoginDialog";
 import { SocialStreamView } from "./SocialStreamView";
 import { Splitter } from "./Splitter";
 import { StreamList } from "./StreamList";
@@ -661,6 +663,8 @@ export function SipShell(props: PosterOptions = {}) {
           if (cb) void cb();
         }}
       />
+      <YouTubeLoginDialog />
+      <BilibiliLoginDialog />
 
       {/* Magic Clipboard Smart Floating Capsule (appears silently when returning to Sip with a supported URL) */}
       <If when={magicClip()}>

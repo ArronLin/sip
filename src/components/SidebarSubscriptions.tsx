@@ -71,6 +71,7 @@ import {
 } from "../utils/sidebarOrder";
 import { resolveSocialMediaUrl } from "../utils/socialMeta";
 import { SIP_ACCENT } from "../utils/tokens";
+import { KubaiIcon } from "./KubaiIcon";
 import {
   openSubscriptionManager,
   resolveSiteFaviconUrl,
@@ -136,6 +137,7 @@ export interface SidebarSubscriptionsProps {
 export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
   const qiaomuCollectionOpen = signal(false);
   const expandedDivider = signal<string | null>(null);
+  const allSubsHovered = signal(false);
 
   const renamingFolder = signal<string | null>(null);
   const renameFolderInput = signal("");
@@ -1047,7 +1049,12 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
               .then((res) => {
                 if (res.sources.length > 0) qiaomuSources.set(res.sources);
                 if (activeChannel().mode === "qiaomu") void loadCurrentStream(false);
-                notify(`已同步「${divName}」${res.sync.count} 篇内容`);
+                const added = typeof res.sync.added === "number" ? res.sync.added : res.sync.count;
+                notify(
+                  added > 0
+                    ? `「${divName}」新增 ${added} 篇新内容`
+                    : `「${divName}」已是最新，暂无新内容`
+                );
               })
               .catch((err) => notify(`同步失败：${String(err)}`, "error"));
           },
@@ -1417,6 +1424,8 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       <View
         testID="sidebar-all-subs"
         onPress={() => void selectChannel({ mode: "all", label: "全部订阅" })}
+        onMouseEnter={() => allSubsHovered.set(true)}
+        onMouseLeave={() => allSubsHovered.set(false)}
         onContextMenu={(e) =>
           void Menu.popup(
             [
@@ -1437,11 +1446,14 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
         }
       >
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <Ico
-            icon={Layers}
-            size={13.5}
-            class={isAllSubsActive() ? SIP_ACCENT.text : "text-muted-foreground"}
-          />
+          <View style={{ flexShrink: 0, width: 15, height: 15 }} class="items-center justify-center">
+            <KubaiIcon
+              name="folder"
+              size={15}
+              active={isAllSubsActive}
+              hovered={allSubsHovered}
+            />
+          </View>
           <Text
             class={
               isAllSubsActive()

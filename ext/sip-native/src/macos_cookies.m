@@ -40,10 +40,14 @@ char *sip_read_wk_cookies_json(void) {
                     NSMutableArray *arr = [NSMutableArray arrayWithCapacity:cookies.count];
                     for (NSHTTPCookie *c in cookies) {
                         if (!c.name || !c.value || !c.domain) continue;
+                        long long exp = c.expiresDate ? (long long)llround([c.expiresDate timeIntervalSince1970]) : 0;
+                        if (exp < 0) exp = 0;
                         [arr addObject:@{
                             @"name": c.name,
                             @"value": c.value,
                             @"domain": c.domain,
+                            @"path": c.path ?: @"/",
+                            @"expires": @(exp),
                             @"httpOnly": @(c.isHTTPOnly),
                             @"secure": @(c.isSecure),
                         }];

@@ -685,7 +685,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state.rt.block_on(async {
                 if let Some(fid) = feed_id.filter(|s| !s.is_empty()) {
                     let existing = state.rss_db.lock().get_personal_feed(fid)?;
-                    let count = if let Some(ref f) = existing {
+                    let (count, added) = if let Some(ref f) = existing {
                         if f.feed_kind == "social" {
                             social::refresh_social_feed(&state, f).await?
                         } else {
@@ -695,11 +695,11 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                         rss_api::refresh_personal_feed(&state, fid).await?
                     };
                     let feeds = state.rss_read().list_personal_feeds()?;
-                    Ok::<Value, anyhow::Error>(json!({ "count": count, "personalFeeds": feeds }))
+                    Ok::<Value, anyhow::Error>(json!({ "count": count, "added": added, "personalFeeds": feeds }))
                 } else {
-                    let (ok, items) = rss_api::refresh_all_personal_feeds(&state).await?;
+                    let (ok, items, added) = rss_api::refresh_all_personal_feeds(&state).await?;
                     let feeds = state.rss_read().list_personal_feeds()?;
-                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items, "personalFeeds": feeds }))
+                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items, "added": added, "personalFeeds": feeds }))
                 }
             })?
         }
@@ -1098,6 +1098,96 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state
                 .rt
                 .block_on(media::resolve_video_stream(&state, video_id, mode, fresh))?
+        }
+        "/media/youtube-auth/status" => {
+            let signed_in = state
+                .rt
+                .block_on(tokio::task::spawn_blocking(crate::wk_cookies::youtube_signed_in))
+                .unwrap_or(false);
+            json!({ "signedIn": signed_in })
+        }
+        "/media/youtube-auth/refresh" => {
+            let signed_in = state
+                .rt
+                .block_on(tokio::task::spawn_blocking(crate::wk_cookies::youtube_signed_in))
+                .unwrap_or(false);
+            if signed_in {
+                subcast_core::asr::reset_cookie_hint();
+                subcast_core::asr::streams::clear();
+            }
+            json!({ "ok": true, "signedIn": signed_in })
+        }
+        "/media/youtube-auth/sign-out" => {
+            let cleared = state
+                .rt
+                .block_on(tokio::task::spawn_blocking(|| {
+                    crate::wk_cookies::clear_platform_wk_cookies("youtube")
+                }))
+                .unwrap_or(0);
+            subcast_core::asr::reset_cookie_hint();
+            subcast_core::asr::streams::clear();
+            json!({ "ok": true, "signedIn": false, "cleared": cleared })
+        }
+        "/media/youtube/search" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let mode = payload
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("channel");
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(16) as usize;
+            state
+                .rt
+                .block_on(crate::youtube::search(&state, query, mode, limit))?
+        }
+        "/media/youtube/subscriptions" => {
+            state
+                .rt
+                .block_on(crate::youtube::list_subscriptions(&state))?
+        }
+        "/media/bilibili-auth/status" | "/media/bilibili-auth/refresh" => {
+            state.rt.block_on(crate::bilibili::auth_status(&state))?
+        }
+        "/media/bilibili-auth/sign-out" => {
+            state
+                .rt
+                .block_on(tokio::task::spawn_blocking(crate::bilibili::logout))
+                .unwrap_or_else(|_| json!({ "ok": true, "signedIn": false }))
+        }
+        "/media/bilibili/search" => {
+            let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
+            let mode = payload
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("channel");
+            let limit = payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(16) as usize;
+            state
+                .rt
+                .block_on(crate::bilibili::search(&state, query, mode, limit))?
+        }
+        "/media/bilibili/followings" => {
+            let page = payload
+                .get("page")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as usize;
+            let page_size = payload
+                .get("pageSize")
+                .and_then(Value::as_u64)
+                .unwrap_or(50) as usize;
+            state
+                .rt
+                .block_on(crate::bilibili::list_followings(&state, page, page_size))?
+        }
+        "/labs/bluesky-filter" => {
+            if let Some(enabled) = payload.get("enabled").and_then(Value::as_bool) {
+                social::set_bluesky_filter_bypassed(&state, enabled)?;
+            }
+            json!({ "bypassBlueskyFilter": social::bluesky_filter_bypassed(&state) })
         }
         "/media/transcript/fetch" => {
             let id = payload
@@ -2385,13 +2475,13 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                         .lock()
                         .get_personal_feed(fid)?
                         .ok_or_else(|| anyhow!("动态订阅源不存在：{fid}"))?;
-                    let count = social::refresh_social_feed(&state, &feed).await?;
+                    let (count, added) = social::refresh_social_feed(&state, &feed).await?;
                     let feeds = state.rss_read().list_personal_feeds()?;
-                    Ok::<Value, anyhow::Error>(json!({ "count": count, "personalFeeds": feeds }))
+                    Ok::<Value, anyhow::Error>(json!({ "count": count, "added": added, "personalFeeds": feeds }))
                 } else {
-                    let (ok, items) = social::refresh_all_social_feeds(&state).await?;
+                    let (ok, items, added) = social::refresh_all_social_feeds(&state).await?;
                     let feeds = state.rss_read().list_personal_feeds()?;
-                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items, "personalFeeds": feeds }))
+                    Ok::<Value, anyhow::Error>(json!({ "feeds": ok, "items": items, "added": added, "personalFeeds": feeds }))
                 }
             })?
         }

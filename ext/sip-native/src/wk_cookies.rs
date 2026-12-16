@@ -1,10 +1,14 @@
 /**
  * [INPUT]: depends on src/macos_cookies.m C ABI on macOS and serde/serde_json
- * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, fetch_page_via_wkwebview, and extract_platform_cookie for X (auth_token + ct0), Weibo (SUB + SUBP), Jike (x-jike-access-token), Zhihu (z_c0), and Xiaohongshu (web_session + full XHS cookies)
+ * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, fetch_page_via_wkwebview, extract_platform_cookie (X/Weibo/Jike/Zhihu/Xiaohongshu/Bilibili), Bilibili session helpers (bilibili_signed_in, extract_bilibili_cookie), and YouTube WebKit session bridge (has_youtube_login_cookies, youtube_signed_in, extract_youtube_cookie_header, format_youtube_netscape_jar, write_youtube_temp_cookie_file)
  * [POS]: Native WebKit cookie bridge in ext/sip-native powering one-click in-app X/Weibo/Jike login without DevTools or Keychain prompts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use serde::Deserialize;
+
+fn default_cookie_path() -> String {
+    "/".to_string()
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +16,10 @@ pub struct WkCookieItem {
     pub name: String,
     pub value: String,
     pub domain: String,
+    #[serde(default = "default_cookie_path")]
+    pub path: String,
+    #[serde(default)]
+    pub expires: i64,
     #[serde(default)]
     pub http_only: bool,
     #[serde(default)]
@@ -151,6 +159,8 @@ pub fn clear_platform_wk_cookies(platform: &str) -> i32 {
         "jike" => ffi::clear_domains("okjike.com,ruguoapp.com"),
         "zhihu" => ffi::clear_domains("zhihu.com,zhuanlan.zhihu.com"),
         "xiaohongshu" => ffi::clear_domains("xiaohongshu.com,www.xiaohongshu.com,edith.xiaohongshu.com"),
+        "youtube" => ffi::clear_domains("youtube.com,google.com"),
+        "bilibili" => ffi::clear_domains("bilibili.com,www.bilibili.com,api.bilibili.com,passport.bilibili.com,space.bilibili.com"),
         _ => 0,
     }
 }
@@ -265,8 +275,181 @@ pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Opti
             }
             Some(parts.join("; "))
         }
+        "bilibili" => {
+            let sess = pick_cookie(cookies, "SESSDATA", &["bilibili.com", "www.bilibili.com", "api.bilibili.com"])?;
+            if sess.len() < 12 {
+                return None;
+            }
+            let mut parts = vec![format!("SESSDATA={sess}")];
+            let mut seen = std::collections::HashSet::new();
+            seen.insert("SESSDATA".to_string());
+            for extra in [
+                "bili_jct",
+                "DedeUserID",
+                "DedeUserID__ckMd5",
+                "buvid3",
+                "buvid4",
+                "b_nut",
+                "sid",
+                "bili_ticket",
+                "bili_ticket_expires",
+            ] {
+                if let Some(val) = pick_cookie(cookies, extra, &["bilibili.com", "www.bilibili.com"]) {
+                    if seen.insert(extra.to_string()) {
+                        parts.push(format!("{extra}={val}"));
+                    }
+                }
+            }
+            Some(parts.join("; "))
+        }
         _ => None,
     }
+}
+
+fn is_youtube_or_google_domain(domain: &str) -> bool {
+    domain_matches(domain, "youtube.com") || domain_matches(domain, "google.com")
+}
+
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Returns true iff Sip's shared WKWebView cookie store holds an active YouTube login session.
+pub fn has_youtube_login_cookies(cookies: &[WkCookieItem]) -> bool {
+    let now = now_unix_secs();
+    let active = |c: &WkCookieItem| c.expires == 0 || c.expires > now;
+    let has_login = cookies.iter().any(|c| {
+        c.name == "LOGIN_INFO"
+            && !c.value.trim().is_empty()
+            && domain_matches(&c.domain, "youtube.com")
+            && active(c)
+    });
+    let has_auth = cookies.iter().any(|c| {
+        matches!(
+            c.name.as_str(),
+            "SAPISID" | "__Secure-3PAPISID" | "SID" | "__Secure-1PSID"
+        ) && !c.value.trim().is_empty()
+            && domain_matches(&c.domain, "youtube.com")
+            && active(c)
+    });
+    has_login && has_auth
+}
+
+pub fn youtube_signed_in() -> bool {
+    has_youtube_login_cookies(&read_all_wk_cookies())
+}
+
+/// Extracts a Cookie header string for `www.youtube.com` requests when signed in.
+pub fn extract_youtube_cookie_header() -> Option<String> {
+    let cookies = read_all_wk_cookies();
+    if !has_youtube_login_cookies(&cookies) {
+        return None;
+    }
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let mut parts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for c in &cookies {
+        if !domain_matches(&c.domain, "youtube.com") {
+            continue;
+        }
+        if c.expires != 0 && c.expires <= now_secs {
+            continue;
+        }
+        let name = c.name.trim();
+        let val = c.value.trim();
+        if name.is_empty() || val.is_empty() || !seen.insert(name.to_string()) {
+            continue;
+        }
+        parts.push(format!("{name}={val}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("; "))
+    }
+}
+
+pub fn extract_bilibili_cookie() -> Option<String> {
+    extract_platform_cookie("bilibili", &read_all_wk_cookies())
+}
+
+pub fn bilibili_signed_in() -> bool {
+    extract_bilibili_cookie().is_some()
+}
+
+/// Formats YouTube + Google WebKit cookies into a Netscape cookie jar for `yt-dlp --cookies`.
+pub fn format_youtube_netscape_jar(cookies: &[WkCookieItem]) -> String {
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    for c in cookies {
+        if !is_youtube_or_google_domain(&c.domain) || c.name.trim().is_empty() {
+            continue;
+        }
+        let raw_domain = c.domain.trim().trim_start_matches('.');
+        let host_only = c.name.starts_with("__Host-")
+            || raw_domain.starts_with("www.")
+            || raw_domain.starts_with("accounts.")
+            || raw_domain.starts_with("m.");
+        let (out_domain, include_subdomains) = if host_only {
+            (raw_domain.to_string(), false)
+        } else {
+            (format!(".{raw_domain}"), true)
+        };
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], "");
+        let path = if c.path.trim().is_empty() { "/" } else { c.path.trim() };
+        out.push_str(&format!(
+            "{}{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            if c.http_only { "#HttpOnly_" } else { "" },
+            out_domain,
+            if include_subdomains { "TRUE" } else { "FALSE" },
+            clean(path),
+            if c.secure { "TRUE" } else { "FALSE" },
+            c.expires.max(0),
+            clean(&c.name),
+            clean(&c.value),
+        ));
+    }
+    out
+}
+
+/// Writes a private (`0600`) temporary Netscape cookie jar for one `yt-dlp` job, or `None` when not signed in.
+/// Caller (`subcast-core`) deletes the file immediately after the job ends.
+pub fn write_youtube_temp_cookie_file() -> Option<std::path::PathBuf> {
+    let cookies = read_all_wk_cookies();
+    if !has_youtube_login_cookies(&cookies) {
+        return None;
+    }
+    let text = format_youtube_netscape_jar(&cookies);
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "sip-yt-{}-{}-{}.txt",
+        std::process::id(),
+        now_unix_secs(),
+        seq
+    ));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .ok()?;
+        f.write_all(text.as_bytes()).ok()?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, text).ok()?;
+    }
+    Some(path)
 }
 
 #[cfg(test)]
@@ -278,6 +461,8 @@ mod tests {
             name: name.into(),
             value: value.into(),
             domain: domain.into(),
+            path: "/".into(),
+            expires: 0,
             http_only,
             secure: true,
         }
@@ -355,5 +540,25 @@ mod tests {
         assert!(header.contains("web_session=040069b1a2c3d4e5f6070809"));
         assert!(header.contains("a1=190a1b2c3d4e5"));
         assert!(header.contains("webId=wid123"));
+    }
+
+    #[test]
+    fn detects_and_formats_youtube_netscape_cookies() {
+        let guest = vec![mk("VISITOR_INFO1_LIVE", "abc", ".youtube.com", true)];
+        assert!(!has_youtube_login_cookies(&guest));
+
+        let authed = vec![
+            mk("LOGIN_INFO", "AFmmF2swRQIhALtest", ".youtube.com", true),
+            mk("SAPISID", "sapisid_test_val", ".youtube.com", false),
+            mk("SID", "google_sid", ".google.com", false),
+            mk("other", "ignore_me", ".example.com", false),
+        ];
+        assert!(has_youtube_login_cookies(&authed));
+        let jar = format_youtube_netscape_jar(&authed);
+        assert!(jar.starts_with("# Netscape HTTP Cookie File\n"));
+        assert!(jar.contains("#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tAFmmF2swRQIhALtest\n"));
+        assert!(jar.contains(".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\tsapisid_test_val\n"));
+        assert!(jar.contains(".google.com\tTRUE\t/\tTRUE\t0\tSID\tgoogle_sid\n"));
+        assert!(!jar.contains("example.com"));
     }
 }

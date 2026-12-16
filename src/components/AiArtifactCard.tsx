@@ -1,19 +1,20 @@
 /**
- * [INPUT]: depends on Clipboard/signal/Text/View from "nsh", TextView from "nsh/base", aiArtifacts (AiArtifact, MindMapNode, splitAiArtifactSegments), appStore (notify, openAiArtifactModal), tokens (SIP_ACCENT), Icons, SipTooltip, AiChatEmptyIntro (AiStreamCaret)
+ * [INPUT]: depends on Clipboard/signal/Text/View from "nsh", TextView from "nsh/base", aiArtifacts (AiArtifact, MindMapNode, splitAiArtifactSegments), appStore (notify, openAiArtifactModal, sipSettings), bookStore (bookAppearance, bookServer), fonts (resolveBookWebFont), tokens (SIP_ACCENT), Icons, SipTooltip, AiChatEmptyIntro (AiStreamCaret)
  * [OUTPUT]: exports AiArtifactCard (inline interactive preview card for mindmap/svg/html artifacts inside AI chat bubbles) and AiArtifactMessage (drop-in Markdown + Artifact renderer for Article, Media, and Book AI Q&A)
  * [POS]: Shared AI Artifact presentation layer mounted inside all 3 AI chat panels; clicking expand opens global AiArtifactModal
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Clipboard, colorScheme, Image, signal, Text, View, WebView } from "nsh";
 import { TextView } from "nsh/base";
-import { notify, openAiArtifactModal } from "../store/appStore";
-import { bookServer } from "../store/bookStore";
+import { notify, openAiArtifactModal, sipSettings } from "../store/appStore";
+import { bookAppearance, bookServer } from "../store/bookStore";
 import {
   buildArtifactCanvasHtml,
   splitAiArtifactSegments,
   type AiArtifact,
   type MindMapNode,
 } from "../utils/aiArtifacts";
+import { resolveBookWebFont } from "../utils/fonts";
 import { repairStreamingMarkdown } from "../utils/streamingMarkdown";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
 import { AiStreamCaret } from "./AiChatEmptyIntro";
@@ -119,14 +120,14 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
     const art = props.artifact();
     if (art.kind === "mindmap" && art.mindmap) {
       if (art.streaming) {
-        return `正在梳理结构… 已生成 ${art.mindmap.nodeCount} 个节点`;
+        return `思维导图 · 已生成 ${art.mindmap.nodeCount} 节点`;
       }
-      return `${art.mindmap.branchCount} 个分支 · ${art.mindmap.nodeCount} 个节点`;
+      return `思维导图 · ${art.mindmap.branchCount} 分支 · ${art.mindmap.nodeCount} 节点`;
     }
     if (art.streaming) {
       return `正在构建${kindLabel()}…`;
     }
-    return "可点击放大交互、缩放与导出";
+    return `${kindLabel()} · 点击放大交互与导出`;
   };
 
   const branches = (): MindMapNode[] =>
@@ -147,16 +148,9 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
             <Ico icon={kindIcon()} size={13} class="text-[#D4631E] dark:text-[#F08C4B]" />
           </View>
           <View class="min-w-0 flex-1 gap-0.5">
-            <View class="flex-row items-center gap-1.5 min-w-0">
-              <Text class="text-[12.5px] font-semibold text-foreground shrink line-clamp-1">
-                {props.artifact().title}
-              </Text>
-              <View class="rounded-md bg-muted px-1.5 py-0.5 shrink-0">
-                <Text class="text-[10px] font-medium text-muted-foreground">
-                  {kindLabel()}
-                </Text>
-              </View>
-            </View>
+            <Text class="text-[12.5px] font-semibold text-foreground line-clamp-1">
+              {props.artifact().title}
+            </Text>
             <Text class="text-[11px] text-muted-foreground line-clamp-1">
               {metaLine()}
             </Text>
@@ -168,7 +162,7 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
             role="button"
             onPress={() => void copySource()}
             style={{ cursor: "pointer" }}
-            class="h-7 px-2 rounded-lg border border-border bg-card flex-row items-center gap-1 hover:bg-accent active:opacity-75"
+            class="h-7 w-7 rounded-lg border border-border bg-card items-center justify-center hover:bg-accent active:opacity-75"
           >
             <SipTooltip
               label={() =>
@@ -181,12 +175,9 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
             />
             <Ico
               icon={copied() ? Check : Copy}
-              size={12}
+              size={12.5}
               class={copied() ? "text-[#2D7A56]" : "text-muted-foreground"}
             />
-            <Text class="text-[11px] font-medium text-muted-foreground">
-              {copied() ? "已复制" : "复制"}
-            </Text>
           </View>
 
           <If when={!props.artifact().streaming}>
@@ -195,11 +186,11 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
               role="button"
               onPress={openFullscreen}
               style={{ cursor: "pointer", backgroundColor: SIP_ACCENT.mark }}
-              class="h-7 px-2.5 rounded-lg flex-row items-center gap-1 hover:opacity-90 active:opacity-75"
+              class="h-7 px-2 rounded-lg flex-row items-center gap-1 hover:opacity-90 active:opacity-75"
             >
-              <SipTooltip label="在全屏画布中交互查看与导出" />
+              <SipTooltip label="全屏交互查看与导出" />
               <Ico icon={Maximize2} size={11.5} class="text-white" />
-              <Text class="text-[11px] font-semibold text-white">放大查看</Text>
+              <Text class="text-[11px] font-semibold text-white">放大</Text>
             </View>
           </If>
         </View>
@@ -260,7 +251,15 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
                     props.artifact(),
                     activeThemePalette(),
                     colorScheme() === "dark",
-                    bookServer()?.baseUrl
+                    bookServer()?.baseUrl,
+                    {
+                      fontFamily: sipSettings().fontFamily,
+                      ...resolveBookWebFont(
+                        sipSettings().fontFamily,
+                        bookAppearance(),
+                        bookServer()?.baseUrl
+                      ),
+                    }
                   )}
                   class="w-full h-full"
                 />

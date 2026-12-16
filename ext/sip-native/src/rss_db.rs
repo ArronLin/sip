@@ -1595,11 +1595,16 @@ impl RssDb {
         Ok(feeds.into_iter().find(|f| f.id == id))
     }
 
-    pub fn upsert_articles(&mut self, articles: &[RssArticle]) -> Result<()> {
+    pub fn upsert_articles(&mut self, articles: &[RssArticle]) -> Result<usize> {
         let now = chrono::Utc::now().timestamp_millis();
         let tx = self.conn.transaction()?;
-        for a in articles {
-            tx.execute(
+        let mut added = 0usize;
+        {
+            let mut exists_stmt =
+                tx.prepare_cached("SELECT 1 FROM articles WHERE id = ?1 LIMIT 1")?;
+            for a in articles {
+                let existed = exists_stmt.exists(params![a.id])?;
+                tx.execute(
                 "INSERT INTO articles(
                     id, source_id, source_name, origin, title, title_zh, summary, link,
                     image, audio_url, video_url, published, published_ts,
@@ -1673,10 +1678,14 @@ impl RssDb {
                     now,
                     a.social_meta_json
                 ],
-            )?;
+                )?;
+                if !existed {
+                    added += 1;
+                }
+            }
         }
         tx.commit()?;
-        Ok(())
+        Ok(added)
     }
 
     pub fn update_article_versions(
@@ -3057,5 +3066,49 @@ fn list_articles_paged_returns_disjoint_pages_and_reaches_deep_archive() -> Resu
     assert_eq!(seen.len(), total);
     // Earliest article (#0) previously truncated beyond 120/200 cap is now reachable on page 3!
     assert_eq!(p3.last().unwrap().id, "bm-art-000");
+    Ok(())
+}
+
+#[test]
+fn upsert_articles_returns_exact_newly_inserted_count() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "sip-upsert-added-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let mut db = RssDb::open(&dir)?;
+    let make = |id: &str, title: &str| RssArticle {
+        id: id.into(),
+        source_id: "src-qiaomu".into(),
+        source_name: "今日精选".into(),
+        origin: "qiaomu".into(),
+        title: title.into(),
+        summary: "测试".into(),
+        link: format!("https://example.com/{id}"),
+        published_ts: 1_700_000_000_000,
+        ..Default::default()
+    };
+
+    // First batch with duplicate inside the same slice -> 2 distinct newly inserted
+    let first = db.upsert_articles(&[
+        make("a-1", "标题 1"),
+        make("a-2", "标题 2"),
+        make("a-1", "标题 1 更新"),
+    ])?;
+    assert_eq!(first, 2);
+
+    // Second batch with only existing IDs -> 0 newly inserted
+    let second = db.upsert_articles(&[
+        make("a-1", "标题 1 再更新"),
+        make("a-2", "标题 2 更新"),
+    ])?;
+    assert_eq!(second, 0);
+
+    // Mixed batch (1 existing + 1 brand new) -> 1 newly inserted
+    let third = db.upsert_articles(&[
+        make("a-2", "标题 2"),
+        make("a-3", "标题 3"),
+    ])?;
+    assert_eq!(third, 1);
+
     Ok(())
 }

@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on Clipboard/colorScheme/effect/signal/Text/View/WebView/type WebViewRef from "nsh", sipApi (savePoster, saveArtifactHtml), appStore (aiArtifactModal, closeAiArtifactModal, notify, notifyFileSaved), bookStore (bookServer), aiArtifacts (buildArtifactCanvasHtml), tokens (activeThemePalette), Icons, SipButton, SipDialog, SipTooltip
+ * [INPUT]: depends on Clipboard/colorScheme/effect/signal/Text/View/WebView/type WebViewRef from "nsh", sipApi (savePoster, saveArtifactHtml), appStore (aiArtifactModal, closeAiArtifactModal, notify, notifyFileSaved, sipSettings), bookStore (bookAppearance, bookServer), aiArtifacts (buildArtifactCanvasHtml), fonts (resolveBookWebFont), tokens (activeThemePalette), Icons, SipButton, SipDialog, SipTooltip
  * [OUTPUT]: exports AiArtifactModal fullscreen interactive WKWebView canvas for AI-generated mindmap, svg, and interactive html artifacts with zoom/pan/expand-collapse, podcast timestamp seeking, PNG/Clipboard export, and standalone HTML / OpenArtifacts export
  * [POS]: Mounted globally in SipShell alongside PosterModal and MediaLightbox; opened by AiArtifactCard from Article, Media, and Book AI Q&A
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -20,9 +20,11 @@ import {
   closeAiArtifactModal,
   notify,
   notifyFileSaved,
+  sipSettings,
 } from "../store/appStore";
-import { bookServer } from "../store/bookStore";
+import { bookAppearance, bookServer } from "../store/bookStore";
 import { buildArtifactCanvasHtml } from "../utils/aiArtifacts";
+import { resolveBookWebFont } from "../utils/fonts";
 import { activeThemePalette } from "../utils/tokens";
 import {
   Check,
@@ -69,7 +71,12 @@ export function AiArtifactModal() {
     const pal = activeThemePalette();
     const isDark = colorScheme() === "dark";
     const baseUrl = bookServer()?.baseUrl;
-    return buildArtifactCanvasHtml(art, pal, isDark, baseUrl);
+    const fontFamily = sipSettings().fontFamily;
+    const webFont = resolveBookWebFont(fontFamily, bookAppearance(), baseUrl);
+    return buildArtifactCanvasHtml(art, pal, isDark, baseUrl, {
+      fontFamily,
+      ...webFont,
+    });
   };
 
   effect(() => {

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on state::SipState, book_db::{sha256_bytes, supported_book_format, BookItem}, book_discovery::import_downloaded_book, book_tools::import_book_from_path, kindle_sync::expand_tilde, reqwest, regex, serde_json
- * [OUTPUT]: exports search_book_metadata (Douban + Google Books + Open Library), apply_book_metadata (with cover download & persistence), and scan_watch_folder (多目录扫描、按内容去重和增量检查)
+ * [OUTPUT]: exports search_book_metadata (Douban + Google Books + Open Library), apply_book_metadata (with cover download & persistence), and scan_watch_folder (多目录及子文件夹递归扫描、按内容去重和增量检查)
  * [POS]: Multi-source book metadata enrichment and local watch-folder auto-import engine for Sip Bookshelf
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -14,6 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -570,6 +571,76 @@ pub async fn apply_book_metadata(state: &SipState, payload: &Value) -> Result<Va
     }))
 }
 
+const MAX_WATCH_DEPTH: usize = 16;
+
+fn should_skip_watch_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|v| v.to_str()) else {
+        return true;
+    };
+    if name.starts_with('.') {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "node_modules" | "__pycache__" | "target"
+    ) || lower.ends_with(".app")
+        || lower.ends_with(".pkg")
+        || lower.ends_with(".framework")
+        || lower.ends_with(".bundle")
+        || lower.ends_with(".photoslibrary")
+}
+
+/// Recursively collects supported book files under `root` (up to `MAX_WATCH_DEPTH`).
+/// Returns `false` only when `root` itself cannot be opened.
+fn collect_watch_folder_books(root: &Path, out: &mut std::collections::BTreeSet<PathBuf>) -> bool {
+    let Ok(root_entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    if let Ok(canon) = std::fs::canonicalize(root) {
+        visited_dirs.insert(canon);
+    }
+    let mut stack: Vec<(std::fs::ReadDir, usize)> = vec![(root_entries, 0)];
+    while let Some((entries, depth)) = stack.pop() {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+            {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                if depth >= MAX_WATCH_DEPTH || should_skip_watch_dir(&path) {
+                    continue;
+                }
+                if let Ok(canon) = std::fs::canonicalize(&path) {
+                    if !visited_dirs.insert(canon) {
+                        continue;
+                    }
+                }
+                if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                    stack.push((sub_entries, depth + 1));
+                }
+            } else if (ft.is_file() || (ft.is_symlink() && path.is_file()))
+                && path
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .and_then(supported_book_format)
+                    .is_some()
+            {
+                out.insert(path);
+            }
+        }
+    }
+    true
+}
+
 // 同一时间只允许一次批量导入。旧版单目录保持可读。
 pub async fn scan_watch_folder(state: &SipState, folder_override: Option<&str>) -> Result<Value> {
     static SCAN:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
@@ -585,13 +656,8 @@ pub async fn scan_watch_folder(state: &SipState, folder_override: Option<&str>) 
     let mut candidates=std::collections::BTreeSet::new();
     for folder in &folders {
         let dir=expand_tilde(folder);
-        let Ok(entries)=std::fs::read_dir(&dir) else {unavailable.push(folder);continue};
-        for entry in entries.flatten() {
-            let path=entry.path();
-            if entry.file_type().is_ok_and(|t|t.is_file()) &&
-                path.extension().and_then(|v|v.to_str()).and_then(supported_book_format).is_some() {
-                candidates.insert(path);
-            }
+        if !collect_watch_folder_books(&dir, &mut candidates) {
+            unavailable.push(folder);
         }
     }
     if !folders.is_empty() && unavailable.len()==folders.len(){return Err(anyhow!("无法打开文件夹，请检查路径和权限"));}
@@ -730,5 +796,57 @@ mod tests {
         assert_eq!(c.isbn, "9787521741124");
         assert!(c.description.contains("判断力"));
         assert_eq!(c.tags, vec!["投资", "哲学"]);
+    }
+
+    #[test]
+    fn collect_watch_folder_books_recurses_subfolders_and_skips_hidden() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "sip-watch-recurse-{}-{stamp}",
+            std::process::id()
+        ));
+        let sub1 = root.join("哲学");
+        let sub2 = sub1.join("经典");
+        let hidden = root.join(".hidden");
+        let app_bundle = root.join("Fake.app");
+        std::fs::create_dir_all(&sub2).unwrap();
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::create_dir_all(&app_bundle).unwrap();
+
+        let top_book = root.join("top.epub");
+        let nested_pdf = sub1.join("nested.pdf");
+        let deep_txt = sub2.join("deep.txt");
+        let ignored_jpg = sub2.join("cover.jpg");
+        let hidden_book = hidden.join("secret.epub");
+        let hidden_file = root.join(".draft.epub");
+        let bundle_book = app_bundle.join("inside.epub");
+
+        for p in [
+            &top_book,
+            &nested_pdf,
+            &deep_txt,
+            &ignored_jpg,
+            &hidden_book,
+            &hidden_file,
+            &bundle_book,
+        ] {
+            std::fs::write(p, b"sample").unwrap();
+        }
+
+        let mut found = std::collections::BTreeSet::new();
+        assert!(collect_watch_folder_books(&root, &mut found));
+        assert!(found.contains(&top_book));
+        assert!(found.contains(&nested_pdf));
+        assert!(found.contains(&deep_txt));
+        assert!(!found.contains(&ignored_jpg));
+        assert!(!found.contains(&hidden_book));
+        assert!(!found.contains(&hidden_file));
+        assert!(!found.contains(&bundle_book));
+        assert_eq!(found.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -295,18 +295,63 @@ export function CommandModal() {
           })
       : Promise.resolve();
 
-    const mediaPromise = sipApi
-      .searchMedia(q)
-      .then((mRes) => {
+    const mediaPromise = Promise.all([
+      sipApi.searchMedia(q).catch((e) => ({
+        results: [] as MediaSearchResult[],
+        warning: String(e) as string | null,
+      })),
+      sipApi.bilibiliSearch(q, "channel", 8).catch(() => ({ results: [], signedIn: false })),
+      sipApi.youtubeSearch(q, "channel", 8).catch(() => ({ results: [], signedIn: false })),
+    ])
+      .then(([mRes, biliRes, ytRes]) => {
         if (seq !== searchSeq) return;
-        liveMediaResults.set(mRes.results ?? []);
-        mediaWarning.set(mRes.warning ?? null);
-      })
-      .catch((e) => {
-        if (seq === searchSeq) {
-          liveMediaResults.set([]);
-          mediaWarning.set(String(e));
+        const merged: MediaSearchResult[] = [];
+        const seen = new Set<string>();
+        const pushRow = (row: MediaSearchResult) => {
+          const key = row.feedUrl.trim().toLowerCase().replace(/\/+$/, "");
+          if (!key || seen.has(key)) return;
+          seen.add(key);
+          merged.push(row);
+        };
+        for (const b of biliRes.results ?? []) {
+          pushRow({
+            title: b.title,
+            origTitle: b.title,
+            author: b.author,
+            intro: b.intro ?? "",
+            cover: b.cover ?? null,
+            feedUrl: b.feedUrl,
+            genre: "B 站 UP 主",
+            episodes: b.episodes ?? null,
+            source: "bilibili",
+            isVideo: true,
+            hasDeep: false,
+            curated: false,
+            subscribed: b.subscribed,
+          });
         }
+        for (const y of ytRes.results ?? []) {
+          pushRow({
+            title: y.title,
+            origTitle: y.title,
+            author: y.author,
+            intro: y.intro ?? "",
+            cover: y.cover ?? null,
+            feedUrl: y.feedUrl,
+            genre: "YouTube 频道",
+            episodes: null,
+            source: "youtube",
+            isVideo: true,
+            hasDeep: false,
+            curated: false,
+            subscribed: y.subscribed,
+          });
+        }
+        for (const r of mRes.results ?? []) {
+          pushRow(r);
+        }
+        liveMediaResults.set(merged);
+        mediaWarning.set(merged.length > 0 ? null : (mRes.warning ?? null));
       })
       .finally(() => {
         if (seq === searchSeq) searchingMedia.set(false);

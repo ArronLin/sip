@@ -171,7 +171,6 @@ export function isLikelySocialUrl(input: string): boolean {
     s.includes("xhslink.com/") ||
     s.includes("threads.net/") ||
     s.includes("threads.com/") ||
-    s.includes("space.bilibili.com/") ||
     s.includes("rsshub.app/") ||
     s.includes("rsshub.")
   );
@@ -183,6 +182,9 @@ export function isLikelyMediaUrl(input: string): boolean {
   return (
     s.includes("youtube.com") ||
     s.includes("youtu.be") ||
+    s.includes("bilibili.com") ||
+    s.includes("b23.tv") ||
+    /^bv[0-9a-z]{10}$/i.test(s) ||
     s.includes("podcasts.apple.com") ||
     s.includes("xiaoyuzhoufm.com") ||
     s.includes("xyzfm.space") ||

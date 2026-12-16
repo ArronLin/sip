@@ -283,7 +283,12 @@ export function mergeRemoteDiscoverCandidates(params: {
 
   for (const r of params.mediaResults) {
     const sub = isDiscoverSubscribed(r.feedUrl, "media", params.shows, params.feeds);
-    const sourceLabel = r.source === "youtube" ? "YouTube 频道" : "播客 · Apple";
+    const sourceLabel =
+      r.source === "bilibili"
+        ? "B 站 UP 主"
+        : r.source === "youtube"
+          ? "YouTube 频道"
+          : "播客 · Apple";
     const metaTail = r.author && r.author !== r.title ? ` · ${r.author}` : "";
     pushUnique({
       id: `media-${r.source}-${normDiscoverUrl(r.feedUrl)}`,
@@ -333,7 +338,11 @@ export function buildLinkDirectSpec(rawInput: string, showSocial: boolean): Link
             kind: "media",
             input: normalizedUrl,
             title: raw,
-            isVideo: raw.toLowerCase().includes("youtube"),
+            isVideo:
+              raw.toLowerCase().includes("youtube") ||
+              raw.toLowerCase().includes("bilibili") ||
+              raw.toLowerCase().includes("b23.tv") ||
+              /^bv[0-9a-z]{10}$/i.test(raw),
           }
         : { kind: "rss", url: normalizedUrl, title: raw };
 

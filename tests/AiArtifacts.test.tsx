@@ -101,8 +101,13 @@ test("buildArtifactCanvasHtml 与提示词模板生成自包含离线画布", ()
   const art = segs.find((s) => s.kind === "artifact");
   expect(Boolean(art)).toBe(true);
   if (art && art.kind === "artifact") {
-    const html = buildArtifactCanvasHtml(art.artifact, SIP_THEMES[0].light, false);
+    const html = buildArtifactCanvasHtml(art.artifact, SIP_THEMES[0].light, false, "http://127.0.0.1:4321", {
+      fontFamily: "Noto Serif SC",
+    });
     expect(html).toContain("LXGW WenKai");
+    expect(html).toContain('"Noto Serif SC"');
+    expect(html).toContain("/fonts/wenkai.ttf");
+    expect(html).toContain("collapseToDepth(DATA.tree, 1)");
     expect(html).toContain("exportPng");
     expect(html).toContain("测试导图");
   }

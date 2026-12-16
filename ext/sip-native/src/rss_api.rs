@@ -319,6 +319,7 @@ pub async fn sync_qiaomu_sources(state: &SipState) -> Result<Vec<QiaomuSource>> 
 #[serde(rename_all = "camelCase")]
 pub struct QiaomuSyncResult {
     pub count: usize,
+    pub added: usize,
     pub has_more: bool,
     pub next_cursor: Option<String>,
 }
@@ -364,7 +365,7 @@ pub async fn sync_qiaomu_entries(
         }
     }
     let count = parsed.len();
-    state.rss_db.lock().upsert_articles(&parsed)?;
+    let added = state.rss_db.lock().upsert_articles(&parsed)?;
     let has_more = resp.get("hasMore").and_then(Value::as_bool).unwrap_or(false);
     let next_cursor = resp
         .get("nextCursor")
@@ -372,6 +373,7 @@ pub async fn sync_qiaomu_entries(
         .map(String::from);
     Ok(QiaomuSyncResult {
         count,
+        added,
         has_more,
         next_cursor,
     })
@@ -398,6 +400,7 @@ pub async fn sync_qiaomu_divider_entries(
     if matching.is_empty() {
         return Ok(QiaomuSyncResult {
             count: 0,
+            added: 0,
             has_more: false,
             next_cursor: None,
         });
@@ -451,11 +454,14 @@ pub async fn sync_qiaomu_divider_entries(
         }
     }
     let count = all_parsed.len();
-    if count > 0 {
-        state.rss_db.lock().upsert_articles(&all_parsed)?;
-    }
+    let added = if count > 0 {
+        state.rss_db.lock().upsert_articles(&all_parsed)?
+    } else {
+        0
+    };
     Ok(QiaomuSyncResult {
         count,
+        added,
         has_more: false,
         next_cursor: None,
     })
@@ -986,7 +992,7 @@ pub async fn subscribe_personal_feed(
     Ok((feed, count))
 }
 
-pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<usize> {
+pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<(usize, usize)> {
     let feed = state
         .rss_db
         .lock()
@@ -998,9 +1004,9 @@ pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<us
             let (_, _, articles) = parse_feed_xml(&feed.id, &feed.url, &feed.title, &text)?;
             let count = articles.len();
             let mut db = state.rss_db.lock();
-            db.upsert_articles(&articles)?;
+            let added = db.upsert_articles(&articles)?;
             db.set_personal_feed_error(&feed.id, None)?;
-            Ok(count)
+            Ok((count, added))
         }
         Ok(resp) => {
             let msg = format!("HTTP {}", resp.status().as_u16());
@@ -1015,7 +1021,7 @@ pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<us
     }
 }
 
-pub async fn refresh_all_personal_feeds(state: &SipState) -> Result<(usize, usize)> {
+pub async fn refresh_all_personal_feeds(state: &SipState) -> Result<(usize, usize, usize)> {
     let feeds: Vec<PersonalFeed> = state
         .rss_db
         .lock()
@@ -1025,13 +1031,15 @@ pub async fn refresh_all_personal_feeds(state: &SipState) -> Result<(usize, usiz
         .collect();
     let mut ok = 0usize;
     let mut total_items = 0usize;
+    let mut total_added = 0usize;
     for feed in feeds {
-        if let Ok(n) = refresh_personal_feed(state, &feed.id).await {
+        if let Ok((n, added)) = refresh_personal_feed(state, &feed.id).await {
             ok += 1;
             total_items += n;
+            total_added += added;
         }
     }
-    Ok((ok, total_items))
+    Ok((ok, total_items, total_added))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -76,6 +76,7 @@ import { SettingsObsidianSection, showFolderDialog } from "./SettingsObsidianPan
 import { SipButton } from "./SipButton";
 import { SipTooltip } from "./SipTooltip";
 import { PreviewDrawer } from "./PreviewDrawer";
+import { VideoPlatformHub } from "./VideoPlatformHub";
 import { JikeFollowsDialog, WeiboFollowsDialog, ZhihuFollowsDialog } from "./JikeFollowsDialog";
 
 type DiscoverTab = "overview" | "books" | "media" | "social" | "qiaomu" | "wechat" | "blogs" | "manage";
@@ -329,15 +330,31 @@ export function DiscoverView() {
     mediaSearchWarning.set(null);
     try {
       const socialOn = sipSettings().showSocial !== false;
-      const [mRes, dRes, sRes] = await Promise.all([
+      const [mRes, biliRes, dRes, sRes] = await Promise.all([
         sipApi.searchMedia(q),
+        sipApi.bilibiliSearch(q, "channel", 4).catch(() => ({ results: [], signedIn: false })),
         sipApi.queryDiscovery("all", q, 40),
         socialOn
           ? sipApi.searchSocialPeople(q, "all").catch(() => ({ results: [], curatedOnly: true }))
           : Promise.resolve({ results: [] as SocialSearchPerson[], curatedOnly: true }),
       ]);
       if (seq !== searchSeq) return;
-      mediaSearchResults.set(mRes.results);
+      const biliRows: MediaSearchResult[] = (biliRes.results ?? []).map((b) => ({
+        title: b.title,
+        origTitle: b.title,
+        author: b.author,
+        intro: b.intro ?? "",
+        cover: b.cover ?? null,
+        feedUrl: b.feedUrl,
+        genre: "B 站 UP 主",
+        episodes: b.episodes ?? null,
+        source: "bilibili",
+        isVideo: true,
+        hasDeep: false,
+        curated: false,
+        subscribed: b.subscribed,
+      }));
+      mediaSearchResults.set([...biliRows, ...mRes.results]);
       mediaSearchWarning.set(mRes.warning ?? null);
       rssSearchResults.set(dRes.items.filter((it) => it.kind === "rss"));
       socialSearchResults.set(sRes.results);
@@ -522,7 +539,11 @@ export function DiscoverView() {
         kind: "media",
         input: clean,
         title: clean,
-        isVideo: clean.toLowerCase().includes("youtube"),
+        isVideo:
+          clean.toLowerCase().includes("youtube") ||
+          clean.toLowerCase().includes("bilibili") ||
+          clean.toLowerCase().includes("b23.tv") ||
+          /^bv[0-9a-z]{10}$/i.test(clean),
       });
     } else {
       const normalized = clean.startsWith("http") ? clean : `https://${clean}`;
@@ -1625,9 +1646,19 @@ export function DiscoverView() {
                 </View>
               </If>
 
-              {/* ── TAB 2: 视频与播客 (SubCast 4-Column Cover Grid + Topic Chips) ─ */}
+              {/* ── TAB 2: 视频与播客 (YouTube/B站 Hub + SubCast 4-Column Cover Grid) ─ */}
               <If when={(trimmedQuery() === "" || isPastedLink()) && activeTab() === "media"}>
                 <View class="flex-col gap-5">
+                  <VideoPlatformHub
+                    onPreviewChannel={(url, title) =>
+                      previewTarget.set({
+                        kind: "media",
+                        input: url,
+                        title,
+                        isVideo: true,
+                      })
+                    }
+                  />
                   <View class="flex-row flex-wrap items-center gap-2">
                     <Each of={[...MEDIA_TOPICS]}>
                       {(topic) => {

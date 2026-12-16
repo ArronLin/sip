@@ -511,16 +511,51 @@ function escapeScriptJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
 }
 
-function buildFontLinks(bookServerBaseUrl?: string): string {
-  const localFace = bookServerBaseUrl
-    ? `@font-face { font-family: "LXGW WenKai"; src: url("${bookServerBaseUrl.replace(/\/+$/, "")}/fonts/LXGWWenKai-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }`
-    : "";
+export interface AiArtifactFontConfig {
+  /** User-selected font family name (e.g. "LXGW WenKai", "Noto Serif SC", "PingFang SC", or custom/system family) */
+  fontFamily?: string;
+  /** Optional served webfont URL from local bookServer (/fonts/custom/... or /fonts/system/...) */
+  customFontName?: string;
+  customFontUrl?: string;
+}
+
+const DEFAULT_ARTIFACT_FONT_FALLBACK =
+  `"LXGW WenKai", "Noto Sans SC", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif`;
+
+function resolveArtifactFontStack(font?: AiArtifactFontConfig): string {
+  const chosen = (font?.fontFamily || "").trim();
+  if (!chosen || chosen === "system" || chosen === "LXGW WenKai") {
+    return DEFAULT_ARTIFACT_FONT_FALLBACK;
+  }
+  const safe = chosen.replace(/["\\]/g, "");
+  return `"${safe}", ${DEFAULT_ARTIFACT_FONT_FALLBACK}`;
+}
+
+function buildFontLinks(bookServerBaseUrl?: string, font?: AiArtifactFontConfig): string {
+  const base = bookServerBaseUrl ? bookServerBaseUrl.replace(/\/+$/, "") : "";
+  const faces: string[] = [];
+  if (base) {
+    faces.push(
+      `@font-face { font-family: "LXGW WenKai"; src: url("${base}/fonts/wenkai.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }`,
+      `@font-face { font-family: "Noto Serif SC"; src: url("${base}/fonts/notoserif.otf") format("opentype"); font-weight: 100 900; font-display: swap; }`,
+      `@font-face { font-family: "Noto Sans SC"; src: url("${base}/fonts/notosans.otf") format("opentype"); font-weight: 100 900; font-display: swap; }`,
+      `@font-face { font-family: "Zhuque Fangsong"; src: url("${base}/fonts/zhuque.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }`,
+      `@font-face { font-family: "Smiley Sans"; src: url("${base}/fonts/smiley.ttf") format("truetype"); font-weight: 100 900; font-display: swap; }`
+    );
+  }
+  if (font?.customFontName && font?.customFontUrl) {
+    const safeName = font.customFontName.replace(/["\\]/g, "");
+    faces.push(
+      `@font-face { font-family: "${safeName}"; src: url("${font.customFontUrl}"); font-weight: 100 900; font-display: swap; }`
+    );
+  }
+  const fontStack = resolveArtifactFontStack(font);
   return `
 <link rel="stylesheet" href="https://fontsapi.zeoseven.com/292/main/result.css" media="print" onload="this.media='all'">
 <style>
-${localFace}
+${faces.join("\n")}
 :root {
-  --sip-font-sans: "LXGW WenKai", "Noto Sans SC", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --sip-font-sans: ${fontStack};
 }
 </style>`;
 }
@@ -532,18 +567,21 @@ export function buildMindMapCanvasHtml(
   artifact: AiArtifact,
   palette: SipThemePalette,
   isDark: boolean,
-  bookServerBaseUrl?: string
+  bookServerBaseUrl?: string,
+  font?: AiArtifactFontConfig
 ): string {
   const tree = artifact.mindmap?.root ?? parseMindMapMarkdown(artifact.code).root;
   const branchColors = isDark
     ? ["#F08C4B", "#52B788", "#68A6E8", "#E6B450", "#C586D6", "#4EC0C6"]
     : ["#D4631E", "#2D7A56", "#2E67A0", "#B07518", "#7E4B8E", "#237882"];
+  const fontFamily = resolveArtifactFontStack(font);
 
   const payload = escapeScriptJson({
     tree,
     palette,
     isDark,
     branchColors,
+    fontFamily,
     title: artifact.title,
   });
 
@@ -553,7 +591,7 @@ export function buildMindMapCanvasHtml(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>${escapeHtml(artifact.title)}</title>
-${buildFontLinks(bookServerBaseUrl)}
+${buildFontLinks(bookServerBaseUrl, font)}
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -606,7 +644,7 @@ ${buildFontLinks(bookServerBaseUrl)}
   const mCtx = mCanvas.getContext("2d");
 
   function wrapLines(text, maxWidth, fontSize, fontWeight) {
-    mCtx.font = fontWeight + " " + fontSize + "px " + getComputedStyle(document.body).fontFamily;
+    mCtx.font = fontWeight + " " + fontSize + "px " + DATA.fontFamily;
     const lines = [];
     let cur = "";
     for (const ch of Array.from(text)) {
@@ -632,7 +670,7 @@ ${buildFontLinks(bookServerBaseUrl)}
     const padY = isRoot ? 12 : isL1 ? 8 : 6;
     const lineH = Math.round(fontSize * 1.48);
     const lines = wrapLines(node.text, maxW, fontSize, fontWeight);
-    mCtx.font = fontWeight + " " + fontSize + "px " + getComputedStyle(document.body).fontFamily;
+    mCtx.font = fontWeight + " " + fontSize + "px " + DATA.fontFamily;
     let textW = 0;
     for (const l of lines) textW = Math.max(textW, mCtx.measureText(l).width);
     const timeExtra = node.timeLabel ? 52 : 0;
@@ -781,7 +819,7 @@ ${buildFontLinks(bookServerBaseUrl)}
         fill: textColor,
         "font-size": m.fontSize,
         "font-weight": m.fontWeight,
-        "font-family": "LXGW WenKai, Noto Sans SC, PingFang SC, -apple-system, sans-serif",
+        "font-family": DATA.fontFamily,
       });
       m.lines.forEach((line, idx) => {
         const ts = svgEl("tspan", {
@@ -965,6 +1003,7 @@ ${buildFontLinks(bookServerBaseUrl)}
   });
 
   window.addEventListener("resize", () => fitView(false));
+  collapseToDepth(DATA.tree, 1);
   render(true);
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => render(true)).catch(() => {});
@@ -982,7 +1021,8 @@ ${buildFontLinks(bookServerBaseUrl)}
 export function buildSvgArtifactHtml(
   artifact: AiArtifact,
   palette: SipThemePalette,
-  bookServerBaseUrl?: string
+  bookServerBaseUrl?: string,
+  font?: AiArtifactFontConfig
 ): string {
   const safeSvg = artifact.code.replace(/<script[\s\S]*?<\/script>/gi, "");
   return `<!DOCTYPE html>
@@ -990,7 +1030,7 @@ export function buildSvgArtifactHtml(
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(artifact.title)}</title>
-${buildFontLinks(bookServerBaseUrl)}
+${buildFontLinks(bookServerBaseUrl, font)}
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -1078,10 +1118,11 @@ export function buildHtmlArtifactHtml(
   artifact: AiArtifact,
   palette: SipThemePalette,
   isDark: boolean,
-  bookServerBaseUrl?: string
+  bookServerBaseUrl?: string,
+  font?: AiArtifactFontConfig
 ): string {
   const themeStyle = `
-${buildFontLinks(bookServerBaseUrl)}
+${buildFontLinks(bookServerBaseUrl, font)}
 <style>
 :root {
   --sip-paper: ${palette.paper};
@@ -1135,7 +1176,8 @@ export function buildMermaidArtifactHtml(
   artifact: AiArtifact,
   palette: SipThemePalette,
   isDark: boolean,
-  bookServerBaseUrl?: string
+  bookServerBaseUrl?: string,
+  font?: AiArtifactFontConfig
 ): string {
   const rendered = artifact.mermaid?.svg
     ? artifact.mermaid
@@ -1169,7 +1211,7 @@ export function buildMermaidArtifactHtml(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>${escapeHtml(artifact.title)}</title>
-${buildFontLinks(bookServerBaseUrl)}
+${buildFontLinks(bookServerBaseUrl, font)}
 <style>
 * { box-sizing: border-box; }
 html, body {
@@ -1266,7 +1308,8 @@ export function buildInfographicArtifactHtml(
   artifact: AiArtifact,
   palette: SipThemePalette,
   isDark: boolean,
-  bookServerBaseUrl?: string
+  bookServerBaseUrl?: string,
+  font?: AiArtifactFontConfig
 ): string {
   const scriptSrc = bookServerBaseUrl
     ? `${bookServerBaseUrl.replace(/\/$/, "")}/engine/infographic.min.js`
@@ -1281,7 +1324,7 @@ export function buildInfographicArtifactHtml(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>${escapeHtml(artifact.title)}</title>
-${buildFontLinks(bookServerBaseUrl)}
+${buildFontLinks(bookServerBaseUrl, font)}
 <style>
 * { box-sizing: border-box; }
 html, body {
@@ -1435,19 +1478,20 @@ export function buildArtifactCanvasHtml(
   artifact: AiArtifact,
   palette: SipThemePalette,
   isDark: boolean,
-  bookServerBaseUrl?: string
+  bookServerBaseUrl?: string,
+  font?: AiArtifactFontConfig
 ): string {
   if (artifact.kind === "mindmap") {
-    return buildMindMapCanvasHtml(artifact, palette, isDark, bookServerBaseUrl);
+    return buildMindMapCanvasHtml(artifact, palette, isDark, bookServerBaseUrl, font);
   }
   if (artifact.kind === "mermaid") {
-    return buildMermaidArtifactHtml(artifact, palette, isDark, bookServerBaseUrl);
+    return buildMermaidArtifactHtml(artifact, palette, isDark, bookServerBaseUrl, font);
   }
   if (artifact.kind === "infographic") {
-    return buildInfographicArtifactHtml(artifact, palette, isDark, bookServerBaseUrl);
+    return buildInfographicArtifactHtml(artifact, palette, isDark, bookServerBaseUrl, font);
   }
   if (artifact.kind === "svg") {
-    return buildSvgArtifactHtml(artifact, palette, bookServerBaseUrl);
+    return buildSvgArtifactHtml(artifact, palette, bookServerBaseUrl, font);
   }
-  return buildHtmlArtifactHtml(artifact, palette, isDark, bookServerBaseUrl);
+  return buildHtmlArtifactHtml(artifact, palette, isDark, bookServerBaseUrl, font);
 }

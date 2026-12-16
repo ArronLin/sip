@@ -125,6 +125,17 @@ impl BookAssetServer {
             self.token
         )
     }
+
+    pub fn proxy_media_url(&self, raw_url: &str, leaf: &str) -> String {
+        let safe_leaf = if leaf.trim().is_empty() { "video.mp4" } else { leaf.trim() };
+        format!(
+            "http://127.0.0.1:{}/media-proxy/{}?token={}&url={}",
+            self.port,
+            safe_leaf,
+            self.token,
+            urlencoding::encode(raw_url)
+        )
+    }
 }
 
 fn host_matches(host: &str, domain: &str) -> bool {

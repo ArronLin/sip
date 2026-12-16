@@ -11,6 +11,8 @@ assets/independent-blogs.json.gz: Gzip-compressed offline catalog of 1,342 Chine
 src/font_assets.rs: 内嵌压缩默认霞鹜文楷（`wenkai.ttf.gz`），并提供四套可选内置字体的按需镜像下载、SHA-256 校验与本地缓存，供原生界面与阅读器共用单副本。
 src/lib.rs: 声明 activity_history、card_ai、system_fonts、study、http_client、shadow_rpc、pdf_export 与 hn/hn_discussion/weibo/xiaohongshu/zhihu 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
 src/activity_history.rs: 基于 SQLite `activity_history` 表的跨重启后台任务与 AI 产出持久化历史 store（`/activity/{history,upsert,clear-completed,rescan,open-outputs}`），自动记录完成的转写/翻译/模型任务，并扫描 `generated-videos/` 与 `generated-images/` 回填本地历史产出（支持清理水位与手动找回）。
+src/bilibili.rs: 原生 B 站视听引擎（WBI 签名与纯 Rust MD5、WebKit `SESSDATA` 登录态校验、我的关注列表分页导入、UP 主与单视频 WBI 搜索、UP 主投稿 Feed 订阅/刷新、单视频导入、本地代理 MP4 播放流、B 站官方/AI 字幕拉取与 DASH 音频下载供 ASR 转写）。
+src/youtube.rs: 原生 YouTube 账号与搜索扩展（复用 WebKit Cookie 会话与离屏兜底实现「我的 YouTube 订阅频道」一键导入，以及频道/单条视频双模式搜索直达 MediaWorkspace）。
 src/system_fonts.rs: 使用 `cosmic_text::fontdb` 扫描本机已安装字体，解析中/英家族名、按用户自装与 CJK 支持度分级缓存，并提供受白名单约束的本地路径查询供 WKWebView 安全加载。
 src/http_client.rs: 5 秒 TTL 动态系统代理感知 HTTP 客户端中心（对接 `subcast_core::net::effective_proxy`，`socks5`→`socks5h` 远端 DNS、`NoProxy` 与失效缓存刷新），供 RSS、社交、WebDAV、书籍刮削与卡片绘制共用。
 src/shadow_rpc.rs: 暴露 `/media/shadow/{status,start,level,clear,hear,stop,open-mic-settings}` 接口，桥接 `subcast_core::shadow` 本地与云端（DeepSeek/豆包/OpenAI）跟读打分。
@@ -48,7 +50,7 @@ src/book_db.rs: 新增 `english_font_family` / `english_font_size_offset`、WebD
 src/webdav_client.rs: 统一同步传输层（SyncTransport），封装纯 Rust RFC 4918 WebDAV 客户端（含并发限流与坚果云 429 退避）、零配置本机云盘文件夹驱动（LocalSyncClient 原子写入）与 macOS 云盘目录自动探测（iCloud/坚果云本地盘/OneDrive/Dropbox）。
 src/book_webdav.rs: 书籍云同步双向引擎（同时支持本机云盘文件夹与 WebDAV 且数据格式 100% 互通），合并原件、封面、进度、书签、划线、伴读对话与草稿，支持按需下载、可选递归子文件夹扫描、云端目录浏览挑书导入与单书指纹跳读优化。
 src/webdav_tests.rs: 本机 Mock WebDAV 服务集成测试，覆盖双端无冲突合并、按需下载、网盘新书发现、墓碑删除与 1 请求 ETag 快路径。
-src/book_meta.rs: 查找作者和封面。按目录检查新书，以文件指纹和内容去重。
+src/book_meta.rs: 查找作者和封面。按目录及子文件夹递归检查新书（跳过隐藏目录与包目录），以文件指纹和内容去重。
 src/book_read_along.rs: Local audiobook attachment (`mp3`/`m4b`/`m4a`/`wav`/`ogg`/`flac`) and companion `.srt`/`.vtt`/`.lrc` timestamp cue parser backing Read-Along sync.
 src/kindle_sync.rs: Bidirectional Kindle/KOReader synchronization engine parsing KOReader `.sdr/metadata.*.lua` and bilingual Kindle `My Clippings.txt` via SSH, USB, or local file with highlight deduplication and KOReader progress pushback.
 assets/sip-joka.js.gz: Gzip 预压缩的内嵌 Joka 渲染器和授权声明。由 book-engine/build-joka.mjs 生成。
@@ -77,8 +79,8 @@ src/zhihu/: 知乎原生与 WKWebView 双轨引擎目录模块（3 个子文件�
 src/social_filter.rs: 非 AI 确定性社交安全过滤与跨平台排序引擎（Unicode 数学花体/全角/繁简归一、Bluesky ATProto `labels` 识别、X 原生 `possibly_sensitive`/媒体警告识别、NSFW 账号/帖子分层规则打分、X 随机数字垃圾小号过滤，以及粉丝量解析、搬运/后援会降权与跨平台 Top-1 保底混排）。
 src/hn.rs: Hacker News 双轨引擎核心模型、主题元数据、升温榜/产品雷达/最佳评论启发式算法，以及云端快照（`hn.qiaomu.ai`）+ 本机 Algolia/Firebase 兜底榜单拉取。
 src/hn_discussion.rs: Hacker News 讨论与前 24 条评论双轨拉取、SQLite `hn_discussions` 持久化缓存、本机 AI 中文讨论速读生成、批量评论中文翻译、单帖剪藏及 AI 伴读上下文格式化。
-src/x_client.rs: X Cookie 直连 GraphQL 引擎（UserByScreenName、UserTweets、Bookmarks、DeleteBookmark），适配 2026 `/core/` 用户资料与 `/avatar/image_url` 头像路径、`video_info/variants` MP4 视频流提取、`t.co` 外链与 Link Card 展开，内置动态 queryId 自愈、四道防风控护栏（缺失头像或过期代理缓存自动跳过冷却）及 `social_filter` 敏感推文/账号元数据过滤。
-src/wk_cookies.rs: 封装 macOS 原生 WKWebView 会话（Cookie 读取清理与离屏 `fetch_page_via_wkwebview` 提取），自动提取 X / 微博 / 即刻 / 知乎 / 小红书登录态。
+src/x_client.rs: X Cookie 直连 GraphQL 引擎（UserByScreenName、UserTweets、Bookmarks、DeleteBookmark、TweetResultByRestId）与单帖结构化剪藏（FxTwitter → 官方 Syndication → GraphQL 三级提取 MP4 视频流/多图/引用/外链卡片），适配 2026 `/core/` 用户资料与 `/avatar/image_url` 头像路径、`video_info/variants` MP4 视频流提取、`t.co` 外链与 Link Card 展开，内置动态 queryId 自愈、四道防风控护栏（缺失头像或过期代理缓存自动跳过冷却）及 `social_filter` 敏感推文/账号元数据过滤。
+src/wk_cookies.rs: 封装 macOS 原生 WKWebView 会话（Cookie 读取清理与离屏 `fetch_page_via_wkwebview` 提取），自动提取 X / 微博 / 即刻 / 知乎 / 小红书登录态，并向 `subcast-core` 提供 YouTube 临时 Netscape `cookies.txt` 桥接与登出清理。
 src/word_atlas.rs: 词光（Word Atlas）富媒体词典增强层，通过 `https://words.qiaomu.ai` 懒加载并持久化缓存轻量索引、批量缩略图元信息查询（`/vocab/atlas/batch`）、词条分块、512px WebP 插画、英美/例句 MP3 音频及交互音效（`/vocab/atlas/sfx`），结合本地 SQLite 词典做词形还原匹配。
 src/macos_cookies.m: macOS Objective-C WebKit 桥接，主队列安全读取/清理 `WKWebsiteDataStore.defaultDataStore` Cookie 与存储，并提供按目标站点动态设置 `Referer`（小红书/知乎等）的 `sip_wk_fetch_page_json` 离屏 SPA 页面提取。
 src/stats.rs: 聚合播客视频、电子书、微信读书、文章、动态、金句与生词数据。记录跨模态学习心跳并生成 AI 学习画像。

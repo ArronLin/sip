@@ -6,6 +6,7 @@
  */
 mod activity_history;
 mod ambient_brain;
+mod bilibili;
 mod book_ai;
 mod book_db;
 mod book_discovery;
@@ -63,6 +64,7 @@ mod web_archive;
 mod web_clipper;
 mod webdav_client;
 mod weread_sync;
+mod youtube;
 mod wk_cookies;
 mod word_atlas;
 mod x_bookmarks;

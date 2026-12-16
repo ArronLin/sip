@@ -748,7 +748,7 @@ export interface MediaSearchResult {
   feedUrl: string;
   genre?: string | null;
   episodes?: number | null;
-  source: "youtube" | "podcast";
+  source: "youtube" | "podcast" | "bilibili";
   isVideo: boolean;
   hasDeep: boolean;
   curated: boolean;

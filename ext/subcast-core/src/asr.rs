@@ -784,7 +784,7 @@ pub(crate) fn retryable_yt_error(msg: &str) -> bool {
     {
         return false;
     }
-    if bot_check(msg) {
+    if bot_check(msg) || msg.contains("不是机器人") || msg.contains("验证登录") {
         return true;
     }
     let m = msg.to_lowercase();
@@ -1338,6 +1338,18 @@ async fn youtube_video_with(ytdlp: &Path, ffmpeg: Option<&Path>, video_id: &str,
     Err(anyhow!("没有找到下载的视频"))
 }
 
+async fn resolve_stream_with_pot(ytdlp: &Path, video_id: &str) -> Result<ResolvedStreams> {
+    if let Some(data_dir) = infer_data_dir(ytdlp) {
+        let cancel = AtomicBool::new(false);
+        with_bot_and_pot_fallback(&data_dir, &cancel, || {}, |extra| async move {
+            stream_once(ytdlp, video_id, &extra).await
+        })
+        .await
+    } else {
+        with_bot_fallback(|extra| async move { stream_once(ytdlp, video_id, &extra).await }).await
+    }
+}
+
 /// A playable address for videos whose owners block the embedded player: YouTube's HLS master playlist
 /// (adaptive quality, plays natively in WebKit) or, failing that, a single file with both audio and video.
 /// A stream the app's own <video> can play. `hls`: the WebView plays HLS natively (WebKit on macOS). Elsewhere
@@ -1347,7 +1359,7 @@ pub async fn youtube_stream_url(ytdlp: &Path, video_id: &str, hls: bool, fresh: 
     // An address is reused until 20 minutes before YouTube's own expiry (about 6 hours), across restarts.
     let key = format!("{video_id}|{hls}");
     if !fresh { if let Some(url) = streams::get(&key) { return Ok(url); } }
-    let resolved = with_bot_fallback(|extra| async move { stream_once(ytdlp, video_id, &extra).await }).await?;
+    let resolved = resolve_stream_with_pot(ytdlp, video_id).await?;
     if let Some(ref u) = resolved.hls { streams::put(&format!("{video_id}|true"), u); }
     if let Some(ref u) = resolved.mp4 { streams::put(&format!("{video_id}|false"), u); }
     if let Some(ref u) = resolved.audio { streams::put(&format!("{video_id}|audio"), u); }
@@ -1360,7 +1372,7 @@ pub async fn youtube_stream_url(ytdlp: &Path, video_id: &str, hls: bool, fresh: 
 pub async fn youtube_audio_url(ytdlp: &Path, video_id: &str, fresh: bool) -> Result<String> {
     let key = format!("{video_id}|audio");
     if !fresh { if let Some(url) = streams::get(&key) { return Ok(url); } }
-    let resolved = with_bot_fallback(|extra| async move { stream_once(ytdlp, video_id, &extra).await }).await?;
+    let resolved = resolve_stream_with_pot(ytdlp, video_id).await?;
     if let Some(ref u) = resolved.hls { streams::put(&format!("{video_id}|true"), u); }
     if let Some(ref u) = resolved.mp4 { streams::put(&format!("{video_id}|false"), u); }
     let chosen = match (resolved.audio, resolved.mp4) {

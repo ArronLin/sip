@@ -150,6 +150,20 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     desc: "扫码登录知乎、管理已订阅的答主与专栏长文",
     keywords: "zhihu 知乎 答主 专栏",
   },
+  {
+    section: "social",
+    subTab: "youtube",
+    title: "YouTube 账号与频道订阅",
+    desc: "登录 YouTube、一键导入订阅频道与管理已订阅频道",
+    keywords: "youtube yt 油管 频道 视频 订阅 登录",
+  },
+  {
+    section: "social",
+    subTab: "bilibili",
+    title: "B 站账号与 UP 主订阅",
+    desc: "扫码登录 B 站、一键导入关注列表与管理已订阅 UP 主",
+    keywords: "bilibili b站 哔哩哔哩 up主 视频 关注 登录",
+  },
   ...(SHOW_XHS_UI_ENTRY
     ? [
         {
@@ -234,6 +248,12 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     title: "网络与代理",
     desc: "HTTP 代理、乔木 RSS 服务地址与一键网络诊断测速",
     keywords: "network proxy diagnostic rss origin 网络 代理 诊断 测速",
+  },
+  {
+    section: "general",
+    title: "YouTube 账号（可选）",
+    desc: "当代理节点触发 YouTube 机器人验证时，在本机登录 YouTube 用于播放与转写",
+    keywords: "youtube login account cookie bot 油管 登录 账号 验证 机器人",
   },
   {
     section: "general",
