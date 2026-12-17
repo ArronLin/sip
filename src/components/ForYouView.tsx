@@ -19,11 +19,19 @@ import {
 } from "../store/appStore";
 import { openBookReader } from "../store/bookStore";
 import { getAiMemoryMarkdown, openAiMemoryModal } from "../store/aiMemory";
-import type { DiscoverPreviewTarget, RecommendFeedPayload, RecommendedItem } from "../types";
+import type {
+  DailyBriefingPayload,
+  DiscoverPreviewTarget,
+  RecommendFeedPayload,
+  RecommendedItem,
+} from "../types";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import { SIP_LAYOUT } from "../utils/tokens";
 import {
+  ArrowLeft,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Compass,
   EyeOff,
@@ -38,6 +46,8 @@ import {
   Sun,
   Tv,
 } from "./Icons";
+import { ArticleReader } from "./ArticleReader";
+import { DailyBriefingPanel, type BriefingOpenTarget } from "./DailyBriefingPanel";
 import { PreviewDrawer } from "./PreviewDrawer";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
@@ -45,8 +55,15 @@ import { SipEmptyState } from "./SipEmptyState";
 import { SipTooltip } from "./SipTooltip";
 
 type KindFilter = "all" | "article" | "media" | "book";
+type StudioTab = "briefing" | "feed";
 
 export function ForYouView() {
+  const studioTab = signal<StudioTab>("briefing");
+  const briefing = signal<DailyBriefingPayload | null>(null);
+  const briefingDate = signal<string | null>(null);
+  const briefingLoading = signal(false);
+  const briefingAiUpgrading = signal(false);
+  const readingTarget = signal<BriefingOpenTarget | null>(null);
   const kindFilter = signal<KindFilter>("all");
   const loading = signal(false);
   const data = signal<RecommendFeedPayload | null>(null);
@@ -62,6 +79,53 @@ export function ForYouView() {
   };
 
   let loadSeq = 0;
+  let briefingSeq = 0;
+
+  async function loadBriefing(force = false, targetDate?: string | null) {
+    if (force && briefingLoading()) return;
+    const seq = ++briefingSeq;
+    const dateParam = targetDate !== undefined ? targetDate : briefingDate();
+    if (targetDate !== undefined) briefingDate.set(targetDate);
+    briefingLoading.set(true);
+    try {
+      // Phase 1: Instant cached or local-scored 3+10 briefing (< 30ms)
+      const res = await sipApi.getDailyBriefing({
+        force,
+        useAi: force,
+        date: dateParam || undefined,
+      });
+      if (seq !== briefingSeq) return;
+      briefing.set(res);
+      briefingLoading.set(false);
+      if (force) {
+        notify(res.generatedByAi ? "已用 AI 重新编排今日细品" : "已为你重新编排今日细品");
+        return;
+      }
+      // Phase 2: Only auto-upgrade today's edition in background (past issues are read-only archive)
+      const isViewingPast = Boolean(dateParam && res.availableDates && dateParam !== res.availableDates[res.availableDates.length - 1]);
+      if (!isViewingPast && !res.generatedByAi && (res.deepReads.length > 0 || res.briefs.length > 0)) {
+        briefingAiUpgrading.set(true);
+        void sipApi
+          .getDailyBriefing({ force: false, useAi: true, date: dateParam || undefined })
+          .then((aiRes) => {
+            if (seq === briefingSeq && aiRes.generatedByAi) {
+              briefing.set(aiRes);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (seq === briefingSeq) {
+              briefingAiUpgrading.set(false);
+            }
+          });
+      }
+    } catch (e) {
+      if (seq === briefingSeq) {
+        notify(`加载今日细品失败：${String(e)}`, "error");
+        briefingLoading.set(false);
+      }
+    }
+  }
 
   async function loadFeed(isNextBatch = false) {
     if (isNextBatch && loading()) return;
@@ -104,18 +168,97 @@ export function ForYouView() {
   }
 
   let lastMode = "";
+  let lastTab: StudioTab = "briefing";
   let lastFilter: KindFilter = "all";
   effect(() => {
     const mode = activeChannel().mode;
+    const tab = studioTab();
     const kf = kindFilter();
-    if (mode === "recommend" && (mode !== lastMode || kf !== lastFilter || !data())) {
+    if (mode === "recommend") {
+      if (tab === "briefing") {
+        if (mode !== lastMode || tab !== lastTab || !briefing()) {
+          lastMode = mode;
+          lastTab = tab;
+          void loadBriefing(false);
+        }
+      } else if (mode !== lastMode || tab !== lastTab || kf !== lastFilter || !data()) {
+        lastMode = mode;
+        lastTab = tab;
+        lastFilter = kf;
+        void loadFeed(false);
+      }
+    } else {
       lastMode = mode;
-      lastFilter = kf;
-      void loadFeed(false);
-    } else if (mode !== "recommend") {
-      lastMode = mode;
+      readingTarget.set(null);
     }
   });
+
+  const readingNavList = computed(() => {
+    const cur = briefing();
+    const target = readingTarget();
+    if (!cur || !target) return [] as BriefingOpenTarget[];
+    if (target.kind === "deep") {
+      return cur.deepReads.map((d) => ({
+        kind: "deep" as const,
+        id: d.id,
+        title: d.title,
+        badge: d.tag || d.slotNote || "必精读",
+      }));
+    }
+    if (target.kind === "hot") {
+      return (cur.hotNews ?? []).map((h) => ({
+        kind: "hot" as const,
+        id: h.id,
+        title: h.headline,
+        badge: "24 小时热点",
+      }));
+    }
+    return cur.briefs.map((b) => ({
+      kind: "brief" as const,
+      id: b.id,
+      title: b.headline,
+      badge: b.group || "速览展开",
+    }));
+  });
+
+  const readingNavIndex = computed(() => {
+    const target = readingTarget();
+    if (!target) return -1;
+    return readingNavList().findIndex((it) => it.id === target.id);
+  });
+
+  async function openBriefingTargetInPlace(target: BriefingOpenTarget) {
+    readingTarget.set(target);
+    // Mark read locally in briefing state immediately
+    const cur = briefing();
+    if (cur) {
+      if (target.kind === "deep") {
+        briefing.set({
+          ...cur,
+          deepReads: cur.deepReads.map((d) => (d.id === target.id ? { ...d, isRead: true } : d)),
+        });
+        void sipApi.markBriefingItemsRead([target.id], true).catch(() => {});
+      } else {
+        const hit = cur.briefs.find((b) => b.id === target.id);
+        const ids = hit && hit.articleIds.length > 0 ? hit.articleIds : [target.id];
+        briefing.set({
+          ...cur,
+          briefs: cur.briefs.map((b) => (b.id === target.id ? { ...b, isRead: true } : b)),
+        });
+        void sipApi.markBriefingItemsRead(ids, true).catch(() => {});
+      }
+    }
+    await openArticle(target.id);
+  }
+
+  function stepBriefingReader(delta: -1 | 1) {
+    const list = readingNavList();
+    const idx = readingNavIndex();
+    const next = list[idx + delta];
+    if (next) {
+      void openBriefingTargetInPlace(next);
+    }
+  }
 
   const visibleItems = computed(() => {
     const items = data()?.items ?? [];
@@ -170,7 +313,7 @@ export function ForYouView() {
       await openEpisode(it.id);
       return;
     }
-    await selectChannel({ mode: "qiaomu", label: "今日精选" });
+    await selectChannel({ mode: "qiaomu", label: "精选栏目" });
     await openArticle(it.id);
   }
 
@@ -234,6 +377,101 @@ export function ForYouView() {
         />
       }
     >
+      <If
+        when={!readingTarget()}
+        else={
+          <View testID="briefing-inline-reader" class="flex-1 bg-background flex-col overflow-hidden">
+            {/* Dedicated 今日细品 In-Place Editorial Reader Header */}
+            <View
+              desktop={{ windowDrag: true }}
+              class="flex-row items-center justify-between px-4 border-b border-border bg-background"
+              style={{
+                height: SIP_LAYOUT.TOP_BAR_H,
+                paddingLeft: sidebarVisible() ? 16 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+              }}
+            >
+              <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                <View
+                  onPress={() => sidebarVisible.update((v) => !v)}
+                  role="button"
+                  accessibilityLabel={sidebarVisible() ? "收起边栏" : "展开边栏"}
+                  tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起边栏" : "展开边栏")} />}
+                  style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
+                  class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
+                >
+                  <Ico
+                    icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
+                    size={15}
+                    class="text-muted-foreground"
+                  />
+                </View>
+
+                <View
+                  testID="briefing-reader-back-btn"
+                  onPress={() => readingTarget.set(null)}
+                  role="button"
+                  accessibilityLabel="返回今日细品"
+                  style={{ cursor: "pointer" }}
+                  class="flex-row items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-secondary active:opacity-75"
+                >
+                  <Ico icon={ArrowLeft} size={14} class="text-foreground" />
+                  <Text class="text-[13px] font-medium text-foreground">返回今日细品</Text>
+                </View>
+
+                <Text class="text-[12px] text-border">|</Text>
+
+                <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                  <View class="rounded-md bg-secondary px-2 py-0.5">
+                    <Text class="text-[11px] font-medium text-secondary-foreground">
+                      {readingTarget()?.kind === "deep"
+                        ? `必精读 ${readingNavIndex() + 1} / ${readingNavList().length}`
+                        : readingTarget()?.kind === "hot"
+                          ? `24 小时热点 ${readingNavIndex() + 1} / ${readingNavList().length}`
+                          : `速览 ${readingNavIndex() + 1} / ${readingNavList().length}`}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              <View class="flex-row items-center gap-1.5">
+                <View
+                  onPress={() => stepBriefingReader(-1)}
+                  role="button"
+                  accessibilityLabel="上一篇"
+                  style={{ cursor: readingNavIndex() > 0 ? "pointer" : "default" }}
+                  class={
+                    readingNavIndex() > 0
+                      ? "flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1 hover:bg-secondary active:opacity-75"
+                      : "flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1 opacity-40"
+                  }
+                >
+                  <Ico icon={ChevronLeft} size={13} class="text-foreground" />
+                  <Text class="text-[11.5px] text-foreground">上一篇</Text>
+                </View>
+                <View
+                  onPress={() => stepBriefingReader(1)}
+                  role="button"
+                  accessibilityLabel="下一篇"
+                  style={{ cursor: readingNavIndex() < readingNavList().length - 1 ? "pointer" : "default" }}
+                  class={
+                    readingNavIndex() < readingNavList().length - 1
+                      ? "flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1 hover:bg-secondary active:opacity-75"
+                      : "flex-row items-center gap-1 rounded-lg border border-border px-2.5 py-1 opacity-40"
+                  }
+                >
+                  <Text class="text-[11.5px] text-foreground">下一篇</Text>
+                  <Ico icon={ChevronRight} size={13} class="text-foreground" />
+                </View>
+              </View>
+            </View>
+
+            {/* Full-width native ArticleReader (bilingual, lookup, highlights, AI chat, cards, TTS) */}
+            <View class="flex-1 min-h-0">
+              <ArticleReader hideSidebarToggle />
+            </View>
+          </View>
+        }
+      >
       <View testID="for-you-view" class="flex-1 bg-background flex-col overflow-hidden">
       {/* Unified 48px Top Header aligned to global baseline & traffic-light safe zone */}
       <View
@@ -261,8 +499,52 @@ export function ForYouView() {
           </View>
           <Ico icon={Sun} size={15} class={SIP_ACCENT.icon} />
           <Text class="text-[14.5px] font-semibold text-foreground">
-            为你推荐
+            今日细品
           </Text>
+          <View class="flex-row items-center rounded-lg bg-secondary border border-border p-0.5 ml-1">
+            <View
+              onPress={() => studioTab.set("briefing")}
+              role="button"
+              accessibilityLabel="每日简报"
+              style={{ cursor: "pointer" }}
+              class={
+                studioTab() === "briefing"
+                  ? "rounded-md bg-card px-2.5 py-0.5"
+                  : "rounded-md px-2.5 py-0.5 hover:bg-muted/60 active:opacity-75"
+              }
+            >
+              <Text
+                class={
+                  studioTab() === "briefing"
+                    ? "text-[11.5px] font-medium text-foreground"
+                    : "text-[11.5px] text-muted-foreground"
+                }
+              >
+                每日简报
+              </Text>
+            </View>
+            <View
+              onPress={() => studioTab.set("feed")}
+              role="button"
+              accessibilityLabel="更多推荐"
+              style={{ cursor: "pointer" }}
+              class={
+                studioTab() === "feed"
+                  ? "rounded-md bg-card px-2.5 py-0.5"
+                  : "rounded-md px-2.5 py-0.5 hover:bg-muted/60 active:opacity-75"
+              }
+            >
+              <Text
+                class={
+                  studioTab() === "feed"
+                    ? "text-[11.5px] font-medium text-foreground"
+                    : "text-[11.5px] text-muted-foreground"
+                }
+              >
+                更多推荐
+              </Text>
+            </View>
+          </View>
         </View>
 
         <View class="flex-row items-center gap-2">
@@ -275,21 +557,53 @@ export function ForYouView() {
             tooltip="编辑 MEMORY.md，定制推荐、漫步与 AI 伴读偏好"
             onPress={() => openAiMemoryModal()}
           />
-          <SipButton
-            label="换一批"
-            loadingLabel="计算中…"
-            size="sm"
-            loading={() => loading()}
-            icon={RefreshCw}
-            variant="secondary"
-            onPress={() => {
-              dismissedIds.set({});
-              void loadFeed(true);
-            }}
-          />
+          <If
+            when={studioTab() === "briefing"}
+            else={
+              <SipButton
+                label="换一批"
+                loadingLabel="计算中…"
+                size="sm"
+                loading={() => loading()}
+                icon={RefreshCw}
+                variant="secondary"
+                onPress={() => {
+                  dismissedIds.set({});
+                  void loadFeed(true);
+                }}
+              />
+            }
+          >
+            <SipButton
+              testID="daily-briefing-refresh-btn"
+              label="重新编排"
+              loadingLabel="编排中…"
+              size="sm"
+              loading={() => briefingLoading()}
+              icon={RefreshCw}
+              variant="secondary"
+              tooltip="按最新未读与阅读画像重新生成今日 3+10 简报"
+              onPress={() => void loadBriefing(true)}
+            />
+          </If>
         </View>
       </View>
 
+      {/* Main Content: 今日细品 (3+10 Daily Briefing) or 更多推荐 (Cross-Media Feed) */}
+      <If
+        when={studioTab() === "feed"}
+        else={
+          <DailyBriefingPanel
+            briefing={briefing}
+            loading={briefingLoading}
+            aiUpgrading={briefingAiUpgrading}
+            onBriefingChange={(next) => briefing.set(next)}
+            onRegenerate={() => void loadBriefing(true, null)}
+            onSelectDate={(d) => void loadBriefing(false, d)}
+            onOpenArticleInPlace={(t) => void openBriefingTargetInPlace(t)}
+          />
+        }
+      >
       {/* Main Scrollable Editorial Feed */}
       <Scroll class="flex-1" contentStyle={{ paddingHorizontal: 28, paddingVertical: 22, gap: 18 }}>
         {/* Filter Strip + Local Profile Transparency */}
@@ -347,7 +661,7 @@ export function ForYouView() {
           <SipEmptyState
             kind="compass"
             title="暂无推荐内容"
-            hint="先逛逛今日精选或书架，这里会自动贴合你的口味"
+            hint="先逛逛精选栏目或书架，这里会自动贴合你的口味"
           />
         </If>
 
@@ -499,7 +813,9 @@ export function ForYouView() {
           </Each>
         </View>
       </Scroll>
+      </If>
     </View>
+      </If>
     </If>
   );
 }

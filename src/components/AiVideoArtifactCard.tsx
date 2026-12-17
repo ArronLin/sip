@@ -1,11 +1,11 @@
 /**
  * [INPUT]: SIP_ACCENT from "../utils/tokens", nsh primitives (Clipboard, Image, Text, Video, View, signal), Dialog from "nsh/base", sipApi, appStore (notify), videoArtifacts (AiVideoArtifactData, formatVideoDuration), Icons, SipTooltip
- * [OUTPUT]: exports AiVideoArtifactCard (inline click-to-play video card with poster preview, Lightbox fullscreen player dialog, export to Downloads, reveal in Finder for WeChat/Xiaohongshu sharing, and creative regenerate)
+ * [OUTPUT]: exports AiVideoArtifactCard (inline click-to-play video card with poster preview, Lightbox fullscreen player dialog, export to Downloads, reveal in Finder, one-line inline visual refine, instant restyle reusing voiceover, and creative regenerate)
  * [POS]: Video artifact presentation component mounted inside AiArtifactCard across Article, Media, and Book AI Q&A panels
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Clipboard, Image, signal, Text, Video, View } from "nsh";
-import { Dialog } from "nsh/base";
+import { Dialog, Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
 import { SIP_ACCENT } from "../utils/tokens";
@@ -17,6 +17,8 @@ import {
   FolderOpen,
   Ico,
   Maximize2,
+  Palette,
+  PenLine,
   Play,
   RefreshCw,
   Subtitles,
@@ -28,12 +30,24 @@ import { SipTooltip } from "./SipTooltip";
 export interface AiVideoArtifactCardProps {
   video: () => AiVideoArtifactData;
   onRegenerate?: (prompt: string) => void;
+  onRestyle?: (video: AiVideoArtifactData) => void;
+  onRefine?: (video: AiVideoArtifactData, instruction: string) => void;
 }
 
 export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
   const inlinePlaying = signal(false);
   const lightboxOpen = signal(false);
   const exporting = signal(false);
+  const refineOpen = signal(false);
+  const refineText = signal("");
+
+  function submitRefine() {
+    const text = refineText().trim();
+    if (!text) return;
+    refineOpen.set(false);
+    refineText.set("");
+    props.onRefine?.(props.video(), text);
+  }
 
   const isPortrait = () => {
     const v = props.video();
@@ -204,6 +218,32 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
             <SipTooltip label="在 Finder 中显示（方便拖入微信/小红书）" />
             <Ico icon={FolderOpen} size={12} class="text-foreground" />
           </View>
+          <If when={Boolean(props.onRefine)}>
+            <View
+              role="button"
+              style={{ cursor: "pointer" }}
+              class={
+                refineOpen()
+                  ? "p-1.5 rounded-md bg-primary/15 border border-primary/40 active:opacity-75"
+                  : "p-1.5 rounded-md bg-secondary/40 hover:bg-secondary/80 active:opacity-75"
+              }
+              onPress={() => refineOpen.set(!refineOpen())}
+            >
+              <SipTooltip label="一句话精修画面（保留配音与脚本）" />
+              <Ico icon={PenLine} size={12} class="text-foreground" />
+            </View>
+          </If>
+          <If when={Boolean(props.onRestyle)}>
+            <View
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="p-1.5 rounded-md bg-secondary/40 hover:bg-secondary/80 active:opacity-75"
+              onPress={() => props.onRestyle?.(props.video())}
+            >
+              <SipTooltip label="换风格重绘（复用配音，提速约 50%）" />
+              <Ico icon={Palette} size={12} class="text-foreground" />
+            </View>
+          </If>
           <If when={Boolean(props.onRegenerate)}>
             <View
               role="button"
@@ -217,6 +257,41 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
           </If>
         </View>
       </View>
+
+      {/* Inline one-line refine bar */}
+      <If when={refineOpen() && Boolean(props.onRefine)}>
+        <View class="flex-row items-center gap-1.5 px-3 py-2 border-t border-border/50 bg-secondary/20">
+          <View class="flex-1 rounded-lg border border-border bg-background px-2.5 py-1">
+            <Input
+              value={refineText()}
+              onChange={(e) => refineText.set(e.value)}
+              onSubmit={() => submitRefine()}
+              placeholder="输入精修意见，如：第2镜大字放大、背景换成深蓝、数据改成柱状图"
+              class="text-[11px] text-foreground"
+            />
+          </View>
+          <View
+            role="button"
+            style={{ cursor: "pointer" }}
+            class={
+              refineText().trim()
+                ? "px-2.5 py-1 rounded-lg bg-primary active:opacity-75"
+                : "px-2.5 py-1 rounded-lg bg-secondary/60 opacity-60"
+            }
+            onPress={() => submitRefine()}
+          >
+            <Text
+              class={
+                refineText().trim()
+                  ? "text-[11px] font-medium text-primary-foreground"
+                  : "text-[11px] font-medium text-muted-foreground"
+              }
+            >
+              精修
+            </Text>
+          </View>
+        </View>
+      </If>
 
       {/* Lightbox Fullscreen Video Dialog */}
       <Dialog

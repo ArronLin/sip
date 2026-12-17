@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on sipApi from ../api/client, unifiedSettings from ../store/appStore, and MacOsVoiceItem from ../types
- * [OUTPUT]: exports TTS_VOICE_CATALOG, OPENAI_VOICES, TtsProfile, TtsRecentChoice, voice label resolution, recent-choice LRU management (max 8, credential-free), and unified TTS settings persistence
- * [POS]: Single source of truth for TTS voice catalogs, active profile resolution, and recent voice history across SettingsVoicePanel, TtsVoicePopover, and SipTtsController
+ * [OUTPUT]: exports TTS_VOICE_CATALOG, OPENAI_VOICES, TtsProfile, TtsRecentChoice, ttsPreviewTextForVoice, voice label resolution, recent-choice LRU management (max 8, credential-free), and unified TTS settings persistence
+ * [POS]: Single source of truth for TTS voice catalogs, active profile resolution, preview sample copy, and recent voice history across SettingsVoicePanel, TtsVoicePopover, and SipTtsController
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sipApi } from "../api/client";
@@ -194,6 +194,27 @@ export const TTS_ENGINE_LABELS: Record<string, string> = {
   elevenlabs: "ElevenLabs",
   custom: "自定义",
 };
+
+export const TTS_PREVIEW_ZH = "你好，这是细品朗读试听，慢下来，细品好内容。";
+export const TTS_PREVIEW_EN = "Hello, welcome to Sip. Slow down and savor every great idea.";
+
+const ENGLISH_VOICE_IDS = new Set([
+  "JBFqnCBsd6RMkjVDRZzb",
+  "EXAVITQu4vr4xnSDxMaL",
+  "IKne3meq5aSn9XLyUdCD",
+  "21m00Tcm4TlvDq8ikWAM",
+]);
+
+export function ttsPreviewTextForVoice(engine: string, voice: string): string {
+  const v = voice.trim();
+  if (
+    /^en[-_]/i.test(v) ||
+    (engine === "elevenlabs" && ENGLISH_VOICE_IDS.has(v))
+  ) {
+    return TTS_PREVIEW_EN;
+  }
+  return TTS_PREVIEW_ZH;
+}
 
 export function cleanTtsChoice(value: unknown): TtsRecentChoice | null {
   if (!value || typeof value !== "object") return null;

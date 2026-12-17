@@ -1,6 +1,6 @@
 /**
  * [INPUT]: study 保存待播队列。Popup 在根层显示菜单。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。PlatformIcon、SocialAvatar、extractArticleThumbnail、extractArticleMediaFlags 与 dedupeSocialSummary 渲染统一平台品牌图标、媒体微标、摘要去重与多级缩略图。depends on nsh primitives, Input from "nsh/base", appStore signals/actions, formatters, Lucide icons, SipEmptyState, SipSpinner
- * [OUTPUT]: 文章/动态/收藏/X书签与音视频节目列表统一采用原生虚拟 `<List>` 按视口绘制，滚到底部无感加载下一页（`loadOlderArticles` / `loadOlderEpisodes`），动态条目以矢量品牌图标、媒体微标、去重摘要、兼容紧凑/舒适模式的缩略图与轻文本附件呈现，仅在聚合「全部动态」顶栏轻量化展示发现博主按钮；Hacker News 频道展示话题切换芯片与点数/评论热度。exports StreamList quiet Readwise-style triage column with custom icon tooltips, self-evident view customization drawer, and conditional filter bar
+ * [OUTPUT]: 文章/动态/收藏/X书签与音视频节目列表统一采用原生虚拟 `<List>` 按视口绘制，滚到底部无感加载下一页（`loadOlderArticles` / `loadOlderEpisodes`），动态条目以矢量品牌图标、媒体微标、去重摘要、兼容紧凑/舒适模式的缩略图与轻文本附件呈现，仅在聚合「全部动态」顶栏轻量化展示发现博主按钮；Hacker News 频道展示点数/评论热度排序。exports StreamList quiet Readwise-style triage column with custom icon tooltips, self-evident view customization drawer, and conditional filter bar
  * [POS]: Middle column of SipShell providing calm scannable reading/listening triage with progressive disclosure
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,7 +13,6 @@ import { Menu, type MenuItem } from "nsh/desktop";
 import {
   activeChannel,
   articles,
-  ensureBilingualTitles,
   episodes,
   escapeDismissTick,
   groupIndex,
@@ -23,7 +22,6 @@ import {
   loadOlderArticles,
   markCurrentAllRead,
   moreArticles,
-  notify,
   openArticle,
   openDiscoverPage,
   openEpisode, loadOlderEpisodes, moreEpisodes, pagingArticles, pagingEpisodes,
@@ -47,9 +45,8 @@ import {
   translatedTitles,
   updateSipTypography,
 } from "../store/appStore";
-import { sipApi } from "../api/client";
-import type { HnTopicId, StreamModality } from "../types";
-import { formatDuration, formatRelativeTime } from "../utils/format";
+import type { StreamModality } from "../types";
+import { formatDuration, formatRelativeTime, isEpisodeWatched } from "../utils/format";
 import {
   dedupeSocialSummary,
   extractArticleMediaFlags,
@@ -92,19 +89,10 @@ import { SipListSkeleton, SipSpinner } from "./SipArt";
 import { SipEmptyState } from "./SipEmptyState";
 import { xBookmarkCount, xDeleteDialogTarget, xFolders } from "../store/xBookmarks";
 
-const HN_TOPICS: { id: HnTopicId; label: string }[] = [
-  { id: "frontpage", label: "首页精选" },
-  { id: "rising", label: "升温榜" },
-  { id: "productRadar", label: "产品雷达" },
-  { id: "active", label: "热议" },
-];
-
 export function StreamList() {
   const menuOpenAnchor = popupAnchor();
   const menuOpen = signal(false);
-  const hnTopic = signal<HnTopicId>("frontpage");
   const hnSort = signal<"default" | "points" | "comments">("default");
-  const hnTopicLoading = signal(false);
   let lastEscTick = escapeDismissTick();
 
   effect(() => {
@@ -177,21 +165,10 @@ export function StreamList() {
     const key = `${ch.mode}:${"feedId" in ch ? ch.feedId ?? "" : ""}:${"platform" in ch ? ch.platform ?? "" : ""}`;
     if (key !== lastChannelKey) {
       lastChannelKey = key;
-      const f = activeHnFeed();
-      const url = (f?.url || "").toLowerCase();
-      const initial: HnTopicId = url.includes("/show")
-        ? "show"
-        : url.includes("/launches")
-          ? "launches"
-          : url.includes("/active")
-            ? "active"
-            : "frontpage";
-      hnTopic.set(initial);
       hnSort.set("default");
     }
   });
 
-  let hnReqSeq = 0;
   let streamSearchTimer: ReturnType<typeof setTimeout> | null = null;
   cleanup(() => {
     if (streamSearchTimer) {
@@ -199,34 +176,6 @@ export function StreamList() {
       streamSearchTimer = null;
     }
   });
-
-  async function switchHnTopic(topic: HnTopicId) {
-    const seq = ++hnReqSeq;
-    hnTopic.set(topic);
-    hnTopicLoading.set(true);
-    try {
-      const feedId = activeHnFeed()?.id;
-      const res = await sipApi.fetchHnStories({ topic, feedId });
-      if (seq !== hnReqSeq || !isHnView()) return;
-      articles.set(res.articles);
-      ensureBilingualTitles(
-        res.articles
-          .filter((a) => !a.titleZh)
-          .map((a) => ({ id: a.id, text: a.title }))
-      );
-      if (res.articles.length > 0 && !res.articles.some((a) => a.id === selectedArticleId())) {
-        void openArticle(res.articles[0].id);
-      }
-    } catch (e) {
-      if (seq === hnReqSeq) {
-        notify(`切换 HN 榜单失败：${String(e)}`, "error");
-      }
-    } finally {
-      if (seq === hnReqSeq) {
-        hnTopicLoading.set(false);
-      }
-    }
-  }
 
   const subscribedPlatforms = computed(() => {
     const present = new Set<string>();
@@ -286,7 +235,7 @@ export function StreamList() {
     const f = streamFilter();
     return episodes().filter((ep) => {
       if (f === "transcribed" && !ep.hasTranscript) return false;
-      if (f === "unread" && ep.watchedOverride === "done") return false;
+      if (f === "unread" && isEpisodeWatched(ep)) return false;
       if (q) {
         const hay = `${ep.title} ${translatedTitles()[ep.id] ?? ""} ${ep.showTitle ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -737,68 +686,32 @@ export function StreamList() {
             </Each>
           </View>
         </If>
-        {/* Hacker News Topic & Sort Bar (no extra sidebar entries) */}
+        {/* Hacker News Sort Bar */}
         <If when={isHnView()}>
-          <View class="gap-1.5 px-3.5 py-2 border-b border-border">
-            <View class="flex-row items-center flex-wrap gap-1">
-              <Each of={HN_TOPICS}>
-                {(t) => {
-                  const active = () => hnTopic() === t().id;
+          <View class="flex-row items-center justify-between px-3.5 py-1.5 border-b border-border">
+            <Text class="text-[10.5px] text-muted-foreground">排序</Text>
+            <View class="flex-row items-center gap-1">
+              <Each of={[{ id: "default", label: "默认" }, { id: "points", label: "高分" }, { id: "comments", label: "热议" }] as const}>
+                {(s) => {
+                  const active = () => hnSort() === s().id;
                   return (
                     <View
                       role="button"
-                      style={{ cursor: hnTopicLoading() ? "default" : "pointer" }}
-                      onPress={() => void switchHnTopic(t().id)}
+                      style={{ cursor: "pointer" }}
+                      onPress={() => hnSort.set(s().id)}
                       class={
                         active()
-                          ? "rounded-md bg-card border border-border px-2 py-0.5 flex-row items-center gap-1"
-                          : "rounded-md border border-transparent px-2 py-0.5 hover:bg-accent active:opacity-75"
+                          ? "rounded bg-card border border-border px-1.5 py-0.5"
+                          : "rounded border border-transparent px-1.5 py-0.5 hover:bg-accent"
                       }
                     >
-                      <If when={active() && hnTopicLoading()}>
-                        <SipSpinner size={10} color={SIP_ACCENT.mark} />
-                      </If>
-                      <Text
-                        class={
-                          active()
-                            ? "text-[11px] font-medium text-foreground"
-                            : "text-[11px] text-muted-foreground"
-                        }
-                      >
-                        {t().label}
+                      <Text class={active() ? "text-[10.5px] font-medium text-foreground" : "text-[10.5px] text-muted-foreground"}>
+                        {s().label}
                       </Text>
                     </View>
                   );
                 }}
               </Each>
-            </View>
-            <View class="flex-row items-center justify-between">
-              <Text class="text-[10.5px] text-muted-foreground">
-                {hnTopicLoading() ? "正在同步 HN 榜单…" : "排序"}
-              </Text>
-              <View class="flex-row items-center gap-1">
-                <Each of={[{ id: "default", label: "默认" }, { id: "points", label: "高分" }, { id: "comments", label: "热议" }] as const}>
-                  {(s) => {
-                    const active = () => hnSort() === s().id;
-                    return (
-                      <View
-                        role="button"
-                        style={{ cursor: "pointer" }}
-                        onPress={() => hnSort.set(s().id)}
-                        class={
-                          active()
-                            ? "rounded bg-card border border-border px-1.5 py-0.5"
-                            : "rounded border border-transparent px-1.5 py-0.5 hover:bg-accent"
-                        }
-                      >
-                        <Text class={active() ? "text-[10.5px] font-medium text-foreground" : "text-[10.5px] text-muted-foreground"}>
-                          {s().label}
-                        </Text>
-                      </View>
-                    );
-                  }}
-                </Each>
-              </View>
             </View>
           </View>
         </If>

@@ -10,6 +10,7 @@ import { classifyClipboardUrl, type ClassifiedClipboardUrl } from "../utils/form
 import { configuringTools } from "../store/selection";
 import { finding,pane } from "../store/study";
 import { playerAction, type PlayerAction } from "../store/playback";
+import { triggerBookReaderNav } from "../store/bookStore";
 import {
   activeArticle,
   activeChannel,
@@ -193,6 +194,7 @@ export function SipShell(props: PosterOptions = {}) {
 
   const fromWalk = isFromWalk;
   const walking = () => activeChannel().mode === "walk";
+  const readingBook = () => activeChannel().mode === "book-reader";
   const overlayBlocked = () =>
     Boolean(
       lightboxActive() ||
@@ -312,23 +314,39 @@ export function SipShell(props: PosterOptions = {}) {
           return;
         }
         if (overlayBlocked()) return;
-        if (!media("back")) navigateStream(1);
-      },
-      k: () => {
-        if (walking()) {
-          if (!overlayBlocked()) walk.previous();
+        if (readingBook()) {
+          triggerBookReaderNav("next");
           return;
         }
-        if (overlayBlocked()) return;
-        if (!media("toggle")) navigateStream(-1);
+        if (!media("back")) navigateStream(1);
       },
       down: () => {
         if (overlayBlocked()) return;
+        if (readingBook()) {
+          triggerBookReaderNav("next");
+          return;
+        }
         if (!media("next")) navigateStream(1);
       },
       up: () => {
         if (overlayBlocked()) return;
+        if (readingBook()) {
+          triggerBookReaderNav("prev");
+          return;
+        }
         if (!media("previous")) navigateStream(-1);
+      },
+      pagedown: () => {
+        if (overlayBlocked()) return;
+        if (readingBook()) triggerBookReaderNav("next");
+      },
+      pageup: () => {
+        if (overlayBlocked()) return;
+        if (readingBook()) triggerBookReaderNav("prev");
+      },
+      "shift+space": () => {
+        if (overlayBlocked()) return;
+        if (readingBook()) triggerBookReaderNav("prev");
       },
       "shift+left": () => {
         if (!overlayBlocked()) media("shortBack");
@@ -355,14 +373,24 @@ export function SipShell(props: PosterOptions = {}) {
           lightboxActionTick.update((s) => ({ kind: "zoomIn", n: s.n + 1 }));
           return;
         }
-        if (!overlayBlocked()) media("larger");
+        if (overlayBlocked()) return;
+        if (readingBook()) {
+          triggerBookReaderNav("zoomIn");
+          return;
+        }
+        media("larger");
       },
       "mod+-": () => {
         if (lightboxActive()) {
           lightboxActionTick.update((s) => ({ kind: "zoomOut", n: s.n + 1 }));
           return;
         }
-        if (!overlayBlocked()) media("smaller");
+        if (overlayBlocked()) return;
+        if (readingBook()) {
+          triggerBookReaderNav("zoomOut");
+          return;
+        }
+        media("smaller");
       },
       "shift+.": () => {
         if (!overlayBlocked()) media("faster");
@@ -382,6 +410,10 @@ export function SipShell(props: PosterOptions = {}) {
           return;
         }
         if (overlayBlocked()) return;
+        if (readingBook()) {
+          triggerBookReaderNav("left");
+          return;
+        }
         if (walking()) {
           walk.previous();
           return;
@@ -396,6 +428,10 @@ export function SipShell(props: PosterOptions = {}) {
           return;
         }
         if (overlayBlocked()) return;
+        if (readingBook()) {
+          triggerBookReaderNav("right");
+          return;
+        }
         if (walking()) {
           void walk.next();
           return;
@@ -472,6 +508,10 @@ export function SipShell(props: PosterOptions = {}) {
       "mod+0": () => {
         if (lightboxActive()) {
           lightboxActionTick.update((s) => ({ kind: "zoomReset", n: s.n + 1 }));
+          return;
+        }
+        if (!overlayBlocked() && readingBook()) {
+          triggerBookReaderNav("zoomReset");
         }
       },
       home: () => {
@@ -523,13 +563,29 @@ export function SipShell(props: PosterOptions = {}) {
         inspectorTab.set("notes");
         inspectorVisible.set(true);
       },
+      k: () => {
+        if (walking()) {
+          if (!overlayBlocked()) walk.previous();
+          return;
+        }
+        if (overlayBlocked()) return;
+        if (readingBook()) {
+          triggerBookReaderNav("prev");
+          return;
+        }
+        if (!media("toggle")) navigateStream(-1);
+      },
       space: () => {
         if (overlayBlocked()) return;
+        if (readingBook()) {
+          triggerBookReaderNav("next");
+          return;
+        }
         if (walking()) {
           void walk.next();
           return;
         }
-        if (activeChannel().mode === "media") {
+        if (isEffectiveMediaView()) {
           media("toggle");
         }
       },

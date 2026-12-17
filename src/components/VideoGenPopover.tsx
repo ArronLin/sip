@@ -112,6 +112,42 @@ export function VideoGenPopover(props: VideoGenPopoverProps) {
             {props.options().bilingualSubtitles ? "✓ 双语字幕" : "单语字幕"}
           </Text>
         </View>
+        <View
+          role="button"
+          style={{ cursor: "pointer" }}
+          class={
+            (props.options().enableKeyArt ?? true)
+              ? "px-2 py-1 rounded-md border border-primary/50 bg-primary/10 active:opacity-75"
+              : "px-2 py-1 rounded-md border border-border/70 bg-secondary/30 hover:bg-secondary/60 active:opacity-75"
+          }
+          onPress={() =>
+            props.onChange({
+              enableKeyArt: !(props.options().enableKeyArt ?? true),
+            })
+          }
+        >
+          <Text class="text-[11px] font-medium text-foreground">
+            {(props.options().enableKeyArt ?? true) ? "✓ 主视觉插画" : "纯代码画布"}
+          </Text>
+        </View>
+        <View
+          role="button"
+          style={{ cursor: "pointer" }}
+          class={
+            (props.options().enableVlmCritique ?? true)
+              ? "px-2 py-1 rounded-md border border-primary/50 bg-primary/10 active:opacity-75"
+              : "px-2 py-1 rounded-md border border-border/70 bg-secondary/30 hover:bg-secondary/60 active:opacity-75"
+          }
+          onPress={() =>
+            props.onChange({
+              enableVlmCritique: !(props.options().enableVlmCritique ?? true),
+            })
+          }
+        >
+          <Text class="text-[11px] font-medium text-foreground">
+            {(props.options().enableVlmCritique ?? true) ? "✓ 视觉审稿" : "快速直出"}
+          </Text>
+        </View>
       </View>
 
       {/* 创意方向 */}

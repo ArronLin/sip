@@ -5,9 +5,11 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Popup, popupAnchor } from "./Popup";
-import { SelectionBar } from "./SelectionTools";
+import { SelectionBar, selectionAction } from "./SelectionTools";
+import { BookSelectionPopover, type BookPopoverMode } from "./BookSelectionPopover";
 import { TtsTransportBar } from "./TtsTransportBar";
-import { bookPassage } from "../store/selection";
+import { bookPassage, wordSource } from "../store/selection";
+import { englishTerm } from "./WordCard";
 import { sipTts } from "../utils/ttsController";
 import {
   Clipboard,
@@ -32,16 +34,19 @@ import {
   INSPECTOR_MIN_WIDTH,
   inspectorWidth,
   notify,
+  saveHighlight,
   sidebarVisible,
   sipSettings,
   unifiedSettings,
   updateSipTypography,
+  vocabBook,
 } from "../store/appStore";
 import {
   activeBookDetail,
   activeBookLoading,
   BOOK_THEMES,
   bookAppearance,
+  bookReaderNavTick,
   bookServer,
   books,
   coverCacheBust,
@@ -111,6 +116,7 @@ import {
 } from "./Icons";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
+import { SipTooltip } from "./SipTooltip";
 import { Splitter } from "./Splitter";
 
 interface SelectionPayload {
@@ -201,9 +207,15 @@ export function BookReaderWorkspace() {
   const selection = signal<SelectionPayload | null>(null);
   const held=signal(false);
   const selectionBounds=signal<Bounds|null>(null);
+  const inlinePopoverMode = signal<BookPopoverMode | null>(null);
+  const selectionNoteOpen = signal(false);
+  const bilingualOn = signal(false);
+  const bilingualBusy = signal(false);
+  const bilingualCache = new Map<string, Array<{ idx: number; zh: string }>>();
   let canvas:ViewRef|undefined;
   function clearSelection(){
     held.set(false);selection.set(null);selectionBounds.set(null);
+    inlinePopoverMode.set(null);selectionNoteOpen.set(false);
     postToCanvas({type:"clearSelection"});
   }
 
@@ -213,6 +225,7 @@ export function BookReaderWorkspace() {
   const ttsSelectionScope = signal(false);
 
   let lastEscTick = escapeDismissTick();
+  let lastBookNavTick = bookReaderNavTick().n;
 
   const detail = computed(() => activeBookDetail());
   const book = computed(() => detail()?.book ?? null);
@@ -416,6 +429,30 @@ export function BookReaderWorkspace() {
     }
   });
 
+  // Sync per-book saved vocabulary words into WebView for subtle dotted underlines
+  effect(() => {
+    const b = book();
+    const allVocab = vocabBook()?.words ?? [];
+    if (b && webViewReady && openedBookId === b.id && !isPdf()) {
+      const bookKey = `book:${b.id}`;
+      const words = allVocab
+        .filter((w) => w.episodeId === bookKey || w.episodeTitle === b.title)
+        .map((w) => w.word);
+      postToCanvas({ type: "syncVocabWords", words });
+    }
+  });
+
+  function toggleBookBilingual() {
+    if (isPdf()) {
+      notify("PDF 版式暂不支持段落内联双语，请直接划选句子翻译");
+      return;
+    }
+    const next = !bilingualOn();
+    bilingualOn.set(next);
+    if (!next) bilingualBusy.set(false);
+    postToCanvas({ type: "setBilingualMode", enabled: next });
+  }
+
   // Lazily upgrade PDF AI context to full-book when the AI Inspector tab opens
   effect(() => {
     const pdf = isPdf();
@@ -445,6 +482,28 @@ export function BookReaderWorkspace() {
       selection.set(null);
       held.set(false);
       postToCanvas({ type: "clearSelection" });
+    }
+  });
+
+  // Forward native-shell keyboard navigation (←/→/↑/↓/PageUp/PageDown/J/K/Space/Shift+Space & PDF zoom)
+  effect(() => {
+    const tick = bookReaderNavTick();
+    if (tick.n === lastBookNavTick) return;
+    lastBookNavTick = tick.n;
+    if (
+      tick.action === "prev" ||
+      tick.action === "next" ||
+      tick.action === "left" ||
+      tick.action === "right"
+    ) {
+      postToCanvas({ type: "navigate", action: tick.action });
+    } else if (isPdf()) {
+      const nextZoom =
+        tick.action === "zoomReset"
+          ? 1.0
+          : Math.max(0.5, Math.min(3.0, pdfZoom() + (tick.action === "zoomIn" ? 0.25 : -0.25)));
+      pdfZoom.set(nextZoom);
+      postToCanvas({ type: "setPdfZoom", zoom: nextZoom });
     }
   });
 
@@ -608,8 +667,11 @@ export function BookReaderWorkspace() {
         rect: (msg.rect as SelectionPayload["rect"]) || { x: 240, y: 180, width: 120, height: 24 },
       };
       if (!sel.text) return;
+      const isDblClick = msg.trigger === "dblclick";
       selection.set(sel);
-      held.set(false);
+      selectionNoteOpen.set(false);
+      inlinePopoverMode.set(isDblClick ? "lookup" : null);
+      held.set(isDblClick);
       selectionBounds.set(null);
       void canvas?.measure().then(bounds=>{
         if(selection()!==sel||!bounds)return;
@@ -630,8 +692,131 @@ export function BookReaderWorkspace() {
       }
       return;
     }
+    if (type === "vocabClick") {
+      const word = String(msg.word || "").trim();
+      if (!word) return;
+      const sel: SelectionPayload = {
+        text: word,
+        sentence: String(msg.sentence || word),
+        cfi: String(msg.cfi || currentCfi()),
+        page: Number(msg.page || currentPage()),
+        rect: (msg.rect as SelectionPayload["rect"]) || { x: 240, y: 180, width: 80, height: 22 },
+      };
+      selection.set(sel);
+      inlinePopoverMode.set("lookup");
+      held.set(true);
+      selectionBounds.set(null);
+      void canvas?.measure().then((bounds) => {
+        if (selection() !== sel || !bounds) return;
+        const { x, y, width, height } = sel.rect;
+        selectionBounds.set({
+          origin: { x: bounds.pagePosition.x + x, y: bounds.pagePosition.y + y },
+          size: { width, height },
+        });
+      });
+      return;
+    }
+    if (type === "selectionShortcut") {
+      const key = String(msg.key || "").toLowerCase();
+      if (!selection() || !book()) return;
+      if (key === "t") {
+        inlinePopoverMode.set("translate");
+        held.set(true);
+      } else if (key === "d") {
+        inlinePopoverMode.set("lookup");
+        held.set(true);
+      } else if (key === "s") {
+        const p = selectedPassage();
+        const w = englishTerm(p.quote.quoteOrig) || p.quote.quoteOrig.trim().slice(0, 32);
+        if (w) {
+          const src = wordSource(p);
+          void sipApi
+            .bookLookup({ text: w, sentence: p.sentence, bookTitle: p.quote.sourceTitle, target: "zh-CN", engine: "auto" })
+            .then((res) =>
+              sipApi.addVocabWord({
+                word: (res.term || res.lemma || w).trim(),
+                ipa: res.phonetic || undefined,
+                meaning: (res.meaning || res.translation || "待补充释义").trim(),
+                tag: res.senses?.[0]?.pos || undefined,
+                sentence: p.sentence,
+                episodeId: src.episodeId,
+                episodeTitle: src.episodeTitle,
+                showTitle: src.showTitle,
+              }),
+            )
+            .then((nb) => {
+              vocabBook.set(nb);
+              notify(`已快速收藏单词「${w}」`);
+              clearSelection();
+            })
+            .catch(() => {});
+        }
+      } else if (key === "h") {
+        const p = selectedPassage();
+        void saveHighlight({ ...p.quote, color: "amber" }, "已保存高亮").then((item) => {
+          if (item) p.onSaved?.();
+          clearSelection();
+        });
+      } else if (key === "a") {
+        selectionAction("analyze", { passage: selectedPassage, close: clearSelection });
+      } else if (key === "n") {
+        inlinePopoverMode.set(null);
+        selectionNoteOpen.set(true);
+        held.set(true);
+      }
+      return;
+    }
+    if (type === "bilingualRequest") {
+      const sectionKey = String(msg.sectionKey || "");
+      const paras = Array.isArray(msg.paragraphs) ? (msg.paragraphs as Array<{ idx: number; text: string }>) : [];
+      const b = book();
+      if (!b || !bilingualOn() || paras.length === 0) {
+        bilingualBusy.set(false);
+        return;
+      }
+      const cacheKey = `${b.id}:${sectionKey}`;
+      const cached = bilingualCache.get(cacheKey);
+      if (cached) {
+        postToCanvas({ type: "applyBilingualTranslations", sectionKey, translations: cached });
+        bilingualBusy.set(false);
+        return;
+      }
+      bilingualBusy.set(true);
+      void sipApi
+        .translateBilingualParagraphs(
+          paras.map((p) => p.text),
+          { title: b.title, author: b.author || undefined },
+        )
+        .then((res) => {
+          const mapped: Array<{ idx: number; zh: string }> = [];
+          const trs = res.translations || [];
+          for (let i = 0; i < paras.length; i++) {
+            const zh = (trs[i] || "").trim();
+            if (zh) mapped.push({ idx: paras[i].idx, zh });
+          }
+          bilingualCache.set(cacheKey, mapped);
+          if (bilingualOn()) {
+            postToCanvas({ type: "applyBilingualTranslations", sectionKey, translations: mapped });
+          }
+        })
+        .catch(() => {
+          notify("本章双语翻译暂不可用，请稍后重试", "error");
+        })
+        .finally(() => {
+          bilingualBusy.set(false);
+        });
+      return;
+    }
+    if (type === "bilingualReady") {
+      bilingualBusy.set(false);
+      return;
+    }
+    if (type === "keyCommand" && msg.key === "t") {
+      toggleBookBilingual();
+      return;
+    }
     if (type === "selectionCleared") {
-      if (!held()) {
+      if (!held() && !inlinePopoverMode()) {
         selection.set(null);
       }
       return;
@@ -939,6 +1124,32 @@ export function BookReaderWorkspace() {
                 </If>
               </View>
 
+              {/* Chapter Inline Bilingual Toggle (EPUB/TXT; shortcut T) */}
+              <If when={!isPdf()}>
+                <View
+                  onPress={toggleBookBilingual}
+                  role="button"
+                  accessibilityLabel="整章双语对照"
+                  tooltip={<SipTooltip label={bilingualOn() ? "关闭整章双语对照 (T)" : "开启整章内联双语对照 (T)"} />}
+                  style={{ cursor: "pointer" }}
+                  class={
+                    bilingualOn()
+                      ? "h-7 px-2 rounded-lg bg-[#E96F1A]/12 flex-row items-center gap-1 hover:bg-sip-dot/20 active:opacity-75"
+                      : "h-7 px-2 rounded-lg flex-row items-center gap-1 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+                  }
+                >
+                  <If
+                    when={bilingualBusy()}
+                    else={<Ico icon={Languages} size={13.5} class={bilingualOn() ? SIP_ACCENT.text : "text-muted-foreground"} />}
+                  >
+                    <SipSpinner size={11} />
+                  </If>
+                  <Text class={bilingualOn() ? "text-[11px] font-semibold text-sip-accent" : "text-[11px] text-muted-foreground"}>
+                    {bilingualBusy() ? "译中…" : "双语"}
+                  </Text>
+                </View>
+              </If>
+
               {/* Read-Aloud TTS */}
               <View
                 onPress={() => {
@@ -1080,9 +1291,40 @@ export function BookReaderWorkspace() {
           <If when={selection() && selectionBounds() && book()}>
             <Overlay anchor={selectionBounds()} placement="top" align="center" offset={8} margin={12}
               onPressOutside={clearSelection} onCancel={clearSelection}>
-              <SelectionBar prefix="book" passage={selectedPassage} close={clearSelection} hold={v=>held.set(v)}
-                ask={askAboutSelection} read={()=>{startReadAloud("selection");selection.set(null);held.set(false);}}
-                canLookup={/[a-zA-Z]/.test(selection()?.text??"")}/>
+              <If
+                when={Boolean(inlinePopoverMode())}
+                else={
+                  <SelectionBar
+                    prefix="book"
+                    passage={selectedPassage}
+                    close={clearSelection}
+                    hold={(v) => held.set(v)}
+                    noteOpen={selectionNoteOpen}
+                    ask={askAboutSelection}
+                    read={() => {
+                      startReadAloud("selection");
+                      selection.set(null);
+                      held.set(false);
+                    }}
+                    onLookup={() => {
+                      inlinePopoverMode.set("lookup");
+                      held.set(true);
+                    }}
+                    onTranslate={() => {
+                      inlinePopoverMode.set("translate");
+                      held.set(true);
+                    }}
+                    canLookup={/[a-zA-Z]/.test(selection()?.text ?? "")}
+                  />
+                }
+              >
+                <BookSelectionPopover
+                  mode={() => inlinePopoverMode() || "lookup"}
+                  passage={selectedPassage}
+                  onModeChange={(next) => inlinePopoverMode.set(next)}
+                  onClose={clearSelection}
+                />
+              </If>
             </Overlay>
           </If>
 
@@ -1403,6 +1645,7 @@ export function BookReaderWorkspace() {
               style={{ cursor: "pointer" }}
               class="flex-row items-center gap-1 rounded-lg px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
             >
+              <SipTooltip label="上一页" shortcut="← / ↑ / K / ⇧Space" placement="top" />
               <Ico icon={ChevronLeft} size={14} class="text-muted-foreground" />
               <Text class="text-[12px] text-muted-foreground">上一页</Text>
             </View>
@@ -1433,6 +1676,7 @@ export function BookReaderWorkspace() {
               style={{ cursor: "pointer" }}
               class="flex-row items-center gap-1 rounded-lg px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
             >
+              <SipTooltip label="下一页" shortcut="→ / ↓ / J / Space" placement="top" />
               <Text class="text-[12px] text-muted-foreground">下一页</Text>
               <Ico icon={ChevronRight} size={14} class="text-muted-foreground" />
             </View>

@@ -459,6 +459,8 @@ pub fn add_vocab_word(state: &SipState, payload: &Value) -> Result<Value> {
         card: vocab::create_empty_card(now),
     };
 
+    let saved_id = new_word.id.clone();
+    let saved_word_lower = new_word.word.trim().to_ascii_lowercase();
     vocab::mutate_book(&state.subcast, |book| {
         if let Some((_, existing)) = book
             .words
@@ -482,6 +484,11 @@ pub fn add_vocab_word(state: &SipState, payload: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    {
+        let rss = state.rss_db.lock();
+        let _ = rss.clear_sync_tombstone("vocab", &saved_id);
+        let _ = rss.clear_sync_tombstone("vocab", &saved_word_lower);
+    }
 
     get_vocab_book(state)
 }
@@ -497,10 +504,25 @@ pub fn rate_vocab_word(state: &SipState, id: &str, grade: u8) -> Result<Value> {
 }
 
 pub fn delete_vocab_word(state: &SipState, id: &str) -> Result<Value> {
+    let mut removed_keys: Vec<String> = vec![id.to_string()];
     vocab::mutate_book(&state.subcast, |book| {
+        for (k, w) in book.words.iter() {
+            if k == id || w.id == id {
+                removed_keys.push(k.clone());
+                removed_keys.push(w.id.clone());
+                removed_keys.push(w.word.trim().to_ascii_lowercase());
+            }
+        }
         book.words.retain(|k, w| k != id && w.id != id);
         Ok(())
     })?;
+    let now = chrono::Utc::now().timestamp_millis();
+    {
+        let rss = state.rss_db.lock();
+        for k in removed_keys {
+            let _ = rss.record_sync_tombstone("vocab", &k, now);
+        }
+    }
     get_vocab_book(state)
 }
 

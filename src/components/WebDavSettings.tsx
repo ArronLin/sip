@@ -16,7 +16,7 @@ import {
   webDavStatus,
   webDavSyncing,
 } from "../store/bookStore";
-import type { BookSyncMode, DetectedCloudFolder, WebDavPresetId } from "../types";
+import type { AppSyncScopes, BookSyncMode, DetectedCloudFolder, WebDavPresetId } from "../types";
 import { SIP_ACCENT } from "../utils/tokens";
 import { ArtToggle } from "./ArtControls";
 import { Check, Cloud, ExternalLink, FolderOpen, Ico, RefreshCw } from "./Icons";
@@ -154,6 +154,15 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
   const autoSync = signal(true);
   const onDemandDownload = signal(true);
   const scanSubfolders = signal(false);
+  const scopes = signal<AppSyncScopes>({
+    books: true,
+    subscriptions: true,
+    mediaShows: true,
+    readingState: true,
+    highlights: true,
+    vocab: true,
+    memory: true,
+  });
 
   const hydrated = signal(false);
   const editing = signal(false);
@@ -195,6 +204,16 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
     autoSync.set(st.config.autoSync !== false);
     onDemandDownload.set(st.config.onDemandDownload !== false);
     scanSubfolders.set(Boolean(st.config.scanSubfolders));
+    const sc = st.config.scopes;
+    scopes.set({
+      books: sc?.books !== false,
+      subscriptions: sc?.subscriptions !== false,
+      mediaShows: sc?.mediaShows !== false,
+      readingState: sc?.readingState !== false,
+      highlights: sc?.highlights !== false,
+      vocab: sc?.vocab !== false,
+      memory: sc?.memory !== false,
+    });
   }
 
   effect(() => {
@@ -297,6 +316,7 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
               autoSync: autoSync(),
               onDemandDownload: onDemandDownload(),
               scanSubfolders: scanSubfolders(),
+              scopes: scopes(),
             }
           : {
               enabled: true,
@@ -304,6 +324,7 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
               preset: preset(),
               url: url().trim(),
               remoteDir: remoteDir().trim() || "/SipBooks",
+              scopes: scopes(),
               username: username().trim(),
               password: password() || undefined,
               autoSync: autoSync(),
@@ -410,6 +431,19 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
     }
   }
 
+  async function toggleScope(key: keyof AppSyncScopes, next: boolean) {
+    const updated: AppSyncScopes = { ...scopes(), [key]: next };
+    scopes.set(updated);
+    if (configured()) {
+      try {
+        const st = await sipApi.saveWebDavConfig({ scopes: updated });
+        webDavStatus.set(st);
+      } catch (e) {
+        notify(String(e), "error");
+      }
+    }
+  }
+
   const canSave = () => {
     if (testing() || disconnecting() || webDavSyncing()) return false;
     if (mode() === "folder") return Boolean(localFolder().trim());
@@ -445,11 +479,11 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
           <View class="flex-row items-center gap-2">
             <Ico icon={Cloud} size={14} class={SIP_ACCENT.icon} />
             <Text class="text-[14px] font-semibold text-foreground">
-              书籍云同步
+              多端云同步
             </Text>
           </View>
           <Text class="text-[12px] leading-[18px] text-[#756F69] dark:text-[#BCB6AC]">
-            自动同步书籍、阅读进度、书签、划线笔记和 AI 伴读，两套方式数据互通。
+            免服务器打通 Mac 与 Windows：自动同步电子书进度、订阅分组、视听节目、已读收藏、跨模态金句、生词本与阅读记忆，云盘文件夹与 WebDAV 数据完全互通。
           </Text>
         </View>
         <If when={configured() && !editing()}>
@@ -872,7 +906,42 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
         </Text>
       </If>
 
-      {/* Two Plain-Language Preference Toggles */}
+      {/* Sync Scopes Selection */}
+      <View class="gap-2 pt-1 border-t border-border">
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[12px] font-medium text-foreground">同步内容</Text>
+          <Text class="text-[11px] text-muted-foreground">
+            不含 API Key 与账号 Cookie，各域独立增量合并
+          </Text>
+        </View>
+        <View class="flex-row flex-wrap gap-1.5">
+          {(
+            [
+              ["books", "电子书与进度"],
+              ["subscriptions", "订阅源与分组"],
+              ["mediaShows", "播客与视频节目"],
+              ["readingState", "已读与收藏"],
+              ["highlights", "跨模态金句"],
+              ["vocab", "生词本与已认识词"],
+              ["memory", "AI 阅读记忆"],
+            ] as const
+          ).map(([key, label]) => {
+            const active = () => scopes()[key];
+            return (
+              <SipButton
+                testID={`webdav-scope-${key}`}
+                label={label}
+                icon={active() ? Check : undefined}
+                size="xs"
+                variant={active() ? "accent" : "secondary"}
+                onPress={() => void toggleScope(key, !active())}
+              />
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Plain-Language Preference Toggles */}
       <View class="gap-2 pt-1 border-t border-border">
         <View class="gap-0.5">
           <ArtToggle

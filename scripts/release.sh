@@ -128,12 +128,13 @@ notarize() {
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 PKG_FILE="$OUT_DIR/ai.qiaomu.sip-${NEW_BUILD}.nshpkg"
 
-echo "==> 1/3 构建并签名 TSX 增量热更新包 (.nshpkg)..."
+echo "==> 1/3 构建并签名 TSX 增量热更新包 (.nshpkg，剥离 source map 以缩小体积)..."
 nsh publish \
   --key "$KEY_DIR/release.secret" \
   --cert "$KEY_DIR/release.cert" \
   --app-version "$NEW_VER" \
   --build "$NEW_BUILD" \
+  --source-map file \
   -o "$PKG_FILE"
 
 MANIFEST_ARGS=(
@@ -261,13 +262,28 @@ if [[ "$MODE" == "app" ]]; then
 
   # Attach previous archive(s) so NSH auto-generates tiny zstd binary diff patches!
   for prev in "$ARCHIVE_DIR"/Sip-*-macos-*.tar.gz "$ARCHIVE_DIR"/Sip-*-macos-*.zip; do
-    if [[ -f "$prev" ]]; then
+    if [[ -f "$prev" && "$(basename "$prev")" != "Sip-${NEW_VER}-macos-"* ]]; then
       echo "    ↳ 发现上一版本归档，自动生成 zstd 差分补丁：$(basename "$prev")"
       MANIFEST_ARGS+=(--previous "$prev")
     fi
   done
 else
-  echo "==> 2/3 跳过原生壳打包（纯 TSX OTA 增量热更新）"
+  echo "==> 2/3 跳过原生壳打包（纯 TSX OTA 增量热更新，保留当前版本原生壳清单以防旧壳失联）"
+  for cached in "$ARCHIVE_DIR"/Sip-"${NEW_VER}"-macos-*.tar.gz; do
+    if [[ -f "$cached" ]]; then
+      cp "$cached" "$OUT_DIR/"
+      ARCHIVES+=("$OUT_DIR/$(basename "$cached")")
+      echo "    ↳ 复用当前版本原生归档：$(basename "$cached")"
+    fi
+  done
+  if [[ ${#ARCHIVES[@]} -gt 0 ]]; then
+    for prev in "$ARCHIVE_DIR/prev"/Sip-*-macos-*.tar.gz "$ARCHIVE_DIR/prev"/Sip-*-macos-*.zip; do
+      if [[ -f "$prev" && "$(basename "$prev")" != "Sip-${NEW_VER}-macos-"* ]]; then
+        echo "    ↳ 复用上一版本差分基准：$(basename "$prev")"
+        MANIFEST_ARGS+=(--previous "$prev")
+      fi
+    done
+  fi
 fi
 
 echo "==> 3/3 生成签名更新清单 (latest.json + latest.json.sig)..."
@@ -293,8 +309,25 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
-# Save latest macOS archives for next release's binary diff patch
+# Save latest macOS archives for next release's binary diff patch (and rotate previous version to prev/)
 if [[ "$MODE" == "app" && ${#ARCHIVES[@]} -gt 0 ]]; then
+  PREV_DIR="$ARCHIVE_DIR/prev"
+  mkdir -p "$PREV_DIR"
+  HAS_OLDER="0"
+  for existing in "$ARCHIVE_DIR"/Sip-*-macos-*.tar.gz "$ARCHIVE_DIR"/Sip-*-macos-*.zip; do
+    if [[ -f "$existing" && "$(basename "$existing")" != "Sip-${NEW_VER}-macos-"* ]]; then
+      HAS_OLDER="1"
+      break
+    fi
+  done
+  if [[ "$HAS_OLDER" == "1" ]]; then
+    rm -f "$PREV_DIR"/Sip-*-macos-*.tar.gz "$PREV_DIR"/Sip-*-macos-*.zip
+    for existing in "$ARCHIVE_DIR"/Sip-*-macos-*.tar.gz "$ARCHIVE_DIR"/Sip-*-macos-*.zip; do
+      if [[ -f "$existing" && "$(basename "$existing")" != "Sip-${NEW_VER}-macos-"* ]]; then
+        mv "$existing" "$PREV_DIR/"
+      fi
+    done
+  fi
   rm -f "$ARCHIVE_DIR"/Sip-*-macos-*.tar.gz "$ARCHIVE_DIR"/Sip-*-macos-*.zip
   for a in "${ARCHIVES[@]}"; do
     cp "$a" "$ARCHIVE_DIR/"
@@ -310,7 +343,7 @@ UPLOAD_ASSETS=()
 UPLOAD_MANIFESTS=()
 for f in "$OUT_DIR"/*; do
   base="$(basename "$f")"
-  [[ "$base" == "CHANGES.md" || "$base" == "RELEASE_NOTES.md" ]] && continue
+  [[ "$base" == "CHANGES.md" || "$base" == "RELEASE_NOTES.md" || "$base" == *.nshpkg.map ]] && continue
   if [[ "$base" == "latest.json" || "$base" == "latest.json.sig" ]]; then
     UPLOAD_MANIFESTS+=("$f")
   else

@@ -356,8 +356,11 @@ fn add_sample_book(state: &SipState, name: &str, bytes: &[u8]) -> BookItem {
     book
 }
 
+static TEST_SYNC_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn webdav_end_to_end_two_devices_merge_on_demand_and_discovery() {
+    let _serial = TEST_SYNC_LOCK.lock();
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let state_a = make_test_state(dir_a.path());
@@ -640,6 +643,7 @@ fn webdav_end_to_end_two_devices_merge_on_demand_and_discovery() {
 
 #[test]
 fn local_cloud_folder_sync_zero_password_and_webdav_layout_compatible() {
+    let _serial = TEST_SYNC_LOCK.lock();
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let cloud_dir = tempfile::tempdir().unwrap();
@@ -747,4 +751,220 @@ fn local_cloud_folder_sync_zero_password_and_webdav_layout_compatible() {
     let sub_rep = state_b.rt.block_on(webdav_sync_now(&state_b, true)).unwrap();
     assert_eq!(sub_rep["report"]["discoveredRemote"], 1);
     assert!(state_b.book_db.lock().find_by_remote_path("历史/宋史.epub").unwrap().is_some());
+}
+
+#[test]
+fn full_app_two_devices_sync_all_domains_merge_and_tombstones() {
+    let _serial = TEST_SYNC_LOCK.lock();
+    use crate::rss_db::PersonalFeed;
+    use subcast_core::{db as media_db, model::Show, vocab};
+
+    let sync_root = tempfile::tempdir().unwrap();
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let state_a = make_test_state(dir_a.path());
+    let state_b = make_test_state(dir_b.path());
+
+    for st in [&state_a, &state_b] {
+        webdav_save_config(
+            st,
+            &json!({
+                "enabled": true,
+                "mode": "folder",
+                "localFolder": sync_root.path().to_string_lossy(),
+                "localFolderLabel": "iCloud 云盘",
+                "autoSync": true,
+                "onDemandDownload": true
+            }),
+        )
+        .unwrap();
+    }
+
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // ── Device A seeds all 6 non-book domains ───────────────────────────────
+    {
+        let rss = state_a.rss_db.lock();
+        // 1. Personal RSS feed + folder
+        rss.upsert_personal_feed(&PersonalFeed {
+            id: "feed-a1".into(),
+            title: "乔木博客".into(),
+            url: "https://blog.qiaomu.ai/rss.xml".into(),
+            group_name: "AI 精选".into(),
+            site_url: Some("https://blog.qiaomu.ai".into()),
+            updated_at: now - 10_000,
+            created_at: now - 10_000,
+            feed_kind: "rss".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        rss.create_feed_folder("AI 精选").unwrap();
+
+        // 2. Reading state + bookmark
+        rss.set_read("art-1", true).unwrap();
+        rss.set_bookmark("art-1", true).unwrap();
+
+        // 3. Non-book highlight (article)
+        rss.insert_highlight(&HighlightItem {
+            id: "hl-art-1".into(),
+            source_kind: "article".into(),
+            source_id: "art-1".into(),
+            source_title: "Agent Architecture".into(),
+            source_author: "Joe".into(),
+            source_url: "https://blog.qiaomu.ai/agent".into(),
+            quote_orig: "Simplicity is the highest form of complexity.".into(),
+            quote_zh: "简单是复杂度的最高形式。".into(),
+            note: "来自 Mac 的划线笔记".into(),
+            time_label: String::new(),
+            timestamp_sec: None,
+            created_at: now - 8_000,
+            color: "amber".into(),
+            tags: vec!["AI".into()],
+            anchor_json: "{}".into(),
+            position_order: 0.1,
+            external_id: String::new(),
+        })
+        .unwrap();
+
+        // 4. Known word + AI Reading Memory
+        rss.add_known_word("ubiquitous").unwrap();
+        let mut settings = rss.get_sip_settings();
+        settings.ai_memory_markdown = "# 我的阅读偏好\n- 关注 AI Agent 架构".into();
+        rss.save_sip_settings(&settings).unwrap();
+    }
+
+    // 5. Media show on Device A
+    {
+        let conn = state_a.subcast.db.lock();
+        media_db::upsert_show(
+            &conn,
+            &Show {
+                id: "show-a1".into(),
+                kind: "podcast".into(),
+                title: "Next Token".into(),
+                author: Some("Joe".into()),
+                cover: None,
+                feed_url: "https://nexttoken.tv/feed.xml".into(),
+                link: Some("https://nexttoken.tv".into()),
+                description: None,
+                updated_at: now - 10_000,
+                unplayed: 0,
+                new_count: 0,
+            },
+        )
+        .unwrap();
+    }
+
+    // 6. Vocab word on Device A
+    vocab::mutate_book(&state_a.subcast, |book| {
+        let mut card = vocab::create_empty_card(now - 20_000);
+        card.reps = 1;
+        card.last_review = Some(now - 20_000);
+        book.words.insert(
+            "w-ephemeral".into(),
+            vocab::Word {
+                id: "w-ephemeral".into(),
+                word: "ephemeral".into(),
+                ipa: "/ɪˈfem.ər.əl/".into(),
+                meaning: "短暂的".into(),
+                ctx: None,
+                tag: "GRE".into(),
+                sentence: "Fame is ephemeral.".into(),
+                sentence_zh: Some("名声转瞬即逝。".into()),
+                episode_id: String::new(),
+                episode_title: String::new(),
+                show_title: None,
+                start: 0.0,
+                end: 0.0,
+                added: now - 30_000,
+                card,
+            },
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    // Sync A -> Cloud -> B
+    state_a.rt.block_on(webdav_sync_now(&state_a, true)).unwrap();
+    assert!(sync_root.path().join("_sip/sync/subscriptions.json").is_file());
+    assert!(sync_root.path().join("_sip/sync/media_shows.json").is_file());
+    assert!(sync_root.path().join("_sip/sync/reading_state.json").is_file());
+    assert!(sync_root.path().join("_sip/sync/highlights.json").is_file());
+    assert!(sync_root.path().join("_sip/sync/vocab.json").is_file());
+    assert!(sync_root.path().join("_sip/sync/memory.json").is_file());
+
+    let rep_b = state_b.rt.block_on(webdav_sync_now(&state_b, true)).unwrap();
+    assert_eq!(rep_b["report"]["app"]["subscriptionsChangedLocal"], true);
+    assert_eq!(rep_b["report"]["app"]["mediaShowsChangedLocal"], true);
+    assert_eq!(rep_b["report"]["app"]["readingStateChangedLocal"], true);
+    assert_eq!(rep_b["report"]["app"]["highlightsChangedLocal"], true);
+    assert_eq!(rep_b["report"]["app"]["vocabChangedLocal"], true);
+    assert_eq!(rep_b["report"]["app"]["memoryChangedLocal"], true);
+
+    // Verify Device B received all 6 domains
+    {
+        let rss_b = state_b.rss_db.lock();
+        let feeds_b = rss_b.list_personal_feeds().unwrap();
+        assert_eq!(feeds_b.len(), 1);
+        assert_eq!(feeds_b[0].url, "https://blog.qiaomu.ai/rss.xml");
+        assert!(rss_b.list_feed_folders().contains(&"AI 精选".to_string()));
+        assert_eq!(rss_b.list_all_read_state_recent(0, 100).unwrap().len(), 1);
+        assert_eq!(rss_b.list_all_bookmarks_raw().unwrap().len(), 1);
+        let hls_b = rss_b.list_all_non_book_highlights().unwrap();
+        assert_eq!(hls_b.len(), 1);
+        assert_eq!(hls_b[0].note, "来自 Mac 的划线笔记");
+        assert!(rss_b.list_known_words().unwrap().contains(&"ubiquitous".to_string()));
+        assert!(rss_b
+            .get_sip_settings()
+            .ai_memory_markdown
+            .contains("AI Agent 架构"));
+    }
+    assert_eq!(media_db::list_shows(&state_b.subcast.db.lock()).unwrap().len(), 1);
+    assert_eq!(vocab::load_book(&state_b.subcast).unwrap().words.len(), 1);
+
+    // ── Device B mutates: review vocab (higher reps/newer), delete feed, delete highlight, edit memory ──
+    vocab::mutate_book(&state_b.subcast, |book| {
+        if let Some(w) = book.words.values_mut().next() {
+            w.card.reps = 3;
+            w.card.last_review = Some(now + 5_000);
+        }
+        Ok(())
+    })
+    .unwrap();
+    {
+        let rss_b = state_b.rss_db.lock();
+        rss_b.delete_personal_feed("feed-a1").unwrap();
+        rss_b.delete_highlight("hl-art-1").unwrap();
+        let mut s_b = rss_b.get_sip_settings();
+        s_b.ai_memory_markdown = "# 我的阅读偏好\n- 关注 AI Agent 架构\n- Windows 新增：本地同步".into();
+        rss_b.save_sip_settings(&s_b).unwrap();
+    }
+    // Concurrently Device A ALSO edits MEMORY.md (simulating offline conflict)
+    {
+        let rss_a = state_a.rss_db.lock();
+        let mut s_a = rss_a.get_sip_settings();
+        s_a.ai_memory_markdown = "# 我的阅读偏好\n- 关注 AI Agent 架构\n- Mac 离线新增：播客精读".into();
+        rss_a.save_sip_settings(&s_a).unwrap();
+    }
+
+    // B pushes, then A syncs
+    state_b.rt.block_on(webdav_sync_now(&state_b, true)).unwrap();
+    state_a.rt.block_on(webdav_sync_now(&state_a, true)).unwrap();
+
+    // Verify Device A: feed & highlight deleted via tombstones (no resurrection!), vocab has reps=3, MEMORY preserves both edits!
+    {
+        let rss_a = state_a.rss_db.lock();
+        assert!(rss_a.list_personal_feeds().unwrap().is_empty());
+        assert!(rss_a.list_all_non_book_highlights().unwrap().is_empty());
+        let mem_a = rss_a.get_sip_settings().ai_memory_markdown;
+        assert!(mem_a.contains("Windows 新增：本地同步"));
+        assert!(mem_a.contains("Mac 离线新增：播客精读"));
+    }
+    let vbook_a = vocab::load_book(&state_a.subcast).unwrap();
+    let w_a = vbook_a.words.values().next().unwrap();
+    assert_eq!(w_a.card.reps, 3);
+
+    // Idle sync on A hits fast-path (up_to_date = true)
+    let idle = state_a.rt.block_on(webdav_sync_now(&state_a, false)).unwrap();
+    assert_eq!(idle["report"]["upToDate"], true);
 }

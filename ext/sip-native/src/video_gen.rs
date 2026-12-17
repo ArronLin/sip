@@ -1,20 +1,23 @@
 /**
- * [INPUT]: depends on state::SipState, video_prompt, font_assets, http_client, media::resolve_scenario_provider, macos_video_render.m FFI (sip_render_html_video_frames), subcast_core::{llm, ops, settings, speech, videoclip}, regex, serde_json, tokio
+ * [INPUT]: depends on state::SipState, video_prompt, video_audio, font_assets, http_client, media::resolve_scenario_provider, macos_video_render.m FFI (sip_render_html_video_frames), subcast_core::{llm, ops, settings, speech, videoclip}, regex, serde_json, tokio
  * [OUTPUT]: exports start_video_job, get_video_job_status, cancel_video_job, export_video_to_downloads, reveal_video_in_finder, map_video_dimensions
- * [POS]: Pure-client AI explainer video generation engine in ext/sip-native orchestrating creative director LLM (Astra 6.3 / Agent CLI / API), source-image localization, style diversity memory, parallel TTS voiceover, bilingual subtitles, offscreen WKWebView frame capture, and FFmpeg hardware MP4 encoding
+ * [POS]: Pure-client AI explainer video generation engine in ext/sip-native orchestrating creative director LLM (Astra 6.3 / Agent CLI / API), source-image localization, style diversity memory, parallel TTS voiceover + procedural SFX/ambient ducking mix, Hero Frame poster capture, bilingual subtitles, offscreen WKWebView frame capture, and FFmpeg hardware MP4 encoding
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::font_assets;
 use crate::state::SipState;
 use crate::video_prompt::{
-    build_director_prompts, build_fallback_stage_html, build_stage_prompts, extract_html_document,
-    extract_json_object, wrap_stage_html_with_runtime, VideoAssetMeta, VideoDirectorPlan,
-    VideoScene, VideoStyleRecord,
+    build_director_prompts, build_fallback_stage_html, build_stage_prompts,
+    build_stage_refine_prompts, build_stage_repair_prompts, build_stage_restyle_prompts,
+    build_vlm_critique_prompt, compute_hero_poster_time_sec, compute_scene_sub_beats,
+    extract_html_document, extract_json_object, resolve_scene_pause_sec,
+    wrap_stage_html_with_runtime, VideoAssetMeta, VideoDirectorPlan, VideoScene, VideoStyleRecord,
 };
 use anyhow::{anyhow, Context, Result};
+use base64::Engine;
 use once_cell::sync::Lazy;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
@@ -101,11 +104,361 @@ unsafe extern "C" {
         height: std::ffi::c_int,
         fps: std::ffi::c_int,
         duration_sec: f64,
+        poster_time_sec: f64,
         poster_path_utf8: *const std::ffi::c_char,
         frame_cb: SipVideoFrameCallback,
         user_data: *mut std::ffi::c_void,
     ) -> *mut std::ffi::c_char;
+    fn sip_audit_html_video_stage(
+        html_path_utf8: *const std::ffi::c_char,
+        base_dir_utf8: *const std::ffi::c_char,
+        width: std::ffi::c_int,
+        height: std::ffi::c_int,
+        sample_times: *const f64,
+        sample_count: std::ffi::c_int,
+        bottom_safe_px: std::ffi::c_int,
+        contact_sheet_path_utf8: *const std::ffi::c_char,
+    ) -> *mut std::ffi::c_char;
     fn sip_free_cstr(ptr: *mut std::ffi::c_char);
+}
+
+#[cfg(target_os = "macos")]
+async fn audit_stage_html(
+    html_path: PathBuf,
+    base_dir: PathBuf,
+    width: u32,
+    height: u32,
+    sample_times: Vec<f64>,
+    bottom_safe_px: u32,
+    contact_sheet_path: Option<PathBuf>,
+) -> Vec<String> {
+    use std::ffi::{CStr, CString};
+    tokio::task::spawn_blocking(move || {
+        if sample_times.is_empty() {
+            return Vec::new();
+        }
+        let Ok(html_c) = CString::new(html_path.to_string_lossy().as_ref()) else {
+            return Vec::new();
+        };
+        let Ok(base_c) = CString::new(base_dir.to_string_lossy().as_ref()) else {
+            return Vec::new();
+        };
+        let sheet_c = contact_sheet_path
+            .as_ref()
+            .and_then(|p| CString::new(p.to_string_lossy().as_ref()).ok());
+        let raw_json = unsafe {
+            let ptr = sip_audit_html_video_stage(
+                html_c.as_ptr(),
+                base_c.as_ptr(),
+                width as std::ffi::c_int,
+                height as std::ffi::c_int,
+                sample_times.as_ptr(),
+                sample_times.len() as std::ffi::c_int,
+                bottom_safe_px as std::ffi::c_int,
+                sheet_c.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null()),
+            );
+            if ptr.is_null() {
+                return Vec::new();
+            }
+            let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            sip_free_cstr(ptr);
+            s
+        };
+        serde_json::from_str::<Value>(&raw_json)
+            .ok()
+            .and_then(|v| {
+                v["issues"].as_array().map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn audit_stage_html(
+    _html_path: PathBuf,
+    _base_dir: PathBuf,
+    _width: u32,
+    _height: u32,
+    _sample_times: Vec<f64>,
+    _bottom_safe_px: u32,
+    _contact_sheet_path: Option<PathBuf>,
+) -> Vec<String> {
+    Vec::new()
+}
+
+/// Optional VLM visual critique pass on the rendered 3x3 contact sheet.
+/// Silently returns empty Vec if provider is CLI-only, non-vision, or times out.
+async fn critique_contact_sheet_with_vlm(
+    resolved: &settings::ResolvedProvider,
+    sheet_path: &Path,
+    plan: &VideoDirectorPlan,
+    width: u32,
+    height: u32,
+    bottom_safe_px: u32,
+) -> Vec<String> {
+    let proto = resolved.provider.protocol.trim().to_ascii_lowercase();
+    if proto == "cli" || resolved.provider.base_url.trim().is_empty() {
+        return Vec::new();
+    }
+    let Ok(bytes) = std::fs::read(sheet_path) else {
+        return Vec::new();
+    };
+    if bytes.is_empty() || bytes.len() > 6 * 1024 * 1024 {
+        return Vec::new();
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let rubric = build_vlm_critique_prompt(plan, width, height, bottom_safe_px);
+    let base = resolved.provider.base_url.trim_end_matches('/');
+    let api_key_owned = llm::get_key(&resolved.provider.id).unwrap_or_default();
+    let api_key = api_key_owned.trim();
+    let model = resolved.provider.model.trim();
+    if model.is_empty() {
+        return Vec::new();
+    }
+
+    let client = crate::http_client::client();
+    let req = if proto == "anthropic" {
+        let url = if base.ends_with("/v1") {
+            format!("{base}/messages")
+        } else {
+            format!("{base}/v1/messages")
+        };
+        let body = json!({
+            "model": model,
+            "max_tokens": 700,
+            "temperature": 0.1,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": { "type": "base64", "media_type": "image/jpeg", "data": b64 }
+                    },
+                    { "type": "text", "text": rubric }
+                ]
+            }]
+        });
+        let mut r = client
+            .post(url)
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json")
+            .timeout(Duration::from_secs(28))
+            .json(&body);
+        if !api_key.is_empty() {
+            r = r.header("x-api-key", api_key);
+        }
+        r
+    } else {
+        let url = if base.ends_with("/chat/completions") {
+            base.to_string()
+        } else if base.ends_with("/v1") {
+            format!("{base}/chat/completions")
+        } else {
+            format!("{base}/v1/chat/completions")
+        };
+        let data_uri = format!("data:image/jpeg;base64,{b64}");
+        let body = json!({
+            "model": model,
+            "max_tokens": 700,
+            "temperature": 0.1,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": rubric },
+                    { "type": "image_url", "image_url": { "url": data_uri, "detail": "low" } }
+                ]
+            }]
+        });
+        let mut r = client
+            .post(url)
+            .header("content-type", "application/json")
+            .timeout(Duration::from_secs(28))
+            .json(&body);
+        if !api_key.is_empty() {
+            r = r.header("authorization", format!("Bearer {api_key}"));
+        }
+        r
+    };
+
+    let Ok(resp) = req.send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(v) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+
+    let raw_text = if proto == "anthropic" {
+        v["content"]
+            .as_array()
+            .and_then(|arr| arr.iter().find_map(|c| c["text"].as_str()))
+            .unwrap_or("")
+    } else {
+        v["choices"][0]["message"]["content"].as_str().unwrap_or("")
+    };
+    let Some(parsed) = extract_json_object(raw_text) else {
+        return Vec::new();
+    };
+    if parsed["ok"].as_bool() == Some(true) {
+        return Vec::new();
+    }
+    parsed["issues"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                .take(4)
+                .map(|s| format!("[视觉审稿] {s}"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Generates up to 2 bespoke AI key-art illustrations (prioritizing heroSceneId) when director requests
+/// `visualPrompt` and an image model is configured. Silently skips if image generation is unavailable.
+async fn generate_key_art_assets(
+    state: &SipState,
+    plan: &mut VideoDirectorPlan,
+    assets: &mut Vec<VideoAssetMeta>,
+    assets_dir: &Path,
+    aspect_ratio: &str,
+    job_id: &str,
+    cancel: &Arc<AtomicBool>,
+) {
+    let mut candidate_indices: Vec<usize> = Vec::new();
+    let hero_id = plan.hero_scene_id.trim().to_string();
+    if let Some(hero_idx) = plan
+        .scenes
+        .iter()
+        .position(|s| s.id.trim().eq_ignore_ascii_case(&hero_id) && !s.visual_prompt.trim().is_empty())
+    {
+        candidate_indices.push(hero_idx);
+    }
+    for (i, s) in plan.scenes.iter().enumerate() {
+        if candidate_indices.len() >= 2 {
+            break;
+        }
+        if !candidate_indices.contains(&i) && !s.visual_prompt.trim().is_empty() {
+            candidate_indices.push(i);
+        }
+    }
+    if candidate_indices.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(assets_dir);
+    let art_ratio = match aspect_ratio {
+        "9:16" => "9:16",
+        "3:4" => "3:4",
+        "16:9" => "16:9",
+        _ => "1:1",
+    };
+
+    for (k, scene_idx) in candidate_indices.into_iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let raw_prompt = plan.scenes[scene_idx].visual_prompt.trim().to_string();
+        if raw_prompt.is_empty() {
+            continue;
+        }
+        let full_prompt = format!(
+            "{raw_prompt}. Editorial art direction, color mood: {}, clean negative space, NO text, NO letters, NO watermark, high contrast focal subject.",
+            plan.color_mood.trim()
+        );
+        let req_id = format!("video-keyart:{job_id}:{k}");
+        let res = crate::image_gen::generate_chat_image(
+            state,
+            &json!({
+                "prompt": full_prompt,
+                "aspectRatio": art_ratio,
+                "requestId": req_id,
+            }),
+        )
+        .await;
+        let Ok(val) = res else {
+            // Image model not configured or failed -> silently stop trying further key art
+            break;
+        };
+        let Some(src_path_str) = val["path"].as_str() else {
+            continue;
+        };
+        let src_path = Path::new(src_path_str);
+        if !src_path.is_file() {
+            continue;
+        }
+        let ext = src_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png");
+        let asset_id = format!("ai_art_{}", k + 1);
+        let file_name = format!("{asset_id}.{ext}");
+        let dest = assets_dir.join(&file_name);
+        if std::fs::copy(src_path, &dest).is_err() {
+            continue;
+        }
+        let (w, h) = std::fs::read(&dest)
+            .ok()
+            .and_then(|b| probe_image_dimensions(&b))
+            .unwrap_or((1024, 1024));
+        let orientation = if w > h + 40 {
+            "landscape"
+        } else if h > w + 40 {
+            "portrait"
+        } else {
+            "square"
+        };
+        assets.push(VideoAssetMeta {
+            id: asset_id.clone(),
+            rel_path: format!("./assets/{file_name}"),
+            width: w,
+            height: h,
+            orientation: orientation.to_string(),
+            caption: format!("AI 原创主视觉插画（{}）", plan.scenes[scene_idx].headline),
+        });
+        if !plan.scenes[scene_idx].image_refs.contains(&asset_id) {
+            plan.scenes[scene_idx].image_refs.insert(0, asset_id);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedVideoSpec {
+    aspect_ratio: String,
+    width: u32,
+    height: u32,
+    fps: u32,
+    total_duration: f64,
+    has_audio: bool,
+    audio_file_name: Option<String>,
+    show_subtitles: bool,
+    bilingual: bool,
+    has_wenkai: bool,
+}
+
+fn copy_dir_files(src: &Path, dst: &Path) {
+    if !src.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dst);
+    if let Ok(entries) = std::fs::read_dir(src) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name() {
+                    let _ = std::fs::copy(&p, dst.join(name));
+                }
+            }
+        }
+    }
 }
 
 pub fn map_video_dimensions(ratio: &str, quality: &str) -> (u32, u32, &'static str) {
@@ -562,9 +915,10 @@ async fn synthesize_scene_audio(
     tts_rate_override: Option<f64>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(Option<PathBuf>, f64, Option<String>)> {
-    let mut seg_files: Vec<(PathBuf, f64)> = Vec::new();
     let pause_sec = 0.22_f64;
 
+    // Resolve all per-scene TTS requests up front, then synthesize up to 4 scenes in parallel.
+    let mut pending: Vec<(usize, String, speech::TtsRequest)> = Vec::new();
     for (idx, scene) in scenes.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("已取消视频生成"));
@@ -596,37 +950,72 @@ async fn synthesize_scene_audio(
                 ));
             }
         };
-        match speech::synthesize(&state.subcast.data, req).await {
-            Ok(tts_res) => {
-                let dur = if tts_res.seconds > 0.4 {
-                    tts_res.seconds
+        pending.push((idx, spoken.to_string(), req));
+    }
+
+    if pending.is_empty() {
+        return Ok((None, assign_silent_timings(scenes), None));
+    }
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, spoken, req) in pending {
+        let sem_c = Arc::clone(&sem);
+        let cancel_c = Arc::clone(cancel);
+        let data_dir = state.subcast.data.clone();
+        join_set.spawn(async move {
+            let _permit = sem_c
+                .acquire_owned()
+                .await
+                .map_err(|_| (idx, anyhow!("TTS 并发信号量异常")))?;
+            if cancel_c.load(Ordering::Relaxed) {
+                return Err((idx, anyhow!("已取消视频生成")));
+            }
+            match speech::synthesize(&data_dir, req).await {
+                Ok(tts_res) => {
+                    let dur = if tts_res.seconds > 0.4 {
+                        tts_res.seconds
+                    } else {
+                        (spoken.chars().count() as f64 / 4.2).max(2.2)
+                    };
+                    Ok((idx, PathBuf::from(tts_res.path), dur))
+                }
+                Err(e) => Err((idx, anyhow!("{e}"))),
+            }
+        });
+    }
+
+    let mut ordered: Vec<(usize, PathBuf, f64)> = Vec::new();
+    while let Some(res) = join_set.join_next().await {
+        if cancel.load(Ordering::Relaxed) {
+            join_set.abort_all();
+            return Err(anyhow!("已取消视频生成"));
+        }
+        match res {
+            Ok(Ok((idx, path, dur))) => ordered.push((idx, path, dur)),
+            Ok(Err((idx, e))) => {
+                join_set.abort_all();
+                let msg = if idx == 0 {
+                    format!("配音合成失败，已降级为无声模式：{e}")
                 } else {
-                    (spoken.chars().count() as f64 / 4.2).max(2.2)
+                    format!("第 {} 镜配音失败，已切为无声模式：{e}", idx + 1)
                 };
-                seg_files.push((PathBuf::from(tts_res.path), dur));
+                return Ok((None, assign_silent_timings(scenes), Some(msg)));
             }
             Err(e) => {
-                if idx == 0 {
-                    return Ok((
-                        None,
-                        assign_silent_timings(scenes),
-                        Some(format!("配音合成失败，已降级为无声模式：{e}")),
-                    ));
-                }
+                join_set.abort_all();
                 return Ok((
                     None,
                     assign_silent_timings(scenes),
-                    Some(format!("第 {} 镜配音失败，已切为无声模式：{e}", idx + 1)),
+                    Some(format!("配音并发任务异常，已切为无声模式：{e}")),
                 ));
             }
         }
     }
+    ordered.sort_by_key(|x| x.0);
+    let seg_files: Vec<(PathBuf, f64)> = ordered.into_iter().map(|(_, p, d)| (p, d)).collect();
 
-    if seg_files.is_empty() {
-        return Ok((None, assign_silent_timings(scenes), None));
-    }
-
-    // Build filter_complex to normalize each segment to 44.1kHz stereo + 0.22s breath gap and concat
+    // Build filter_complex to normalize each segment to 44.1kHz stereo + dynamic breath gap and concat
     let audio_out = work_dir.join("narration.m4a");
     let mut cmd = Command::new(ffmpeg_bin);
     cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
@@ -636,8 +1025,12 @@ async fn synthesize_scene_audio(
     let mut filter_parts = Vec::new();
     let mut concat_inputs = Vec::new();
     for (i, _) in seg_files.iter().enumerate() {
+        let p_sec = scenes
+            .get(i)
+            .map(|s| resolve_scene_pause_sec(&s.pause_after))
+            .unwrap_or(pause_sec);
         filter_parts.push(format!(
-            "[{i}:a]aresample=44100,aformat=channel_layouts=stereo,apad=pad_dur={pause_sec:.2}[a{i}]"
+            "[{i}:a]aresample=44100,aformat=channel_layouts=stereo,apad=pad_dur={p_sec:.2}[a{i}]"
         ));
         concat_inputs.push(format!("[a{i}]"));
     }
@@ -671,7 +1064,8 @@ async fn synthesize_scene_audio(
 
     let mut cursor = 0.0_f64;
     for (scene, (_, dur)) in scenes.iter_mut().zip(seg_files.iter()) {
-        let seg_total = (*dur + pause_sec).max(2.0);
+        let p_sec = resolve_scene_pause_sec(&scene.pause_after);
+        let seg_total = (*dur + p_sec).max(2.0);
         scene.start_sec = cursor;
         scene.end_sec = cursor + seg_total;
         cursor += seg_total;
@@ -805,6 +1199,7 @@ async fn render_stage_to_mp4(
     height: u32,
     fps: u32,
     duration_sec: f64,
+    poster_time_sec: f64,
     job_id: String,
     cancel: Arc<AtomicBool>,
 ) -> Result<()> {
@@ -842,6 +1237,7 @@ async fn render_stage_to_mp4(
                 height as std::ffi::c_int,
                 fps as std::ffi::c_int,
                 duration_sec,
+                poster_time_sec,
                 poster_c.as_ptr(),
                 video_frame_pipe_cb,
                 (&mut cb_ctx as *mut PipeCallbackCtx) as *mut std::ffi::c_void,
@@ -898,6 +1294,7 @@ async fn render_stage_to_mp4(
     _height: u32,
     _fps: u32,
     _duration_sec: f64,
+    _poster_time_sec: f64,
     _job_id: String,
     _cancel: Arc<AtomicBool>,
 ) -> Result<()> {
@@ -1013,11 +1410,15 @@ async fn run_video_pipeline(
         .or_else(|| sub["videoFps"].as_u64())
         .unwrap_or(24)
         .clamp(15, 30) as u32;
-    let target_secs = payload["durationSec"]
+    let raw_target_secs = payload["durationSec"]
         .as_u64()
         .or_else(|| sub["videoDurationSec"].as_u64())
-        .unwrap_or(45)
-        .clamp(20, 95) as u32;
+        .unwrap_or(0);
+    let target_secs = if raw_target_secs == 0 {
+        0
+    } else {
+        raw_target_secs.clamp(20, 120) as u32
+    };
     let enable_tts = payload["enableTts"]
         .as_bool()
         .or_else(|| sub["videoEnableTts"].as_bool())
@@ -1040,6 +1441,17 @@ async fn run_video_pipeline(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| sub["videoCreativeStyle"].as_str().filter(|s| !s.trim().is_empty()))
         .unwrap_or("auto");
+    let enable_key_art = payload["enableKeyArt"]
+        .as_bool()
+        .or_else(|| sub["videoEnableKeyArt"].as_bool())
+        .unwrap_or(true);
+    let enable_vlm_critique = payload["enableVlmCritique"]
+        .as_bool()
+        .or_else(|| sub["videoEnableVlmCritique"].as_bool())
+        .unwrap_or(true);
+    let mode = payload["mode"].as_str().unwrap_or("create").trim().to_ascii_lowercase();
+    let source_job_id = payload["sourceJobId"].as_str().unwrap_or("").trim().to_string();
+    let refine_instruction = payload["refineInstruction"].as_str().unwrap_or("").trim().to_string();
     let provider_override = payload["providerId"].as_str().filter(|s| !s.trim().is_empty());
     let model_override = payload["model"].as_str().filter(|s| !s.trim().is_empty());
     let tts_voice_override = payload["ttsVoice"]
@@ -1065,138 +1477,359 @@ async fn run_video_pipeline(
 
     let has_wenkai = prepare_local_font(&work_dir);
 
-    // 1. Localize source images
-    let mut explicit_images: Vec<(String, String)> = Vec::new();
-    if let Some(arr) = payload["images"].as_array() {
-        for item in arr {
-            if let Some(u) = item.as_str() {
-                explicit_images.push((u.to_string(), String::new()));
-            } else if let Some(u) = item["url"].as_str() {
-                explicit_images.push((
-                    u.to_string(),
-                    item["caption"].as_str().unwrap_or("").to_string(),
-                ));
+    let mut warning: Option<String> = None;
+    let is_reuse_mode = (mode == "restyle" || mode == "refine") && !source_job_id.is_empty();
+
+    let (
+        mut plan,
+        assets,
+        audio_path,
+        total_duration,
+        width,
+        height,
+        aspect_ratio,
+        fps,
+        show_subtitles,
+        bilingual,
+        ffmpeg_bin,
+        prior_raw_html,
+    ) = if is_reuse_mode {
+        update_job(
+            job_id,
+            "ffmpeg",
+            if mode == "refine" {
+                "正在载入原视频舞台与音轨，准备精修…"
+            } else {
+                "正在复用原脚本与配音轨，准备换风格重绘…"
+            },
+            0.10,
+        );
+        let src_dir = root.join(&source_job_id);
+        let plan_bytes = std::fs::read(src_dir.join("director_plan.json"))
+            .context("未找到原视频导演脚本（旧版生成的视频暂不支持二次精修，请重新生成一次）")?;
+        let loaded_plan: VideoDirectorPlan =
+            serde_json::from_slice(&plan_bytes).context("解析原视频导演脚本失败")?;
+        let loaded_assets: Vec<VideoAssetMeta> = std::fs::read(src_dir.join("assets.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let spec: PersistedVideoSpec = std::fs::read(src_dir.join("job_spec.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(PersistedVideoSpec {
+                aspect_ratio: aspect_ratio.to_string(),
+                width,
+                height,
+                fps,
+                total_duration: loaded_plan
+                    .scenes
+                    .last()
+                    .map(|s| s.end_sec)
+                    .unwrap_or(30.0),
+                has_audio: false,
+                audio_file_name: None,
+                show_subtitles,
+                bilingual,
+                has_wenkai,
+            });
+        copy_dir_files(&src_dir.join("assets"), &work_dir.join("assets"));
+        let reused_audio = spec.audio_file_name.as_deref().and_then(|fname| {
+            let src_audio = src_dir.join(fname);
+            if src_audio.is_file() {
+                let dst_audio = work_dir.join(fname);
+                if std::fs::copy(&src_audio, &dst_audio).is_ok() {
+                    return Some(dst_audio);
+                }
+            }
+            None
+        });
+        let prior_html = if mode == "refine" {
+            std::fs::read_to_string(src_dir.join("raw_stage.html"))
+                .or_else(|_| std::fs::read_to_string(src_dir.join("stage.html")))
+                .ok()
+        } else {
+            None
+        };
+        let ffmpeg_bin = videoclip::ensure_ffmpeg(&state.subcast.data, &cancel, |got, total| {
+            if let Some(t) = total.filter(|&t| t > 0) {
+                let p = got as f64 / t as f64;
+                update_job(job_id, "ffmpeg", "正在准备 FFmpeg…", 0.10 + p * 0.06);
+            }
+        })
+        .await
+        .context("无法准备 FFmpeg")?;
+        let ratio_static: &'static str = match spec.aspect_ratio.as_str() {
+            "3:4" => "3:4",
+            "16:9" => "16:9",
+            "1:1" => "1:1",
+            _ => "9:16",
+        };
+        (
+            loaded_plan,
+            loaded_assets,
+            reused_audio,
+            spec.total_duration.max(4.0),
+            spec.width,
+            spec.height,
+            ratio_static,
+            spec.fps,
+            spec.show_subtitles,
+            spec.bilingual,
+            ffmpeg_bin,
+            prior_html,
+        )
+    } else {
+        // 1. Localize source images
+        let mut explicit_images: Vec<(String, String)> = Vec::new();
+        if let Some(arr) = payload["images"].as_array() {
+            for item in arr {
+                if let Some(u) = item.as_str() {
+                    explicit_images.push((u.to_string(), String::new()));
+                } else if let Some(u) = item["url"].as_str() {
+                    explicit_images.push((
+                        u.to_string(),
+                        item["caption"].as_str().unwrap_or("").to_string(),
+                    ));
+                }
             }
         }
-    }
-    let assets = localize_source_images(&work_dir.join("assets"), &explicit_images, &source_html).await;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(anyhow!("已取消视频生成"));
-    }
-
-    // 2. Ensure FFmpeg is ready
-    update_job(job_id, "ffmpeg", "正在检查本地 FFmpeg 渲染引擎…", 0.08);
-    let ffmpeg_bin = videoclip::ensure_ffmpeg(&state.subcast.data, &cancel, |got, total| {
-        if let Some(t) = total.filter(|&t| t > 0) {
-            let p = got as f64 / t as f64;
-            update_job(job_id, "ffmpeg", "首次使用，正在下载 FFmpeg…", 0.08 + p * 0.06);
+        // 1 & 2. Run source image localization and FFmpeg readiness check in parallel
+        update_job(job_id, "ffmpeg", "正在并行准备原文原图与渲染引擎…", 0.08);
+        let assets_dir = work_dir.join("assets");
+        let (mut assets, ffmpeg_res) = tokio::join!(
+            localize_source_images(&assets_dir, &explicit_images, &source_html),
+            videoclip::ensure_ffmpeg(&state.subcast.data, &cancel, |got, total| {
+                if let Some(t) = total.filter(|&t| t > 0) {
+                    let p = got as f64 / t as f64;
+                    update_job(job_id, "ffmpeg", "首次使用，正在下载 FFmpeg…", 0.08 + p * 0.06);
+                }
+            })
+        );
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("已取消视频生成"));
         }
-    })
-    .await
-    .context("无法准备 FFmpeg")?;
+        let ffmpeg_bin = ffmpeg_res.context("无法准备 FFmpeg")?;
 
-    // 3. Pass 1: Creative Director Plan
-    update_job(job_id, "director", "正在构思专属创意结构与分镜脚本…", 0.14);
-    let recent_styles = load_style_history(&root);
-    let (dir_system, dir_guidance) = build_director_prompts(
-        content_kind,
-        aspect_ratio,
-        target_secs,
-        bilingual,
-        secondary_lang,
-        creative_hint,
-        &recent_styles,
-    );
+        // 3. Pass 1: Creative Director Plan
+        update_job(job_id, "director", "正在构思专属创意结构与分镜脚本…", 0.14);
+        let recent_styles = load_style_history(&root);
+        let (dir_system, dir_guidance) = build_director_prompts(
+            content_kind,
+            aspect_ratio,
+            target_secs,
+            bilingual,
+            secondary_lang,
+            creative_hint,
+            &recent_styles,
+            enable_key_art,
+        );
 
-    let clipped_source: String = source_text.chars().take(12_000).collect();
-    let assets_summary = if assets.is_empty() {
-        "无原图素材（请用丰富的 SVG 矢量图解、数据动效与高级杂志排版构建视觉）".to_string()
-    } else {
-        serde_json::to_string_pretty(&assets).unwrap_or_default()
-    };
+        let clipped_source: String = source_text.chars().take(12_000).collect();
+        let assets_summary = if assets.is_empty() {
+            "无原图素材（请用丰富的 SVG 矢量图解、数据动效与高级杂志排版构建视觉；若启用主视觉插画可为封面镜写 visualPrompt）".to_string()
+        } else {
+            serde_json::to_string_pretty(&assets).unwrap_or_default()
+        };
 
-    let dir_user = format!(
-        "{dir_guidance}\n\n【用户指令/学习焦点】\n{}\n\n【原文标题】\n{}\n\n【原文核心素材】\n{}\n\n【已本地化的原文图片清单】\n{}\n\n请直接输出纯 JSON 导演方案。",
-        if prompt.is_empty() { "请将这份内容提炼为一条极具感染力与洞见的知识讲解短视频" } else { &prompt },
-        if title.is_empty() { "知识精讲" } else { &title },
-        if clipped_source.is_empty() { &prompt } else { &clipped_source },
-        assets_summary
-    );
+        let dir_user = format!(
+            "{dir_guidance}\n\n【用户指令/学习焦点】\n{}\n\n【原文标题】\n{}\n\n【原文核心素材】\n{}\n\n【已本地化的原文图片清单】\n{}\n\n请直接输出纯 JSON 导演方案。",
+            if prompt.is_empty() { "请将这份内容提炼为一条极具感染力与洞见的知识讲解短视频" } else { &prompt },
+            if title.is_empty() { "知识精讲" } else { &title },
+            if clipped_source.is_empty() { &prompt } else { &clipped_source },
+            assets_summary
+        );
 
-    let dir_raw = run_video_llm(
-        state,
-        &resolved,
-        job_id,
-        "director",
-        "正在构思视频分镜与解说脚本",
-        (0.10, 0.27),
-        &format!("video-director:{job_id}"),
-        &dir_system,
-        &dir_user,
-        4096,
-        true,
-        &cancel,
-    )
-    .await?;
-
-    let dir_val = extract_json_object(&dir_raw)
-        .ok_or_else(|| anyhow!("导演分镜 JSON 解析失败，请重试"))?;
-    let mut plan: VideoDirectorPlan =
-        serde_json::from_value(dir_val).context("导演方案缺少必要字段")?;
-    if plan.scenes.is_empty() {
-        return Err(anyhow!("导演方案未生成有效分镜"));
-    }
-    if plan.title.trim().is_empty() {
-        plan.title = if !title.is_empty() { title.clone() } else { "AI 知识讲解".to_string() };
-    }
-
-    // 4. Synthesize TTS voiceover (if enabled) so exact per-scene durations drive the stage timeline
-    let mut warning: Option<String> = None;
-    let (audio_path, total_duration) = if enable_tts {
-        update_job(job_id, "tts", "正在合成配音并校准时间轴…", 0.28);
-        let (ap, dur, warn) = synthesize_scene_audio(
+        let dir_raw = run_video_llm(
             state,
-            &work_dir,
-            &ffmpeg_bin,
-            &mut plan.scenes,
-            None,
-            tts_voice_override,
-            None,
+            &resolved,
+            job_id,
+            "director",
+            "正在构思视频分镜与解说脚本",
+            (0.10, 0.27),
+            &format!("video-director:{job_id}"),
+            &dir_system,
+            &dir_user,
+            4096,
+            true,
             &cancel,
         )
         .await?;
-        warning = warn;
-        (ap, dur)
-    } else {
-        (None, assign_silent_timings(&mut plan.scenes))
+
+        let dir_val = extract_json_object(&dir_raw)
+            .ok_or_else(|| anyhow!("导演分镜 JSON 解析失败，请重试"))?;
+        let mut plan: VideoDirectorPlan =
+            serde_json::from_value(dir_val).context("导演方案缺少必要字段")?;
+        if plan.scenes.is_empty() {
+            return Err(anyhow!("导演方案未生成有效分镜"));
+        }
+        if plan.title.trim().is_empty() {
+            plan.title = if !title.is_empty() { title.clone() } else { "AI 知识讲解".to_string() };
+        }
+
+        // 4. Optional AI Key-Art generation + TTS voiceover + broadcast audio mastering
+        if enable_key_art && !cancel.load(Ordering::Relaxed) {
+            let has_visual_prompt = plan.scenes.iter().any(|s| !s.visual_prompt.trim().is_empty());
+            if has_visual_prompt {
+                update_job(job_id, "keyart", "正在生成核心镜原创主视觉插画…", 0.27);
+                generate_key_art_assets(
+                    state,
+                    &mut plan,
+                    &mut assets,
+                    &assets_dir,
+                    aspect_ratio,
+                    job_id,
+                    &cancel,
+                )
+                .await;
+            }
+        }
+
+        let (audio_path, total_duration) = if enable_tts {
+            update_job(job_id, "tts", "正在合成配音并校准时间轴与呼吸停顿…", 0.29);
+            let (ap, dur, warn) = synthesize_scene_audio(
+                state,
+                &work_dir,
+                &ffmpeg_bin,
+                &mut plan.scenes,
+                None,
+                tts_voice_override,
+                None,
+                &cancel,
+            )
+            .await?;
+            warning = warn;
+            compute_scene_sub_beats(&mut plan.scenes);
+            let mastered = if let Some(ref narration_file) = ap {
+                update_job(job_id, "audio", "正在混音氛围配乐并执行 -14 LUFS 响度母带…", 0.34);
+                match crate::video_audio::mix_narration_with_soundbed(
+                    &ffmpeg_bin,
+                    narration_file,
+                    &plan,
+                    dur,
+                    &work_dir,
+                    Some(&state.subcast.data),
+                ) {
+                    Ok(mixed) => Some(mixed),
+                    Err(_) => ap,
+                }
+            } else {
+                ap
+            };
+            (mastered, dur)
+        } else {
+            let dur = assign_silent_timings(&mut plan.scenes);
+            compute_scene_sub_beats(&mut plan.scenes);
+            (None, dur)
+        };
+
+        (
+            plan,
+            assets,
+            audio_path,
+            total_duration,
+            width,
+            height,
+            aspect_ratio,
+            fps,
+            show_subtitles,
+            bilingual,
+            ffmpeg_bin,
+            None,
+        )
     };
 
-    // 5. Pass 2: Generate bespoke HTML/SVG interactive motion stage
-    update_job(
-        job_id,
-        "stage",
-        &format!("正在设计「{}」专属动态视觉舞台…", plan.archetype),
-        0.38,
-    );
-    let (stage_system, stage_user) = build_stage_prompts(
-        &plan,
-        &assets,
-        width,
-        height,
-        total_duration,
-        aspect_ratio,
-        audio_path.is_some(),
-        bilingual,
-        has_wenkai,
-    );
-    let stage_label = format!("正在编写「{}」动态舞台代码", plan.archetype);
+    // 5. Pass 2: Generate / Restyle / Refine bespoke HTML/SVG interactive motion stage
+    let is_portrait = height > width;
+    let bottom_safe_px = if is_portrait {
+        (height as f64 * (if bilingual { 0.21 } else { 0.16 })) as u32
+    } else {
+        (height as f64 * (if bilingual { 0.19 } else { 0.14 })) as u32
+    };
+
+    let (stage_system, stage_user, stage_label) = if mode == "refine" {
+        if let Some(ref existing) = prior_raw_html {
+            let instr = if refine_instruction.is_empty() {
+                if prompt.is_empty() { "优化排版层次、放大核心字号并增强动效节奏".to_string() } else { prompt.clone() }
+            } else {
+                refine_instruction.clone()
+            };
+            update_job(job_id, "stage", "正在按你的精修指令微调视觉舞台…", 0.36);
+            let (s, u) = build_stage_refine_prompts(
+                existing,
+                &instr,
+                &plan,
+                width,
+                height,
+                total_duration,
+                bottom_safe_px,
+            );
+            (s, u, "正在按精修指令微调动态舞台代码".to_string())
+        } else {
+            update_job(
+                job_id,
+                "stage",
+                &format!("正在设计「{}」专属动态视觉舞台…", plan.archetype),
+                0.38,
+            );
+            let (s, u) = build_stage_prompts(
+                &plan,
+                &assets,
+                width,
+                height,
+                total_duration,
+                aspect_ratio,
+                audio_path.is_some(),
+                bilingual,
+                has_wenkai,
+            );
+            (s, u, format!("正在编写「{}」动态舞台代码", plan.archetype))
+        }
+    } else if mode == "restyle" {
+        if !creative_hint.is_empty() && creative_hint != "auto" {
+            plan.archetype = format!("{} · 重绘", creative_hint);
+        }
+        update_job(job_id, "stage", "正在复用配音轨，换一套全新视觉风格重绘舞台…", 0.36);
+        let (s, u) = build_stage_restyle_prompts(
+            &plan,
+            &assets,
+            width,
+            height,
+            total_duration,
+            aspect_ratio,
+            audio_path.is_some(),
+            bilingual,
+            has_wenkai,
+            creative_hint,
+        );
+        (s, u, "正在用全新视觉风格重绘舞台代码".to_string())
+    } else {
+        update_job(
+            job_id,
+            "stage",
+            &format!("正在设计「{}」专属动态视觉舞台…", plan.archetype),
+            0.38,
+        );
+        let (s, u) = build_stage_prompts(
+            &plan,
+            &assets,
+            width,
+            height,
+            total_duration,
+            aspect_ratio,
+            audio_path.is_some(),
+            bilingual,
+            has_wenkai,
+        );
+        (s, u, format!("正在编写「{}」动态舞台代码", plan.archetype))
+    };
+
     let stage_raw = match run_video_llm(
         state,
         &resolved,
         job_id,
         "stage",
         &stage_label,
-        (0.38, 0.62),
+        (0.38, 0.58),
         &format!("video-stage:{job_id}"),
         &stage_system,
         &stage_user,
@@ -1218,9 +1851,10 @@ async fn run_video_pipeline(
         Err(e) => return Err(e),
     };
 
-    let raw_html = extract_html_document(&stage_raw)
+    let mut raw_html = extract_html_document(&stage_raw)
+        .or(prior_raw_html)
         .unwrap_or_else(|| build_fallback_stage_html(&plan, &assets, width, height));
-    let final_html = wrap_stage_html_with_runtime(
+    let mut final_html = wrap_stage_html_with_runtime(
         &raw_html,
         &plan,
         width,
@@ -1233,10 +1867,129 @@ async fn run_video_pipeline(
     let stage_html_path = work_dir.join("stage.html");
     std::fs::write(&stage_html_path, final_html.as_bytes()).context("写入视频舞台 HTML 失败")?;
 
+    // 5.5. Preflight WebKit DOM audit + 3x3 Contact Sheet VLM visual critique + self-healing pass
+    if !stage_raw.is_empty() && !cancel.load(Ordering::Relaxed) {
+        let sample_times: Vec<f64> = plan
+            .scenes
+            .iter()
+            .map(|s| {
+                if s.end_sec > s.start_sec + 0.3 {
+                    s.start_sec + (s.end_sec - s.start_sec) * 0.52
+                } else {
+                    s.start_sec
+                }
+            })
+            .collect();
+        let contact_sheet_path = if enable_vlm_critique {
+            Some(work_dir.join("contact_sheet.jpg"))
+        } else {
+            None
+        };
+        let mut issues = audit_stage_html(
+            stage_html_path.clone(),
+            work_dir.clone(),
+            width,
+            height,
+            sample_times,
+            bottom_safe_px,
+            contact_sheet_path.clone(),
+        )
+        .await;
+
+        if enable_vlm_critique && !cancel.load(Ordering::Relaxed) {
+            if let Some(ref sheet) = contact_sheet_path {
+                if sheet.is_file() {
+                    update_job(job_id, "stage", "正在对分镜接触表进行 AI 视觉审美审稿…", 0.45);
+                    let vlm_issues = critique_contact_sheet_with_vlm(
+                        &resolved,
+                        sheet,
+                        &plan,
+                        width,
+                        height,
+                        bottom_safe_px,
+                    )
+                    .await;
+                    issues.extend(vlm_issues);
+                }
+            }
+        }
+
+        if !issues.is_empty() && !cancel.load(Ordering::Relaxed) {
+            update_job(
+                job_id,
+                "stage",
+                &format!("画面体检发现 {} 处瑕疵，正在自动热修补…", issues.len()),
+                0.47,
+            );
+            let (rep_sys, rep_user) =
+                build_stage_repair_prompts(&raw_html, &issues, width, height, bottom_safe_px);
+            if let Ok(repaired_raw) = run_video_llm(
+                state,
+                &resolved,
+                job_id,
+                "stage",
+                "正在自动热修补画面布局与视觉瑕疵",
+                (0.47, 0.50),
+                &format!("video-stage:{job_id}"),
+                &rep_sys,
+                &rep_user,
+                12000,
+                false,
+                &cancel,
+            )
+            .await
+            {
+                if let Some(repaired_doc) = extract_html_document(&repaired_raw) {
+                    raw_html = repaired_doc;
+                    final_html = wrap_stage_html_with_runtime(
+                        &raw_html,
+                        &plan,
+                        width,
+                        height,
+                        total_duration,
+                        show_subtitles,
+                        bilingual,
+                        has_wenkai,
+                    );
+                    let _ = std::fs::write(&stage_html_path, final_html.as_bytes());
+                }
+            }
+        }
+    }
+
+    // Persist artifacts so user can later invoke instant restyle or one-line refine
+    let _ = std::fs::write(work_dir.join("raw_stage.html"), raw_html.as_bytes());
+    if let Ok(plan_bytes) = serde_json::to_vec_pretty(&plan) {
+        let _ = std::fs::write(work_dir.join("director_plan.json"), plan_bytes);
+    }
+    if let Ok(assets_bytes) = serde_json::to_vec_pretty(&assets) {
+        let _ = std::fs::write(work_dir.join("assets.json"), assets_bytes);
+    }
+    let spec_out = PersistedVideoSpec {
+        aspect_ratio: aspect_ratio.to_string(),
+        width,
+        height,
+        fps,
+        total_duration,
+        has_audio: audio_path.is_some(),
+        audio_file_name: audio_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(String::from),
+        show_subtitles,
+        bilingual,
+        has_wenkai,
+    };
+    if let Ok(spec_bytes) = serde_json::to_vec_pretty(&spec_out) {
+        let _ = std::fs::write(work_dir.join("job_spec.json"), spec_bytes);
+    }
+
     // 6. Offscreen WKWebView frame capture -> FFmpeg VideoToolbox hardware MP4
     update_job(job_id, "rendering", "正在启动原生离屏渲染与硬件编码…", 0.50);
     let mp4_path = work_dir.join("video.mp4");
     let poster_path = work_dir.join("poster.jpg");
+    let poster_time_sec = compute_hero_poster_time_sec(&plan, total_duration);
     render_stage_to_mp4(
         ffmpeg_bin,
         stage_html_path.clone(),
@@ -1248,6 +2001,7 @@ async fn run_video_pipeline(
         height,
         fps,
         total_duration,
+        poster_time_sec,
         job_id.to_string(),
         Arc::clone(&cancel),
     )

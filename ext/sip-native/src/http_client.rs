@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on subcast_core::net::{effective_proxy, refresh_system_proxy}, reqwest::ClientBuilder, parking_lot::RwLock
- * [OUTPUT]: exports client(), build_with_proxy(), invalidate(), and SOCKS/NoProxy helpers
+ * [OUTPUT]: exports client(), stream_client(), build_with_proxy(), invalidate(), and SOCKS/NoProxy helpers
  * [POS]: Dynamic proxy-aware HTTP client hub for ext/sip-native so OS/app proxy switches take effect within 5s across RSS, Social, WebDAV, BookMeta, and Cards
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -16,6 +16,7 @@ struct CachedClient {
     proxy_key: String,
     checked_at: Option<Instant>,
     client: Option<reqwest::Client>,
+    stream_client: Option<reqwest::Client>,
 }
 
 static STATE: Lazy<RwLock<CachedClient>> = Lazy::new(|| {
@@ -23,11 +24,19 @@ static STATE: Lazy<RwLock<CachedClient>> = Lazy::new(|| {
         proxy_key: String::new(),
         checked_at: None,
         client: None,
+        stream_client: None,
     })
 });
 
 static FALLBACK_DIRECT: Lazy<reqwest::Client> = Lazy::new(|| {
     base_builder()
+        .no_proxy()
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+static FALLBACK_STREAM_DIRECT: Lazy<reqwest::Client> = Lazy::new(|| {
+    stream_base_builder()
         .no_proxy()
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -43,6 +52,21 @@ fn base_builder() -> reqwest::ClientBuilder {
         .tcp_keepalive(Duration::from_secs(30))
         .gzip(true)
         .brotli(true)
+}
+
+/// Streaming client builder for media proxy / long audio-video transfers:
+/// no overall request timeout (which would cut off long Range streams at 24s),
+/// and no transparent gzip/brotli decoding so byte-range lengths stay exact.
+fn stream_base_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(SIP_UA)
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30))
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
 }
 
 /// Rewrites `socks5://` and `socks4://` to remote-DNS variants so reqwest resolves hostnames on the proxy side.
@@ -131,9 +155,55 @@ pub fn client() -> reqwest::Client {
         .build()
         .unwrap_or_else(|_| FALLBACK_DIRECT.clone());
     let mut w = STATE.write();
+    if w.proxy_key != proxy_url {
+        w.stream_client = None;
+    }
     w.proxy_key = proxy_url;
     w.checked_at = Some(now);
     w.client = Some(built.clone());
+    built
+}
+
+/// Returns a proxy-aware `reqwest::Client` tuned for long-lived media streaming (no total timeout).
+pub fn stream_client() -> reqwest::Client {
+    {
+        let st = STATE.read();
+        if let (Some(at), Some(c)) = (st.checked_at, &st.stream_client) {
+            if at.elapsed() < CACHE_TTL {
+                return c.clone();
+            }
+        }
+    }
+
+    let proxy_url = subcast_core::net::effective_proxy();
+    let now = Instant::now();
+    {
+        let st = STATE.read();
+        if st.proxy_key == proxy_url {
+            if let Some(c) = st.stream_client.clone() {
+                drop(st);
+                let mut w = STATE.write();
+                if w.proxy_key == proxy_url {
+                    w.checked_at = Some(now);
+                    if let Some(existing) = &w.stream_client {
+                        return existing.clone();
+                    }
+                }
+                return c;
+            }
+        }
+    }
+
+    let built = apply_proxy(stream_base_builder(), &proxy_url)
+        .build()
+        .unwrap_or_else(|_| FALLBACK_STREAM_DIRECT.clone());
+    let mut w = STATE.write();
+    if w.proxy_key != proxy_url {
+        w.client = None;
+    }
+    w.proxy_key = proxy_url;
+    w.checked_at = Some(now);
+    w.stream_client = Some(built.clone());
     built
 }
 
@@ -143,6 +213,7 @@ pub fn invalidate() {
     let mut w = STATE.write();
     w.checked_at = None;
     w.client = None;
+    w.stream_client = None;
 }
 
 #[cfg(test)]
@@ -160,10 +231,15 @@ mod tests {
     #[test]
     fn invalidation_clears_cached_client() {
         let _ = client();
+        let _ = stream_client();
         assert!(STATE.read().client.is_some());
+        assert!(STATE.read().stream_client.is_some());
         invalidate();
         assert!(STATE.read().client.is_none());
+        assert!(STATE.read().stream_client.is_none());
         let _ = client();
+        let _ = stream_client();
         assert!(STATE.read().client.is_some());
+        assert!(STATE.read().stream_client.is_some());
     }
 }

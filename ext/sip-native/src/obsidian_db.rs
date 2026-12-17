@@ -46,14 +46,12 @@ impl RssDb {
 
         let mut path_changed = false;
         let new_folder: Option<(String, String)> = if let Some(raw) = prefs.folder_path.as_deref() {
-            let trimmed = raw.trim().trim_end_matches('/');
+            let trimmed = crate::obsidian_source::normalize_folder_path_str(raw);
             if !trimmed.is_empty() {
-                let pb = std::path::PathBuf::from(trimmed);
+                let pb = std::path::PathBuf::from(&trimmed);
                 anyhow::ensure!(pb.is_dir(), "文件夹不存在：{trimmed}");
-                let canon = std::fs::canonicalize(&pb)
-                    .unwrap_or(pb)
-                    .to_string_lossy()
-                    .to_string();
+                let canon_pb = std::fs::canonicalize(&pb).unwrap_or(pb);
+                let canon = crate::obsidian_source::normalize_folder_path(&canon_pb);
                 let current_path: Option<String> = self
                     .conn()
                     .query_row(

@@ -40,12 +40,14 @@ export function SettingsVideoGenCard() {
   const aspectRatio = signal<VideoAspectRatio>("9:16");
   const quality = signal<VideoQuality>("720p");
   const fps = signal<24 | 30>(24);
-  const durationSec = signal(45);
+  const durationSec = signal(0);
   const enableTts = signal(true);
   const showSubtitles = signal(true);
   const bilingualSubtitles = signal(true);
   const secondaryLang = signal("English");
   const creativeStyle = signal("auto");
+  const enableKeyArt = signal(true);
+  const enableVlmCritique = signal(true);
 
   const saving = signal(false);
   const savedDone = signal(false);
@@ -62,7 +64,7 @@ export function SettingsVideoGenCard() {
     quality.set(s.videoQuality === "1080p" ? "1080p" : "720p");
     fps.set(s.videoFps === 30 ? 30 : 24);
     if (typeof s.videoDurationSec === "number" && Number.isFinite(s.videoDurationSec)) {
-      durationSec.set(s.videoDurationSec);
+      durationSec.set(s.videoDurationSec <= 0 ? 0 : s.videoDurationSec);
     }
     enableTts.set(typeof s.videoEnableTts === "boolean" ? s.videoEnableTts : true);
     showSubtitles.set(typeof s.videoShowSubtitles === "boolean" ? s.videoShowSubtitles : true);
@@ -75,6 +77,10 @@ export function SettingsVideoGenCard() {
     if (typeof s.videoCreativeStyle === "string" && s.videoCreativeStyle.trim()) {
       creativeStyle.set(s.videoCreativeStyle.trim());
     }
+    enableKeyArt.set(typeof s.videoEnableKeyArt === "boolean" ? s.videoEnableKeyArt : true);
+    enableVlmCritique.set(
+      typeof s.videoEnableVlmCritique === "boolean" ? s.videoEnableVlmCritique : true
+    );
   });
 
   const activeTtsSummary = computed(() => {
@@ -102,6 +108,8 @@ export function SettingsVideoGenCard() {
         videoBilingualSubtitles: bilingualSubtitles(),
         videoSecondaryLang: secondaryLang(),
         videoCreativeStyle: creativeStyle(),
+        videoEnableKeyArt: enableKeyArt(),
+        videoEnableVlmCritique: enableVlmCritique(),
       };
       const saved = await sipApi.saveSettings({ subcast: patchSub });
       unifiedSettings.set(saved);
@@ -342,6 +350,34 @@ export function SettingsVideoGenCard() {
               ))}
             </View>
           </If>
+          <View
+            role="button"
+            style={{ cursor: "pointer" }}
+            class={
+              enableKeyArt()
+                ? "px-3 py-1.5 rounded-lg border border-primary/50 bg-primary/10 active:opacity-75"
+                : "px-3 py-1.5 rounded-lg border border-border/70 bg-secondary/30 hover:bg-secondary/60 active:opacity-75"
+            }
+            onPress={() => enableKeyArt.set(!enableKeyArt())}
+          >
+            <Text class="text-[12px] font-medium text-foreground">
+              {enableKeyArt() ? "✓ 核心镜 AI 原创主视觉插画" : "仅使用纯代码 SVG/原图"}
+            </Text>
+          </View>
+          <View
+            role="button"
+            style={{ cursor: "pointer" }}
+            class={
+              enableVlmCritique()
+                ? "px-3 py-1.5 rounded-lg border border-primary/50 bg-primary/10 active:opacity-75"
+                : "px-3 py-1.5 rounded-lg border border-border/70 bg-secondary/30 hover:bg-secondary/60 active:opacity-75"
+            }
+            onPress={() => enableVlmCritique.set(!enableVlmCritique())}
+          >
+            <Text class="text-[12px] font-medium text-foreground">
+              {enableVlmCritique() ? "✓ 离屏接触表 AI 视觉审稿" : "关闭视觉审稿（仅 DOM 体检）"}
+            </Text>
+          </View>
         </View>
       </View>
 

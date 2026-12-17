@@ -17,6 +17,7 @@ const episode = { id: "demo-1", showId: show.id, guid: "demo-1", title: "山间�
   showTitle: show.title, duration: 60, progress: 0, hasTranscript: true, deep: true };
 const bootstrap = sipApi.bootstrap;
 sipApi.bootstrap = async () => ({ ...await bootstrap(), personalFeeds: [feed], shows: [show] });
+sipApi.refreshPersonal = async () => ({ added: 0, count: 0, personalFeeds: [feed] });
 sipApi.listShows = async () => ({ shows: [show] });
 sipApi.listEpisodes = async () => ({ episodes: [episode], hasMore: false });
 sipApi.getEpisodeDetail = async () => ({

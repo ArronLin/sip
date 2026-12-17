@@ -1,6 +1,6 @@
 /**
- * [INPUT]: recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。SettingsSegmentedTabs 与 SettingsSecretField 提供子标签切换与已保存密钥安全态。depends on nsh primitives (AudioPlayer, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, Icons, SipButton
- * [OUTPUT]: exports SettingsVoicePanel (ASR + TTS sub-tabs), SettingsAsrSection (local/cloud tabbed switcher), and SettingsTtsSection with proper state hydration, saved-key masking, and live preview
+ * [INPUT]: recognition 读取本机默认模型。SIP_ACCENT 提供品牌橙。SettingsSegmentedTabs 与 SettingsSecretField 提供子标签切换与已保存密钥安全态。depends on nsh primitives (AudioPlayer, cleanup, computed, effect, signal, Text, View), Input from "nsh/base", sipApi, appStore, ttsCatalog (TTS_VOICE_CATALOG, persistTtsProfile, ttsPreviewTextForVoice), Icons, SipArt (SipSpinner), SipButton, SipTooltip
+ * [OUTPUT]: exports SettingsVoicePanel (ASR + TTS sub-tabs), SettingsAsrSection (local/cloud tabbed switcher), and SettingsTtsSection with state hydration, saved-key masking, click-to-preview voice chips with sequence-token cancellation, and automatic persistence on ready engines
  * [POS]: Mounted as Settings › 语音与朗读 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,9 +15,15 @@ import {
 } from "../store/appStore";
 import { COHERE_ID, recognition } from "../store/transcription";
 import { SIP_ACCENT } from "../utils/tokens";
-import { TTS_VOICE_CATALOG, type TtsVoiceOption } from "../utils/ttsCatalog";
+import {
+  persistTtsProfile,
+  TTS_VOICE_CATALOG,
+  ttsPreviewTextForVoice,
+  type TtsVoiceOption,
+} from "../utils/ttsCatalog";
 import { Check, Cloud, Cpu, Download, ExternalLink, Ico, Mic, Square, Volume2 } from "./Icons";
 import { SettingsSecretField, SettingsSegmentedTabs } from "./SettingsPrimitives";
+import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipTooltip } from "./SipTooltip";
 
@@ -340,8 +346,13 @@ export function SettingsTtsSection() {
   const editingTtsKey = signal(false);
   const previewBusy = signal(false);
   const playingPreview = signal(false);
+  const previewTargetVoice = signal<string | null>(null);
   const saving = signal(false);
+  const autoSavedNotice = signal(false);
   let hydrated = false;
+  let previewSeq = 0;
+  let saveSeq = 0;
+  let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   effect(() => {
     const s = sub();
@@ -364,6 +375,7 @@ export function SettingsTtsSection() {
   let previewAudio: AudioPlayer | null = null;
 
   function stopPreview() {
+    previewSeq += 1;
     if (previewAudio) {
       try {
         previewAudio.pause();
@@ -373,14 +385,28 @@ export function SettingsTtsSection() {
       }
       previewAudio = null;
     }
+    previewBusy.set(false);
     playingPreview.set(false);
+    previewTargetVoice.set(null);
   }
 
-  cleanup(() => stopPreview());
+  cleanup(() => {
+    stopPreview();
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+  });
 
   const activePreset = computed(() =>
     unifiedSettings()?.ttsPresets?.find((t) => t.id === selectedEngine())
   );
+
+  const engineReady = computed(() => {
+    const p = activePreset();
+    if (!p) return false;
+    return !p.needsKey || Boolean(p.hasKey);
+  });
 
   const activeCatalog = computed(() => TTS_VOICE_CATALOG[selectedEngine()]);
 
@@ -392,6 +418,7 @@ export function SettingsTtsSection() {
   });
 
   function pickEngine(id: string) {
+    stopPreview();
     selectedEngine.set(id);
     const ttsServices = (sub().ttsServices as Record<string, Record<string, unknown>> | undefined) ?? {};
     const savedVoice = ttsServices[id]?.voice;
@@ -403,6 +430,34 @@ export function SettingsTtsSection() {
     }
     ttsKeyInput.set("");
     editingTtsKey.set(false);
+  }
+
+  async function autoSaveTts(engine: string, voice: string, rate: number) {
+    const p = unifiedSettings()?.ttsPresets?.find((t) => t.id === engine);
+    if (!p || (p.needsKey && !p.hasKey)) return;
+    const mySeq = ++saveSeq;
+    try {
+      await persistTtsProfile(
+        {
+          engine,
+          voice: voice.trim() || p.voice,
+          protocol: p.protocol,
+          model: p.model,
+          baseUrl: p.baseUrl,
+          resource: p.resource ?? undefined,
+        },
+        { rate }
+      );
+      if (mySeq !== saveSeq) return;
+      autoSavedNotice.set(true);
+      if (autoSaveTimer) clearTimeout(autoSaveTimer);
+      autoSaveTimer = setTimeout(() => {
+        autoSavedNotice.set(false);
+        autoSaveTimer = null;
+      }, 2200);
+    } catch {
+      // silent fallback: user can still click manual save
+    }
   }
 
   async function saveTtsSettings() {
@@ -434,6 +489,7 @@ export function SettingsTtsSection() {
       unifiedSettings.set(saved);
       ttsKeyInput.set("");
       editingTtsKey.set(false);
+      autoSavedNotice.set(false);
       notify(`朗读引擎已保存（${activePreset()?.name ?? id}）`);
     } catch (e) {
       notify(`保存朗读设置失败：${String(e)}`, "error");
@@ -442,36 +498,94 @@ export function SettingsTtsSection() {
     }
   }
 
-  async function runPreview() {
-    if (playingPreview()) {
-      stopPreview();
-      return;
-    }
-    if (previewBusy()) return;
+  async function playVoicePreview(voiceId: string, rateOverride?: number) {
+    stopPreview();
+    const mySeq = previewSeq;
+    const engine = selectedEngine();
+    const p = activePreset();
+    const targetVoice = voiceId.trim() || p?.voice || "";
+    const rate = rateOverride ?? ttsRate();
+    previewTargetVoice.set(targetVoice);
     previewBusy.set(true);
     try {
-      const p = activePreset();
       const res = await sipApi.ttsPreview({
-        engine: selectedEngine(),
+        engine,
         protocol: p?.protocol,
-        voice: selectedVoice().trim() || p?.voice,
+        voice: targetVoice,
         model: p?.model,
         baseUrl: p?.baseUrl,
         resource: p?.resource ?? undefined,
-        rate: ttsRate(),
+        rate,
+        text: ttsPreviewTextForVoice(engine, targetVoice),
       });
-      stopPreview();
+      if (mySeq !== previewSeq) return;
       const fileUrl = res.path.startsWith("file://") ? res.path : `file://${res.path}`;
-      previewAudio = new AudioPlayer(fileUrl, { rate: 1 });
-      previewAudio.on("end", () => playingPreview.set(false));
-      previewAudio.on("error", () => playingPreview.set(false));
-      await previewAudio.play();
+      const audio = new AudioPlayer(fileUrl, { rate: 1 });
+      previewAudio = audio;
+      audio.on("end", () => {
+        if (mySeq !== previewSeq) return;
+        playingPreview.set(false);
+        previewTargetVoice.set(null);
+      });
+      audio.on("error", () => {
+        if (mySeq !== previewSeq) return;
+        playingPreview.set(false);
+        previewTargetVoice.set(null);
+      });
+      await audio.play();
+      if (mySeq !== previewSeq) {
+        try {
+          audio.pause();
+          audio.dispose();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      previewBusy.set(false);
       playingPreview.set(true);
     } catch (e) {
-      notify(`朗读试听失败：${String(e)}`, "error");
-    } finally {
+      if (mySeq !== previewSeq) return;
       previewBusy.set(false);
+      playingPreview.set(false);
+      previewTargetVoice.set(null);
+      notify(`朗读试听失败：${String(e)}`, "error");
     }
+  }
+
+  function onPickVoiceChip(voiceId: string) {
+    const isSameActive =
+      previewTargetVoice() === voiceId && (playingPreview() || previewBusy());
+    if (isSameActive) {
+      stopPreview();
+      return;
+    }
+    selectedVoice.set(voiceId);
+    if (engineReady()) {
+      void playVoicePreview(voiceId);
+      void autoSaveTts(selectedEngine(), voiceId, ttsRate());
+    } else {
+      stopPreview();
+    }
+  }
+
+  function onPickRate(rate: number) {
+    const wasPlaying = playingPreview();
+    ttsRate.set(rate);
+    if (engineReady()) {
+      void autoSaveTts(selectedEngine(), selectedVoice().trim(), rate);
+      if (wasPlaying) {
+        void playVoicePreview(selectedVoice().trim() || activePreset()?.voice || "", rate);
+      }
+    }
+  }
+
+  async function runPreview() {
+    if (playingPreview() || previewBusy()) {
+      stopPreview();
+      return;
+    }
+    await playVoicePreview(selectedVoice().trim() || activePreset()?.voice || "");
   }
 
   return (
@@ -535,9 +649,14 @@ export function SettingsTtsSection() {
         {/* Voice Selection */}
         <View class="rounded-xl border border-border bg-sidebar p-4 gap-3">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[12px] font-semibold text-muted-foreground">
-              音色与语速（{activePreset()?.name ?? selectedEngine()}）
-            </Text>
+            <View class="flex-row items-center gap-1.5 flex-1">
+              <Text class="text-[12px] font-semibold text-muted-foreground">
+                音色与语速（{activePreset()?.name ?? selectedEngine()}）
+              </Text>
+              <Text class="text-[11px] text-muted-foreground/80">
+                {engineReady() ? "· 点击音色即可试听" : "· 配置密钥后点击音色可试听"}
+              </Text>
+            </View>
             <If when={Boolean(activeCatalog()?.docsUrl)}>
               <View
                 testID="tts-voice-docs-link"
@@ -565,21 +684,58 @@ export function SettingsTtsSection() {
           <If when={voiceSuggestions().length > 0}>
             <View class="flex-row flex-wrap gap-1.5">
               <Each of={voiceSuggestions()}>
-                {(v) => (
-                  <View
-                    onPress={() => selectedVoice.set(v().id)}
-                    role="button"
-                    tooltip={<SipTooltip label={() => `音色 ID: ${v().id}`} />}
-                    style={{ cursor: "pointer" }}
-                    class={
-                      selectedVoice() === v().id
-                        ? "rounded-lg bg-sip-dot/12 border border-sip-dot/40 px-2.5 py-1 active:opacity-75"
-                        : "rounded-lg border border-border bg-card hover:bg-accent px-2.5 py-1 active:opacity-75"
-                    }
-                  >
-                    <Text class="text-[11px] text-foreground">{v().label}</Text>
-                  </View>
-                )}
+                {(v) => {
+                  const isSelected = () => selectedVoice() === v().id;
+                  const isLoading = () => previewBusy() && previewTargetVoice() === v().id;
+                  const isPlaying = () => playingPreview() && previewTargetVoice() === v().id;
+                  return (
+                    <View
+                      testID={`tts-voice-chip-${v().id}`}
+                      onPress={() => onPickVoiceChip(v().id)}
+                      role="button"
+                      tooltip={
+                        <SipTooltip
+                          label={() =>
+                            isPlaying()
+                              ? `点击停止试听 · ${v().id}`
+                              : isLoading()
+                                ? `正在合成试听 · ${v().id}`
+                                : engineReady()
+                                  ? `点击试听并选用 · ${v().id}`
+                                  : `音色 ID: ${v().id}`
+                          }
+                        />
+                      }
+                      style={{ cursor: "pointer" }}
+                      class={
+                        isPlaying()
+                          ? "flex-row items-center gap-1.5 rounded-lg bg-sip-dot/18 border border-sip-dot px-2.5 py-1 active:opacity-75"
+                          : isSelected()
+                            ? "flex-row items-center gap-1.5 rounded-lg bg-sip-dot/12 border border-sip-dot/40 px-2.5 py-1 active:opacity-75"
+                            : "flex-row items-center gap-1.5 rounded-lg border border-border bg-card hover:bg-accent px-2.5 py-1 active:opacity-75"
+                      }
+                    >
+                      <If when={isSelected() || isLoading() || isPlaying()}>
+                        <View class="w-3 h-3 items-center justify-center">
+                          <If
+                            when={isLoading()}
+                            else={
+                              <If
+                                when={isPlaying()}
+                                else={<Ico icon={Volume2} size={11} class="text-sip-accent/70" />}
+                              >
+                                <Ico icon={Square} size={9} class={SIP_ACCENT.icon} />
+                              </If>
+                            }
+                          >
+                            <SipSpinner size={11} />
+                          </If>
+                        </View>
+                      </If>
+                      <Text class="text-[11px] text-foreground">{v().label}</Text>
+                    </View>
+                  );
+                }}
               </Each>
             </View>
           </If>
@@ -602,7 +758,7 @@ export function SettingsTtsSection() {
                 <Each of={[0.85, 1.0, 1.15, 1.3, 1.5]}>
                   {(r) => (
                     <View
-                      onPress={() => ttsRate.set(r())}
+                      onPress={() => onPickRate(r())}
                       role="button"
                       style={{ cursor: "pointer" }}
                       class={
@@ -640,7 +796,15 @@ export function SettingsTtsSection() {
             />
           </If>
 
-          <View class="flex-row justify-end">
+          <View class="flex-row items-center justify-end gap-3">
+            <If when={autoSavedNotice()}>
+              <View class="flex-row items-center gap-1">
+                <Ico icon={Check} size={12} class="text-emerald-600 dark:text-emerald-400" />
+                <Text class="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-400">
+                  已自动保存
+                </Text>
+              </View>
+            </If>
             <SipButton
               label="保存朗读设置"
               loadingLabel="保存中…"

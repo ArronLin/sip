@@ -215,6 +215,7 @@ interface ScenarioRowDef {
     | "chat"
     | "article"
     | "guide"
+    | "briefing"
     | "cards"
     | "title"
     | "bilingual"
@@ -260,6 +261,14 @@ const SCENARIO_ROWS: readonly ScenarioRowDef[] = [
     pKey: "guideProvider",
     mKey: "guideModel",
     eKey: "guideEffort",
+  },
+  {
+    id: "briefing",
+    title: "今日细品（每日晨报）",
+    desc: "每日 3 篇必精读 + 10 条速览的多源交叉分析、双语标题与换篇精编（推荐快速或主力模型）",
+    pKey: "briefingProvider",
+    mKey: "briefingModel",
+    eKey: "briefingEffort",
   },
   {
     id: "cards",

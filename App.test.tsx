@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on open/expect/test from "nsh/test" and App.tsx / tests/Subscriptions.tsx, PixelFriends scene data, Hacker Books 完整或示例快照、相对模块定位的 EPUB、resolveFontFamily
- * [OUTPUT]: 检查侧栏和阅读设置中的选文工具位置。 验证启动直达阅读、手动指南和弹层拦截、本机字体选择弹窗与搜索。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
+ * [OUTPUT]: 检查侧栏和阅读设置中的选文工具位置。 验证启动直达阅读、四季指南翻页、快捷键、发现入口与弹层拦截、本机字体选择弹窗与搜索。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
  * [POS]: Automated regression suite run via `nsh test`
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -59,8 +59,8 @@ test("Sip (细品) E2E 1: Icon-Only Sidebar Chrome, WeChat Channel & Full-Page D
 
   // 2. Expand 乔木精选 -> 微信公众号 and verify real WeChat articles appear (not empty!)
   await app.press("id:sidebar-qiaomu-collection");
-  await app.waitFor("text:微信公众号 >> nth=1");
-  await app.press("text:微信公众号 >> nth=1");
+  await app.waitFor("id:sidebar-qiaomu-div-微信公众号");
+  await app.press("id:sidebar-qiaomu-div-微信公众号");
   await app.waitFor("text:120 篇", { timeout: 10000 }).catch(() => {});
   expect(app.shows("text:当前频道暂无内容")).toBe(false);
 
@@ -120,8 +120,9 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
 
   // Open context-aware Aa popover and verify independent typography controls for active tab
   await app.press("text:Aa");
-  if (app.shows("text:字幕")) {
-    await app.waitFor("text:字幕排版");
+  // 字幕标签会附带句数。以弹窗实际打开的排版面板为准。
+  await app.waitUntil(() => app.shows("text:字幕排版") || app.shows("text:精读与导读排版"));
+  if (app.shows("text:字幕排版")) {
     expect(app.shows("text:画面叠加双语字幕")).toBe(true);
     expect(app.shows("text:中文在上")).toBe(true);
   } else {
@@ -215,7 +216,36 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   await app.press("id:about-replay-onboarding-btn");
   await app.waitFor("id:onboarding-overlay");
   expect(app.shows("id:onboarding-splash")).toBe(false);
-  expect(app.shows("text:AI 与离线转写")).toBe(true);
+  expect(app.shows("text:海外资讯")).toBe(true);
+  await app.press("id:onboarding-next");
+  await app.waitFor("id:guide-play");
+  expect(app.shows("id:guide-line-1")).toBe(true);
+  await app.keyboard.press("right");
+  await app.waitFor("text:原文译文，随手切换");
+  await app.keyboard.press("t");
+  expect(app.shows("text:Can a slower AI agent be the better teammate?")).toBe(false);
+  await app.press("id:guide-translate");
+  await app.waitFor("text:Can a slower AI agent be the better teammate?");
+  await app.keyboard.press("j");
+  await app.waitFor("text:What happens when a model checks its own work?");
+  await app.keyboard.press("k");
+  await app.waitFor("text:Can a slower AI agent be the better teammate?");
+  await app.press("id:onboarding-next");
+  await app.waitFor("text:跟着一个问题往下读");
+  await app.press("id:guide-question-1");
+  expect(app.texts().some(t => t.includes("返工时间"))).toBe(true);
+  await app.press("id:onboarding-next");
+  await app.waitFor("text:找到舒服的明暗与色彩");
+  for (let i = 0; i < 5; i++) expect(app.shows("id:guide-theme-" + i)).toBe(true);
+  await app.keyboard.press("left");
+  await app.waitFor("text:离线转写");
+  await app.press("id:onboarding-chapter-3");
+  await app.press("id:onboarding-finish");
+  expect(app.shows("id:onboarding-overlay")).toBe(false);
+  await app.press("id:about-replay-onboarding-btn");
+  await app.waitFor("text:翻开细品");
+  await app.press("id:onboarding-chapter-2");
+  await app.waitFor("text:离线转写");
   await app.press("id:onboarding-skip-btn");
   await app.waitFor("text:检查增量更新");
 
@@ -250,7 +280,7 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
   await app.press("id:popup-dismiss");
 
   await app.press("id:sidebar-cmd-btn");
-  await app.waitFor("text:前往今日精选（收件箱）");
+  await app.waitFor("text:前往精选栏目（收件箱）");
 });
 
 test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Inspector/Aa, Discover Books, Highlights Book Filter, Vocab AnkiConnect & Settings Books", async () => {
@@ -271,15 +301,20 @@ test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Insp
   await app.keyboard.press("escape");
   expect(app.shows("id:popup-content")).toBe(false);
 
-  // 1b. Open "为你推荐" (For You) cross-media recommendation feed and verify local compute finishes, garbled topic chips are removed, and "换一批" rotates cleanly
-  await app.press("text:为你推荐");
+  // 1b. Open "今日细品" (Daily Briefing 3+10 + More Recommendations), verify 3+10 renders and cache-hit re-entry never deadlocks
+  await app.press("text:今日细品");
   await app.waitFor("id:for-you-view");
+  await app.waitFor("text:重新编排");
+  await app.waitFor("text:必精读");
+  await app.press("text:更多推荐");
   await app.waitFor("text:换一批");
   expect(app.shows("text:全部精选")).toBe(true);
   await app.waitFor("text:不感兴趣");
   expect(app.shows("text:近期关注主题")).toBe(false);
   await app.press("text:换一批");
   await app.waitFor("text:全部精选");
+  await app.press("text:每日简报");
+  await app.waitFor("text:必精读");
   await app.press("text:电子书架");
   await app.waitFor("text:道德经");
 
@@ -417,4 +452,25 @@ test("本机字体与中英分设：resolveFontFamily 透传且中英字体/偏�
   await app.waitFor("text:The quick brown fox jumps over 123 · Read Slowly");
   await app.press("id:system-font-done");
   await app.waitUntil(() => !app.shows("id:system-font-modal"));
+});
+
+test("四季指南在小窗口直达博客、节目、书目和探索首页", async () => {
+  using app = await open("./tests/Subscriptions.tsx", { locale: "zh-CN" });
+  await app.setViewport(980, 640);
+  await app.waitFor("id:sidebar-add-btn");
+  for (const [tab, chapter, target] of [
+    ["blogs", "1", "id:discover-blogs-tab"], ["media", "0", "id:discover-media-tab"],
+    ["books", "2", "text:Hacker Books 榜单"], ["overview", "3", "text:乔木精选推荐栏目"],
+  ]) {
+    await app.keyboard.press("mod+,");
+    await app.waitFor("id:settings-nav-about");
+    await app.press("id:settings-nav-about");
+    await app.waitFor("id:about-replay-onboarding-btn");
+    await app.press("id:about-replay-onboarding-btn");
+    await app.waitFor("text:翻开细品");
+    await app.press("id:onboarding-chapter-" + chapter);
+    await app.press(tab === "overview" ? "id:onboarding-next" : "id:guide-open-" + tab);
+    await app.waitFor(target);
+    expect(app.shows("id:onboarding-overlay")).toBe(false);
+  }
 });

@@ -58,7 +58,7 @@ export function SelectionSettings(props:{embedded?:boolean}={}){
 }
 
 type Panel="more"|"color"|"note"|null;
-type Actions={passage:()=>Passage;close:()=>void;ask?:()=>void;read?:()=>void;afterNote?:()=>void};
+type Actions={passage:()=>Passage;close:()=>void;ask?:()=>void;read?:()=>void;afterNote?:()=>void;onTranslate?:()=>void;onLookup?:()=>void};
 const current=signal<Passage|null>(null);
 const translation=signal(""),pending=signal(false),engine=signal<"auto"|"microsoft"|"google"|"google2"|"yandex"|"deepl"|"ai">("auto"),target=signal("zh-CN");
 let version=0;
@@ -126,11 +126,13 @@ export function selectionAction(id:Tool,a:Actions){
   if(id==="ask"){a.ask?.();return;}
   if(id==="read"){a.read?.();return;}
   if(id==="lookup"){
+    if(a.onLookup){a.onLookup();return;}
     const term=englishTerm(q.quoteOrig);
     const sentence=term.includes(" ")&&/[.!?]$/.test(q.quoteOrig.trim());
     a.close();openWordCard({...wordSource(p),choices:q.quoteOrig},sentence?"":term);return;
   }
   if(id==="translate"){
+    if(a.onTranslate){a.onTranslate();return;}
     a.close();engine.set(p.engine??defaultSelectionEngine());target.set(p.target||"zh-CN");
     current.set(p);void translate(p,true);return;
   }

@@ -33,23 +33,173 @@ pub fn import_book_base64(state: &SipState, payload: &Value) -> Result<Value> {
     Ok(json!({ "book": book }))
 }
 
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push(((a << 4) | b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_file_reference_url(file_url: &str) -> Option<String> {
+    let script = r#"ObjC.import('Foundation');
+function run(argv) {
+  var u = $.NSURL.URLWithString(argv[0]);
+  if (!u || !u.filePathURL) return '';
+  var p = u.filePathURL.path;
+  return p ? ObjC.unwrap(p) : '';
+}"#;
+    let output = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", script, "--", file_url])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let resolved = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if resolved.is_empty() {
+        None
+    } else {
+        Some(resolved)
+    }
+}
+
+fn resolve_dropped_book_path(raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return Err(anyhow!("拖入的文件路径为空"));
+    }
+
+    // Handle macOS AppKit / WeChat File Reference URLs: file:///.file/id=...
+    if trimmed.contains("/.file/id=") {
+        #[cfg(target_os = "macos")]
+        {
+            let full_url = if trimmed.starts_with("file://") {
+                trimmed.to_string()
+            } else {
+                format!("file://{trimmed}")
+            };
+            if let Some(posix) = resolve_macos_file_reference_url(&full_url) {
+                return Ok(PathBuf::from(posix));
+            }
+        }
+        return Err(anyhow!(
+            "无法解析系统文件引用（若从微信拖入，请先在微信中打开/下载文件，或先拖到桌面再导入）"
+        ));
+    }
+
+    // Strip file://localhost/ or file:// and decode percent-encoding
+    let without_scheme = if let Some(rest) = trimmed.strip_prefix("file://localhost") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        rest
+    } else {
+        trimmed
+    };
+    let without_query = without_scheme
+        .split('?')
+        .next()
+        .unwrap_or(without_scheme)
+        .split('#')
+        .next()
+        .unwrap_or(without_scheme);
+
+    let direct = PathBuf::from(without_query);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    let decoded = percent_decode_path(without_query);
+    Ok(PathBuf::from(decoded))
+}
+
+fn detect_book_format_from_bytes(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 5 && bytes.starts_with(b"%PDF-") {
+        return Some("pdf");
+    }
+    if bytes.len() >= 68 && &bytes[60..68] == b"BOOKMOBI" {
+        return Some("mobi");
+    }
+    // ZIP container: inspect for EPUB signature
+    if bytes.len() >= 4 && bytes.starts_with(b"PK\x03\x04") {
+        let head_len = bytes.len().min(4096);
+        let head = &bytes[..head_len];
+        if head.windows(20).any(|w| w == b"application/epub+zip")
+            || head.windows(22).any(|w| w == b"META-INF/container.xml")
+        {
+            return Some("epub");
+        }
+    }
+    None
+}
+
+fn is_transient_app_cache_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    s.contains("com.tencent.xinWeChat")
+        || s.contains("/WeChat/")
+        || s.starts_with("/var/folders/")
+        || s.starts_with("/private/var/folders/")
+        || s.starts_with("/tmp/")
+        || s.starts_with("/private/tmp/")
+}
+
 pub fn import_book_from_path(state: &SipState, path_str: &str, link_only: bool) -> Result<Value> {
-    let clean = path_str.trim().trim_matches('"').trim_matches('\'');
-    let src = Path::new(clean);
+    let src = resolve_dropped_book_path(path_str)?;
+    let clean = src.to_string_lossy().to_string();
     if !src.is_file() {
+        if clean.contains("xinWeChat") || clean.contains("WeChat") {
+            return Err(anyhow!(
+                "找不到该微信文件（请先在微信中点击下载完成，或先拖到桌面/下载目录后再导入）"
+            ));
+        }
         return Err(anyhow!("找不到本地书籍文件：{clean}"));
     }
-    let file_name = src
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("book.epub");
+    let bytes = std::fs::read(&src).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            anyhow!("无权读取该文件（请先保存到桌面或下载目录后再拖入）")
+        } else {
+            anyhow!("读取书籍文件失败：{e}")
+        }
+    })?;
+
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
     let format = supported_book_format(ext)
-        .ok_or_else(|| anyhow!("暂不支持该格式：.{ext}"))?;
-    let bytes = std::fs::read(src)?;
+        .or_else(|| detect_book_format_from_bytes(&bytes))
+        .ok_or_else(|| {
+            if ext.is_empty() {
+                anyhow!("无法识别该文件格式（支持 EPUB / PDF / MOBI / AZW3 / FB2 / CBZ / MD / TXT / HTML）")
+            } else {
+                anyhow!("暂不支持该格式：.{ext}")
+            }
+        })?;
 
-    if !link_only {
-        let book = import_downloaded_book(state, &bytes, file_name, "", "", "local", None)?;
+    let raw_name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("book");
+    let file_name = if src.extension().is_none() {
+        format!("{raw_name}.{format}")
+    } else {
+        raw_name.to_string()
+    };
+
+    // Never leave a link-only reference pointing inside transient WeChat / system temp caches
+    let effective_link_only = link_only && !is_transient_app_cache_path(&src);
+
+    if !effective_link_only {
+        let book = import_downloaded_book(state, &bytes, &file_name, "", "", "local", None)?;
         return Ok(json!({ "book": book }));
     }
 
@@ -60,22 +210,34 @@ pub fn import_book_from_path(state: &SipState, path_str: &str, link_only: bool) 
         return Ok(json!({ "book": existing }));
     }
     let now = chrono::Utc::now().timestamp_millis();
-    let title = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("未命名书籍")
-        .to_string();
+    let book_id = format!("book:{}:{}", now, &hash[..8]);
+    let embedded = crate::book_extract::extract_embedded_book_meta(&bytes, format);
+    let title = embedded
+        .title
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            src.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("未命名书籍")
+                .to_string()
+        });
+    let cover_path = match (embedded.cover_bytes.as_deref(), embedded.cover_ext) {
+        (Some(cb), Some(ext)) => {
+            crate::book_extract::save_extracted_cover(&db.covers_dir(), &book_id, cb, ext)
+        }
+        _ => None,
+    };
     let book = BookItem {
-        id: format!("book:{}:{}", now, &hash[..8]),
+        id: book_id,
         file_path: src.canonicalize().unwrap_or_else(|_| src.to_path_buf()).to_string_lossy().to_string(),
         file_name: file_name.to_string(),
         format: format.to_string(),
         file_size: bytes.len() as i64,
         file_hash: hash,
         title,
-        author: String::new(),
-        language: String::new(),
-        cover_path: None,
+        author: embedded.author.unwrap_or_default(),
+        language: embedded.language.unwrap_or_default(),
+        cover_path,
         status: "unread".to_string(),
         progress_fraction: 0.0,
         last_cfi: String::new(),
@@ -90,9 +252,9 @@ pub fn import_book_from_path(state: &SipState, path_str: &str, link_only: bool) 
         added_at: now,
         last_read_at: 0,
         highlight_count: 0,
-        description: String::new(),
+        description: embedded.description.unwrap_or_default(),
         tags: String::new(),
-        publisher: String::new(),
+        publisher: embedded.publisher.unwrap_or_default(),
         isbn: String::new(),
         rating: 0.0,
         audio_path: String::new(),
@@ -796,4 +958,49 @@ pub async fn synthesize_book_tts(state: &SipState, payload: &Value) -> Result<Va
     }
     synth_payload["rate"] = json!(rate);
     crate::media::tts_preview(state, &synth_payload).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_dropped_path_handles_localhost_and_percent_encoding() {
+        let p = resolve_dropped_book_path(
+            "file://localhost/Users/joe/Downloads/Impro%20-%20Keith%20Johnstone.pdf",
+        )
+        .unwrap();
+        assert_eq!(
+            p.to_string_lossy(),
+            "/Users/joe/Downloads/Impro - Keith Johnstone.pdf"
+        );
+
+        let p2 = resolve_dropped_book_path(
+            "file:///Users/joe/Downloads/Impro%20-%20Keith%20Johnstone.epub?foo=1",
+        )
+        .unwrap();
+        assert_eq!(
+            p2.to_string_lossy(),
+            "/Users/joe/Downloads/Impro - Keith Johnstone.epub"
+        );
+    }
+
+    #[test]
+    fn magic_bytes_detect_pdf_and_epub_without_extension() {
+        assert_eq!(detect_book_format_from_bytes(b"%PDF-1.4\n..."), Some("pdf"));
+        let mut fake_epub = b"PK\x03\x04\x14\x00\x00\x00mimetypeapplication/epub+zip".to_vec();
+        fake_epub.extend_from_slice(b"extra");
+        assert_eq!(detect_book_format_from_bytes(&fake_epub), Some("epub"));
+        assert_eq!(detect_book_format_from_bytes(b"random text"), None);
+    }
+
+    #[test]
+    fn transient_wechat_cache_forces_copy_not_link() {
+        assert!(is_transient_app_cache_path(Path::new(
+            "/Users/joe/Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/com.tencent.xinWeChat/2.0/Message/MessageTemp/abc/File/Impro.pdf"
+        )));
+        assert!(!is_transient_app_cache_path(Path::new(
+            "/Users/joe/Downloads/Impro - Keith Johnstone.pdf"
+        )));
+    }
 }

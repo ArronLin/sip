@@ -30,6 +30,8 @@ import {
 import type { RssArticle } from "../types";
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Feather,
   FolderOpen,
@@ -105,7 +107,7 @@ export function MediaCardDeckPanel(props: {
   const slides = signal<XhsSlideItem[]>([]);
   const images = signal<string[]>([]);
   const themes = signal<JokaThemeInfo[]>(DEFAULT_THEMES);
-  const activeTheme = signal<string>("magazine");
+  const activeTheme = signal<string>("ink");
   const activeFont = signal<string>("auto");
   const ratioOverride = signal<string | null>(null);
   const activeRatio = computed(() => ratioOverride() ?? sipSettings().cardAspectRatio ?? "3:4");
@@ -137,7 +139,7 @@ export function MediaCardDeckPanel(props: {
   const visibleThemes = () => {
     const all = themes();
     if (all.length <= 4) return all;
-    const primaryIds = ["magazine", "peach", "ink", "obsidian"];
+    const primaryIds = ["ink", "museum", "obsidian", "peach"];
     const primary = primaryIds
       .map((id) => all.find((t) => t.id === id))
       .filter((t): t is JokaThemeInfo => Boolean(t));
@@ -506,107 +508,53 @@ export function MediaCardDeckPanel(props: {
   }
 
   return (
-    <View class="flex-1 flex-col overflow-hidden bg-muted">
-      {/* Compact Inline Toolbar: Count + Shuffle + Regenerate + 8 Joka Themes + 4 CJK Fonts */}
-      <View class="px-3.5 py-2.5 border-b border-border bg-white dark:bg-[#161513] gap-2">
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-            <Text class="text-[12px] font-semibold text-foreground">
-              {images().length > 0 ? `${currentIdx() + 1} / ${images().length} 张` : "金句图文卡片"}
-            </Text>
-            {/* 仅在本地兜底等异常来源时提示，隐藏冗长模型名避免窄栏挤压遮挡 */}
-            <If when={isFallbackSourceLabel(sourceLabel()) && !generating() && !(rendering() && images().length === 0)}>
-              <Text class="line-clamp-1 text-[10.5px] text-amber-600 dark:text-amber-400">· 本地兜底</Text>
-            </If>
-          </View>
-          <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
-            <SipButton
-              label="随机"
-              icon={Shuffle}
-              size="xs"
-              variant="secondary"
-              disabled={() => generating() || rendering() || slides().length === 0}
-              onPress={shuffleStyle}
-            />
-            <SipButton
-              label="重绘"
-              loadingLabel="生成中…"
-              icon={RefreshCw}
-              size="xs"
-              variant="secondary"
-              loading={generating}
-              onPress={() => void loadDeck(targetId(), true, false)}
-            />
-          </View>
-        </View>
-
-        {/* Compact 4 Primary Templates + "更多" Popover (Zero Clutter!) */}
-        <View class="relative">
-          <View class="flex-row flex-wrap items-center gap-1">
-            <Each of={visibleThemes()}>
-              {(t) => {
-                const selected = () => activeTheme() === t().id;
-                return (
-                  <View
-                    onPress={() => switchTheme(t().id)}
-                    role="button"
-                    style={{ cursor: "pointer" }}
-                    class={
-                      selected()
-                        ? "flex-row items-center gap-1 rounded-md bg-primary border border-transparent px-2 py-0.5 active:opacity-75"
-                        : "flex-row items-center gap-1 rounded-md border border-border bg-card hover:bg-accent px-2 py-0.5 active:opacity-75"
-                    }
-                  >
-                    <View
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: 4,
-                        backgroundColor: t().accent,
-                      }}
-                    />
-                    <Text
-                      class={
-                        selected()
-                          ? "text-[10.5px] font-medium text-primary-foreground"
-                          : "text-[10.5px] text-muted-foreground"
-                      }
-                    >
-                      {t().name}
-                    </Text>
-                  </View>
-                );
+    <View class="flex-1 flex-col overflow-hidden bg-muted/60">
+      {/* Ultra-Clean Single-Row Style Bar (All templates, fonts & ratios tucked into one crisp Popup) */}
+      <View class="px-3.5 py-2 border-b border-border/80 bg-background flex-row items-center justify-between gap-2">
+        <View class="relative flex-row items-center gap-1.5 min-w-0">
+          <View
+            ref={moreStylesOpenAnchor.ref}
+            onPress={() => moreStylesOpen.update((v) => !v)}
+            role="button"
+            accessibilityLabel="切换卡片风格、字体与比例"
+            style={{ cursor: "pointer" }}
+            class={
+              moreStylesOpen()
+                ? "flex-row items-center gap-1.5 rounded-lg bg-secondary border border-border px-2.5 py-1 active:opacity-75"
+                : "flex-row items-center gap-1.5 rounded-lg border border-border/80 bg-card hover:bg-secondary/60 px-2.5 py-1 active:opacity-75"
+            }
+          >
+            <View
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor:
+                  themes().find((t) => t.id === activeTheme())?.accent || "#2D6A4F",
               }}
-            </Each>
-            <View ref={moreStylesOpenAnchor.ref}
-              onPress={() => moreStylesOpen.update((v) => !v)}
-              role="button"
-              style={{ cursor: "pointer" }}
-              class={
-                moreStylesOpen()
-                  ? "flex-row items-center gap-0.5 rounded-md bg-[#EAE7DF] dark:bg-[#2A2825] border border-border px-2 py-0.5 active:opacity-75"
-                  : "flex-row items-center gap-0.5 rounded-md border border-dashed border-[#D8D4CC] dark:border-[#35332F] hover:bg-accent px-2 py-0.5 active:opacity-75"
-              }
-            >
-              <Text class="text-[10.5px] text-muted-foreground">更多</Text>
-              <Ico icon={ChevronDown} size={10} class="text-muted-foreground" />
-            </View>
+            />
+            <Text class="text-[11.5px] font-medium text-foreground">
+              {themes().find((t) => t.id === activeTheme())?.name || "远山墨韵"}
+            </Text>
+            <Ico icon={ChevronDown} size={11} class="text-muted-foreground" />
           </View>
+
+          <If when={isFallbackSourceLabel(sourceLabel()) && !generating() && !(rendering() && images().length === 0)}>
+            <Text class="line-clamp-1 text-[10.5px] text-amber-600 dark:text-amber-400">本地兜底</Text>
+          </If>
 
           <If when={moreStylesOpen()}>
-            <Popup anchor={moreStylesOpenAnchor} close={()=>moreStylesOpen.set(false)}>
-              <View style={{width:286}}
-                class="rounded-xl border border-border bg-card p-2.5 shadow-xl gap-2"
-              >
+            <Popup anchor={moreStylesOpenAnchor} close={() => moreStylesOpen.set(false)}>
+              <View style={{ width: 292 }} class="rounded-xl border border-border bg-card p-3 shadow-xl gap-2.5">
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[10.5px] font-medium text-muted-foreground">全部 8 套风格</Text>
+                  <Text class="text-[11px] font-medium text-muted-foreground">风格模板</Text>
                   <View
                     onPress={() => moreStylesOpen.set(false)}
                     role="button"
                     style={{ cursor: "pointer" }}
                     class="p-0.5 rounded hover:bg-accent"
                   >
-                    <Ico icon={X} size={11} class="text-muted-foreground" />
+                    <Ico icon={X} size={12} class="text-muted-foreground" />
                   </View>
                 </View>
                 <View class="flex-row flex-wrap gap-1.5">
@@ -656,8 +604,13 @@ export function MediaCardDeckPanel(props: {
                   </Each>
                 </View>
 
-                <View class="pt-2 mt-0.5 border-t border-border gap-1.5">
-                  <Text class="text-[10.5px] font-medium text-muted-foreground">卡片比例</Text>
+                <View class="pt-2 border-t border-border gap-1.5">
+                  <Text class="text-[11px] font-medium text-muted-foreground">字体</Text>
+                  <ArtFonts value={activeFont} change={switchFont} />
+                </View>
+
+                <View class="pt-2 border-t border-border gap-1.5">
+                  <Text class="text-[11px] font-medium text-muted-foreground">比例</Text>
                   <View class="flex-row flex-wrap gap-1">
                     {(["3:4", "4:5", "1:1", "16:9", "9:16"] as const).map((r) => {
                       const active = () => activeRatio() === r;
@@ -698,7 +651,25 @@ export function MediaCardDeckPanel(props: {
           </If>
         </View>
 
-        <ArtFonts value={activeFont} change={switchFont} />
+        <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
+          <SipButton
+            label="换风格"
+            icon={Shuffle}
+            size="xs"
+            variant="ghost"
+            disabled={() => generating() || rendering() || slides().length === 0}
+            onPress={shuffleStyle}
+          />
+          <SipButton
+            label="重绘"
+            loadingLabel="生成中…"
+            icon={RefreshCw}
+            size="xs"
+            variant="ghost"
+            loading={generating}
+            onPress={() => void loadDeck(targetId(), true, false)}
+          />
+        </View>
       </View>
 
       {/* Main Full-Width 3:4 Card Stage (Zero side arrows stealing width; ←/→ keys page, click opens Lightbox!) */}
@@ -716,11 +687,11 @@ export function MediaCardDeckPanel(props: {
                       <SipEmptyState
                         compact
                         kind="cards"
-                        title="小红书图文卡片"
-                        hint={notGenerated() ? "尚未生成，点击按需提炼整篇要点" : "正在检查缓存…"}
+                        title="知识卡片"
+                        hint={notGenerated() ? "提炼整篇核心观点，生成可分享的图文卡片" : "正在检查缓存…"}
                       >
                         <SipButton
-                          label="生成图文卡片"
+                          label="生成卡片"
                           icon={Feather}
                           size="sm"
                           variant="primary"
@@ -793,37 +764,45 @@ export function MediaCardDeckPanel(props: {
                     </If>
                   </View>
 
-                  {/* Compact Page Pills + Keyboard Hint */}
-                  <View class="w-full items-center gap-1.5">
-                    <View class="flex-row flex-wrap items-center justify-center gap-1 px-1">
-                      <Each of={images()}>
-                        {(_img, idx) => (
-                          <View
-                            onPress={() => currentIdx.set(idx())}
-                            role="button"
-                            style={{ cursor: "pointer", minWidth: 22 }}
-                            class={
-                              currentIdx() === idx()
-                                ? "rounded-full bg-sip-dot px-1.5 py-0.5 items-center justify-center active:opacity-75"
-                                : "rounded-full bg-muted hover:bg-accent px-1.5 py-0.5 items-center justify-center active:opacity-75"
-                            }
-                          >
-                            <Text
-                              class={
-                                currentIdx() === idx()
-                                  ? "text-[10.5px] font-mono font-medium text-white"
-                                  : "text-[10.5px] font-mono text-muted-foreground"
-                              }
-                            >
-                              {idx() + 1}
-                            </Text>
-                          </View>
-                        )}
-                      </Each>
+                  {/* Clean Gallery Pager Pill (< 1 / 12 >) — zero wrapping orphan numbers */}
+                  <View class="flex-row items-center justify-center gap-2 pt-0.5">
+                    <View
+                      onPress={() => {
+                        if (currentIdx() > 0) currentIdx.update((i) => i - 1);
+                      }}
+                      role="button"
+                      accessibilityLabel="上一张卡片"
+                      style={{ cursor: currentIdx() > 0 ? "pointer" : "default", width: 28, height: 28 }}
+                      class={
+                        currentIdx() > 0
+                          ? "rounded-full border border-border bg-card items-center justify-center hover:bg-secondary active:opacity-75"
+                          : "rounded-full border border-border/60 bg-card/60 items-center justify-center opacity-35"
+                      }
+                    >
+                      <Ico icon={ChevronLeft} size={13} class="text-foreground" />
                     </View>
-                    <Text class="text-[10.5px] text-muted-foreground">
-                      按 ← / → 键翻页 · 点击卡片全屏查看
-                    </Text>
+
+                    <View class="rounded-full border border-border/80 bg-card px-3 py-1">
+                      <Text class="text-[11.5px] font-mono font-medium text-foreground">
+                        {currentIdx() + 1} / {images().length}
+                      </Text>
+                    </View>
+
+                    <View
+                      onPress={() => {
+                        if (currentIdx() < images().length - 1) currentIdx.update((i) => i + 1);
+                      }}
+                      role="button"
+                      accessibilityLabel="下一张卡片"
+                      style={{ cursor: currentIdx() < images().length - 1 ? "pointer" : "default", width: 28, height: 28 }}
+                      class={
+                        currentIdx() < images().length - 1
+                          ? "rounded-full border border-border bg-card items-center justify-center hover:bg-secondary active:opacity-75"
+                          : "rounded-full border border-border/60 bg-card/60 items-center justify-center opacity-35"
+                      }
+                    >
+                      <Ico icon={ChevronRight} size={13} class="text-foreground" />
+                    </View>
                   </View>
                 </View>
                 </If>

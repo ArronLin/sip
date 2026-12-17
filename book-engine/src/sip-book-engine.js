@@ -451,6 +451,9 @@ class SipBookController {
       showImages: true,
     };
     this.highlights = [];
+    this.vocabWords = [];
+    this.bilingualEnabled = false;
+    this.lastDblClickAt = 0;
     this.foliateView = null;
     this.foliateTextBook = null;
     this.foliateResizeObserver = null;
@@ -583,6 +586,8 @@ class SipBookController {
       if (ext === "epub" && !view.isFixedLayout) markEpubSpacerParagraphs(doc);
       this.injectSectionStyle(doc);
       this.bindSectionEvents(doc, index);
+      if (this.vocabWords.length > 0) this.paintVocabMarks(doc, index);
+      if (this.bilingualEnabled) this.requestBilingualForDoc(doc, index);
     });
 
     view.addEventListener("create-overlay", (e) => {
@@ -746,7 +751,11 @@ class SipBookController {
     doc.querySelectorAll("style[data-sip-book]").forEach((s) => s.remove());
     const style = doc.createElement("style");
     style.setAttribute("data-sip-book", "1");
-    style.textContent = buildSectionCss(this.appearance);
+    style.textContent =
+      buildSectionCss(this.appearance) +
+      `\n.sip-vocab-mark { border-bottom: 1.5px dotted rgba(217, 119, 6, 0.72); border-radius: 2px; cursor: pointer; transition: background-color 120ms ease; }\n` +
+      `.sip-vocab-mark:hover { background-color: rgba(217, 119, 6, 0.14); }\n` +
+      `.sip-bilingual-zh { display: block; margin-top: 0.35em; margin-bottom: 0.85em; font-size: 0.88em; line-height: 1.72; opacity: 0.76; font-weight: 400; letter-spacing: 0.01em; border-left: none !important; }\n`;
     doc.head.appendChild(style);
   }
 
@@ -790,14 +799,24 @@ class SipBookController {
         }
       } catch {}
       this.activeSelection = { text, sentence, cfi, index, range: range.cloneRange() };
+      const isDblClick =
+        Date.now() - this.lastDblClickAt < 340 &&
+        text.length <= 36 &&
+        /[a-zA-Z]/.test(text) &&
+        text.split(/\s+/).length <= 3;
       postToHost("selection", {
         text,
         sentence,
         cfi,
         page: index + 1,
+        trigger: isDblClick ? "dblclick" : "drag",
         rect,
       });
     };
+
+    doc.addEventListener("dblclick", () => {
+      this.lastDblClickAt = Date.now();
+    });
 
     doc.addEventListener("mouseup", () => {
       setTimeout(() => {
@@ -814,6 +833,26 @@ class SipBookController {
     });
 
     doc.addEventListener("click", (e) => {
+      const vocabEl = e.target?.closest?.(".sip-vocab-mark");
+      if (vocabEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        const word = vocabEl.getAttribute("data-vocab-word") || vocabEl.textContent?.trim() || "";
+        if (!word) return;
+        const range = doc.createRange();
+        range.selectNodeContents(vocabEl);
+        const rect = this.rangeToHostRect(range);
+        const block = vocabEl.closest("p,li,blockquote,div,section,h1,h2,h3,h4") || doc.body;
+        const full = (block?.textContent || word).replace(/\s+/g, " ").trim();
+        const pos = full.toLowerCase().indexOf(word.toLowerCase());
+        const sentence = pos >= 0 ? sentenceAround(full, pos, pos + word.length) : full.slice(0, 260);
+        let cfi = "";
+        try {
+          if (this.foliateView?.getCFI) cfi = this.foliateView.getCFI(index, range) || "";
+        } catch {}
+        postToHost("vocabClick", { word, sentence, cfi, page: index + 1, rect });
+        return;
+      }
       const sel = doc.getSelection();
       if (sel && !sel.isCollapsed && sel.toString().trim()) return;
       if (e.target?.closest?.("a,button,input")) return;
@@ -828,20 +867,96 @@ class SipBookController {
     });
 
     doc.addEventListener("keydown", (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
-        e.preventDefault();
-        this.navigate({ action: "next" });
-      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
-        e.preventDefault();
-        this.navigate({ action: "prev" });
-      } else if (e.key === "Escape") {
-        doc.getSelection()?.removeAllRanges?.();
-        this.activeSelection = null;
-        postToHost("selectionCleared");
-        postToHost("keyCommand", { key: "Escape" });
-      }
+      this.handleKeydown(e, doc);
     });
+  }
+
+  isRtlBook() {
+    if (this.mode !== "foliate") return false;
+    const dir = String(this.foliateView?.book?.dir || "").toLowerCase();
+    return dir === "rtl";
+  }
+
+  handleKeydown(e, sourceDoc) {
+    if (e.isComposing) return;
+    const tgt = e.target;
+    if (
+      tgt &&
+      (tgt.tagName === "INPUT" ||
+        tgt.tagName === "TEXTAREA" ||
+        tgt.tagName === "SELECT" ||
+        tgt.isContentEditable)
+    ) {
+      return;
+    }
+
+    if ((e.metaKey || e.ctrlKey) && this.mode === "pdf") {
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.setPdfZoom(this.pdfZoom + 0.25);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.setPdfZoom(this.pdfZoom - 0.25);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.setPdfZoom(1.0);
+      }
+      return;
+    }
+
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    const lowerKey = String(e.key || "").toLowerCase();
+    // Single-key shortcuts while text is selected: T translate, D lookup, S save vocab, H highlight, A analyze, N note
+    if (this.activeSelection && !e.shiftKey && ["t", "d", "s", "h", "a", "n"].includes(lowerKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      postToHost("selectionShortcut", { key: lowerKey });
+      return;
+    }
+
+    // Without active selection, pressing T toggles chapter bilingual mode (consistent with ArticleReader)
+    if (!this.activeSelection && !e.shiftKey && lowerKey === "t" && this.mode !== "pdf") {
+      e.preventDefault();
+      e.stopPropagation();
+      postToHost("keyCommand", { key: "t" });
+      return;
+    }
+
+    const rtl = this.isRtlBook();
+    let action = null;
+    if (e.key === "ArrowRight") {
+      action = rtl ? "prev" : "next";
+    } else if (e.key === "ArrowLeft") {
+      action = rtl ? "next" : "prev";
+    } else if (e.key === "ArrowDown" || e.key === "PageDown") {
+      action = "next";
+    } else if (e.key === "ArrowUp" || e.key === "PageUp") {
+      action = "prev";
+    } else if (e.key === " " || e.code === "Space") {
+      action = e.shiftKey ? "prev" : "next";
+    } else if (!e.shiftKey && (e.key === "j" || e.key === "J")) {
+      action = "next";
+    } else if (!e.shiftKey && (e.key === "k" || e.key === "K")) {
+      action = "prev";
+    }
+
+    if (action) {
+      e.preventDefault();
+      e.stopPropagation();
+      void this.navigate({ action });
+      return;
+    }
+
+    if (e.key === "Escape") {
+      (sourceDoc || document).getSelection?.()?.removeAllRanges?.();
+      this.activeSelection = null;
+      postToHost("selectionCleared");
+      postToHost("keyCommand", { key: "Escape" });
+    }
   }
 
   repaintFoliateHighlights(targetIndex) {
@@ -1140,6 +1255,9 @@ class SipBookController {
   }
 
   bindPdfTextEvents(textLayer, pageNum) {
+    textLayer.addEventListener("dblclick", () => {
+      this.lastDblClickAt = Date.now();
+    });
     textLayer.addEventListener("mouseup", () => {
       setTimeout(() => {
         const sel = window.getSelection();
@@ -1150,7 +1268,9 @@ class SipBookController {
           }
           return;
         }
-        const text = sel.toString().replace(/\s+/g, " ").trim();
+        // Join PDF soft line-break hyphens (e.g. "in-\nteresting" -> "interesting") before collapsing whitespace
+        const rawSel = sel.toString().replace(/([a-zA-Z])-\s*[\r\n]+\s*([a-zA-Z])/g, "$1$2");
+        const text = rawSel.replace(/\s+/g, " ").trim();
         if (!text) return;
         const range = sel.getRangeAt(0);
         const r = range.getBoundingClientRect();
@@ -1159,11 +1279,17 @@ class SipBookController {
         const sentence = pos >= 0 ? sentenceAround(pageText, pos, pos + text.length) : text;
         const cfi = `pdf-page:${pageNum}`;
         this.activeSelection = { text, sentence, cfi, page: pageNum };
+        const isDblClick =
+          Date.now() - this.lastDblClickAt < 340 &&
+          text.length <= 36 &&
+          /[a-zA-Z]/.test(text) &&
+          text.split(/\s+/).length <= 3;
         postToHost("selection", {
           text,
           sentence,
           cfi,
           page: pageNum,
+          trigger: isDblClick ? "dblclick" : "drag",
           rect: {
             x: Math.round(r.left),
             y: Math.round(r.top),
@@ -1237,7 +1363,17 @@ class SipBookController {
 
   // ── Unified Commands ─────────────────────────────────────────────────────
   async navigate(cmd) {
-    const action = cmd.action;
+    const rawAction = cmd.action;
+    const action =
+      rawAction === "left"
+        ? this.isRtlBook()
+          ? "next"
+          : "prev"
+        : rawAction === "right"
+          ? this.isRtlBook()
+            ? "prev"
+            : "next"
+          : rawAction;
     if (this.mode === "pdf") {
       const step = this.appearance.readMode !== "scroll" && this.appearance.columns === "2" ? 2 : 1;
       let next = this.pdfPage;
@@ -1310,6 +1446,156 @@ class SipBookController {
         const p = Number(shell.getAttribute("data-pdf-page"));
         const tl = shell.querySelector(".sip-pdf-text-layer");
         if (p && tl) this.paintPdfHighlightsForPage(shell, p, tl);
+      });
+    }
+  }
+
+  syncVocabWords(words) {
+    const clean = Array.from(
+      new Set(
+        (Array.isArray(words) ? words : [])
+          .map((w) => String(w || "").trim().toLowerCase())
+          .filter((w) => w.length >= 2 && w.length <= 36 && /^[a-z][a-z'\-\s]*$/i.test(w))
+      )
+    )
+      .sort((a, b) => b.length - a.length)
+      .slice(0, 120);
+    this.vocabWords = clean;
+    if (this.mode === "foliate" && this.foliateView?.renderer?.getContents) {
+      for (const item of this.foliateView.renderer.getContents()) {
+        if (item?.doc) this.paintVocabMarks(item.doc, item.index ?? 0);
+      }
+    }
+  }
+
+  paintVocabMarks(doc, _index) {
+    if (!doc?.body) return;
+    // Unwrap previous marks cleanly before repainting
+    doc.querySelectorAll("span.sip-vocab-mark").forEach((el) => {
+      const parent = el.parentNode;
+      if (!parent) return;
+      parent.replaceChild(doc.createTextNode(el.textContent || ""), el);
+      parent.normalize();
+    });
+    if (!this.vocabWords.length) return;
+    const escaped = this.vocabWords.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    let re;
+    try {
+      re = new RegExp(`\\b(${escaped.join("|")})\\b`, "gi");
+    } catch {
+      return;
+    }
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        const tag = p.tagName;
+        if (
+          tag === "SCRIPT" ||
+          tag === "STYLE" ||
+          tag === "CODE" ||
+          tag === "PRE" ||
+          p.closest(".sip-vocab-mark,.sip-bilingual-zh,a")
+        ) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    let n;
+    while ((n = walker.nextNode())) nodes.push(n);
+    let marks = 0;
+    for (const node of nodes) {
+      if (marks >= 220) break;
+      const text = node.nodeValue || "";
+      re.lastIndex = 0;
+      if (!re.test(text)) continue;
+      re.lastIndex = 0;
+      const frag = doc.createDocumentFragment();
+      let lastIdx = 0;
+      let m;
+      while ((m = re.exec(text)) && marks < 220) {
+        if (m.index > lastIdx) frag.appendChild(doc.createTextNode(text.slice(lastIdx, m.index)));
+        const span = doc.createElement("span");
+        span.className = "sip-vocab-mark";
+        span.setAttribute("data-vocab-word", m[0].toLowerCase());
+        span.textContent = m[0];
+        frag.appendChild(span);
+        lastIdx = m.index + m[0].length;
+        marks += 1;
+      }
+      if (lastIdx < text.length) frag.appendChild(doc.createTextNode(text.slice(lastIdx)));
+      node.parentNode?.replaceChild(frag, node);
+    }
+  }
+
+  setBilingualMode(enabled) {
+    this.bilingualEnabled = Boolean(enabled);
+    if (this.mode !== "foliate" || !this.foliateView?.renderer?.getContents) return;
+    for (const item of this.foliateView.renderer.getContents()) {
+      const doc = item?.doc;
+      if (!doc) continue;
+      if (!this.bilingualEnabled) {
+        doc.querySelectorAll(".sip-bilingual-zh").forEach((el) => el.remove());
+      } else {
+        this.requestBilingualForDoc(doc, item.index ?? 0);
+      }
+    }
+  }
+
+  requestBilingualForDoc(doc, index) {
+    if (!doc?.body) return;
+    const sectionKey = `sec:${index}`;
+    const blocks = Array.from(doc.body.querySelectorAll("p, li, blockquote, h1, h2, h3, h4"));
+    const paragraphs = [];
+    let idx = 0;
+    for (const el of blocks) {
+      if (paragraphs.length >= 60) break;
+      if (el.closest(".sip-bilingual-zh") || el.querySelector("p, blockquote")) continue;
+      const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (text.length < 12 || text.length > 1800) continue;
+      // Only translate foreign-language paragraphs (contain Latin words and < 35% CJK)
+      const cjkCount = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+      if (!/[a-zA-Z]{3,}/.test(text) || cjkCount / text.length > 0.35) continue;
+      el.setAttribute("data-sip-bi-idx", String(idx));
+      paragraphs.push({ idx, text });
+      idx += 1;
+    }
+    if (paragraphs.length > 0) {
+      postToHost("bilingualRequest", { sectionKey, paragraphs });
+    } else {
+      postToHost("bilingualReady", { sectionKey, count: 0 });
+    }
+  }
+
+  applyBilingualTranslations(sectionKey, translations) {
+    if (!this.bilingualEnabled || !this.foliateView?.renderer?.getContents) return;
+    const map = new Map();
+    for (const item of translations || []) {
+      if (item && typeof item.idx === "number" && item.zh) map.set(item.idx, String(item.zh));
+    }
+    if (!map.size) return;
+    for (const content of this.foliateView.renderer.getContents()) {
+      const idxKey = `sec:${content?.index ?? 0}`;
+      if (sectionKey && idxKey !== sectionKey) continue;
+      const doc = content?.doc;
+      if (!doc?.body) continue;
+      doc.querySelectorAll("[data-sip-bi-idx]").forEach((el) => {
+        const idx = Number(el.getAttribute("data-sip-bi-idx"));
+        const zh = map.get(idx);
+        if (!zh) return;
+        const next = el.nextElementSibling;
+        if (next && next.classList.contains("sip-bilingual-zh") && next.getAttribute("data-sip-bi-for") === String(idx)) {
+          next.textContent = zh;
+          return;
+        }
+        const div = doc.createElement("div");
+        div.className = "sip-bilingual-zh";
+        div.setAttribute("data-sip-bi-for", String(idx));
+        div.textContent = zh;
+        el.insertAdjacentElement("afterend", div);
       });
     }
   }
@@ -1808,6 +2094,15 @@ class SipBookController {
       case "syncHighlights":
         this.syncHighlights(msg.items || []);
         break;
+      case "syncVocabWords":
+        this.syncVocabWords(msg.words || []);
+        break;
+      case "setBilingualMode":
+        this.setBilingualMode(Boolean(msg.enabled));
+        break;
+      case "applyBilingualTranslations":
+        this.applyBilingualTranslations(msg.sectionKey, msg.translations || []);
+        break;
       case "search":
         void this.searchBook(msg.query, msg.requestId);
         break;
@@ -1866,30 +2161,9 @@ window.addEventListener("message", (event) => {
   controller.handleMessage(event.data);
 });
 
-// Global keyboard shortcuts (PDF zoom & page turn)
+// Global keyboard shortcuts (PDF zoom & universal EPUB/PDF/Text page turn)
 window.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && controller.mode === "pdf") {
-    if (e.key === "=" || e.key === "+") {
-      e.preventDefault();
-      void controller.setPdfZoom(controller.pdfZoom + 0.25);
-    } else if (e.key === "-") {
-      e.preventDefault();
-      void controller.setPdfZoom(controller.pdfZoom - 0.25);
-    } else if (e.key === "0") {
-      e.preventDefault();
-      void controller.setPdfZoom(1.0);
-    }
-  } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-    if (controller.mode === "pdf") {
-      if (e.key === "ArrowRight" || e.key === "PageDown") {
-        e.preventDefault();
-        void controller.navigate({ action: "next" });
-      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
-        e.preventDefault();
-        void controller.navigate({ action: "prev" });
-      }
-    }
-  }
+  controller.handleKeydown(e, document);
 });
 
 // Notify host that canvas engine is ready

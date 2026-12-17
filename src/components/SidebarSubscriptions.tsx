@@ -1,6 +1,6 @@
 /**
  * [INPUT]: appStore 提供订阅源、跨模态分组索引、星标置顶列表（sidebarPinnedKeys）、手动排序映射与侧栏排序/展开状态。sidebarOrder 提供纯排序、重排计算与拖拽命中解析。FeedGroups 与 SettingsObsidianPanel 提供弹窗与整理台直达。SipTooltip 提供自定义悬停提示。
- * [OUTPUT]: exports SidebarSubscriptions（极简 2 按钮顶栏 + 「全部订阅」跨形态入口 + 任意源/精选栏目星标置顶一级区 + 可选自定义分组 + 「乔木精选」折叠合集 + 所有未分组多模态订阅源统一平铺与跨组拖拽）
+ * [OUTPUT]: exports SidebarSubscriptions（极简 2 按钮顶栏 + 「全部订阅」跨形态入口 + 统一纯未读/未听角标语义 + 播客/视频「全部标为已听/已看」+ 任意源/精选栏目星标置顶一级区 + 可选自定义分组 + 「乔木精选」折叠合集 + 所有未分组多模态订阅源统一平铺与跨组拖拽）
  * [POS]: Sidebar 的「订阅」核心区块，按“主题与人”统一组织所有订阅源（形态筛选交由中间栏 StreamList），严格保持零左竖线与零悬停抖动
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -30,6 +30,7 @@ import {
   feedFolders,
   groupIndex,
   loadCurrentStream,
+  markShowAllWatched,
   markSourceAllRead,
   moveSubscriptionToFolder,
   notify,
@@ -200,8 +201,8 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
         kind: "qiaomu",
         id: s.id,
         title: s.name,
-        unread: 0,
-        updatedAt: 0,
+        unread: Math.max(0, s.unreadCount || 0),
+        updatedAt: s.latestPublishedTs ?? 0,
         rawQiaomu: s,
       });
     }
@@ -267,8 +268,8 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
           kind: "qiaomu",
           id: s.id,
           title: s.name,
-          unread: 0,
-          updatedAt: 0,
+          unread: Math.max(0, s.unreadCount || 0),
+          updatedAt: s.latestPublishedTs ?? 0,
           rawQiaomu: s,
         },
       });
@@ -444,8 +445,8 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
         kind: "qiaomu",
         id: s.id,
         title: s.name,
-        unread: 0,
-        updatedAt: 0,
+        unread: Math.max(0, s.unreadCount || 0),
+        updatedAt: s.latestPublishedTs ?? 0,
         rawQiaomu: s,
       }));
     return sortSidebarItems(
@@ -454,6 +455,22 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       subscriptionOrder()[`${branchBucketKey("qiaomu")}:${div}`]
     );
   }
+
+  function qiaomuDividerUnread(div: string): number {
+    let total = 0;
+    for (const s of subscribedQiaomuSources()) {
+      if (s.divider === div) total += Math.max(0, s.unreadCount || 0);
+    }
+    return total;
+  }
+
+  const qiaomuTotalUnread = computed(() => {
+    let total = 0;
+    for (const s of subscribedQiaomuSources()) {
+      total += Math.max(0, s.unreadCount || 0);
+    }
+    return total;
+  });
 
   type ResolvedPinnedItem =
     | { type: "member"; key: string; member: SidebarMember; currentGroup: string }
@@ -473,7 +490,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       if (key.startsWith(PIN_QIAOMU_DIV_PREFIX)) {
         const divider = key.slice(PIN_QIAOMU_DIV_PREFIX.length);
         if ((QIAOMU_DIVIDERS as readonly string[]).includes(divider)) {
-          const count = subscribedQiaomuSources().filter((s) => s.divider === divider).length;
+          const count = qiaomuDividerUnread(divider);
           out.push({ type: "qiaomu-div", key, divider, count });
         }
         continue;
@@ -942,15 +959,28 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
         label: "立即刷新",
         onSelect: () => void refreshSingleSource(target.kind, target.id, target.title),
       },
-      target.kind !== "show" && {
-        label: "全部标为已读",
-        onSelect: () =>
-          void markSourceAllRead(
-            target.kind === "rss" ? "personal" : (target.kind as "qiaomu" | "social" | "obsidian"),
-            target.id,
-            target.title
-          ),
-      },
+      target.kind === "show"
+        ? {
+            label:
+              member.rawShow?.kind === "youtube" || member.rawShow?.kind === "bilibili"
+                ? "全部标为已看"
+                : "全部标为已听",
+            onSelect: () =>
+              void markShowAllWatched(
+                target.id,
+                target.title,
+                member.rawShow?.kind === "youtube" || member.rawShow?.kind === "bilibili"
+              ),
+          }
+        : {
+            label: "全部标为已读",
+            onSelect: () =>
+              void markSourceAllRead(
+                target.kind === "rss" ? "personal" : (target.kind as "qiaomu" | "social" | "obsidian"),
+                target.id,
+                target.title
+              ),
+          },
       {
         label: "重命名…",
         onSelect: () => {
@@ -1466,6 +1496,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
         </View>
         <If when={totalUnreadCount() > 0}>
           <View
+            tooltip={<SipTooltip label={`共 ${totalUnreadCount()} 条未读 / 未听`} />}
             class="rounded-full bg-black/[0.055] dark:bg-white/[0.09] px-1.5 py-[0.5px]"
             style={{ flexShrink: 0 }}
           >
@@ -1674,19 +1705,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
                             </Text>
                           </View>
                         </View>
-                        <If
-                          when={folderUnread() > 0}
-                          else={
-                            <If when={!expanded() && members().length > 0}>
-                              <Text
-                                class="text-[10.5px] text-muted-foreground/55 px-0.5"
-                                style={{ flexShrink: 0 }}
-                              >
-                                {String(members().length)}
-                              </Text>
-                            </If>
-                          }
-                        >
+                        <If when={folderUnread() > 0}>
                           <View
                             class="rounded-full bg-black/[0.055] dark:bg-white/[0.09] px-1.5 py-[0.5px]"
                             style={{ flexShrink: 0 }}
@@ -1778,9 +1797,11 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
               乔木精选
             </Text>
           </View>
-          <Text class="text-[10.5px] text-muted-foreground/65">
-            {subscribedQiaomuSources().length || ""}
-          </Text>
+          <If when={qiaomuTotalUnread() > 0}>
+            <Text class="text-[10.5px] text-muted-foreground/65">
+              {String(qiaomuTotalUnread())}
+            </Text>
+          </If>
         </View>
 
         <If when={qiaomuCollectionOpen()}>
@@ -1827,6 +1848,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
                           </View>
                         </If>
                         <View
+                          testID={`sidebar-qiaomu-div-${div()}`}
                           onPress={() =>
                             void selectChannel({ mode: "qiaomu", divider: div(), label: div() })
                           }
@@ -1850,9 +1872,9 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
                         </View>
                       </View>
                       <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
-                        <If when={subMembers().length > 0}>
+                        <If when={qiaomuDividerUnread(div()) > 0}>
                           <Text class="text-[10.5px] text-muted-foreground/75">
-                            {String(subMembers().length)}
+                            {String(qiaomuDividerUnread(div()))}
                           </Text>
                         </If>
                         <If when={isDivPinned()}>

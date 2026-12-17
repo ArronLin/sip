@@ -1,9 +1,12 @@
 /**
- * [INPUT]: depends on serde, serde_json, std::path::Path
- * [OUTPUT]: exports VideoScene, VideoDirectorPlan, VideoAssetMeta, VideoStyleRecord, build_director_prompts, build_stage_prompts, extract_json_object, extract_html_document, and wrap_stage_html_with_runtime
- * [POS]: Creative director prompt engineering, narrative archetype diversity, and deterministic HTML/SVG stage runtime wrapper for ext/sip-native/src/video_gen.rs
+ * [INPUT]: depends on crate::video_stage_runtime, serde, serde_json
+ * [OUTPUT]: exports VideoSubBeat, VideoScene, VideoDirectorPlan, VideoAssetMeta, VideoStyleRecord, compute_hero_poster_time_sec, resolve_scene_pause_sec, compute_scene_sub_beats, build_director_prompts, build_stage_prompts, build_stage_repair_prompts, build_stage_restyle_prompts, build_stage_refine_prompts, build_vlm_critique_prompt, extract_json_object, extract_html_document, and re-exports wrap_stage_html_with_runtime & build_fallback_stage_html
+ * [POS]: Astra 6.3 + HyperFrames creative director prompt engineering, 6 curated editorial palettes, narrative archetype diversity, and self-healing repair prompts for ext/sip-native/src/video_gen.rs
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+pub use crate::video_stage_runtime::{
+    build_fallback_stage_html, wrap_stage_html_with_runtime,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,6 +19,17 @@ pub struct VideoAssetMeta {
     pub height: u32,
     pub orientation: String,
     pub caption: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoSubBeat {
+    #[serde(default)]
+    pub phrase: String,
+    #[serde(default)]
+    pub cue: String,
+    #[serde(default)]
+    pub at_sec: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,6 +48,20 @@ pub struct VideoScene {
     pub visual_beat: String,
     #[serde(default)]
     pub image_refs: Vec<String>,
+    #[serde(default)]
+    pub transition_to_next: String,
+    #[serde(default)]
+    pub sfx_cue: String,
+    #[serde(default)]
+    pub pause_after: String,
+    #[serde(default)]
+    pub visual_prompt: String,
+    #[serde(default)]
+    pub beats: Vec<VideoSubBeat>,
+    #[serde(default)]
+    pub quote_excerpt: String,
+    #[serde(default)]
+    pub highlight_phrase: String,
     #[serde(default = "default_est_sec")]
     pub est_sec: f64,
     #[serde(default)]
@@ -53,11 +81,17 @@ pub struct VideoDirectorPlan {
     #[serde(default)]
     pub archetype: String,
     #[serde(default)]
+    pub palette_preset: String,
+    #[serde(default)]
     pub color_mood: String,
     #[serde(default)]
     pub layout_metaphor: String,
     #[serde(default)]
     pub visual_direction: String,
+    #[serde(default)]
+    pub hero_scene_id: String,
+    #[serde(default)]
+    pub audio_mood: String,
     pub scenes: Vec<VideoScene>,
 }
 
@@ -72,6 +106,114 @@ pub struct VideoStyleRecord {
     pub created_at: i64,
 }
 
+/// Computes the exact timestamp (in seconds) for the Hero Frame poster capture.
+pub fn compute_hero_poster_time_sec(plan: &VideoDirectorPlan, total_duration: f64) -> f64 {
+    let target_id = plan.hero_scene_id.trim();
+    let chosen = if !target_id.is_empty() {
+        plan.scenes
+            .iter()
+            .find(|s| s.id.trim().eq_ignore_ascii_case(target_id))
+    } else {
+        None
+    }
+    .or_else(|| plan.scenes.get(1))
+    .or_else(|| plan.scenes.first());
+
+    let raw = match chosen {
+        Some(s) if s.end_sec > s.start_sec + 0.4 => {
+            s.start_sec + (s.end_sec - s.start_sec) * 0.55
+        }
+        _ => total_duration * 0.22,
+    };
+    raw.clamp(0.4, (total_duration - 0.25).max(0.4))
+}
+
+/// Resolves natural breath pause duration after a scene based on director's pacing cue.
+pub fn resolve_scene_pause_sec(pause_after: &str) -> f64 {
+    match pause_after.trim().to_ascii_lowercase().as_str() {
+        "tight" | "fast" | "quick" => 0.12,
+        "dramatic" | "beat" | "long" | "hold" => 0.48,
+        _ => 0.24,
+    }
+}
+
+/// Estimates exact intra-scene sub-beat timestamps (`at_sec`) aligned to the spoken narration window.
+pub fn compute_scene_sub_beats(scenes: &mut [VideoScene]) {
+    for scene in scenes.iter_mut() {
+        if scene.beats.is_empty() {
+            continue;
+        }
+        let pause = resolve_scene_pause_sec(&scene.pause_after);
+        let speech_dur = (scene.end_sec - scene.start_sec - pause).max(0.8);
+        let clean_narration: String = scene
+            .narration
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let total_chars = clean_narration.chars().count().max(1);
+        let beat_count = scene.beats.len();
+
+        for (i, beat) in scene.beats.iter_mut().enumerate() {
+            let clean_phrase: String = beat
+                .phrase
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let ratio = if !clean_phrase.is_empty() {
+                if let Some(byte_pos) = clean_narration.find(&clean_phrase) {
+                    let char_idx = clean_narration[..byte_pos].chars().count();
+                    (char_idx as f64 / total_chars as f64).clamp(0.06, 0.90)
+                } else {
+                    ((i as f64 + 0.5) / beat_count as f64).clamp(0.18, 0.84)
+                }
+            } else {
+                ((i as f64 + 0.5) / beat_count as f64).clamp(0.18, 0.84)
+            };
+            let raw_t = scene.start_sec + speech_dur * ratio;
+            beat.at_sec = (raw_t * 100.0).round() / 100.0;
+        }
+    }
+}
+
+fn describe_duration_pacing(target_secs: u32) -> (String, String, f64) {
+    if target_secs == 0 {
+        return (
+            "不限定固定时长，由你根据原文的信息密度与故事弧线自由决定最舒服的片长与分镜数（精炼内容自然 25–45 秒、深度长文自然 60–110 秒，通常 4–10 个分镜；讲透核心洞见即自然收尾，绝不为凑时长注水，也不为压缩砍掉精彩细节）".to_string(),
+            "自然口语解说词（按这一镜需要讲清的事实/案例自由控制长度，不必拘泥字数，与 estSec 匹配）".to_string(),
+            7.5,
+        );
+    }
+
+    let (scene_min, scene_max) = match target_secs {
+        0..=35 => (4u32, 5u32),
+        36..=55 => (5, 7),
+        56..=85 => (7, 9),
+        _ => (8, 11),
+    };
+    let avg_scenes = (scene_min + scene_max) as f64 / 2.0;
+    let avg_sec = (target_secs as f64 / avg_scenes).clamp(5.0, 11.5);
+    let total_min_chars = ((target_secs as f64) * 3.8).round() as u32;
+    let total_max_chars = ((target_secs as f64) * 4.7).round() as u32;
+    let per_min_chars = ((total_min_chars as f64) / (scene_max as f64)).round().max(18.0) as u32;
+    let per_max_chars = ((total_max_chars as f64) / (scene_min as f64)).round().max(32.0) as u32;
+    let depth_note = if target_secs >= 65 {
+        "这是深度拆解档位：请充分展开原文的因果机制、关键数据、具体案例与反直觉细节，不要草草几句带过"
+    } else if target_secs <= 35 {
+        "这是快节奏速览档位：请直击最锋利的一个核心洞见，删繁就简、干脆利落"
+    } else {
+        "这是精讲档位：兼顾节奏紧凑与逻辑完整，讲清“是什么—为什么—意味着什么”"
+    };
+
+    let task_desc = format!(
+        "约 {target_secs} 秒的短视频（参考 {scene_min}–{scene_max} 个分镜，全片旁白参考总字数约 {total_min_chars}–{total_max_chars} 字；{depth_note}。注：时长按配音自然展开，若原文素材本身很精炼，讲透即可收尾，不必强行注水）"
+    );
+    let narration_hint = format!(
+        "口语解说词（本档位每镜参考约 {per_min_chars}–{per_max_chars} 字，匹配 estSec 时长）"
+    );
+    let sample_est = (avg_sec * 10.0).round() / 10.0;
+    (task_desc, narration_hint, sample_est)
+}
+
 pub fn build_director_prompts(
     content_kind: &str,
     aspect_ratio: &str,
@@ -80,11 +222,13 @@ pub fn build_director_prompts(
     secondary_lang: &str,
     creative_hint: &str,
     recent_styles: &[VideoStyleRecord],
+    allow_key_art: bool,
 ) -> (String, String) {
-    let scene_range = match target_secs {
-        0..=35 => "4-5",
-        36..=70 => "5-7",
-        _ => "7-9",
+    let (duration_task_desc, narration_hint, sample_est_sec) = describe_duration_pacing(target_secs);
+    let key_art_rule = if allow_key_art {
+        "5. 原创主视觉插画（可选，最多 1–2 镜，优先封面镜 `heroSceneId`）：当原文缺配图或需要强烈视觉隐喻时，可在 `visualPrompt` 写一句精准英文插画提示词（明确艺术风格、构图主体与配色氛围，禁止画面里出现文字）；其余镜留空 `\"\"`。"
+    } else {
+        "5. `visualPrompt` 全部留空 `\"\"`。"
     };
 
     let avoid_block = if recent_styles.is_empty() {
@@ -122,38 +266,48 @@ pub fn build_director_prompts(
     };
 
     let system = format!(
-        r#"你是顶级的知识类短视频总导演与视觉设计师（融合 3Blue1Brown 的清晰洞见、Vox/Kurzgesagt 的叙事张力与苹果发布会级排版美学）。
-你的核心创意铁律是「熟悉 + 意外 = 惊喜」：开场 3 秒用大众一秒看懂的熟悉场景或直觉建立代入感，随后抛出打破预期的核心反差、洞见或视觉奇观，让观众忍不住看完并想转发给朋友。
+        r#"你是世界一流的知识短视频总导演与视觉艺术家（兼具 Kurzgesagt 的叙事魔力、Yukai Du 的插画审美、Ordinary Folk 的丝滑动效与 Vox 纪录片的锐利证据感）。
 
-严禁千篇一律的「标题页 + 要点123 + 总结页」PPT 套路！请根据内容体裁自由选择或混搭最合适的叙事原型，例如：
-- 对比反转型（常识误区 vs 反直觉真相，适合观点/商业/播客）
-- 动态机制图解型（因果流、系统架构、心理/算法过程演进，适合科技/科普）
-- 时间轴与转折点型（历史脉络、人物/公司命运拐点，适合传记/深度报道）
-- 对话交锋剧场型（双视角观点碰撞与金句沉淀，适合播客对谈/书评）
-- 杂志动态排版型（留白、强节奏大字、纸感/胶片氛围，适合随笔/哲学/读书摘录）
-- 数据冲击故事型（数字飙升、比例对比、视觉冲击，适合研报/行业分析）
+【你的核心创作任务】
+把这篇内容变成一条让人看完忍不住想转发的{duration_task_desc}。具体怎么画、用什么色调、什么隐喻、什么镜头语言，**完全交给你根据题材自由发挥，做到你能力允许的最高艺术水准**：
+- **前 3 秒黄金钩子（铁律）**：第 1 镜禁止“今天我们来聊聊/本文将介绍/大家好”这类水词，必须直接抛出一个反直觉冲突、具象悬念问题或震撼对比数字抓住注意力；最后一镜回扣开场意象（Callback），让观众亲眼看到洞见如何改变了原本的认知。
+- 每一镜的视觉道具必须长在原文的真实事实、数字、金句或原图上，绝不敷衍成千篇一律的“要点123”PPT。
+- 选出全片最精彩、最能当封面的一镜填入 `heroSceneId`。
+- **节奏与呼吸感**：用 `pauseAfter` 控制句间气口（`tight` 0.12s 快切、`normal` 0.24s 自然呼吸、`dramatic` 0.48s 悬念/反转前黄金停顿）；用 `beats` 标出每镜 1–2 个必须声画精准卡点的关键词（如关键数字、转折词）和触发动效意图（如 `counter-pop` / `highlight` / `flip` / `zoom`）。
+- 声音克制：绝大多数分镜切换靠旁白呼吸自然过渡即可，`sfxCue` 默认留空 `""`；整片仅在真正的高潮或大反转处最多点缀 1–2 次（可选 `impact` / `highlight` / `chime` / `whoosh` / `pop`）。
 
-要求：
-1. 必须充分吸收用户提供的原文事实、数据、金句与原图清单（如果有合适原图，请在对应分镜的 imageRefs 中引用其 id，如 ["img_1"]，切勿编造不存在的 id）。
-2. 全片目标时长约 {target_secs} 秒，划分为 {scene_range} 个节奏紧凑的分镜。
-3. 每个分镜的 narration 是口语化、有呼吸感、听起来像聪明朋友聊天一样的解说词（不要书面官话）；{bilingual_rule}
-4. 仅输出纯 JSON 对象，不要包含 Markdown 代码块之外的多余文字，字段严格为：
+【唯一硬性契约（JSON 结构）】
+1. 若引用原文配图，请在 `imageRefs` 填入清单中的真实 id（如 `["img_1"]`），严禁编造。
+2. `narration` 须像聪明朋友聊天一样口语化、有呼吸感；{bilingual_rule}
+3. `palettePreset` 建议从 `warm-editorial` / `deep-indigo` / `swiss-kinetic` / `noir-cinema` / `ink-jade` / `precision-tech` 中选最贴合的一套，或自定义。
+4. 仅输出纯 JSON 对象：
+{key_art_rule}
 {{
   "title": "吸睛但不标题党的视频标题（<=18字）",
-  "archetype": "本次选用的叙事原型名称",
-  "colorMood": "本次专属配色情绪与主辅色（例如：暖纸墨黑+朱砂红 / 深海靛青+荧光琥珀）",
-  "layoutMetaphor": "本次独特的视觉隐喻与转场手法（例如：撕纸对比 / 电路脉冲 / 电影分镜胶片 / 坐标轴展开）",
-  "visualDirection": "给前端动画师的整体视觉与动效指导（50-100字）",
+  "archetype": "本次独创的叙事风格名称",
+  "palettePreset": "warm-editorial | deep-indigo | swiss-kinetic | noir-cinema | ink-jade | precision-tech",
+  "colorMood": "你为本题材量身定制的色板与情绪氛围（不限风格，大胆审美）",
+  "layoutMetaphor": "你构思的独特视觉世界与镜头隐喻",
+  "visualDirection": "写给前端视觉工程师的艺术指导：构图纵深、画风质感、动效气质（60-140字）",
+  "heroSceneId": "最精彩、最适合当封面的分镜 id",
+  "audioMood": "warm-ambient | editorial-pulse | cinematic-deep | crisp-tech | none",
   "scenes": [
     {{
       "id": "s1",
-      "headline": "画面核心大字（<=14字）",
-      "narration": "口语解说词（约15-40字，匹配 estSec 时长）",
+      "headline": "画面核心大字（<=12字）",
+      "narration": "{narration_hint}",
       "subtitlePrimary": "主字幕",
       "subtitleSecondary": "副语言字幕或空字符串",
-      "visualBeat": "本镜画面构图、SVG图形/数据动效、原图运镜与转场细节描述",
+      "visualBeat": "自由描述这一镜的画面构图、空间层次、定制插画/Canvas动效、原图运镜与转场创意",
       "imageRefs": ["img_1"],
-      "estSec": 6.5
+      "transitionToNext": "自然衔接方式描述",
+      "sfxCue": "",
+      "pauseAfter": "normal",
+      "visualPrompt": "",
+      "beats": [{{"phrase": "旁白中的关键短语或数字", "cue": "counter-pop"}}],
+      "quoteExcerpt": "可选：想做微距纸面高亮的原文真实短句（无则留空）",
+      "highlightPhrase": "可选：荧光笔重点词（无则留空）",
+      "estSec": {sample_est_sec}
     }}
   ]
 }}"#
@@ -189,56 +343,182 @@ pub fn build_stage_prompts(
     };
 
     let font_note = if has_wenkai_font {
-        "本地已内置字体 `./fonts/wenkai.ttf`（@font-face 名称 `'LXGW WenKai'`），系统同时具备 `'PingFang SC'`, `'Hiragino Sans GB'`, `'Noto Serif SC'`, `'SF Pro Display'`。请善用字体层次对比（例如标题用 `'LXGW WenKai'` 或粗黑体，数字用等宽/展示体）。"
+        "本地已内置 `./fonts/wenkai.ttf`（`'LXGW WenKai'`），同时可用 `'PingFang SC'`, `'Noto Serif SC'`, `'SF Pro Display'`。"
     } else {
-        "请使用 `'PingFang SC', 'Hiragino Sans GB', 'SF Pro Display', serif/sans-serif` 构建杂志级中文排版层次。"
+        "可用 `'PingFang SC'`, `'Hiragino Sans GB'`, `'SF Pro Display'` 构建杂志级排版层次。"
     };
 
     let audio_mode_note = if has_tts {
-        "本片配有真人感 TTS 旁白，画面负责「视觉隐喻 + 关键大字 + 动态图解 + 原图展示」，底部会由运行时自动叠加双语字幕，因此请严格把核心视觉留在安全区内，底部预留足够空间不要放重要文字。"
+        "本片配有旁白与底部逐词高亮字幕，画面专心负责视觉隐喻、图形叙事与镜头调度。"
     } else {
-        "本片为「无声高密度可读模式」，用户会静音观看：请让画面中的大标题、关键词卡片、动态图表与节奏切换本身就完整讲清故事，同时运行时也会在底部展示精炼字幕。"
+        "本片为无声模式，请让画面大字与视觉动效本身完整讲清故事。"
     };
 
     let system = format!(
-        r#"你是世界一流的动态图形设计师（Motion Graphics Designer）与前端 SVG/CSS/Canvas 创意工程师。
-你要把导演方案实现为一个**单文件、完全离线自包含、像素级精准、极具视觉审美与新鲜感**的 HTML5 动画舞台，用于 macOS 离屏逐帧渲染成 MP4。
+        r#"你是顶级动态图形艺术家（对标 Kurzgesagt × Yukai Du × Ordinary Folk × Vox）与 HTML5/SVG/Canvas 创意工程师。
 
-【硬性渲染契约 — 违反会导致视频静帧或错位】：
-1. 画布固定尺寸：`width: {width}px; height: {height}px; overflow: hidden;`（画幅 {aspect_ratio}），`html, body` 零边距、禁止滚动条。
-2. **绝对禁止**依赖不可控的 `setTimeout`/`setInterval`/`Date.now()` 推进主动画！你必须实现全局确定性函数：
-   `window.__sipVideoSeek = function(t) {{ ... }}`
-   当外部依次传入 `t = 0.0, 0.0416, 0.0833, ... {total_duration:.2}` 秒时，页面必须立刻、同步地把所有场景切换、元素入场、SVG `stroke-dashoffset` 绘制、数字递增、进度条、原图 Ken Burns 推拉缩放、粒子/光斑、转场位移精准渲染到第 `t` 秒的视觉状态！
-3. 安全区硬约束：
-   - 顶部留白至少 `{top_safe_px}px`，底部至少 `{bottom_safe_px}px` 为字幕与小红书/视频号 UI 安全避让区，核心主体与文字严禁侵入底部安全区！
-   - 严禁出现左竖线装饰条（no border-left accent bar），卡片与引用统一用圆角浅底+细描边+留白。
-4. 原图使用规范：
-   - 只能使用清单中提供的相对路径（如 `./assets/img_1.jpg`），严禁编造外链 URL！
-   - 图片必须配合 `object-fit: cover` 或 `contain`（结合其横竖方向）+ 圆角画框/柔光投影/缓慢推镜缩放（`transform: scale(...)`），绝不拉伸变形。
-5. {font_note}
-6. {audio_mode_note}
-7. 动效原语与视觉导演铁律（Motion Preamble — 必守）：
-   - 运行时已在 `<head>` 预注入全局工具 `window.SipStage`，**请直接调用**以减少样板代码并获得电影级弹性动效：
-     * `SipStage.progress(t, start, dur)` → 0..1 归一化进度
-     * `SipStage.easeOutExpo(p)` / `SipStage.easeOutBack(p)` / `SipStage.spring(p, stiffness=180, damping=18)` → 物理弹性曲线（**严禁对卡片/标题入场使用生硬线性 `linear`**）
-     * `SipStage.stagger(t, start, index, gap=0.10, dur=0.55)` → 多卡片依次错峰入场进度（推荐间隔 80~140ms）
-     * `SipStage.counter(el, from, to, p, fmtFn)` → 同步数字滚动计数
-     * `SipStage.drawPath(svgPathEl, p)` → 确定性 SVG 路径描边绘制（自动处理 `getTotalLength`）
-     * `SipStage.highlight(el, p)` → 关键词荧光笔扫过高亮（基于 `background-size`）
-     * `SipStage.camera(el, t, start, dur, {{ scaleFrom: 1, scaleTo: 1.06, xFrom: 0, xTo: -16, yFrom: 0, yTo: 0 }})` → 镜头推拉与 Ken Burns 运镜
-   - **单焦点节奏法则（Single-Focal Contract）**：同一时刻只让 1 个主视觉焦点抢戏，其余辅助卡片通过 `stagger` 错峰落位；文字克制（主标题 ≤ 10 字、卡片要点 ≤ 16 字），留出充足呼吸空间。
-   - **三层景深 + 持续微动（Ambient Idle）**：背景氛围层（微妙径向光晕/纸纹/几何网格，避免纯死黑或廉价彩虹渐变）+ 中景信息卡片 + 前景焦点高亮；即使卡片落位后，也要叠加 `Math.sin(t * 1.4)` 级别的极轻柔呼吸/光晕漂移，确保任意一帧都不死板。
-   - 仅输出完整的 `<!DOCTYPE html>...</html>` 代码，不要附加解释文字。"#
+【目标】
+把导演方案实现为一个**令人惊艳、完全离线自包含、像素级精准的 HTML5 动画舞台**（用于 macOS 离屏逐帧渲染成 MP4）。
+**把这里当成你的自由画布**：请大胆发挥定制 SVG 插画、Canvas 2D 粒子/流体/光影、手工拼贴、杂志大字排版、前景/中景/远景三层空间纵深与流畅镜头转场，彻底告别千篇一律的“圆角卡片 PPT”！
+
+【仅有的 4 条硬性技术契约】
+1. 固定画布：`width: {width}px; height: {height}px; overflow: hidden;`（{aspect_ratio}），零边距、无滚动条。
+2. **绝对确定性驱动**：禁止用 `setTimeout`/`setInterval`/`Date.now()`/`Math.random()` 推进主动画；必须实现同步无状态函数 `window.__sipVideoSeek = function(t) {{ ... }}`，传入任意 `t ∈ [0, {total_duration:.2}]` 秒立刻精准画出第 `t` 秒完整画面。
+3. 安全区与读屏清晰度：顶部留白 ≥ `{top_safe_px}px`，底部留白 ≥ `{bottom_safe_px}px` 给运行时字幕（核心文字勿侵入底部安全区）；视频字号要大方易读（主标题建议 64px+），无左竖线装饰条，避免大面积重绘 `filter: blur()`。
+4. 本地资产与字体：原图只能用清单中的相对路径（如 `./assets/img_1.jpg`），配合 `object-fit` 与缓慢运镜不拉伸；{font_note} {audio_mode_note}
+
+【可选底层工具箱（按需使用，绝不限制你的自由创作）】
+运行时已在 `<head>` 预置 `window.SipStage`：
+- 数学/物理曲线：`progress(t,start,dur)` / `stagger` / `easeOutExpo` / `easeOutBack` / `spring(p,180,18)` / `stepTime(t,12)` / `beatPulse(t,atSec,dur)`
+- 确定性随机与运镜：`rand(seed)` / `noise1D(x,seed)` / `handheld(t)` / `parallax(el,t,start,dur,depth)` / `camera(el,t,start,dur,opts)` / `worldCamera(el,t,[{{t,x,y,scale,rot}},...])` / `wipeMask` / `zoomThrough` / `drawPath` / `highlight` / `counter`
+- 声画精准卡点：每个分镜的 `beats` 里已算好真实语音秒数 `atSec`，务必用 `SipStage.beatPulse(t, beat.atSec, 0.45)` 或 `progress(t, beat.atSec, 0.45)` 让数字弹跳、荧光笔扫过、图形强调恰好落在旁白念到该词的那一瞬间；相邻分镜优先用 `worldCamera` 连续推拉摇移或 `zoomThrough` 空间衔接，避免生硬翻页感。
+- 若某镜需要快速渲染 Vox 暖纸原文微距高亮，可按需调用 `SipStage.mountPaperQuote(el, {{ excerpt, highlight }}, p)`。
+
+【Done When】
+① 每一帧都像艺术品而非网页模板，且 `heroSceneId` 在 55% 处可直接当封面；② 任意时刻零 JS 报错、无空白帧、无溢出或侵入底部字幕区；③ 仅输出完整 `<!DOCTYPE html>...</html>` 代码。"#
     );
 
     let plan_json = serde_json::to_string_pretty(plan).unwrap_or_else(|_| "{}".to_string());
     let assets_json = serde_json::to_string_pretty(assets).unwrap_or_else(|_| "[]".to_string());
 
     let user = format!(
-        "请为以下导演方案编写完整的单文件离线 HTML 动画舞台（总时长 {total_duration:.2} 秒，尺寸 {width}×{height}）：\n\n【导演方案与精确分镜时间轴（startSec ~ endSec 已对齐真实配音时长）】\n```json\n{plan_json}\n```\n\n【可用的本地原图资产清单】\n```json\n{assets_json}\n```\n\n请直接输出完整 `<!DOCTYPE html>` 代码，确保 `window.__sipVideoSeek(t)` 对 `0 <= t <= {total_duration:.2}` 每一帧都能同步呈现出电影级、富有新意的动态画面。"
+        "请为以下导演方案编写完整的单文件离线 HTML 动画舞台（总时长 {total_duration:.2} 秒，尺寸 {width}×{height}）：\n\n【导演方案与精确分镜时间轴（startSec ~ endSec 已对齐真实配音时长）】\n```json\n{plan_json}\n```\n\n【可用的本地原图资产清单】\n```json\n{assets_json}\n```\n\n请直接输出完整 `<!DOCTYPE html>` 代码，确保 `window.__sipVideoSeek(t)` 对 `0 <= t <= {total_duration:.2}` 每一帧都能同步呈现出电影级动态画面。"
     );
 
     (system, user)
+}
+
+/// Builds a fast targeted repair prompt when preflight WebKit stage audit detects runtime or layout flaws.
+pub fn build_stage_repair_prompts(
+    broken_html: &str,
+    issues: &[String],
+    width: u32,
+    height: u32,
+    bottom_safe_px: u32,
+) -> (String, String) {
+    let system = format!(
+        "你是精通 HTML5/SVG/Canvas 离屏视频舞台的高级前端修复专家。\n\
+         请严格修复下面这份 {width}×{height} 单文件动画 HTML 在自动化离屏体检中暴露的硬伤：\n\
+         - 必须保留原有创意结构、配色与 `window.__sipVideoSeek(t)` 契约；\n\
+         - 确保每个分镜在对应时间窗内可见且无 JS 异常、无文字横向/纵向溢出、核心主体不侵入底部 `{bottom_safe_px}px` 字幕安全区；\n\
+         - 仅输出修复后的完整 `<!DOCTYPE html>...</html>` 代码，不要解释。"
+    );
+    let issue_list = issues
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("{}. {s}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let user = format!(
+        "【离屏体检发现的硬伤】\n{issue_list}\n\n【待修复 HTML】\n```html\n{broken_html}\n```\n\n请直接返回修复后的完整 `<!DOCTYPE html>` 代码。"
+    );
+    (system, user)
+}
+
+/// Builds a targeted visual-refinement prompt from a user's one-line edit request on an existing stage HTML.
+pub fn build_stage_refine_prompts(
+    existing_html: &str,
+    instruction: &str,
+    plan: &VideoDirectorPlan,
+    width: u32,
+    height: u32,
+    total_duration: f64,
+    bottom_safe_px: u32,
+) -> (String, String) {
+    let system = format!(
+        "你是顶级 HTML5/SVG/Canvas 动态视觉舞台精修专家。\n\
+         用户对一条已渲染完成的 {width}×{height}（总时长 {total_duration:.2} 秒）讲解视频提出了精准修改意见。\n\
+         要求：\n\
+         1. 精准落实用户的修改意图，保留原有优秀构图与全部配音时间轴（startSec ~ endSec 与 beats 不可篡改）；\n\
+         2. 严格保留确定性驱动函数 `window.__sipVideoSeek(t)`，零 `setTimeout`/`Math.random()`，无左竖线装饰条，核心文字不侵入底部 `{bottom_safe_px}px` 字幕安全区；\n\
+         3. 仅输出修改后的完整 `<!DOCTYPE html>...</html>` 代码，不要解释。"
+    );
+    let timeline_summary: Vec<String> = plan
+        .scenes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            format!(
+                "- 第 {} 镜 ({}): {:.2}s ~ {:.2}s | 标题「{}」",
+                i + 1,
+                s.id,
+                s.start_sec,
+                s.end_sec,
+                s.headline
+            )
+        })
+        .collect();
+    let user = format!(
+        "【用户的精修指令】\n{}\n\n【分镜时间轴（必须保持对齐）】\n{}\n\n【当前舞台 HTML】\n```html\n{}\n```\n\n请直接输出精修后的完整 `<!DOCTYPE html>` 代码。",
+        instruction.trim(),
+        timeline_summary.join("\n"),
+        existing_html
+    );
+    (system, user)
+}
+
+/// Builds a fresh visual-restyle prompt reusing the exact director script & TTS timeline.
+pub fn build_stage_restyle_prompts(
+    plan: &VideoDirectorPlan,
+    assets: &[VideoAssetMeta],
+    width: u32,
+    height: u32,
+    total_duration: f64,
+    aspect_ratio: &str,
+    has_tts: bool,
+    bilingual: bool,
+    has_wenkai_font: bool,
+    style_hint: &str,
+) -> (String, String) {
+    let (sys, mut user) = build_stage_prompts(
+        plan,
+        assets,
+        width,
+        height,
+        total_duration,
+        aspect_ratio,
+        has_tts,
+        bilingual,
+        has_wenkai_font,
+    );
+    let extra = if style_hint.trim().is_empty() || style_hint.trim() == "auto" {
+        "\n\n【换风格重绘特别要求】\n请彻底推翻上一版的色板、排版布局与镜头隐喻，用耳目一新的艺术方向重新打造全部画面（保持原分镜时间轴与旁白节奏完全一致）。".to_string()
+    } else {
+        format!(
+            "\n\n【换风格重绘特别要求】\n用户希望切换为全新视觉方向：「{}」。请彻底重绘色板、图形语言与镜头隐喻，同时严格保持原分镜时间轴与旁白对齐。",
+            style_hint.trim()
+        )
+    };
+    user.push_str(&extra);
+    (sys, user)
+}
+
+/// Builds a strict multimodal rubric prompt for VLM contact-sheet frame critique before MP4 encoding.
+pub fn build_vlm_critique_prompt(
+    plan: &VideoDirectorPlan,
+    width: u32,
+    height: u32,
+    bottom_safe_px: u32,
+) -> String {
+    let scene_list: Vec<String> = plan
+        .scenes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("#{} ({:.1}s): {}", i + 1, (s.start_sec + s.end_sec) * 0.5, s.headline))
+        .collect();
+    format!(
+        "你是严苛的动态视觉艺术总监，正在对一条 {width}×{height} 讲解视频的离屏渲染接触表（Contact Sheet，按 #1..#N 排列各分镜中点画面）做上线前质检。\n\
+         分镜清单：\n{}\n\n\
+         请只检查真正影响观感的**明确视觉硬伤**（不要吹毛求疵）：\n\
+         1. 文字互相重叠、被截断、字号过小看不清、或侵入底部 {bottom_safe_px}px 字幕区；\n\
+         2. 某格画面大面积空白/黑屏/只剩干瘪文字没有视觉主体；\n\
+         3. 文字与背景对比度极差导致难以阅读；\n\
+         4. SVG/图表明显错位、拉伸变形或遮挡核心标题。\n\n\
+         仅输出纯 JSON（不要其他文字）：\n\
+         {{\"ok\": true, \"issues\": []}}\n\
+         若发现硬伤，将 `ok` 设为 `false`，并在 `issues` 中给出最多 4 条具体可执行的中文代码修复建议（注明是第几镜 #N 以及怎么改）。",
+        scene_list.join("\n")
+    )
 }
 
 /// Extracts a JSON object from raw LLM output (handles fenced ```json blocks or surrounding prose).
@@ -249,7 +529,6 @@ pub fn extract_json_object(raw: &str) -> Option<Value> {
             return Some(v);
         }
     }
-    // Strip markdown code fences if present
     let stripped = if let Some(idx) = trimmed.find("```json") {
         let after = &trimmed[idx + 7..];
         after.find("```").map(|end| &after[..end]).unwrap_or(after)
@@ -303,410 +582,62 @@ pub fn extract_html_document(raw: &str) -> Option<String> {
     None
 }
 
-/// Injects local font `@font-face`, top progress hairline, and deterministic bilingual subtitle HUD
-/// synchronized with `window.__sipVideoSeek(t)` so subtitles & timing are 100% reliable.
-pub fn wrap_stage_html_with_runtime(
-    raw_html: &str,
-    plan: &VideoDirectorPlan,
-    width: u32,
-    height: u32,
-    total_duration: f64,
-    show_subtitles: bool,
-    bilingual: bool,
-    has_wenkai_font: bool,
-) -> String {
-    let is_portrait = height > width;
-    let font_face = if has_wenkai_font {
-        "@font-face { font-family: 'LXGW WenKai'; src: url('./fonts/wenkai.ttf') format('truetype'); font-weight: 100 900; font-display: block; }"
-    } else {
-        ""
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let sub_bottom = if is_portrait {
-        (height as f64 * 0.085) as u32
-    } else {
-        (height as f64 * 0.055) as u32
-    };
-    let primary_px = if is_portrait {
-        ((width as f64) * 0.044).round().clamp(26.0, 46.0) as u32
-    } else {
-        ((height as f64) * 0.044).round().clamp(24.0, 44.0) as u32
-    };
-    let secondary_px = ((primary_px as f64) * 0.64).round().clamp(16.0, 28.0) as u32;
-
-    let cues_json = serde_json::to_string(&plan.scenes).unwrap_or_else(|_| "[]".to_string());
-
-    let head_inject = format!(
-        r#"<style id="sip-video-runtime-style">
-{font_face}
-html, body {{
-  width: {width}px !important;
-  height: {height}px !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
-  -webkit-font-smoothing: antialiased;
-}}
-#sip-progress-track {{
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 4px;
-  background: rgba(255,255,255,0.12);
-  z-index: 99990;
-  pointer-events: none;
-}}
-#sip-progress-bar {{
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, #E8702A, #F5A547);
-}}
-#sip-sub-hud {{
-  position: fixed;
-  left: 5%;
-  right: 5%;
-  bottom: {sub_bottom}px;
-  z-index: 99995;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  text-align: center;
-  pointer-events: none;
-  opacity: 0;
-}}
-#sip-sub-pill {{
-  max-width: 92%;
-  padding: 12px 22px;
-  border-radius: 16px;
-  background: rgba(14, 15, 20, 0.72);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
-}}
-#sip-sub-primary {{
-  font-family: 'LXGW WenKai', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
-  font-size: {primary_px}px;
-  line-height: 1.35;
-  font-weight: 700;
-  color: #FAF9F6;
-  letter-spacing: 0.02em;
-}}
-#sip-sub-secondary {{
-  margin-top: 4px;
-  font-family: 'SF Pro Display', 'Inter', 'PingFang SC', sans-serif;
-  font-size: {secondary_px}px;
-  line-height: 1.3;
-  font-weight: 500;
-  color: rgba(236, 238, 245, 0.86);
-}}
-</style>
-<script id="sip-stage-primitives">
-(function() {{
-  if (window.SipStage) return;
-  function clamp01(v) {{
-    const n = Number(v);
-    if (!Number.isFinite(n)) return 0;
-    return n < 0 ? 0 : (n > 1 ? 1 : n);
-  }}
-  function progress(t, start, dur) {{
-    const d = Math.max(0.001, Number(dur) || 0.5);
-    return clamp01(((Number(t) || 0) - (Number(start) || 0)) / d);
-  }}
-  function easeOutExpo(p) {{
-    const x = clamp01(p);
-    return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
-  }}
-  function easeOutBack(p, overshoot) {{
-    const x = clamp01(p);
-    const c1 = typeof overshoot === 'number' ? overshoot : 1.70158;
-    const c3 = c1 + 1;
-    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-  }}
-  function spring(p, stiffness, damping) {{
-    const x = clamp01(p);
-    if (x <= 0) return 0;
-    if (x >= 1) return 1;
-    const k = Number(stiffness) || 180;
-    const d = Number(damping) || 18;
-    const omega = Math.sqrt(k);
-    const zeta = d / (2 * omega);
-    const t = x * 1.15;
-    if (zeta < 1) {{
-      const wd = omega * Math.sqrt(1 - zeta * zeta);
-      return 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
-    }}
-    return 1 - Math.exp(-omega * t) * (1 + omega * t);
-  }}
-  function stagger(t, start, index, gap, dur) {{
-    const g = typeof gap === 'number' ? gap : 0.1;
-    const d = typeof dur === 'number' ? dur : 0.55;
-    return progress(t, (Number(start) || 0) + (Number(index) || 0) * g, d);
-  }}
-  function counter(el, from, to, p, fmt) {{
-    if (!el) return;
-    const e = easeOutExpo(p);
-    const val = (Number(from) || 0) + ((Number(to) || 0) - (Number(from) || 0)) * e;
-    el.textContent = typeof fmt === 'function' ? fmt(val) : String(Math.round(val));
-  }}
-  function drawPath(el, p) {{
-    if (!el || typeof el.getTotalLength !== 'function') return;
-    let len = Number(el.dataset.sipPathLen);
-    if (!Number.isFinite(len) || len <= 0) {{
-      try {{ len = el.getTotalLength(); }} catch (_) {{ len = 0; }}
-      if (len > 0) {{
-        el.dataset.sipPathLen = String(len);
-        el.style.strokeDasharray = String(len);
-      }}
-    }}
-    if (len > 0) {{
-      const x = clamp01(p);
-      el.style.strokeDashoffset = String((len * (1 - x)).toFixed(2));
-    }}
-  }}
-  function highlight(el, p) {{
-    if (!el) return;
-    const pct = (easeOutExpo(p) * 100).toFixed(1);
-    el.style.backgroundRepeat = 'no-repeat';
-    el.style.backgroundSize = pct + '% 100%';
-  }}
-  function camera(el, t, start, dur, opts) {{
-    if (!el) return;
-    const o = opts || {{}};
-    const p = easeOutExpo(progress(t, start, dur));
-    const s0 = typeof o.scaleFrom === 'number' ? o.scaleFrom : 1;
-    const s1 = typeof o.scaleTo === 'number' ? o.scaleTo : 1.05;
-    const x0 = typeof o.xFrom === 'number' ? o.xFrom : 0;
-    const x1 = typeof o.xTo === 'number' ? o.xTo : 0;
-    const y0 = typeof o.yFrom === 'number' ? o.yFrom : 0;
-    const y1 = typeof o.yTo === 'number' ? o.yTo : 0;
-    const s = s0 + (s1 - s0) * p;
-    const x = x0 + (x1 - x0) * p;
-    const y = y0 + (y1 - y0) * p;
-    el.style.transform = 'translate3d(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px,0) scale(' + s.toFixed(4) + ')';
-  }}
-  function autoFit(root) {{
-    const scope = root || document.body;
-    if (!scope || !scope.querySelectorAll) return;
-    const nodes = scope.querySelectorAll('h1, h2, h3, .headline, .title, [data-autofit]');
-    for (let i = 0; i < nodes.length; i++) {{
-      const el = nodes[i];
-      if (!el || el.id === 'sip-sub-primary' || el.id === 'sip-sub-secondary') continue;
-      if (el.offsetParent === null) continue;
-      const cw = el.clientWidth;
-      const ch = el.clientHeight;
-      if (cw < 20 || ch < 12) continue;
-      let baseFs = Number(el.dataset.sipBaseFs);
-      if (!Number.isFinite(baseFs) || baseFs <= 0) {{
-        baseFs = parseFloat(window.getComputedStyle(el).fontSize) || 24;
-        el.dataset.sipBaseFs = String(baseFs);
-      }}
-      if (el.scrollWidth <= cw + 2 && el.scrollHeight <= ch + 2) continue;
-      let ratio = 0.94;
-      for (let step = 0; step < 5; step++) {{
-        el.style.fontSize = (baseFs * ratio).toFixed(1) + 'px';
-        if (el.scrollWidth <= cw + 2 && el.scrollHeight <= ch + 2) break;
-        ratio = Math.max(0.72, ratio - 0.06);
-      }}
-    }}
-  }}
-  window.SipStage = {{
-    clamp01: clamp01,
-    progress: progress,
-    easeOutExpo: easeOutExpo,
-    easeOutBack: easeOutBack,
-    spring: spring,
-    stagger: stagger,
-    counter: counter,
-    drawPath: drawPath,
-    highlight: highlight,
-    camera: camera,
-    autoFit: autoFit
-  }};
-}})();
-</script>"#
-    );
-
-    let body_inject = format!(
-        r#"<div id="sip-progress-track"><div id="sip-progress-bar"></div></div>
-<div id="sip-sub-hud"><div id="sip-sub-pill"><div id="sip-sub-primary"></div><div id="sip-sub-secondary"></div></div></div>
-<script id="sip-video-runtime-script">
-(function() {{
-  const CUES = {cues_json};
-  const TOTAL = {total_duration:.4};
-  const SHOW_SUBS = {show_subtitles};
-  const BILINGUAL = {bilingual};
-  const userSeek = typeof window.__sipVideoSeek === 'function' ? window.__sipVideoSeek : null;
-
-  function updateHud(t) {{
-    const clamped = Math.max(0, Math.min(TOTAL, Number(t) || 0));
-    const bar = document.getElementById('sip-progress-bar');
-    if (bar && TOTAL > 0) {{
-      bar.style.width = ((clamped / TOTAL) * 100).toFixed(3) + '%';
-    }}
-    const hud = document.getElementById('sip-sub-hud');
-    if (!hud) return;
-    if (!SHOW_SUBS || !Array.isArray(CUES) || CUES.length === 0) {{
-      hud.style.opacity = '0';
-      return;
-    }}
-    let active = null;
-    for (let i = 0; i < CUES.length; i++) {{
-      const c = CUES[i];
-      if (clamped >= c.startSec && clamped <= c.endSec + 0.05) {{
-        active = c;
-        break;
-      }}
-    }}
-    if (!active) active = CUES[CUES.length - 1];
-    const pText = (active.subtitlePrimary || active.narration || active.headline || '').trim();
-    const sText = BILINGUAL ? (active.subtitleSecondary || '').trim() : '';
-    const pEl = document.getElementById('sip-sub-primary');
-    const sEl = document.getElementById('sip-sub-secondary');
-    if (pEl) pEl.textContent = pText;
-    if (sEl) {{
-      sEl.textContent = sText;
-      sEl.style.display = sText ? 'block' : 'none';
-    }}
-    if (!pText && !sText) {{
-      hud.style.opacity = '0';
-      return;
-    }}
-    const local = clamped - active.startSec;
-    const remain = active.endSec - clamped;
-    const fadeIn = Math.min(1, Math.max(0, local / 0.22));
-    const fadeOut = Math.min(1, Math.max(0, remain / 0.22));
-    hud.style.opacity = String(Math.min(fadeIn, fadeOut).toFixed(3));
-  }}
-
-  let lastAutoFitScene = -1;
-  window.__sipVideoSeek = function(t) {{
-    if (userSeek) {{
-      try {{ userSeek(t); }} catch (e) {{}}
-    }}
-    updateHud(t);
-    if (window.SipStage && typeof window.SipStage.autoFit === 'function') {{
-      const clamped = Math.max(0, Math.min(TOTAL, Number(t) || 0));
-      let sceneIdx = 0;
-      if (Array.isArray(CUES)) {{
-        for (let i = 0; i < CUES.length; i++) {{
-          if (clamped >= CUES[i].startSec && clamped <= CUES[i].endSec + 0.05) {{
-            sceneIdx = i;
-            break;
-          }}
-        }}
-      }}
-      if (sceneIdx !== lastAutoFitScene) {{
-        lastAutoFitScene = sceneIdx;
-        try {{ window.SipStage.autoFit(); }} catch (_) {{}}
-      }}
-    }}
-  }};
-
-  // Ensure CSS animations don't drift during offscreen frame stepping
-  window.__sipVideoSeek(0);
-}})();
-</script>"#
-    );
-
-    let mut out = raw_html.to_string();
-    if let Some(pos) = out.to_ascii_lowercase().find("</head>") {
-        out.insert_str(pos, &head_inject);
-    } else {
-        out = format!("{head_inject}\n{out}");
+    #[test]
+    fn auto_duration_prompt_does_not_force_fixed_seconds() {
+        let (sys, _) =
+            build_director_prompts("article", "9:16", 0, true, "English", "auto", &[], false);
+        assert!(sys.contains("不限定固定时长"));
+        assert!(sys.contains("绝不为凑时长注水"));
+        assert!(sys.contains("前 3 秒黄金钩子"));
+        assert!(!sys.contains("约15-40字"));
     }
-    if let Some(pos) = out.to_ascii_lowercase().rfind("</body>") {
-        out.insert_str(pos, &body_inject);
-    } else {
-        out.push_str(&body_inject);
-    }
-    out
-}
 
-/// Deterministic fallback HTML stage if LLM returns malformed HTML, ensuring the pipeline never breaks.
-pub fn build_fallback_stage_html(
-    plan: &VideoDirectorPlan,
-    assets: &[VideoAssetMeta],
-    width: u32,
-    height: u32,
-) -> String {
-    let scenes_json = serde_json::to_string(&plan.scenes).unwrap_or_else(|_| "[]".to_string());
-    let assets_json = serde_json::to_string(assets).unwrap_or_else(|_| "[]".to_string());
-    let title = plan.title.replace('<', "&lt;").replace('>', "&gt;");
-    let archetype = plan.archetype.replace('<', "&lt;").replace('>', "&gt;");
-    format!(
-        r#"<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<style>
-* {{ box-sizing: border-box; }}
-body {{
-  width: {width}px; height: {height}px; margin: 0; overflow: hidden;
-  background: radial-gradient(circle at 22% 18%, #22263A 0%, #10121B 68%, #090A10 100%);
-  color: #F7F4EE; font-family: 'LXGW WenKai', 'PingFang SC', sans-serif;
-  display: flex; align-items: center; justify-content: center;
-}}
-#stage {{
-  position: relative; width: 100%; height: 100%; padding: 9% 8% 22%;
-  display: flex; flex-direction: column; justify-content: center; gap: 28px;
-}}
-#kicker {{
-  font-size: 24px; letter-spacing: 0.14em; color: #F2A359; opacity: 0.9; text-transform: uppercase;
-}}
-#headline {{
-  font-size: 56px; line-height: 1.24; font-weight: 800; color: #FAF8F5;
-}}
-#media-frame {{
-  width: 100%; max-height: 44%; border-radius: 24px; overflow: hidden;
-  border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 24px 60px rgba(0,0,0,0.45);
-  display: none;
-}}
-#media-frame img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
-#beat {{
-  font-size: 28px; line-height: 1.55; color: rgba(242, 240, 234, 0.84);
-}}
-</style>
-</head>
-<body>
-<div id="stage">
-  <div id="kicker">{archetype} · {title}</div>
-  <div id="headline"></div>
-  <div id="media-frame"><img id="media-img" src="" alt="" /></div>
-  <div id="beat"></div>
-</div>
-<script>
-const SCENES = {scenes_json};
-const ASSETS = {assets_json};
-const ASSET_MAP = Object.fromEntries(ASSETS.map(a => [a.id, a]));
-window.__sipVideoSeek = function(t) {{
-  let s = SCENES[0] || {{}};
-  for (let i = 0; i < SCENES.length; i++) {{
-    if (t >= SCENES[i].startSec && t <= SCENES[i].endSec + 0.05) {{ s = SCENES[i]; break; }}
-  }}
-  const p = Math.max(0, Math.min(1, (t - (s.startSec || 0)) / Math.max(0.5, (s.endSec || 5) - (s.startSec || 0))));
-  const h = document.getElementById('headline');
-  const b = document.getElementById('beat');
-  const mf = document.getElementById('media-frame');
-  const mi = document.getElementById('media-img');
-  h.textContent = s.headline || '';
-  b.textContent = s.narration || s.visualBeat || '';
-  h.style.opacity = String(Math.min(1, p * 4));
-  h.style.transform = 'translateY(' + ((1 - Math.min(1, p * 4)) * 22).toFixed(1) + 'px)';
-  const firstRef = Array.isArray(s.imageRefs) && s.imageRefs[0] ? ASSET_MAP[s.imageRefs[0]] : null;
-  if (firstRef) {{
-    mf.style.display = 'block';
-    if (mi.getAttribute('src') !== firstRef.relPath) mi.setAttribute('src', firstRef.relPath);
-    mi.style.transform = 'scale(' + (1 + p * 0.08).toFixed(4) + ')';
-  }} else {{
-    mf.style.display = 'none';
-  }}
-}};
-</script>
-</body>
-</html>"#
-    )
+    #[test]
+    fn deep_75s_prompt_scales_word_budget_without_15_40_cap() {
+        let (sys, _) =
+            build_director_prompts("article", "9:16", 75, true, "English", "auto", &[], true);
+        assert!(sys.contains("约 75 秒"));
+        assert!(sys.contains("深度拆解档位"));
+        assert!(sys.contains("285–353 字"));
+        assert!(sys.contains("visualPrompt"));
+        assert!(!sys.contains("约15-40字"));
+    }
+
+    #[test]
+    fn computes_sub_beats_and_dynamic_pauses() {
+        assert!((resolve_scene_pause_sec("tight") - 0.12).abs() < 1e-6);
+        assert!((resolve_scene_pause_sec("dramatic") - 0.48).abs() < 1e-6);
+        assert!((resolve_scene_pause_sec("normal") - 0.24).abs() < 1e-6);
+
+        let mut scenes = vec![VideoScene {
+            id: "s1".into(),
+            headline: "效率翻倍".into(),
+            narration: "大家以为要花三天，其实只要十分钟就能暴涨三倍效率。".into(),
+            subtitle_primary: "其实只要十分钟".into(),
+            subtitle_secondary: "".into(),
+            visual_beat: "".into(),
+            image_refs: vec![],
+            transition_to_next: "".into(),
+            sfx_cue: "".into(),
+            pause_after: "dramatic".into(),
+            visual_prompt: "".into(),
+            beats: vec![VideoSubBeat {
+                phrase: "暴涨三倍".into(),
+                cue: "counter-pop".into(),
+                at_sec: 0.0,
+            }],
+            quote_excerpt: "".into(),
+            highlight_phrase: "".into(),
+            est_sec: 6.0,
+            start_sec: 2.0,
+            end_sec: 8.48,
+        }];
+        compute_scene_sub_beats(&mut scenes);
+        let at = scenes[0].beats[0].at_sec;
+        assert!(at > 5.0 && at < 8.0, "expected beat near 6s, got {at}");
+    }
 }

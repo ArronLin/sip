@@ -187,7 +187,13 @@ pub(crate) fn allowed_proxy_referer(url: &str) -> Option<&'static str> {
     {
         return Some("https://www.xiaohongshu.com/");
     }
-    if ["bilivideo.com", "bilivideo.cn", "hdslb.com", "akamaized.net"]
+    if [
+        "bilivideo.com",
+        "bilivideo.cn",
+        "hdslb.com",
+        "akamaized.net",
+        "szbdyd.com",
+    ]
         .iter()
         .any(|d| host_matches(&host, d))
     {
@@ -1003,7 +1009,7 @@ async fn handle_conn(
         };
         let is_head = method.eq_ignore_ascii_case("HEAD");
         let origin = referer.trim_end_matches('/');
-        let http = crate::http_client::client();
+        let http = crate::http_client::stream_client();
         let mut req = if is_head {
             http.head(&target_url)
         } else {

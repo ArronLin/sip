@@ -272,7 +272,7 @@ export function StatsView(props: { embedded?: boolean } = {}) {
     } else if (src.kind === "social" && src.id) {
       void selectChannel({ mode: "social", feedId: src.id, label: src.title });
     } else if (src.kind === "article") {
-      void selectChannel({ mode: "qiaomu", label: "今日精选" });
+      void selectChannel({ mode: "qiaomu", label: "精选栏目" });
     }
   }
 

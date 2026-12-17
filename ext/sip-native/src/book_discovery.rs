@@ -512,19 +512,39 @@ pub fn import_downloaded_book(
     }
     std::fs::write(&target, bytes)?;
 
-    let clean_title = if title.trim().is_empty() {
+    let embedded = crate::book_extract::extract_embedded_book_meta(bytes, format);
+
+    let clean_title = if !title.trim().is_empty() {
+        title.trim().to_string()
+    } else if let Some(t) = embedded.title.filter(|s| !s.trim().is_empty()) {
+        t
+    } else {
         target
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("未命名书籍")
             .to_string()
+    };
+
+    let clean_author = if !author.trim().is_empty() {
+        author.trim().to_string()
     } else {
-        title.trim().to_string()
+        embedded.author.unwrap_or_default()
     };
 
     let now = chrono::Utc::now().timestamp_millis();
+    let book_id = format!("book:{}:{}", now, &hash[..8]);
+    let final_cover_path = cover_path.or_else(|| {
+        match (embedded.cover_bytes.as_deref(), embedded.cover_ext) {
+            (Some(cb), Some(ext)) => {
+                crate::book_extract::save_extracted_cover(&db.covers_dir(), &book_id, cb, ext)
+            }
+            _ => None,
+        }
+    });
+
     let book = BookItem {
-        id: format!("book:{}:{}", now, &hash[..8]),
+        id: book_id,
         file_path: target.to_string_lossy().to_string(),
         file_name: target
             .file_name()
@@ -535,9 +555,9 @@ pub fn import_downloaded_book(
         file_size: bytes.len() as i64,
         file_hash: hash,
         title: clean_title,
-        author: author.trim().to_string(),
-        language: String::new(),
-        cover_path,
+        author: clean_author,
+        language: embedded.language.unwrap_or_default(),
+        cover_path: final_cover_path,
         status: "unread".to_string(),
         progress_fraction: 0.0,
         last_cfi: String::new(),
@@ -552,9 +572,9 @@ pub fn import_downloaded_book(
         added_at: now,
         last_read_at: 0,
         highlight_count: 0,
-        description: String::new(),
+        description: embedded.description.unwrap_or_default(),
         tags: String::new(),
-        publisher: String::new(),
+        publisher: embedded.publisher.unwrap_or_default(),
         isbn: String::new(),
         rating: 0.0,
         audio_path: String::new(),

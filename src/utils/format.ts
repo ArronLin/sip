@@ -1,6 +1,6 @@
 /**
  * [INPUT]: none
- * [OUTPUT]: exports relative time, duration, timestamp formatting, YouTube URL helpers, and social/media URL classifiers (incl. Mastodon/Reddit/GitHub/Substack/V2EX)
+ * [OUTPUT]: exports relative time, duration, timestamp formatting, isEpisodeWatched (matching subcast-core IS_WATCHED_SQL), YouTube URL helpers, and social/media URL classifiers (incl. Mastodon/Reddit/GitHub/Substack/V2EX)
  * [POS]: Pure formatting utility module used by stream rows, media players, and transcript views
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
@@ -310,4 +310,21 @@ export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null
     return { url: s, kind: "social_profile", label: "社交主页" };
   }
   return null;
+}
+
+/**
+ * Mirrors subcast-core's IS_WATCHED_SQL predicate so UI unread filters and sidebar
+ * unplayed badges stay strictly consistent.
+ */
+export function isEpisodeWatched(ep: {
+  progress?: number | null;
+  duration?: number | null;
+  watchedOverride?: string | null;
+}): boolean {
+  if (ep.watchedOverride === "done") return true;
+  if (ep.watchedOverride === "unseen") return false;
+  const dur = ep.duration ?? 0;
+  const prog = ep.progress ?? 0;
+  if (dur <= 0) return false;
+  return prog >= dur * 0.95 || (dur > 300 && dur - prog <= 90);
 }

@@ -304,6 +304,8 @@ pub async fn sync_qiaomu_sources(state: &SipState) -> Result<Vec<QiaomuSource>> 
                 enabled,
                 subscribed: default_qiaomu_subscribed(id, &divider),
                 divider,
+                unread_count: 0,
+                latest_published_ts: 0,
             });
         }
     }

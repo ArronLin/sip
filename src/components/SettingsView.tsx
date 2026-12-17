@@ -188,9 +188,10 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
   {
     section: "books",
     subTab: "library",
-    title: "本地书库与云同步",
-    desc: "iCloud / 坚果云 / WebDAV、监控文件夹、书籍存储、Calibre 与 Kindle 同步",
-    keywords: "webdav icloud nutstore watch calibre kindle koreader 书库 云同步 坚果云 书籍 字体",
+    title: "本地书库与全站多端云同步",
+    desc: "Mac / Windows 零服务器同步书籍、订阅、视听节目、已读收藏、金句、生词本与阅读记忆",
+    keywords:
+      "webdav icloud nutstore onedrive dropbox watch calibre kindle koreader 书库 云同步 全站同步 多端同步 windows mac 坚果云 书籍 订阅 节目 已读 收藏 金句 划线 生词 阅读记忆 字体",
   },
   {
     section: "books",

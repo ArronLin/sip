@@ -13,7 +13,9 @@ import {
   splitAiArtifactSegments,
 } from "../src/utils/aiArtifacts";
 import {
+  VIDEO_DURATION_PRESETS,
   detectVideoIntent,
+  readVideoDefaultsFromSettings,
   serializeVideoArtifactBlock,
   shouldSuggestVideoForAnswer,
 } from "../src/utils/videoArtifacts";
@@ -263,4 +265,11 @@ test("parseSlashMenuQuery 与 filterSlashMenuItems 精准触发并模糊匹配�
   if (xhs[0]?.kind === "mode") {
     expect(xhs[0].ratio).toBe("3:4");
   }
+});
+
+test("videoArtifacts 默认采用智能时长(0)并兼容显式时长档位", () => {
+  expect(VIDEO_DURATION_PRESETS[0]?.sec).toBe(0);
+  expect(readVideoDefaultsFromSettings(null).durationSec).toBe(0);
+  expect(readVideoDefaultsFromSettings({ videoDurationSec: 0 }).durationSec).toBe(0);
+  expect(readVideoDefaultsFromSettings({ videoDurationSec: 75 }).durationSec).toBe(75);
 });

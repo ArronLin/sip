@@ -1484,10 +1484,79 @@ pub fn toggle_episode_favorite(state: &SipState, episode_id: &str, fav: bool) ->
     Ok(json!({ "ok": true, "isFavorite": fav }))
 }
 
-pub fn set_episode_progress(state: &SipState, episode_id: &str, seconds: f64) -> Result<Value> {
+fn query_episode_watch_summary(conn: &rusqlite::Connection, episode_id: &str) -> Result<Value> {
+    let (show_id, progress, duration, watched_override): (String, f64, Option<f64>, Option<String>) = conn
+        .query_row(
+            "SELECT show_id, COALESCE(progress, 0.0), duration, watched_override FROM episodes WHERE id = ?1",
+            [episode_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+    let dur = duration.unwrap_or(0.0);
+    let is_watched = match watched_override.as_deref() {
+        Some("done") => true,
+        Some("unseen") => false,
+        _ => dur > 0.0 && (progress >= dur * 0.95 || (dur > 300.0 && (dur - progress) <= 90.0)),
+    };
+    let unplayed: i64 = db::list_shows(conn)?
+        .into_iter()
+        .find(|s| s.id == show_id)
+        .map(|s| s.unplayed)
+        .unwrap_or(0);
+    Ok(json!({
+        "ok": true,
+        "episodeId": episode_id,
+        "showId": show_id,
+        "progress": progress,
+        "duration": duration,
+        "watchedOverride": watched_override,
+        "isWatched": is_watched,
+        "unplayed": unplayed,
+    }))
+}
+
+pub fn set_episode_progress(
+    state: &SipState,
+    episode_id: &str,
+    seconds: f64,
+    completed: bool,
+    duration: Option<f64>,
+) -> Result<Value> {
     let episode_id = resolve_episode_id(state, episode_id)?;
-    db::set_progress(&state.subcast.db.lock(), &episode_id, seconds)?;
-    Ok(json!({ "ok": true }))
+    let conn = state.subcast.db.lock();
+    if let Some(dur) = duration.filter(|d| d.is_finite() && *d > 0.0) {
+        let _ = conn.execute(
+            "UPDATE episodes SET duration = ?2 WHERE id = ?1 AND (duration IS NULL OR duration <= 0)",
+            rusqlite::params![&episode_id, dur],
+        );
+    }
+    db::set_progress(&conn, &episode_id, seconds)?;
+    if completed {
+        db::set_watched(&conn, &episode_id, Some("done"))?;
+    }
+    query_episode_watch_summary(&conn, &episode_id)
+}
+
+pub fn set_episode_watched(
+    state: &SipState,
+    episode_id: &str,
+    watched: Option<&str>,
+) -> Result<Value> {
+    let episode_id = resolve_episode_id(state, episode_id)?;
+    let conn = state.subcast.db.lock();
+    db::set_watched(&conn, &episode_id, watched)?;
+    query_episode_watch_summary(&conn, &episode_id)
+}
+
+pub fn mark_show_watched(state: &SipState, show_id: &str) -> Result<Value> {
+    let conn = state.subcast.db.lock();
+    let count = db::mark_show_watched(&conn, show_id)?;
+    let shows = db::list_shows(&conn)?;
+    Ok(json!({
+        "ok": true,
+        "count": count,
+        "showId": show_id,
+        "shows": shows,
+    }))
 }
 
 pub fn list_asr_models(state: &SipState) -> Result<Value> {
@@ -1656,6 +1725,7 @@ fn normalize_gemini_settings(subcast: &mut Value) {
         ("chatProvider", "chatModel"),
         ("articleProvider", "articleModel"),
         ("guideProvider", "guideModel"),
+        ("briefingProvider", "briefingModel"),
         ("cardsProvider", "cardsModel"),
         ("bilingualProvider", "bilingualModel"),
         ("titleProvider", "titleModel"),

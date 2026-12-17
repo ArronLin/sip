@@ -176,3 +176,40 @@ test("四类漫步、回看、键盘和阅读返回", async () => {
   await app.press("id:quote-copy-0");
   expect(app.clipboard()).toBe(lockedQuote);
 });
+
+test("播客暂停稳定生效：按钮、空格、K 键与跳句后立即暂停不回弹", async () => {
+  using app = await open("./Walk.tsx", { platform: "macos" });
+  await app.setViewport(1380, 860);
+  await app.waitFor("id:walk-podcast");
+  await app.press("id:walk-podcast");
+  await app.waitFor("id:walk-open");
+  await app.press("id:walk-open");
+  await app.waitFor("id:media-play-toggle");
+
+  const lastAudioCmd = () => app.audio().filter((c) => c.src.includes("episode.mp3")).pop()?.command;
+
+  // 1. 按钮播放 → 按钮暂停，暂停后保持稳定不回弹
+  await app.press("id:media-play-toggle");
+  await app.waitUntil(() => lastAudioCmd() === "resume");
+  await app.press("id:media-play-toggle");
+  await app.waitUntil(() => lastAudioCmd() === "pause");
+  await app.wait(400);
+  expect(lastAudioCmd()).toBe("pause");
+
+  // 2. 跳句后立即暂停，不能被异步 play() 回调重新拉起
+  await app.press("text:字幕");
+  await app.waitFor("id:subtitle-line-0");
+  await app.press("id:subtitle-line-0");
+  await app.press("id:media-play-toggle");
+  await app.waitUntil(() => lastAudioCmd() === "pause");
+  await app.wait(400);
+  expect(lastAudioCmd()).toBe("pause");
+
+  // 3. 空格与 K 键切换播放与暂停
+  await app.keyboard.press("space");
+  await app.waitUntil(() => lastAudioCmd() === "resume");
+  await app.keyboard.press("k");
+  await app.waitUntil(() => lastAudioCmd() === "pause");
+  await app.wait(400);
+  expect(lastAudioCmd()).toBe("pause");
+});

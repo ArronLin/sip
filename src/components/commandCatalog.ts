@@ -83,17 +83,17 @@ export function buildCommandCatalog(): CommandAction[] {
   const base: CommandAction[] = [
     {
       id: "nav-inbox",
-      label: "前往今日精选（收件箱）",
+      label: "前往精选栏目（收件箱）",
       group: "导航",
       icon: Inbox,
-      run: () => void selectChannel({ mode: "qiaomu", label: "今日精选" }),
+      run: () => void selectChannel({ mode: "qiaomu", label: "精选栏目" }),
     },
     {
       id: "nav-recommend",
-      label: "前往为你推荐（跨文章 · 视听 · 书籍）",
+      label: "前往今日细品（每日 3+10 简报 · 更多推荐）",
       group: "导航",
       icon: Sun,
-      run: () => void selectChannel({ mode: "recommend", label: "为你推荐" }),
+      run: () => void selectChannel({ mode: "recommend", label: "今日细品" }),
     },
     {
       id: "nav-walk",

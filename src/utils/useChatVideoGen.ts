@@ -23,6 +23,10 @@ export interface StartChatVideoInput {
   sourceHtml?: string;
   contentKind: "article" | "media" | "book";
   images?: Array<{ url: string; caption?: string }>;
+  mode?: "create" | "restyle" | "refine";
+  sourceJobId?: string;
+  refineInstruction?: string;
+  creativeHintOverride?: string;
   onOpen?: () => void;
   onSuccess: (markdown: string, modelLabel: string, targetKey: string) => void;
   onError: (errorMarkdown: string, targetKey: string) => void;
@@ -149,13 +153,20 @@ export function useChatVideoGen(getTargetKey?: () => string) {
     const activityId = `video:${key}:${Date.now().toString(36)}`;
     const opts = options();
 
+    const initialStageMsg =
+      input.mode === "refine"
+        ? "正在载入原舞台与音轨，准备按精修指令微调…"
+        : input.mode === "restyle"
+          ? "正在复用原脚本与配音轨，准备换风格重绘…"
+          : "正在后台启动创意导演与素材打包…";
+
     setJobForTarget(key, {
       targetKey: key,
       activityId,
       jobId: null,
       title: displayTitle,
       prompt: input.prompt,
-      stageMessage: "正在后台启动创意导演与素材打包…",
+      stageMessage: initialStageMsg,
       progress: 0.04,
       status: "running",
       retryInput: input,
@@ -165,7 +176,7 @@ export function useChatVideoGen(getTargetKey?: () => string) {
       id: activityId,
       kind: "video",
       title: `讲解视频 · ${displayTitle}`,
-      message: "正在后台启动创意导演与素材打包…",
+      message: initialStageMsg,
       status: "running",
       progress: 0.04,
       targetKey: key,
@@ -190,7 +201,12 @@ export function useChatVideoGen(getTargetKey?: () => string) {
         showSubtitles: opts.showSubtitles,
         bilingualSubtitles: opts.bilingualSubtitles,
         secondaryLang: opts.secondaryLang,
-        creativeHint: opts.creativeHint,
+        creativeHint: input.creativeHintOverride ?? opts.creativeHint,
+        enableKeyArt: opts.enableKeyArt ?? true,
+        enableVlmCritique: opts.enableVlmCritique ?? true,
+        mode: input.mode ?? "create",
+        sourceJobId: input.sourceJobId,
+        refineInstruction: input.refineInstruction,
         providerId: opts.providerId,
         model: opts.model,
       });

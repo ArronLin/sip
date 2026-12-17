@@ -6,7 +6,8 @@
  */
 use crate::{
     ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools,
-    book_webdav, cards, discovery, hn, hn_discussion, kindle_sync, knowledge, mcp_server, media,
+    book_webdav, cards, daily_briefing, discovery, hn, hn_discussion, kindle_sync, knowledge,
+    mcp_server, media,
     obsidian_source, recommender, rss_api, rss_db::RssDb, social, state::SipState, stats,
     system_fonts, web_archive, weread_sync, x_bookmarks, x_sync_sources,
 };
@@ -420,10 +421,8 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             if !pb.is_dir() {
                 return Err(anyhow!("文件夹不存在：{raw_path}"));
             }
-            let canon = std::fs::canonicalize(&pb)
-                .unwrap_or(pb.clone())
-                .to_string_lossy()
-                .to_string();
+            let canon_pb = std::fs::canonicalize(&pb).unwrap_or(pb.clone());
+            let canon = obsidian_source::normalize_folder_path(&canon_pb);
             for other in state.rss_db.lock().list_obsidian_sources()? {
                 let path = std::path::Path::new(&canon);
                 let old = std::path::Path::new(&other.folder_path);
@@ -800,10 +799,12 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let count = db.batch_mark_sources_read(&source_ids)?;
             let personal_feeds = db.list_personal_feeds()?;
             let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
+            let qiaomu_sources = db.list_qiaomu_sources().unwrap_or_default();
             json!({
                 "count": count,
                 "personalFeeds": personal_feeds,
                 "obsidianSources": obsidian_sources,
+                "qiaomuSources": qiaomu_sources,
             })
         }
         "/rss/folders/list" => {
@@ -1465,7 +1466,27 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .get("seconds")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
-            media::set_episode_progress(&state, id, seconds)?
+            let completed = payload
+                .get("completed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let duration = payload.get("duration").and_then(Value::as_f64);
+            media::set_episode_progress(&state, id, seconds, completed, duration)?
+        }
+        "/media/episode/watched" => {
+            let id = payload
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 episode id"))?;
+            let watched = payload.get("watched").and_then(Value::as_str);
+            media::set_episode_watched(&state, id, watched)?
+        }
+        "/media/show/watched" => {
+            let show_id = payload
+                .get("showId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 showId"))?;
+            media::mark_show_watched(&state, show_id)?
         }
         "/media/models" => media::list_asr_models(&state)?,
         "/media/model/download" => {
@@ -1734,6 +1755,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         // ── Ebook Library, Reader, Bookmarks, AI Companion, Lookup, Anki ─────
         "/books/list" => {
             let mut books = state.book_db.lock().list_books()?;
+            crate::book_extract::backfill_missing_covers(&state, &mut books);
             let book_hls = state.rss_db.lock().list_highlights(Some("book"), None).unwrap_or_default();
             for b in &mut books {
                 b.highlight_count = book_hls.iter().filter(|h| h.source_id == b.id).count() as i64;
@@ -2205,6 +2227,48 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let value = payload.get("value").and_then(Value::as_f64).unwrap_or(1.0);
             let meta_text = payload.get("metaText").and_then(Value::as_str).unwrap_or("");
             recommender::record_event(&state, item_id, item_kind, source_id, event_type, value, meta_text)?
+        }
+        "/recommend/daily-briefing" => {
+            let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let use_ai = payload.get("useAi").and_then(Value::as_bool).unwrap_or(false);
+            let date = payload
+                .get("date")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            state
+                .rt
+                .block_on(daily_briefing::get_daily_briefing(&state, force, use_ai, date))?
+        }
+        "/recommend/briefing/mark-read" => {
+            let ids: Vec<String> = payload
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let read = payload.get("read").and_then(Value::as_bool).unwrap_or(true);
+            daily_briefing::mark_briefing_items_read(&state, &ids, read)?
+        }
+        "/recommend/briefing/replace-deep" => {
+            let dismissed_id = payload.get("dismissedId").and_then(Value::as_str).unwrap_or("");
+            let exclude_ids: Vec<String> = payload
+                .get("excludeIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            state
+                .rt
+                .block_on(daily_briefing::replace_briefing_deep_item(&state, dismissed_id, &exclude_ids))?
         }
 
         // ── X (Twitter) Bookmarks Sync, Tombstones, Native GraphQL & OAuth 2.0 ─

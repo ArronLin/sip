@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on notify, regex, sha2, hex, chrono, dirs, serde_json, state::SipState, rss_db::{RssArticle, HighlightItem}, obsidian_db::ObsidianSource, query_dsl
- * [OUTPUT]: 导入笔记保留原始状态字段。 只在用户添加时建议文件夹，预览仅访问文件名与修改时间。exports Obsidian vault auto-discovery, native folder picker, Markdown/Frontmatter indexer, FSEvents watcher, non-destructive bidirectional write-back, and Omnivore-style conditional vault exporter
+ * [INPUT]: depends on notify, regex, sha2, hex, chrono, dirs, serde_json, rfd (Windows), state::SipState, rss_db::{RssArticle, HighlightItem}, obsidian_db::ObsidianSource, query_dsl
+ * [OUTPUT]: 导入笔记保留原始状态字段。 只在用户添加时建议文件夹，预览仅访问文件名与修改时间。exports Obsidian vault auto-discovery, macOS/Windows native folder picker, cross-platform folder path normalization, Markdown/Frontmatter indexer, FSEvents watcher, non-destructive bidirectional write-back, and Omnivore-style conditional vault exporter
  * [POS]: Core local-first Obsidian & qiaomu-clipper integration engine in ext/sip-native
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -159,6 +159,30 @@ fn suggest_folders(vault: PathBuf) -> DiscoveredVault {
     }
 }
 
+/// Normalizes a folder path for storage and UI display:
+/// - Strips Windows verbatim prefixes (`\\?\UNC\...` -> `\\...`, `\\?\C:\...` -> `C:\...`)
+/// - Strips trailing `/` or `\` except for Unix root (`/`) and Windows drive roots (`C:\`)
+pub(crate) fn normalize_folder_path(path: &Path) -> String {
+    normalize_folder_path_str(&path.to_string_lossy())
+}
+
+pub(crate) fn normalize_folder_path_str(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        s = format!(r"\\{unc}");
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    }
+    while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
+        // Preserve Windows drive root such as `C:\` or `C:/`
+        if s.len() == 3 && s.as_bytes()[1] == b':' {
+            break;
+        }
+        s.pop();
+    }
+    s
+}
+
 pub fn pick_local_folder(prompt: &str) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
     {
@@ -178,20 +202,30 @@ end run"#;
             }
             return Err(anyhow!("打开文件夹选择器失败：{}", stderr.trim()));
         }
-        let path = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .trim_end_matches('/')
-            .to_string();
+        let path = normalize_folder_path_str(&String::from_utf8_lossy(&out.stdout));
         if path.is_empty() {
             Ok(None)
         } else {
             Ok(Some(path))
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        // Run IFileOpenDialog on a dedicated OS thread so COM STA initialization never collides with Tokio/MTA threads.
+        let title = prompt.to_string();
+        let picked = std::thread::spawn(move || {
+            rfd::FileDialog::new()
+                .set_title(&title)
+                .pick_folder()
+        })
+        .join()
+        .map_err(|_| anyhow!("打开文件夹选择器失败"))?;
+        Ok(picked.map(|p| normalize_folder_path(&p)).filter(|s| !s.is_empty()))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = prompt;
-        Err(anyhow!("请手动输入本地文件夹绝对路径"))
+        Err(anyhow!("当前系统暂不支持原生文件夹选择器"))
     }
 }
 
@@ -1532,5 +1566,24 @@ mod tests {
         assert!(out.contains("重要金句"));
         assert!(out.contains("批注：我的思考"));
         assert!(out.contains("整篇笔记：核心启发"));
+    }
+
+    #[test]
+    fn normalize_folder_path_handles_windows_and_unix_paths() {
+        assert_eq!(
+            normalize_folder_path_str(r"\\?\C:\Users\wwk\Documents\Sip Clippings\"),
+            r"C:\Users\wwk\Documents\Sip Clippings"
+        );
+        assert_eq!(normalize_folder_path_str(r"\\?\D:\"), r"D:\");
+        assert_eq!(normalize_folder_path_str(r"D:\"), r"D:\");
+        assert_eq!(
+            normalize_folder_path_str(r"\\?\UNC\nas\share\notes\"),
+            r"\\nas\share\notes"
+        );
+        assert_eq!(
+            normalize_folder_path_str("/Users/joe/Documents/Sip Clippings/"),
+            "/Users/joe/Documents/Sip Clippings"
+        );
+        assert_eq!(normalize_folder_path_str("/"), "/");
     }
 }

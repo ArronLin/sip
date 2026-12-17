@@ -54,12 +54,18 @@ export function showFolderDialog(source?: ObsidianSource, remove = false) {
     if (id !== request) return;
     const connected = obsidianSources();
     choices.set(vaults.flatMap(v => v.suggestedFolders.map(f => ({...f, parent:v.name})))
-      .filter(f => !connected.some(s => s.folderPath === f.path || (s.recursive && f.path.startsWith(s.folderPath + "/")))));
+      .filter(f => !connected.some(s => s.folderPath === f.path || (s.recursive && (f.path.startsWith(s.folderPath + "/") || f.path.startsWith(s.folderPath + "\\"))))));
   }).catch(() => {}).finally(() => { if (id === request) searching.set(false); });
 }
 
+function normalizeFolderPath(folder: string): string {
+  const trimmed = folder.trim();
+  if (/^[A-Za-z]:[\\/]+$/.test(trimmed)) return trimmed.slice(0, 2) + "\\";
+  return trimmed.replace(/[\\/]+$/, "");
+}
+
 function choose(folder: string) {
-  const clean = folder.replace(/\/+$/, "");
+  const clean = normalizeFolderPath(folder);
   error.set("");
   if (!clean) { error.set("请选择保存文章的文件夹"); return; }
   const editingId = editing()?.id;
@@ -67,7 +73,8 @@ function choose(folder: string) {
   if (existing) { error.set(`已订阅「${existing.name}」`); return; }
   path.set(clean);
   if (!editingId || !name().trim()) {
-    name.set(clean.split("/").pop() ?? "");
+    const leaf = clean.split(/[\\/]/).filter(Boolean).pop() ?? clean;
+    name.set(leaf);
   }
 }
 

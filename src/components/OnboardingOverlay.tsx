@@ -1,562 +1,666 @@
 /**
- * [INPUT]: appStore 提供本机 AI、转写模型、主题与明暗模式状态；SIP_THEMES 与 SIP_ACCENT 提供五套四字主题与品牌橙；createMotion 提供丝滑入场动效；SipDialog 提供统一弹窗壳。
- * [OUTPUT]: OnboardingOverlay 提供参考 RockShot 动效节奏的 4 步交互式欢迎引导（全模态精读、实时主题定调、AI 与离线转写就绪、效率快捷键）。
- * [POS]: 设置「关于与更新」页「使用指南」入口打开，支持键盘 ←/→ 与 Esc 控制。
+ * [INPUT]: PodcastSample 播放双语样本。OnboardingArt 提供四季插画与翻页效果。appStore 提供阅读外观、模型状态与发现入口。
+ * [OUTPUT]: OnboardingOverlay 提供四季使用指南。示例在内存中切换，不发起翻译或问答请求。
+ * [POS]: 从关于页手动进入。SipDialog 管理关闭。翻页时仅当前页响应操作。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { colorScheme, createMotion, effect, signal, Text, View } from "nsh";
+import {
+  Animated,
+  AnimatedValue,
+  cleanup,
+  createMotion,
+  Image,
+  keymap,
+  reduceMotion,
+  ShaderEffect,
+  shadersAvailable,
+  signal,
+  Text,
+  View,
+} from "nsh";
+import { platform } from "os";
 import {
   activeColorMode,
   activeThemeId,
   agentsScanning,
+  commandOpen,
   downloadGuideModel,
   hasAiReady,
   onboardingOpen,
+  openDiscoverPage,
   openSettingsPage,
   setAppColorMode,
   setAppTheme,
   unifiedSettings,
 } from "../store/appStore";
-import type { SipColorMode } from "../types";
-import { SIP_ACCENT, SIP_THEMES } from "../utils/tokens";
-import {
-  BookOpen,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Cpu,
-  FolderOpen,
-  Headphones,
-  Ico,
-  Keyboard,
-  Link2,
-  Mic,
-  Monitor,
-  Moon,
-  Palette,
-  Rss,
-  Sun,
-} from "./Icons";
-import { SipBrewLogo } from "./SipArt";
-import { SipButton } from "./SipButton";
+import { SIP_THEMES } from "../utils/tokens";
+import { ChevronLeft, ChevronRight, Ico, Monitor, Moon, Sun, X } from "./Icons";
+import { Landscape, pageHeight, pageTurn, pageWidth, plateWidth } from "./OnboardingArt";
+import { PodcastSample } from "./OnboardingPodcast";
 import { SipDialog } from "./SipDialog";
+import paper from "../../assets/sip-paper.png";
 
-const STEPS = [
-  { id: 0, label: "全模态精读", icon: BookOpen },
-  { id: 1, label: "主题定调", icon: Palette },
-  { id: 2, label: "AI 与离线转写", icon: Cpu },
-  { id: 3, label: "效率快捷键", icon: Keyboard },
+const book = platform() === "windows" ? "SimSun" : "Songti SC";
+const serif = platform() === "windows" ? "Georgia" : "Baskerville";
+const ink = "#222c27";
+const seal = "#993b24";
+const muted = "#6a6154";
+const leaf = "#fbf6ea";
+const rule = "#dfd4c1";
+const navHeight = 54;
+const steps = [
+  { label: "AI 播客", season: "春听", title: "听懂一段英文播客", color: "#176650" },
+  { label: "海外资讯", season: "夏览", title: "原文译文，随手切换", color: "#345579" },
+  { label: "AI 伴读", season: "秋问", title: "跟着一个问题往下读", color: "#a03821" },
+  { label: "阅读外观", season: "冬夜", title: "找到舒服的明暗与色彩", color: "#4a4f66" },
 ] as const;
+const mod = platform() === "macos" ? "⌘" : "Ctrl + ";
+const close = () => onboardingOpen.set(false);
+function discover(tab?: string) {
+  close();
+  openDiscoverPage(tab);
+}
+function search() {
+  close();
+  commandOpen.set(true);
+}
 
-const HEADLINE_WORDS = ["细品信息，", "沉淀所思。"] as const;
-
-const FEATURES = [
-  {
-    icon: Rss,
-    title: "三层正文智能提取",
-    desc: "RSS、独立博客与 HN 原文自动去除广告与噪声，完整还原配图与排版。",
-  },
-  {
-    icon: Link2,
-    title: "右键外链一键「抓取」",
-    desc: "文章内任意外部链接右键点击抓取，自动保存图文 Markdown 至「网页剪藏」。",
-  },
-  {
-    icon: Headphones,
-    title: "视频播客双语精听",
-    desc: "支持字幕同步、英文难词标注、长难句解析与本机离线语音转写。",
-  },
-  {
-    icon: FolderOpen,
-    title: "电子书与本地文件夹",
-    desc: "EPUB、PDF 与本地 Markdown 仓库无缝统一阅读，⌘K 秒搜全库知识。",
-  },
-] as const;
-
-const QUICK_KEYS = [
-  { keys: "⌘K", title: "跨模态全库搜索", desc: "秒搜文章、播客字幕、电子书与金句" },
-  { keys: "T", title: "双语 / 原文切换", desc: "外文文章与评论一键中英对照" },
-  { keys: "⌘V", title: "剪贴板链接直读", desc: "复制任意网页链接直接预览或剪藏" },
-  { keys: "右键", title: "外链抓取剪藏", desc: "保存图文 Markdown 至本地文件夹" },
-  { keys: "j / k", title: "流式翻篇", desc: "键盘快速浏览上一篇 / 下一篇" },
-  { keys: "Space", title: "播放 / 暂停", desc: "播客视频精听与随机漫步快捷控场" },
-] as const;
-
-export function OnboardingOverlay() {
-  const step = signal(0);
-  const revealedWords = signal(0);
-  let revealTimer: ReturnType<typeof setInterval> | null = null;
-
-  effect(() => {
-    if (!onboardingOpen()) {
-      if (revealTimer) {
-        clearInterval(revealTimer);
-        revealTimer = null;
-      }
-      return;
-    }
-    step.set(0);
-    revealedWords.set(1);
-    if (revealTimer) clearInterval(revealTimer);
-    revealTimer = setInterval(() => {
-      const cur = revealedWords();
-      if (cur >= HEADLINE_WORDS.length) {
-        if (revealTimer) clearInterval(revealTimer);
-        revealTimer = null;
-        return;
-      }
-      revealedWords.set(cur + 1);
-    }, 260);
-  });
-
-  const close = () => onboardingOpen.set(false);
-  const modelInstalled = () =>
-    unifiedSettings()?.localModels?.some((model) => model.id === "qwen3-asr" && model.installed);
-  const asrReady = () => Boolean(modelInstalled() && unifiedSettings()?.crispasrInstalled);
-
+// ---- 共同的纸张与字阶 ----
+function Imprint(props: { text: string; color?: string }) {
   return (
-    <If when={onboardingOpen()}>
-      <SipDialog
-        width={740}
-        title="欢迎使用 Sip · 细品"
-        titleLeading={<SipBrewLogo size={24} />}
-        testID="onboarding-overlay"
-        closeTestID="onboarding-close"
-        onClose={close}
-        bodyClass="px-0 py-0 gap-0"
-        footerLeft={
-          <View class="flex-row items-center gap-2">
-            <View class="flex-row items-center gap-1.5 pr-1">
-              <Each of={STEPS}>
-                {(s) => (
-                  <View
-                    role="button"
-                    style={{
-                      width: step() === s().id ? 18 : 6,
-                      height: 6,
-                      borderRadius: 99,
-                      cursor: "pointer",
-                      backgroundColor:
-                        step() === s().id ? SIP_ACCENT.mark : "rgba(128, 128, 128, 0.32)",
-                    }}
-                    onPress={() => step.set(s().id)}
-                  />
-                )}
-              </Each>
-            </View>
-            <If when={step() > 0}>
-              <SipButton
-                label="上一步"
-                icon={ChevronLeft}
-                size="sm"
-                variant="ghost"
-                onPress={() => step.update((v) => Math.max(0, v - 1))}
-              />
-            </If>
-          </View>
-        }
-        footerRight={
-          <View class="flex-row items-center gap-2">
-            <SipButton
-              testID="onboarding-skip-btn"
-              label={step() === STEPS.length - 1 ? "完成" : "跳过"}
-              size="sm"
-              variant="ghost"
-              onPress={close}
-            />
-            <If
-              when={step() < STEPS.length - 1}
-              else={
-                <SipButton
-                  label="开始使用 Sip"
-                  size="sm"
-                  variant="primary"
-                  onPress={close}
-                />
-              }
-            >
-              <SipButton
-                label="下一步"
-                icon={ChevronRight}
-                size="sm"
-                variant="primary"
-                onPress={() => step.update((v) => Math.min(STEPS.length - 1, v + 1))}
-              />
-            </If>
-          </View>
-        }
+    <View
+      style={{
+        borderRadius: 3,
+        backgroundColor: props.color ?? seal,
+        paddingHorizontal: 5,
+        paddingVertical: 3,
+      }}
+    >
+      <Text style={{ fontSize: 14, fontFamily: book, letterSpacing: 1, color: "#fff5df" }}>{props.text}</Text>
+    </View>
+  );
+}
+function Press(props: { label: string; onPress: () => void; testID?: string; primary?: boolean }) {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.label}
+      testID={props.testID}
+      onPress={props.onPress}
+      class="flex-row items-center justify-center gap-2 rounded-md hover:opacity-85 active:opacity-65"
+      style={{
+        cursor: "pointer",
+        height: props.primary ? 40 : 29,
+        paddingHorizontal: props.primary ? 19 : 11,
+        backgroundColor: props.primary ? ink : "#efe6d4",
+      }}
+    >
+      <Text
+        style={{
+          fontFamily: book,
+          fontSize: props.primary ? 16 : 14,
+          letterSpacing: props.primary ? 1.3 : 0.4,
+          color: props.primary ? "#fff6df" : ink,
+        }}
       >
-        {/* RockShot-Inspired Luminous Amber Hero Header + Interactive Step Rail */}
-        <View
-          class="px-6 pt-5 pb-4 gap-4 relative overflow-hidden"
+        {props.label}
+      </Text>
+      <If when={props.primary}>
+        <Ico icon={ChevronRight} size={15} class="text-[#fff6df]" />
+      </If>
+    </View>
+  );
+}
+function Key(props: { label: string; onPress: () => void; testID?: string }) {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.label}
+      testID={props.testID}
+      onPress={props.onPress}
+      class="px-2.5 items-center justify-center rounded-md hover:bg-black/5 active:bg-black/10"
+      style={{
+        cursor: "pointer",
+        height: 27,
+        minWidth: 31,
+        borderColor: "#cbbda5",
+        borderWidth: 1,
+        borderBottomWidth: 2,
+      }}
+    >
+      <Text style={{ color: ink, fontSize: 13, fontWeight: "600" }}>{props.label}</Text>
+    </View>
+  );
+}
+function Divider() {
+  return <View style={{ height: 1, backgroundColor: rule }} />;
+}
+function Cover(props: PageState & { next: () => void }) {
+  const entry = createMotion({ enter: "fadeInUp", duration: reduceMotion() ? 0 : 620 });
+  return (
+    <View style={{ width: pageWidth, height: pageHeight }}>
+      <Landscape page={-1} />
+      <View class="absolute" style={{ left: 62, top: 51 }}>
+        <View style={entry.style}>
+          <View class="flex-row items-center gap-3">
+            <Text style={{ fontFamily: serif, fontSize: 35, letterSpacing: -0.6, color: ink }}>Sip</Text>
+            <Imprint text="细品" />
+          </View>
+          <Text
+            style={{ fontFamily: book, color: ink, fontSize: 46, letterSpacing: 1.5, lineHeight: 57, marginTop: 28 }}
+          >
+            {"世界，\n值得细品。"}
+          </Text>
+          <Text
+            style={{
+              fontFamily: book,
+              fontSize: 17,
+              letterSpacing: 1,
+              color: "#584332",
+              lineHeight: 30,
+              marginTop: 18,
+            }}
+          >
+            {"听 AI 播客，读海外资讯。\n从一句话，追问到一本书。"}
+          </Text>
+        </View>
+      </View>
+      <View class="absolute" style={{ left: 62, bottom: 66 }}>
+        <Press
+          primary
+          testID={props.active() ? "onboarding-next" : undefined}
+          label="翻开细品"
+          onPress={props.next}
+        />
+      </View>
+    </View>
+  );
+}
+
+// ---- 播客试听与海外资讯。示例不写入媒体进度和文章已读数 ----
+type PageState = { active: () => boolean };
+function Podcast(props: PageState) {
+  return (
+    <View class="gap-1">
+      <PodcastSample active={props.active} />
+      <View class="flex-row items-center gap-3">
+        <Press label="发现视频与播客" testID="guide-open-media" onPress={() => discover("media")} />
+        <Text style={{ fontSize: 12, color: muted }}>搜索节目名，预览后再订阅</Text>
+      </View>
+    </View>
+  );
+}
+const headlines = [
+  { en: "Can a slower AI agent be the better teammate?", zh: "慢一点的 AI 智能体，会是更好的队友吗？" },
+  { en: "What happens when a model checks its own work?", zh: "让模型检查自己的工作，会发生什么？" },
+  { en: "How much context does a coding agent really need?", zh: "编程智能体究竟需要多少上下文？" },
+] as const;
+const readings = ["双语", "译文", "原文"] as const;
+function GlobalNews(props: PageState) {
+  const mode = signal(0);
+  const cursor = signal(0);
+  const cycle = () => mode.update((v) => (v + 1) % readings.length);
+  const next = () => cursor.update((i) => (i + 1) % headlines.length);
+  const previous = () => cursor.update((i) => (i + headlines.length - 1) % headlines.length);
+  keymap.bind(
+    { t: () => props.active() && cycle(), j: () => props.active() && next(), k: () => props.active() && previous() },
+    { when: "notEditing" },
+  );
+  return (
+    <View class="gap-3">
+      <View class="flex-row items-center justify-between">
+        <Text style={{ fontSize: 12, letterSpacing: 1, color: muted }}>科技资讯 · 双语示例</Text>
+        <Text style={{ fontFamily: serif, fontSize: 15, color: muted }}>{`0${cursor() + 1}   /   03`}</Text>
+      </View>
+      <View style={{ height: 96 }} class="justify-center gap-2">
+        <If when={mode() !== 1}>
+          <Text style={{ fontFamily: serif, fontSize: 24, color: ink, lineHeight: 27 }}>
+            {headlines[cursor()].en}
+          </Text>
+        </If>
+        <If when={mode() !== 2}>
+          <Text style={{ fontFamily: book, fontSize: 18, color: steps[1].color, lineHeight: 24 }}>
+            {headlines[cursor()].zh}
+          </Text>
+        </If>
+      </View>
+      <View class="flex-row items-center gap-2">
+        <Key label="J" testID="guide-j" onPress={next} />
+        <Text style={{ fontSize: 13, color: muted }}>下一篇</Text>
+        <Key label="K" testID="guide-k" onPress={previous} />
+        <Text style={{ fontSize: 13, color: muted }}>上一篇</Text>
+        <View class="flex-1" />
+        <Key label="T" testID="guide-translate" onPress={cycle} />
+        <Text style={{ fontSize: 13, color: ink }}>{`切换语言 · ${readings[mode()]}`}</Text>
+      </View>
+      <Divider />
+      <Text style={{ color: muted, fontSize: 13, lineHeight: 20 }}>
+        订阅海外博客，或在「探索发现」浏览 Hacker News。阅读时右键点击正文链接，选「抓取」存到「网页剪藏」。
+      </Text>
+      <View class="flex-row items-center gap-3">
+        <Press label="浏览独立博客" testID="guide-open-blogs" onPress={() => discover("blogs")} />
+        <Press label={mod + "K  全库搜索"} onPress={search} />
+      </View>
+    </View>
+  );
+}
+
+// ---- 以同一段内容对照五套主题的浅色与深色 ----
+const modes = [
+  { id: "system", label: "跟随系统", icon: Monitor },
+  { id: "light", label: "浅色", icon: Sun },
+  { id: "dark", label: "深色", icon: Moon },
+] as const;
+function Appearance() {
+  const preview = signal<number | null>(null);
+  const picked = () => SIP_THEMES.findIndex((theme) => theme.id === activeThemeId());
+  const showing = () => preview() ?? picked();
+  const theme = () => SIP_THEMES[showing()] ?? SIP_THEMES[0];
+  return (
+    <View class="gap-3">
+      <View class="flex-row gap-2">
+        <Each of={["light", "dark"] as const}>
+          {(scheme) => {
+            const p = () => theme()[scheme()];
+            const label = () => (scheme() === "light" ? "浅色" : "深色");
+            return (
+              <View
+                class="flex-1 rounded-lg px-3 py-3 gap-2"
+                style={{ backgroundColor: p().list, borderWidth: 1, borderColor: p().border }}
+              >
+                <View class="flex-row items-center justify-between">
+                  <Text style={{ fontSize: 11, fontWeight: "600", color: p().accentText }}>AI 播客</Text>
+                  <Text style={{ fontSize: 11, color: p().muted }}>{label()}</Text>
+                </View>
+                <View class="gap-1">
+                  <Text style={{ fontSize: 17, fontFamily: book, color: p().ink }}>快一点，还是稳一点？</Text>
+                  <Text style={{ fontSize: 13, fontFamily: serif, color: p().muted }}>
+                    The faster one missed a step.
+                  </Text>
+                </View>
+                <View class="flex-row gap-2 items-center">
+                  <View class="rounded-full" style={{ width: 8, height: 8, backgroundColor: p().accentDot }} />
+                  <View class="flex-1 rounded-full" style={{ backgroundColor: p().border, height: 4 }}>
+                    <View style={{ height: 4, width: "62%", backgroundColor: p().accentDot, borderRadius: 3 }} />
+                  </View>
+                  <Text style={{ fontSize: 10, color: p().muted }}>0:04</Text>
+                </View>
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+      <View class="flex-row gap-2">
+        <Each of={SIP_THEMES}>
+          {(t, i) => {
+            const selected = () => activeThemeId() === t().id;
+            return (
+              <View
+                class="flex-1 gap-1.5 items-center py-1 active:opacity-70"
+                role="button"
+                accessibilityLabel={t().name}
+                testID={`guide-theme-${i()}`}
+                accessibilityState={{ selected: selected() }}
+                style={{ cursor: "pointer" }}
+                onMouseEnter={() => preview.set(i())}
+                onMouseLeave={() => preview.set(null)}
+                onPress={() => {
+                  preview.set(null);
+                  if (!selected()) void setAppTheme(t().id);
+                }}
+              >
+                <View
+                  class="flex-row rounded-lg overflow-hidden"
+                  style={{
+                    width: "100%",
+                    height: 41,
+                    borderWidth: 2,
+                    borderColor: showing() === i() ? t().light.accentDot : rule,
+                  }}
+                >
+                  <View class="flex-1 items-center justify-center" style={{ backgroundColor: t().light.accentDot }}>
+                    <Text style={{ fontFamily: serif, fontSize: 18, color: "#fff" }}>Aa</Text>
+                  </View>
+                  <View class="flex-1 items-center justify-center" style={{ backgroundColor: t().dark.list }}>
+                    <Text style={{ fontFamily: book, fontSize: 17, color: t().dark.accentDot }}>品</Text>
+                  </View>
+                </View>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    color: selected() ? t().light.accentText : muted,
+                    fontWeight: selected() ? "700" : "400",
+                  }}
+                >
+                  {t().name}
+                </Text>
+                <View
+                  style={{ width: 14, height: 2, backgroundColor: selected() ? t().light.accentDot : "transparent" }}
+                />
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+      <View class="flex-row gap-2">
+        <Each of={modes}>
+          {(m) => (
+            <View
+              role="button"
+              accessibilityLabel={m().label}
+              accessibilityState={{ selected: activeColorMode() === m().id }}
+              class="flex-1 flex-row items-center justify-center gap-2 py-2 rounded-md hover:bg-black/5 active:opacity-60"
+              style={{
+                borderWidth: 1,
+                borderColor: activeColorMode() === m().id ? theme().light.accentDot : rule,
+                cursor: "pointer",
+              }}
+              onPress={() => void setAppColorMode(m().id)}
+            >
+              <Ico icon={m().icon} size={14} class="text-[#292c27]" />
+              <Text style={{ fontSize: 13, color: ink }}>{m().label}</Text>
+            </View>
+          )}
+        </Each>
+      </View>
+      <Text style={{ color: muted, fontSize: 12 }}>{`${theme().name}   ·   悬停预览，点击应用到整个界面`}</Text>
+    </View>
+  );
+}
+
+// ---- 第三章，固定示例与本机真实状态分开 ----
+const questions = [
+  {
+    q: "这句话什么意思？",
+    a: "两个智能体做同一件事。先交卷的漏了一步，另一个发现了疏漏。如果只比速度，就看不出谁做得更仔细。",
+  },
+  {
+    q: "怎么验证结果？",
+    a: "先写下任务必须完成的步骤。检查两份结果有没有遗漏，再把返工时间算进去，比较真正完成任务用了多久。",
+  },
+] as const;
+function Autumn() {
+  const choice = signal(0);
+  const installed = () =>
+    unifiedSettings()?.localModels?.some((model) => model.id === "qwen3-asr" && model.installed);
+  const ready = () => installed() && unifiedSettings()?.crispasrInstalled;
+  return (
+    <View class="gap-2">
+      <Text style={{ fontFamily: book, fontSize: 19, color: ink, letterSpacing: 0.3 }}>
+        “快的那个漏了一步，慢的那个发现了。”
+      </Text>
+      <View class="flex-row items-center gap-2">
+        <Text style={{ fontSize: 12, color: muted }}>播客示例</Text>
+        <Each of={questions}>
+          {(item, i) => (
+            <View
+              role="button"
+              testID={`guide-question-${i()}`}
+              accessibilityLabel={item().q}
+              accessibilityState={{ selected: choice() === i() }}
+              class="rounded-md px-3 py-2 hover:opacity-80 active:opacity-60"
+              style={{ cursor: "pointer", backgroundColor: choice() === i() ? "#f3e1ce" : "#f2ecdf" }}
+              onPress={() => choice.set(i())}
+            >
+              <Text style={{ fontSize: 13, color: choice() === i() ? seal : muted }}>{item().q}</Text>
+            </View>
+          )}
+        </Each>
+      </View>
+      <View style={{ height: 56 }}>
+        <Text testID="guide-answer" style={{ fontSize: 14, lineHeight: 23, color: "#544a3e" }}>
+          {questions[choice()].a}
+        </Text>
+      </View>
+      <Divider />
+      <View class="flex-row items-center gap-3">
+        <View class="flex-1 gap-1">
+          <Text style={{ fontFamily: book, fontSize: 17, color: ink }}>AI 伴读</Text>
+          <Text style={{ fontSize: 13, color: muted }}>
+            {hasAiReady()
+              ? "已就绪。在节目、文章或书中选文追问。"
+              : agentsScanning()
+                ? "正在检测本机 AI…"
+                : "连接 AI 后，在节目、文章或书中选文追问。"}
+          </Text>
+        </View>
+        <Press label="发现图书" testID="guide-open-books" onPress={() => discover("books")} />
+        <Press
+          label="AI 设置"
+          onPress={() => {
+            close();
+            openSettingsPage("ai");
+          }}
+        />
+      </View>
+      <View class="flex-row items-center gap-3">
+        <View class="flex-1 gap-1">
+          <Text style={{ fontFamily: book, fontSize: 17, color: ink }}>离线转写</Text>
+          <Text style={{ fontSize: 13, color: muted, lineHeight: 19 }}>
+            {ready()
+              ? "已就绪。可在本机为视频和播客生成字幕。"
+              : installed()
+                ? "还需约 20 MB 的识别引擎。"
+                : "模型约 960 MB，识别引擎约 20 MB。"}
+          </Text>
+        </View>
+        <If when={!ready()}>
+          <Press label={installed() ? "下载引擎" : "下载模型"} onPress={() => void downloadGuideModel()} />
+        </If>
+      </View>
+    </View>
+  );
+}
+
+// ---- 画、文字与书沟在同一页上，目录留在翻页层外 ----
+function Chapter(props: PageState & { index: number; back: () => void; next: () => void }) {
+  const current = steps[props.index];
+  return (
+    <View class="flex-row" style={{ width: pageWidth, height: pageHeight, backgroundColor: leaf }}>
+      <Landscape page={props.index} />
+      <View class="flex-1" style={{ paddingHorizontal: 40, paddingTop: 34, paddingBottom: 26 }}>
+        <Image
+          src={paper}
           style={{
-            backgroundColor: "#141210",
-            borderBottomWidth: 1,
-            borderBottomColor: "rgba(245, 158, 86, 0.16)",
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: pageWidth - plateWidth,
+            height: pageHeight,
+            opacity: 0.17,
+            pointerEvents: "none",
+          }}
+        />
+        <View class="flex-row items-center gap-3">
+          <Imprint color={current.color} text={current.season} />
+          <Text style={{ fontFamily: book, fontSize: 14, letterSpacing: 1.8, color: current.color }}>
+            {current.label}
+          </Text>
+        </View>
+        <Text
+          role="header"
+          style={{
+            fontFamily: book,
+            fontSize: 31,
+            letterSpacing: 1.7,
+            color: ink,
+            marginTop: 14,
+            marginBottom: 19,
           }}
         >
-          {/* Ambient Warm Copper-Amber Glow Orbs */}
+          {current.title}
+        </Text>
+        <View class="flex-1">
+          <If when={props.index === 0}>{() => <Podcast active={props.active} />}</If>
+          <If when={props.index === 1}>{() => <GlobalNews active={props.active} />}</If>
+          <If when={props.index === 2}>{() => <Autumn />}</If>
+          <If when={props.index === 3}>{() => <Appearance />}</If>
+        </View>
+        <View class="flex-row items-center justify-between">
           <View
-            style={{
-              position: "absolute",
-              right: -40,
-              top: -48,
-              width: 220,
-              height: 220,
-              borderRadius: 999,
-              backgroundColor: "rgba(217, 104, 20, 0.22)",
-              pointerEvents: "none",
-            }}
-          />
-          <View
-            style={{
-              position: "absolute",
-              left: -50,
-              bottom: -70,
-              width: 190,
-              height: 190,
-              borderRadius: 999,
-              backgroundColor: "rgba(245, 158, 86, 0.11)",
-              pointerEvents: "none",
-            }}
-          />
-
+            role="button"
+            testID={props.active() ? "onboarding-back" : undefined}
+            onPress={props.back}
+            class="flex-row items-center gap-1 py-2 hover:opacity-75 active:opacity-60"
+            style={{ cursor: "pointer" }}
+          >
+            <Ico icon={ChevronLeft} size={14} class="text-[#6a6154]" />
+            <Text style={{ fontFamily: book, fontSize: 15, color: muted }}>
+              {props.index === 0 ? "回到封面" : "上一章"}
+            </Text>
+          </View>
           <View class="flex-row items-center gap-4">
-            <View
-              class="items-center justify-center rounded-2xl"
-              style={{
-                width: 56,
-                height: 56,
-                backgroundColor: "rgba(217, 104, 20, 0.16)",
-                borderWidth: 1,
-                borderColor: "rgba(245, 158, 86, 0.35)",
-              }}
-            >
-              <SipBrewLogo size={38} />
-            </View>
-            <View class="flex-1 gap-1">
-              <View class="flex-row items-center">
-                <Text
-                  class="text-[20px] font-semibold tracking-tight"
-                  style={{ color: "#FAF6F0" }}
-                >
-                  {HEADLINE_WORDS.slice(0, revealedWords()).join("")}
-                </Text>
-              </View>
-              <Text
-                class="text-[12.5px] leading-[18px]"
-                style={{ color: "rgba(245, 238, 228, 0.72)" }}
+            <If when={props.index === 3}>
+              <View
+                role="button"
+                testID="onboarding-finish"
+                onPress={close}
+                class="py-2 hover:opacity-70 active:opacity-60"
+                style={{ cursor: "pointer" }}
               >
-                RSS 精读 · 视频播客 · 电子书 · 本地文件夹与 AI 伴读合一
-              </Text>
-            </View>
-          </View>
-
-          {/* Interactive Step Rail */}
-          <View class="flex-row items-center gap-1.5">
-            <Each of={STEPS}>
-              {(s) => {
-                const active = () => step() === s().id;
-                return (
-                  <View
-                    role="button"
-                    style={{
-                      cursor: "pointer",
-                      backgroundColor: active()
-                        ? "rgba(217, 104, 20, 0.24)"
-                        : "rgba(255, 255, 255, 0.05)",
-                      borderColor: active()
-                        ? "rgba(245, 158, 86, 0.55)"
-                        : "rgba(255, 255, 255, 0.08)",
-                      borderWidth: 1,
-                    }}
-                    class="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 active:opacity-80"
-                    onPress={() => step.set(s().id)}
-                  >
-                    <Ico
-                      icon={s().icon}
-                      size={12.5}
-                      class={active() ? "text-[#F59E56]" : "text-[#F5EEE4]/60"}
-                    />
-                    <Text
-                      class="text-[11.5px] font-medium line-clamp-1"
-                      style={{
-                        color: active() ? "#FAF6F0" : "rgba(245, 238, 228, 0.65)",
-                      }}
-                    >
-                      {s().label}
-                    </Text>
-                  </View>
-                );
-              }}
-            </Each>
+                <Text style={{ fontFamily: book, fontSize: 15, color: muted }}>完成</Text>
+              </View>
+            </If>
+            <Press
+              primary
+              testID={props.active() ? "onboarding-next" : undefined}
+              label={props.index === 3 ? "去探索发现" : "下一章"}
+              onPress={props.next}
+            />
           </View>
         </View>
-
-        {/* Step Stage Body */}
-        <View class="px-6 py-5" style={{ minHeight: 288 }}>
-          {/* STEP 0: 全模态精读概览 */}
-          <If when={step() === 0}>
-            {() => {
-              const motion = createMotion({ enter: "fadeInUp", duration: 220 });
-              return (
-                <View style={motion.style} class="gap-3.5">
-                  <View class="flex-row flex-wrap gap-3">
-                    <Each of={FEATURES}>
-                      {(f) => (
-                        <View
-                          class="rounded-2xl border border-border bg-secondary/60 p-4 gap-2"
-                          style={{ width: "48.8%" }}
-                        >
-                          <View class="flex-row items-center gap-2">
-                            <View
-                              class="w-7 h-7 rounded-lg items-center justify-center"
-                              style={{ backgroundColor: "rgba(217, 104, 20, 0.12)" }}
-                            >
-                              <Ico icon={f().icon} size={14} class={SIP_ACCENT.icon} />
-                            </View>
-                            <Text class="text-[13.5px] font-semibold text-foreground flex-1">
-                              {f().title}
-                            </Text>
-                          </View>
-                          <Text class="text-[12px] leading-[18px] text-muted-foreground">
-                            {f().desc}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
-              );
-            }}
-          </If>
-
-          {/* STEP 1: 实时主题与明暗定调 */}
-          <If when={step() === 1}>
-            {() => {
-              const motion = createMotion({ enter: "fadeInUp", duration: 220 });
-              const modes: readonly { id: SipColorMode; label: string; icon: string }[] = [
-                { id: "system", label: "跟随系统", icon: Monitor },
-                { id: "light", label: "浅色模式", icon: Sun },
-                { id: "dark", label: "深色模式", icon: Moon },
-              ];
-              return (
-                <View style={motion.style} class="gap-4">
-                  <View class="gap-1">
-                    <Text class="text-[14px] font-semibold text-foreground">
-                      挑选顺眼的纸色与明暗氛围
-                    </Text>
-                    <Text class="text-[12px] text-muted-foreground">
-                      点击即刻预览，随时可在「设置 → 外观与界面」微调。
-                    </Text>
-                  </View>
-
-                  <View class="flex-row flex-wrap gap-2.5">
-                    <Each of={SIP_THEMES}>
-                      {(t) => {
-                        const selected = () => activeThemeId() === t().id;
-                        const swatch = () =>
-                          colorScheme() === "dark" ? t().dark : t().light;
-                        return (
-                          <View
-                            role="button"
-                            style={{ cursor: "pointer", width: "31.8%" }}
-                            onPress={() => void setAppTheme(t().id)}
-                            class={
-                              selected()
-                                ? "rounded-xl border-2 border-sip-dot bg-card p-3 gap-2 active:opacity-80"
-                                : "rounded-xl border border-border bg-secondary/50 hover:bg-accent p-3 gap-2 active:opacity-80"
-                            }
-                          >
-                            <View class="flex-row items-center justify-between">
-                              <View class="flex-row items-center gap-1.5">
-                                <View
-                                  style={{
-                                    width: 14,
-                                    height: 14,
-                                    borderRadius: 99,
-                                    backgroundColor: swatch().paper,
-                                    borderWidth: 1,
-                                    borderColor: swatch().border,
-                                  }}
-                                />
-                                <View
-                                  style={{
-                                    width: 14,
-                                    height: 14,
-                                    borderRadius: 99,
-                                    backgroundColor: swatch().accentDot,
-                                  }}
-                                />
-                              </View>
-                              <If when={selected()}>
-                                <Ico icon={Check} size={13} class={SIP_ACCENT.icon} />
-                              </If>
-                            </View>
-                            <Text class="text-[12.5px] font-semibold text-foreground">
-                              {t().name}
-                            </Text>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </View>
-
-                  <View class="flex-row items-center gap-2 pt-1">
-                    <Each of={modes}>
-                      {(m) => {
-                        const selected = () => activeColorMode() === m().id;
-                        return (
-                          <View
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            onPress={() => void setAppColorMode(m().id)}
-                            class={
-                              selected()
-                                ? "flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-sip-dot bg-card py-2.5 active:opacity-80"
-                                : "flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border bg-secondary/50 hover:bg-accent py-2.5 active:opacity-80"
-                            }
-                          >
-                            <Ico
-                              icon={m().icon}
-                              size={13}
-                              class={selected() ? SIP_ACCENT.icon : "text-muted-foreground"}
-                            />
-                            <Text
-                              class={
-                                selected()
-                                  ? "text-[12px] font-semibold text-foreground"
-                                  : "text-[12px] text-muted-foreground"
-                              }
-                            >
-                              {m().label}
-                            </Text>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                </View>
-              );
-            }}
-          </If>
-
-          {/* STEP 2: AI 伴读与离线转写 */}
-          <If when={step() === 2}>
-            {() => {
-              const motion = createMotion({ enter: "fadeInUp", duration: 220 });
-              return (
-                <View style={motion.style} class="gap-3.5">
-                  <View class="rounded-2xl border border-border bg-secondary/50 p-4 flex-row items-center gap-4">
-                    <View
-                      class="w-10 h-10 rounded-xl items-center justify-center"
-                      style={{ backgroundColor: "rgba(217, 104, 20, 0.12)", flexShrink: 0 }}
-                    >
-                      <Ico icon={Cpu} size={18} class={SIP_ACCENT.icon} />
-                    </View>
-                    <View class="flex-1 gap-1">
-                      <View class="flex-row items-center gap-2">
-                        <Text class="text-[14px] font-semibold text-foreground">AI 伴读与精读</Text>
-                        <View class="rounded-full bg-muted px-2 py-0.5">
-                          <Text class="text-[10.5px] font-medium text-sip-accent">
-                            {hasAiReady() ? "已就绪" : agentsScanning() ? "检测中…" : "待配置"}
-                          </Text>
-                        </View>
-                      </View>
-                      <Text class="text-[12px] leading-[18px] text-muted-foreground">
-                        {hasAiReady()
-                          ? "已检测到可用 AI 引擎，可在文章、电子书与视频中直接提问、精读、做卡片和生成信息图。"
-                          : "支持 Claude / Codex / Gemini 本机 CLI 与主流云端 API，配置后解锁全模态 AI 伴读。"}
-                      </Text>
-                    </View>
-                    <SipButton
-                      label="AI 设置"
-                      size="sm"
-                      variant="secondary"
-                      onPress={() => {
-                        close();
-                        openSettingsPage("ai");
-                      }}
-                    />
-                  </View>
-
-                  <View class="rounded-2xl border border-border bg-secondary/50 p-4 flex-row items-center gap-4">
-                    <View
-                      class="w-10 h-10 rounded-xl items-center justify-center"
-                      style={{ backgroundColor: "rgba(217, 104, 20, 0.12)", flexShrink: 0 }}
-                    >
-                      <Ico icon={Mic} size={18} class={SIP_ACCENT.icon} />
-                    </View>
-                    <View class="flex-1 gap-1">
-                      <View class="flex-row items-center gap-2">
-                        <Text class="text-[14px] font-semibold text-foreground">离线转写</Text>
-                        <View class="rounded-full bg-muted px-2 py-0.5">
-                          <Text class="text-[10.5px] font-medium text-sip-accent">
-                            {asrReady() ? "已就绪" : modelInstalled() ? "缺识别引擎" : "按需下载"}
-                          </Text>
-                        </View>
-                      </View>
-                      <Text class="text-[12px] leading-[18px] text-muted-foreground">
-                        {asrReady()
-                          ? "本机离线语音识别已就绪，视频与播客无需联网即可生成高精度字幕。"
-                          : modelInstalled()
-                            ? "还需下载约 20 MB 的本机识别引擎即可离线生成字幕。"
-                            : "下载约 960 MB 的本机语音模型，即可为视频和播客免费离线生成字幕。"}
-                      </Text>
-                    </View>
-                    <If when={!asrReady()}>
-                      <SipButton
-                        label={modelInstalled() ? "下载引擎" : "下载模型"}
-                        size="sm"
-                        variant="secondary"
-                        onPress={() => void downloadGuideModel()}
-                      />
-                    </If>
-                  </View>
-                </View>
-              );
-            }}
-          </If>
-
-          {/* STEP 3: 效率快捷键 */}
-          <If when={step() === 3}>
-            {() => {
-              const motion = createMotion({ enter: "fadeInUp", duration: 220 });
-              return (
-                <View style={motion.style} class="gap-3">
-                  <Text class="text-[13px] text-muted-foreground">
-                    记住这几个高频操作，阅读和沉淀效率立刻翻倍：
-                  </Text>
-                  <View class="flex-row flex-wrap gap-2.5">
-                    <Each of={QUICK_KEYS}>
-                      {(item) => (
-                        <View
-                          class="rounded-xl border border-border bg-secondary/50 p-3 gap-1.5"
-                          style={{ width: "48.8%" }}
-                        >
-                          <View class="flex-row items-center justify-between gap-2">
-                            <Text class="text-[12.5px] font-semibold text-foreground">
-                              {item().title}
-                            </Text>
-                            <View class="rounded-md border border-border bg-card px-2 py-0.5">
-                              <Text class="text-[11px] font-mono font-semibold text-sip-accent">
-                                {item().keys}
-                              </Text>
-                            </View>
-                          </View>
-                          <Text class="text-[11.5px] text-muted-foreground">
-                            {item().desc}
-                          </Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </View>
-              );
-            }}
-          </If>
-        </View>
-      </SipDialog>
-    </If>
+      </View>
+    </View>
   );
+}
+
+function ReadingGuide() {
+  // 新页先铺在底层。旧页只留到卷边离开，避免原生快照切换时露出空白底色。
+  const layers = signal([-1]);
+  const page = () => layers()[0];
+  const direction = () => (page() < layers()[1] ? -1 : 1);
+  const progress = new AnimatedValue(0);
+  const opacity = progress.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
+  cleanup(() => progress.stop());
+  const turn = (target: number) => {
+    if (target === page() || target < -1 || target >= steps.length) return;
+    progress.set(0);
+    if (reduceMotion()) {
+      layers.set([target]);
+      return;
+    }
+    const pair = [target, page()];
+    layers.set(pair);
+    void Animated.timing(progress, { toValue: 1, duration: shadersAvailable() ? 510 : 210, easing: "linear" }).start(
+      ({ finished }) => {
+        if (finished && layers() === pair) layers.set([target]);
+      },
+    );
+  };
+  const back = () => turn(page() - 1);
+  const forward = () => turn(page() + 1);
+  const next = () => (page() === steps.length - 1 ? discover() : forward());
+  keymap.bind({ left: back, right: forward, "mod+k": search }, { when: "notEditing" });
+
+  return (
+    <SipDialog
+      raw
+      width={pageWidth + 2}
+      height={pageHeight + navHeight + 2}
+      title="细品使用指南"
+      testID="onboarding-overlay"
+      onClose={close}
+      backdropTone="dark"
+    >
+      <View class="flex-1" style={{ backgroundColor: leaf }}>
+        <View style={{ width: pageWidth, height: pageHeight, overflow: "hidden" }}>
+          <Each of={layers()}>
+            {(index) => {
+              const active = () => index() === page();
+              return (
+                <ShaderEffect
+                  source={shadersAvailable() && !reduceMotion() ? pageTurn : undefined}
+                  progress={active() ? 0 : progress}
+                  uniforms={{ direction: direction() }}
+                  accessibilityElementsHidden={!active()}
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    top: 0,
+                    width: pageWidth,
+                    height: pageHeight,
+                    pointerEvents: active() ? "auto" : "none",
+                    opacity: active() || shadersAvailable() ? 1 : opacity,
+                  }}
+                >
+                  {index() < 0 ? (
+                    <Cover active={active} next={next} />
+                  ) : (
+                    <Chapter active={active} index={index()} back={back} next={next} />
+                  )}
+                </ShaderEffect>
+              );
+            }}
+          </Each>
+        </View>
+        <View
+          role="button"
+          testID="onboarding-skip-btn"
+          accessibilityLabel="关闭指南"
+          onPress={close}
+          class="absolute rounded-full items-center justify-center hover:opacity-80 active:opacity-60"
+          style={{ top: 16, right: 16, width: 30, height: 30, cursor: "pointer", backgroundColor: "#f4ecdb" }}
+        >
+          <Ico icon={X} size={15} class="text-[#4c4338]" />
+        </View>
+        <View
+          role="navigation"
+          class="flex-row items-center justify-center"
+          style={{ height: navHeight, borderTopWidth: 1, borderTopColor: rule, backgroundColor: "#f3ecdc" }}
+        >
+          <Each of={steps}>
+            {(chapter, i) => (
+              <View
+                role="button"
+                testID={`onboarding-chapter-${i()}`}
+                accessibilityLabel={chapter().label}
+                accessibilityState={{ current: page() === i() ? "step" : false }}
+                onPress={() => turn(i())}
+                class="flex-row gap-3 items-center justify-center hover:bg-black/5 active:opacity-70"
+                style={{ cursor: "pointer", width: 184, height: navHeight }}
+              >
+                <Text style={{ fontFamily: serif, fontSize: 16, color: chapter().color }}>{`0${i() + 1}`}</Text>
+                <Text
+                  style={{
+                    fontFamily: book,
+                    letterSpacing: 1,
+                    fontSize: 15,
+                    fontWeight: page() === i() ? "700" : "400",
+                    color: page() === i() ? chapter().color : "#514932",
+                  }}
+                >
+                  {chapter().label}
+                </Text>
+                <If when={page() === i()}>
+                  <View
+                    style={{
+                      position: "absolute",
+                      bottom: 0,
+                      height: 2,
+                      width: 44,
+                      backgroundColor: chapter().color,
+                    }}
+                  />
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
+      </View>
+    </SipDialog>
+  );
+}
+
+export function OnboardingOverlay() {
+  return <If when={onboardingOpen()}>{() => <ReadingGuide />}</If>;
 }

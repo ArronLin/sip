@@ -54,6 +54,7 @@ import type {
   PosterResult,
   QiaomuEbookCandidate,
   QiaomuSource,
+  DailyBriefingPayload,
   RecommendFeedPayload,
   RemoteModelInfo,
   RssArticle,
@@ -799,6 +800,11 @@ export const sipApi = {
     bilingualSubtitles?: boolean;
     secondaryLang?: string;
     creativeHint?: string;
+    enableKeyArt?: boolean;
+    enableVlmCritique?: boolean;
+    mode?: "create" | "restyle" | "refine";
+    sourceJobId?: string;
+    refineInstruction?: string;
     providerId?: string;
     model?: string;
     ttsVoice?: string;
@@ -1337,6 +1343,15 @@ export const sipApi = {
     autoSync?: boolean;
     onDemandDownload?: boolean;
     scanSubfolders?: boolean;
+    scopes?: {
+      books: boolean;
+      subscriptions: boolean;
+      mediaShows: boolean;
+      readingState: boolean;
+      highlights: boolean;
+      vocab: boolean;
+      memory: boolean;
+    };
   }) => rpc<WebDavStatus>("/books/webdav/save", payload),
 
   disconnectWebDav: () => rpc<WebDavStatus>("/books/webdav/disconnect"),
@@ -1417,6 +1432,21 @@ export const sipApi = {
     value?: number;
     metaText?: string;
   }) => rpc<{ ok: boolean }>("/recommend/event", payload),
+
+  getDailyBriefing: (params?: { force?: boolean; useAi?: boolean; date?: string }) =>
+    rpc<DailyBriefingPayload>("/recommend/daily-briefing", params ?? {}),
+
+  markBriefingItemsRead: (ids: string[], read = true) =>
+    rpc<{ ok: boolean; count: number; read: boolean }>("/recommend/briefing/mark-read", {
+      ids,
+      read,
+    }),
+
+  replaceBriefingDeepItem: (dismissedId: string, excludeIds: string[] = []) =>
+    rpc<DailyBriefingPayload>("/recommend/briefing/replace-deep", {
+      dismissedId,
+      excludeIds,
+    }),
 
   // ── Obsidian Folder Sources & Unified Article Meta ─
   discoverObsidianVaults: () => rpc<{ vaults: DiscoveredVault[] }>("/obsidian/discover"),

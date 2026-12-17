@@ -265,14 +265,11 @@ export function Sidebar() {
               onPress={() => openDiscoverPage()}
             />
             <RailIconBtn
-              icon={Inbox}
-              kubai="inbox"
-              label="今日精选"
-              active={() => {
-                const ch = activeChannel();
-                return ch.mode === "qiaomu" && !ch.divider && !ch.sourceId;
-              }}
-              onPress={() => void selectChannel({ mode: "qiaomu", label: "今日精选" })}
+              icon={Sun}
+              kubai="sun"
+              label="今日细品"
+              active={() => activeChannel().mode === "recommend"}
+              onPress={() => void selectChannel({ mode: "recommend", label: "今日细品" })}
             />
             <RailIconBtn
               icon={Shuffle}
@@ -282,11 +279,14 @@ export function Sidebar() {
               onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
             />
             <RailIconBtn
-              icon={Sun}
-              kubai="sun"
-              label="为你推荐"
-              active={() => activeChannel().mode === "recommend"}
-              onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
+              icon={Inbox}
+              kubai="inbox"
+              label="精选栏目"
+              active={() => {
+                const ch = activeChannel();
+                return ch.mode === "qiaomu" && !ch.divider && !ch.sourceId;
+              }}
+              onPress={() => void selectChannel({ mode: "qiaomu", label: "精选栏目" })}
             />
             <RailIconBtn
               icon={BookOpen}
@@ -428,14 +428,11 @@ export function Sidebar() {
               onPress={() => openDiscoverPage()}
             />
             <NavRow
-              label="今日精选"
-              icon={Inbox}
-              kubai="inbox"
-              active={() => {
-                const ch = activeChannel();
-                return ch.mode === "qiaomu" && !ch.divider && !ch.sourceId;
-              }}
-              onPress={() => void selectChannel({ mode: "qiaomu", label: "今日精选" })}
+              label="今日细品"
+              icon={Sun}
+              kubai="sun"
+              active={() => activeChannel().mode === "recommend"}
+              onPress={() => void selectChannel({ mode: "recommend", label: "今日细品" })}
             />
             <NavRow
               label="随机漫步"
@@ -445,11 +442,14 @@ export function Sidebar() {
               onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
             />
             <NavRow
-              label="为你推荐"
-              icon={Sun}
-              kubai="sun"
-              active={() => activeChannel().mode === "recommend"}
-              onPress={() => void selectChannel({ mode: "recommend", label: "为你推荐" })}
+              label="精选栏目"
+              icon={Inbox}
+              kubai="inbox"
+              active={() => {
+                const ch = activeChannel();
+                return ch.mode === "qiaomu" && !ch.divider && !ch.sourceId;
+              }}
+              onPress={() => void selectChannel({ mode: "qiaomu", label: "精选栏目" })}
             />
           </View>
 

@@ -13,13 +13,14 @@ export function listeningSession(p:{
   lines:()=>TranscriptSegment[];paused:()=>boolean;toggle:()=>void;seek:(sec:number)=>void;
   card:()=>boolean;native:()=>boolean;stopReading:()=>void;
 }){
-  let resume="",last=-1,stopped=-1,waiting=false,disposed=false;
+  let resume="",last=-1,stopped=-1,waiting=false,disposed=false,lastLoopSeekAt=0;
   let resumeTimer:ReturnType<typeof setTimeout>|undefined;
   const id=()=>activeEpisodeDetail()?.episode.id??"";
   function clearResumeTimer(){
     if(resumeTimer!==undefined){clearTimeout(resumeTimer);resumeTimer=undefined;}
   }
-  function cancel(){clearResumeTimer();resume="";waiting=false;stopped=-1;}
+  function cancelResume(){clearResumeTimer();resume="";}
+  function cancel(){cancelResume();waiting=false;stopped=-1;}
   function reset(){
     cancel();last=-1;
     loopLine.set(null);shadowMode.set(false);finding.set(false);editLine.set(null);pane.set(null);
@@ -60,7 +61,11 @@ export function listeningSession(p:{
     if(p.paused()||!p.native())return;
     const i=loopLine(),row=p.lines()[i??last];
     if(row && row.end>row.start && time>=row.end && time<row.end+2){
-      if(i!==null){p.seek(row.start);return;}
+      if(i!==null){
+        const now=Date.now();
+        if(now-lastLoopSeekAt>=400){lastLoopSeekAt=now;p.seek(row.start);}
+        return;
+      }
       if(shadowMode()&&!waiting&&last!==stopped){
         stopped=last;
         last=-1;
@@ -96,5 +101,5 @@ export function listeningSession(p:{
     if(i!==null&&p.lines()[i])return p.seek(p.lines()[i].start);
     if(upNext().length&&!shadowMode())void play(upNext()[0].id);
   }
-  return {progress,play,end,jump,cancel,reset};
+  return {progress,play,end,jump,cancel,cancelResume,reset};
 }

@@ -21,6 +21,7 @@ import { AiStreamCaret } from "./AiChatEmptyIntro";
 import { AiImageArtifactCard } from "./AiImageArtifactCard";
 import { AiVideoArtifactCard } from "./AiVideoArtifactCard";
 import type { AiImageArtifactData, ImageAspectRatio } from "../utils/imageArtifacts";
+import type { AiVideoArtifactData } from "../utils/videoArtifacts";
 import {
   Check,
   ChevronDown,
@@ -49,6 +50,8 @@ export interface AiArtifactCardProps {
   onSeekSeconds?: (seconds: number) => void;
   onImagePress?: (event: { image: { src: string } }) => void;
   onRegenerateVideo?: (prompt: string) => void;
+  onRestyleVideo?: (video: AiVideoArtifactData) => void;
+  onRefineVideo?: (video: AiVideoArtifactData, instruction: string) => void;
   onRedrawImage?: (image: AiImageArtifactData, nextRatio: ImageAspectRatio) => void;
   onImageToVideo?: (image: AiImageArtifactData) => void;
 }
@@ -59,6 +62,8 @@ export function AiArtifactCard(props: AiArtifactCardProps) {
       <AiVideoArtifactCard
         video={() => props.artifact().video!}
         onRegenerate={props.onRegenerateVideo}
+        onRestyle={props.onRestyleVideo}
+        onRefine={props.onRefineVideo}
       />
     );
   }
@@ -395,6 +400,8 @@ export interface AiArtifactMessageProps {
   onLinkPress?: (event: { url: string }) => void;
   onSeekSeconds?: (seconds: number) => void;
   onRegenerateVideo?: (prompt: string) => void;
+  onRestyleVideo?: (video: AiVideoArtifactData) => void;
+  onRefineVideo?: (video: AiVideoArtifactData, instruction: string) => void;
   onRedrawImage?: (image: AiImageArtifactData, nextRatio: ImageAspectRatio) => void;
   onImageToVideo?: (image: AiImageArtifactData) => void;
 }
@@ -532,6 +539,8 @@ export function AiArtifactMessage(props: AiArtifactMessageProps) {
                 onSeekSeconds={props.onSeekSeconds}
                 onImagePress={props.onImagePress}
                 onRegenerateVideo={props.onRegenerateVideo}
+                onRestyleVideo={props.onRestyleVideo}
+                onRefineVideo={props.onRefineVideo}
                 onRedrawImage={props.onRedrawImage}
                 onImageToVideo={props.onImageToVideo}
               />

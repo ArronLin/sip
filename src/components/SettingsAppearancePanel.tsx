@@ -189,7 +189,7 @@ export function SettingsAppearanceSection() {
                 if (s().showVocab || s().showStats !== false) {
                   void openKnowledgeHub();
                 } else {
-                  void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                  void selectChannel({ mode: "qiaomu", label: "精选栏目" });
                 }
               }
             }}
@@ -207,7 +207,7 @@ export function SettingsAppearanceSection() {
                 if (s().showHighlights || s().showStats !== false) {
                   void openKnowledgeHub();
                 } else {
-                  void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                  void selectChannel({ mode: "qiaomu", label: "精选栏目" });
                 }
               }
             }}
@@ -225,7 +225,7 @@ export function SettingsAppearanceSection() {
                 if (s().showHighlights || s().showVocab) {
                   void openKnowledgeHub();
                 } else {
-                  void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                  void selectChannel({ mode: "qiaomu", label: "精选栏目" });
                 }
               }
             }}
@@ -240,7 +240,7 @@ export function SettingsAppearanceSection() {
               const next = !(s().showSocial !== false);
               void updateSipTypography({ showSocial: next });
               if (!next && activeChannel().mode === "social") {
-                void selectChannel({ mode: "qiaomu", label: "今日精选" });
+                void selectChannel({ mode: "qiaomu", label: "精选栏目" });
               }
             }}
           />

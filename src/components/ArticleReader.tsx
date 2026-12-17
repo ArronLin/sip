@@ -211,7 +211,7 @@ const articleContextMenu = () => [
   ...tools.filter(id=>id!=="read"&&prefs[id].enabled()).map(id=>({id,label:names[id]})),
 ];
 
-export function ArticleReader() {
+export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   const typoOpenAnchor = popupAnchor();
   const typoOpen = signal(false);
   const moreOpenAnchor = popupAnchor();
@@ -529,30 +529,45 @@ export function ArticleReader() {
   function toggleInlineAudio(url: string) {
     if (!player) {
       player = new AudioPlayer(url);
+      const owner = player;
       player.on("load", (l) => {
+        if (owner !== player) return;
         if (Number.isFinite(l.duration) && l.duration > 0) audioDur.set(l.duration);
       });
       player.on("buffer", (b) => {
-        if (audioWantPlaying()) audioBuffering.set(b.buffering);
+        if (owner !== player) return;
+        if (!audioWantPlaying()) {
+          audioBuffering.set(false);
+          if (owner.state === "playing") owner.pause();
+          return;
+        }
+        audioBuffering.set(b.buffering);
       });
       player.on("progress", (p) => {
+        if (owner !== player) return;
+        if (!audioWantPlaying()) {
+          audioBuffering.set(false);
+          if (owner.state === "playing") owner.pause();
+          return;
+        }
         const prev = audioTime();
         audioTime.set(p.currentTime);
         if (Number.isFinite(p.duration) && p.duration > 0) audioDur.set(p.duration);
         if (
-          audioWantPlaying() &&
-          (Math.abs(p.currentTime - audioAnchorSec) >= 0.04 ||
-            p.currentTime > prev + 0.01 ||
-            player?.state === "playing")
+          Math.abs(p.currentTime - audioAnchorSec) >= 0.04 ||
+          p.currentTime > prev + 0.01 ||
+          player?.state === "playing"
         ) {
           audioBuffering.set(false);
         }
       });
       player.on("end", () => {
+        if (owner !== player) return;
         audioWantPlaying.set(false);
         audioBuffering.set(false);
       });
       player.on("error", (err) => {
+        if (owner !== player) return;
         audioWantPlaying.set(false);
         audioBuffering.set(false);
         notify(`音频播放失败：${err.message ?? err.code}`, "error");
@@ -565,14 +580,18 @@ export function ArticleReader() {
       audioBuffering.set(false);
     } else {
       const req = ++audioReqId;
+      const target = player;
       audioAnchorSec = audioTime();
       audioWantPlaying.set(true);
       audioBuffering.set(true);
-      void player
+      void target
         .play()
         .then(() => {
-          if (req !== audioReqId || !audioWantPlaying()) return;
-          if (player?.state === "playing" && audioTime() > audioAnchorSec + 0.02) {
+          if (req !== audioReqId || !audioWantPlaying()) {
+            if (target === player) target.pause();
+            return;
+          }
+          if (target.state === "playing" && audioTime() > audioAnchorSec + 0.02) {
             audioBuffering.set(false);
           }
         })
@@ -870,7 +889,11 @@ export function ArticleReader() {
     }
   });
 
-  async function runArticleVideoGen(promptText: string, displayUserLabel?: string) {
+  async function runArticleVideoGen(
+    promptText: string,
+    displayUserLabel?: string,
+    extra?: { mode?: "create" | "restyle" | "refine"; sourceJobId?: string; refineInstruction?: string }
+  ) {
     const cleanPrompt = promptText.trim() || `请将《${displayTitle()}》做成一条通俗有洞见的知识讲解短视频`;
     if (articleVideoGen.busy()) return;
     const art = activeArticle();
@@ -890,6 +913,9 @@ export function ArticleReader() {
       sourceHtml: art?.contentHtml || "",
       contentKind: "article",
       images,
+      mode: extra?.mode,
+      sourceJobId: extra?.sourceJobId,
+      refineInstruction: extra?.refineInstruction,
       onOpen: () => {
         inspectorVisible.set(true);
         inspectorTab.set("ai");
@@ -1282,19 +1308,21 @@ export function ArticleReader() {
           }}
         >
         <View class="flex-row items-center gap-2 min-w-0">
-          <View
-            onPress={() => sidebarVisible.update((v) => !v)}
-            role="button"
-            tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起左侧栏" : "展开左侧栏")} />}
-            style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H, flexShrink: 0 }}
-            class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
-          >
-            <Ico
-              icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
-              size={15}
-              class="text-muted-foreground"
-            />
-          </View>
+          <If when={!props.hideSidebarToggle}>
+            <View
+              onPress={() => sidebarVisible.update((v) => !v)}
+              role="button"
+              tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起左侧栏" : "展开左侧栏")} />}
+              style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H, flexShrink: 0 }}
+              class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
+            >
+              <Ico
+                icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
+                size={15}
+                class="text-muted-foreground"
+              />
+            </View>
+          </If>
 
           <If when={isFromWalk()}>
             <WalkReturn />
@@ -3064,6 +3092,20 @@ export function ArticleReader() {
                                   markdown={() => turn().content}
                                   onRegenerateVideo={(p) =>
                                     void runArticleVideoGen(p, "换一种全新创意重做讲解视频")
+                                  }
+                                  onRestyleVideo={(v) =>
+                                    void runArticleVideoGen(
+                                      v.prompt || v.title,
+                                      "换一套视觉风格重绘讲解视频（复用原配音）",
+                                      { mode: "restyle", sourceJobId: v.id }
+                                    )
+                                  }
+                                  onRefineVideo={(v, instr) =>
+                                    void runArticleVideoGen(
+                                      v.prompt || v.title,
+                                      `精修讲解视频：${instr}`,
+                                      { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
+                                    )
                                   }
                                   onRedrawImage={handleRedrawArticleImage}
                                   onImageToVideo={handleArticleImageToVideo}

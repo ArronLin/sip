@@ -4,7 +4,7 @@
  * [POS]: Native Bilibili media & discovery backend in ext/sip-native, bridging Bilibili into Sip's MediaWorkspace (SubCast DB) with zero RSSHub dependency
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-use crate::http_client::client as shared_http_client;
+use crate::http_client::{client as shared_http_client, stream_client as shared_stream_client};
 use crate::state::SipState;
 use crate::wk_cookies;
 use anyhow::{Context, Result, anyhow};
@@ -21,6 +21,11 @@ use subcast_core::model::{Episode, Segment, Show, Transcript};
 pub const BILI_VIDEO_PREFIX: &str = "bili:";
 const BILI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const BILI_REFERER: &str = "https://www.bilibili.com/";
+const BILI_UPOS_MIRRORS: &[&str] = &[
+    "upos-sz-mirrorali.bilivideo.com",
+    "upos-sz-mirrorcos.bilivideo.com",
+    "upos-sz-estgcos.bilivideo.com",
+];
 
 const MIXIN_KEY_ENC_TAB: [usize; 32] = [
     46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19,
@@ -965,13 +970,140 @@ async fn fetch_video_cid_and_duration(bvid: &str) -> Result<(i64, Option<f64>)> 
     Ok((cid, dur))
 }
 
+fn is_upos_cdn_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h.starts_with("upos-") && (h.ends_with(".bilivideo.com") || h.ends_with(".bilivideo.cn"))
+}
+
+fn is_edge_or_pcdn_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "mcdn.bilivideo.cn"
+        || h.ends_with(".mcdn.bilivideo.cn")
+        || h == "szbdyd.com"
+        || h.ends_with(".szbdyd.com")
+        || (h.starts_with("cn-") && (h.ends_with(".bilivideo.com") || h.ends_with(".bilivideo.cn")))
+}
+
+fn rewrite_url_host(raw: &str, new_host: &str) -> Option<String> {
+    let mut parsed = reqwest::Url::parse(raw).ok()?;
+    parsed.set_host(Some(new_host)).ok()?;
+    Some(parsed.to_string())
+}
+
+fn collect_durl_urls(durl0: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(u) = durl0["url"].as_str().filter(|s| !s.is_empty()) {
+        out.push(u.to_string());
+    }
+    if let Some(backups) = durl0["backup_url"].as_array() {
+        for item in backups {
+            if let Some(u) = item.as_str().filter(|s| !s.is_empty()) {
+                out.push(u.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn collect_dash_urls(item: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(u) = item["baseUrl"]
+        .as_str()
+        .or_else(|| item["base_url"].as_str())
+        .filter(|s| !s.is_empty())
+    {
+        out.push(u.to_string());
+    }
+    if let Some(backups) = item["backupUrl"]
+        .as_array()
+        .or_else(|| item["backup_url"].as_array())
+    {
+        for b in backups {
+            if let Some(u) = b.as_str().filter(|s| !s.is_empty()) {
+                out.push(u.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Orders Bilibili CDN candidates to prefer official UPOS backbone mirrors and avoid
+/// flaky provincial edge/PCDN nodes (e.g. `cn-jsnt-ct-*`, `*.mcdn.bilivideo.cn`),
+/// synthesizing UPOS mirror fallbacks when Bilibili only returns an edge `upgcxcode` URL.
+pub(crate) fn build_ordered_cdn_candidates(raw_urls: &[String]) -> Vec<String> {
+    let mut upos = Vec::new();
+    let mut synthesized_upos = Vec::new();
+    let mut normal = Vec::new();
+    let mut edge = Vec::new();
+
+    for raw in raw_urls {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+            continue;
+        };
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        if is_upos_cdn_host(&host) {
+            upos.push(trimmed.to_string());
+        } else if is_edge_or_pcdn_host(&host) {
+            if parsed.path().contains("/upgcxcode/") {
+                for &mirror in BILI_UPOS_MIRRORS {
+                    if let Some(rewritten) = rewrite_url_host(trimmed, mirror) {
+                        synthesized_upos.push(rewritten);
+                    }
+                }
+            }
+            edge.push(trimmed.to_string());
+        } else {
+            normal.push(trimmed.to_string());
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::with_capacity(
+        upos.len() + synthesized_upos.len() + normal.len() + edge.len(),
+    );
+    for url in upos
+        .into_iter()
+        .chain(synthesized_upos)
+        .chain(normal)
+        .chain(edge)
+    {
+        if seen.insert(url.clone()) {
+            ordered.push(url);
+        }
+    }
+    ordered
+}
+
+async fn probe_bili_media_url(url: &str) -> bool {
+    let client = shared_stream_client();
+    let resp = client
+        .get(url)
+        .header("User-Agent", BILI_UA)
+        .header("Referer", BILI_REFERER)
+        .header("Origin", "https://www.bilibili.com")
+        .header("Range", "bytes=0-1")
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await;
+    match resp {
+        Ok(r) => r.status().is_success() || r.status().as_u16() == 206,
+        Err(_) => false,
+    }
+}
+
 pub async fn resolve_video_stream(state: &SipState, video_id: &str) -> Result<Value> {
     let bvid = strip_bili_video_id(video_id)
         .ok_or_else(|| anyhow!("无效的 B 站视频 ID：{video_id}"))?;
     let (cid, duration) = fetch_video_cid_and_duration(bvid).await?;
 
-    // Try progressive HTML5 MP4 (720p/1080p) first for direct native <Video> playback
+    // Try progressive HTML5 MP4 (720p/1080p) first, then standard PC durl (which also returns backup_url UPOS mirrors).
+    // Probe candidates in UPOS-first order so dead provincial edge/PCDN nodes never get handed to the player.
     let mut raw_url: Option<String> = None;
+    let mut first_fallback: Option<String> = None;
     for params in [
         vec![
             ("bvid", bvid.to_string()),
@@ -990,15 +1122,25 @@ pub async fn resolve_video_stream(state: &SipState, video_id: &str) -> Result<Va
     ] {
         if let Ok(resp) = bili_wbi_get("https://api.bilibili.com/x/player/wbi/playurl", &params).await {
             if resp["code"].as_i64() == Some(0) {
-                if let Some(u) = resp["data"]["durl"][0]["url"].as_str().filter(|s| !s.is_empty()) {
-                    raw_url = Some(u.to_string());
+                let raw_candidates = collect_durl_urls(&resp["data"]["durl"][0]);
+                let ordered = build_ordered_cdn_candidates(&raw_candidates);
+                if first_fallback.is_none() {
+                    first_fallback = ordered.first().cloned();
+                }
+                for cand in ordered.iter().take(5) {
+                    if probe_bili_media_url(cand).await {
+                        raw_url = Some(cand.clone());
+                        break;
+                    }
+                }
+                if raw_url.is_some() {
                     break;
                 }
             }
         }
     }
 
-    let raw = raw_url.ok_or_else(|| {
+    let raw = raw_url.or(first_fallback).ok_or_else(|| {
         anyhow!(
             "未能解析该 B 站视频播放流{}",
             if !wk_cookies::bilibili_signed_in() {
@@ -1119,7 +1261,7 @@ pub async fn download_audio_for_asr(video_id: &str, dest: &Path) -> Result<()> {
         .ok_or_else(|| anyhow!("无效的 B 站视频 ID：{video_id}"))?;
     let (cid, _) = fetch_video_cid_and_duration(bvid).await?;
 
-    let mut media_url: Option<String> = None;
+    let mut raw_candidates: Vec<String> = Vec::new();
     if let Ok(resp) = bili_wbi_get(
         "https://api.bilibili.com/x/player/wbi/playurl",
         &[
@@ -1134,20 +1276,17 @@ pub async fn download_audio_for_asr(video_id: &str, dest: &Path) -> Result<()> {
         if resp["code"].as_i64() == Some(0) {
             if let Some(audios) = resp["data"]["dash"]["audio"].as_array() {
                 // Pick smallest/fastest audio track (around 64-128kbps is ideal for ASR)
-                let best = audios
+                if let Some(best) = audios
                     .iter()
-                    .min_by_key(|a| a["bandwidth"].as_i64().unwrap_or(i64::MAX));
-                if let Some(u) = best
-                    .and_then(|a| a["baseUrl"].as_str().or_else(|| a["base_url"].as_str()))
-                    .filter(|s| !s.is_empty())
+                    .min_by_key(|a| a["bandwidth"].as_i64().unwrap_or(i64::MAX))
                 {
-                    media_url = Some(u.to_string());
+                    raw_candidates.extend(collect_dash_urls(best));
                 }
             }
         }
     }
 
-    if media_url.is_none() {
+    if raw_candidates.is_empty() {
         if let Ok(resp) = bili_wbi_get(
             "https://api.bilibili.com/x/player/wbi/playurl",
             &[
@@ -1161,33 +1300,56 @@ pub async fn download_audio_for_asr(video_id: &str, dest: &Path) -> Result<()> {
         .await
         {
             if resp["code"].as_i64() == Some(0) {
-                if let Some(u) = resp["data"]["durl"][0]["url"].as_str().filter(|s| !s.is_empty()) {
-                    media_url = Some(u.to_string());
-                }
+                raw_candidates.extend(collect_durl_urls(&resp["data"]["durl"][0]));
             }
         }
     }
 
-    let url = media_url.ok_or_else(|| anyhow!("未能获取该 B 站视频的音频流用于转写"))?;
-    let client = shared_http_client();
-    let mut req = client
-        .get(&url)
-        .header("User-Agent", BILI_UA)
-        .header("Referer", BILI_REFERER)
-        .timeout(Duration::from_secs(300));
-    if let Some(cookie) = effective_cookie_header().await {
-        req = req.header("Cookie", cookie);
+    let candidates = build_ordered_cdn_candidates(&raw_candidates);
+    if candidates.is_empty() {
+        return Err(anyhow!("未能获取该 B 站视频的音频流用于转写"));
     }
-    let resp = req.send().await.context("下载 B 站音频流失败")?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("下载 B 站音频流返回 HTTP {}", resp.status().as_u16()));
+
+    let client = shared_stream_client();
+    let cookie = effective_cookie_header().await;
+    let mut last_err: Option<anyhow::Error> = None;
+
+    for url in candidates.iter().take(6) {
+        let mut req = client
+            .get(url)
+            .header("User-Agent", BILI_UA)
+            .header("Referer", BILI_REFERER)
+            .header("Origin", "https://www.bilibili.com")
+            .timeout(Duration::from_secs(300));
+        if let Some(ref c) = cookie {
+            req = req.header("Cookie", c.as_str());
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) if !bytes.is_empty() => {
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(dest, &bytes)?;
+                    return Ok(());
+                }
+                Ok(_) => {
+                    last_err = Some(anyhow!("下载 B 站音频流返回空内容"));
+                }
+                Err(e) => {
+                    last_err = Some(anyhow!("读取 B 站音频流失败：{e}"));
+                }
+            },
+            Ok(resp) => {
+                last_err = Some(anyhow!("下载 B 站音频流返回 HTTP {}", resp.status().as_u16()));
+            }
+            Err(e) => {
+                last_err = Some(anyhow!("下载 B 站音频流失败：{e}"));
+            }
+        }
     }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let bytes = resp.bytes().await?;
-    std::fs::write(dest, &bytes)?;
-    Ok(())
+
+    Err(last_err.unwrap_or_else(|| anyhow!("下载 B 站音频流失败")))
 }
 
 #[cfg(test)]
@@ -1232,5 +1394,20 @@ mod tests {
         assert!(is_bilibili_media_input("https://b23.tv/abc123"));
         assert_eq!(parse_duration_text("12:34"), Some(754));
         assert_eq!(parse_duration_text("1:02:03"), Some(3723));
+    }
+
+    #[test]
+    fn orders_upos_mirrors_before_edge_and_synthesizes_upos_for_edge_only() {
+        let edge = "https://cn-jsnt-ct-01-07.bilivideo.com/upgcxcode/70/49/44500124970/44500124970-1-160.mp4?e=abc".to_string();
+        let upos = "https://upos-sz-estgcos.bilivideo.com/upgcxcode/70/49/44500124970/44500124970-1-160.mp4?e=abc".to_string();
+
+        let with_backup = build_ordered_cdn_candidates(&[edge.clone(), upos.clone()]);
+        assert_eq!(with_backup[0], upos);
+        assert!(with_backup.iter().any(|u| u.contains("upos-sz-mirrorali.bilivideo.com")));
+        assert_eq!(with_backup.last().unwrap(), &edge);
+
+        let edge_only = build_ordered_cdn_candidates(&[edge.clone()]);
+        assert!(edge_only[0].starts_with("https://upos-sz-mirrorali.bilivideo.com/upgcxcode/"));
+        assert_eq!(edge_only.last().unwrap(), &edge);
     }
 }

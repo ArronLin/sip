@@ -4,6 +4,7 @@
  * [POS]: Bidirectional WebDAV book library synchronization engine syncing books, covers, progress, bookmarks, highlights, AI chats, and drafts with zero-conflict semantic merging and on-demand cloud downloads
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+use crate::app_sync::{self, AppSyncReport, AppSyncScopes};
 use crate::book_db::{
     sha256_bytes, supported_book_format, BookBookmark, BookChatSession, BookDb, BookItem,
 };
@@ -82,6 +83,8 @@ pub struct WebDavConfig {
     pub last_sync_error: String,
     #[serde(default)]
     pub last_index_etag: String,
+    #[serde(default)]
+    pub scopes: AppSyncScopes,
 }
 
 impl Default for WebDavConfig {
@@ -103,6 +106,7 @@ impl Default for WebDavConfig {
             last_sync_summary: String::new(),
             last_sync_error: String::new(),
             last_index_etag: String::new(),
+            scopes: AppSyncScopes::default(),
         }
     }
 }
@@ -130,6 +134,8 @@ pub struct WebDavSyncReport {
     pub discovered_remote: usize,
     pub updated_states: usize,
     pub deleted_books: usize,
+    #[serde(default)]
+    pub app: AppSyncReport,
     pub synced_at: i64,
     pub summary: String,
 }
@@ -145,6 +151,8 @@ struct RemoteIndex {
     books: HashMap<String, RemoteIndexEntry>,
     #[serde(default)]
     deleted_books: HashMap<String, i64>,
+    #[serde(default)]
+    app_revision: i64,
 }
 
 fn default_index_version() -> u32 {
@@ -361,6 +369,11 @@ pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
             cfg.last_remote_scan_at = 0;
         }
     }
+    if let Some(scopes_val) = payload.get("scopes") {
+        if let Ok(parsed) = serde_json::from_value::<AppSyncScopes>(scopes_val.clone()) {
+            cfg.scopes = parsed;
+        }
+    }
     if let Some(pw) = payload.get("password").and_then(Value::as_str) {
         if !pw.is_empty() {
             state.set_local_api_key(WEBDAV_PASSWORD_KEY, pw)?;
@@ -383,6 +396,7 @@ pub fn webdav_save_config(state: &SipState, payload: &Value) -> Result<Value> {
         cfg.last_remote_scan_at = 0;
         cfg.last_sync_error.clear();
         let _ = state.book_db.lock().set_kv(WEBDAV_SYNC_MARKS_KEY, "{}");
+        app_sync::clear_app_sync_marks(state);
     }
 
     {
@@ -925,13 +939,25 @@ pub async fn run_sync_with_client(
     force_scan: bool,
 ) -> Result<WebDavSyncReport> {
     let now = chrono::Utc::now().timestamp_millis();
-    let local_dirty = state.book_db.lock().sync_dirty_at() > cfg.last_sync_at;
-    let should_scan_remote_root = force_scan
-        || cfg.last_remote_scan_at == 0
-        || (now - cfg.last_remote_scan_at) >= REMOTE_SCAN_INTERVAL_MS;
+    let mut report = WebDavSyncReport {
+        synced_at: now,
+        ..Default::default()
+    };
 
-    // Fast path: 1 HEAD request when idle and nothing changed locally
-    if !force_scan && !local_dirty && !should_scan_remote_root && !cfg.last_index_etag.is_empty() {
+    let books_local_dirty = cfg.scopes.books && state.book_db.lock().sync_dirty_at() > cfg.last_sync_at;
+    let should_scan_remote_root = cfg.scopes.books
+        && (force_scan
+            || cfg.last_remote_scan_at == 0
+            || (now - cfg.last_remote_scan_at) >= REMOTE_SCAN_INTERVAL_MS);
+    let app_local_dirty = app_sync::local_app_dirty(state, &cfg.scopes);
+
+    // Unified 1-HEAD fast path when both books and all enabled app domains are clean locally
+    if !force_scan
+        && !books_local_dirty
+        && !app_local_dirty
+        && !should_scan_remote_root
+        && !cfg.last_index_etag.is_empty()
+    {
         if let Ok(Some(head)) = client.head(INDEX_PATH).await {
             if head.etag.as_deref() == Some(cfg.last_index_etag.as_str()) {
                 cfg.last_sync_at = now;
@@ -943,6 +969,74 @@ pub async fn run_sync_with_client(
                     summary: "已是最新".to_string(),
                     ..Default::default()
                 });
+            }
+        }
+    }
+
+    let mut books_up_to_date = true;
+    if cfg.scopes.books {
+        books_up_to_date = run_books_sync_phase(state, client, &mut cfg, force_scan, now, &mut report).await?;
+    }
+
+    let app_report = app_sync::sync_all_domains(state, client, &cfg.scopes, force_scan).await?;
+    let app_had_activity = app_report.any_activity();
+    let app_pushed = app_report.any_pushed;
+    report.app = app_report;
+    report.up_to_date = books_up_to_date && !app_had_activity;
+    report.summary = format_report_summary(&report);
+
+    // Bump index.json app_revision when any app domain pushed changes so other devices invalidate their 1-HEAD fast path
+    if app_pushed {
+        let mut idx = match client.get_bytes(INDEX_PATH).await? {
+            Some((bytes, _)) if !bytes.is_empty() => {
+                serde_json::from_slice::<RemoteIndex>(&bytes).unwrap_or_default()
+            }
+            _ => RemoteIndex::default(),
+        };
+        idx.app_revision = now;
+        idx.updated_at = idx.updated_at.max(now);
+        let bytes = serde_json::to_vec(&idx)?;
+        if let Some(et) = client
+            .put_bytes(INDEX_PATH, bytes, "application/json; charset=utf-8")
+            .await?
+        {
+            cfg.last_index_etag = et;
+        } else if let Ok(Some(h)) = client.head(INDEX_PATH).await {
+            if let Some(et) = h.etag {
+                cfg.last_index_etag = et;
+            }
+        }
+    }
+
+    cfg.last_sync_at = now;
+    cfg.last_sync_summary = report.summary.clone();
+    cfg.last_sync_error.clear();
+    {
+        let db = state.book_db.lock();
+        save_config(&db, &cfg)?;
+    }
+
+    Ok(report)
+}
+
+async fn run_books_sync_phase(
+    state: &SipState,
+    client: &SyncTransport,
+    cfg: &mut WebDavConfig,
+    force_scan: bool,
+    now: i64,
+    report: &mut WebDavSyncReport,
+) -> Result<bool> {
+    let local_dirty = state.book_db.lock().sync_dirty_at() > cfg.last_sync_at;
+    let should_scan_remote_root = force_scan
+        || cfg.last_remote_scan_at == 0
+        || (now - cfg.last_remote_scan_at) >= REMOTE_SCAN_INTERVAL_MS;
+
+    // Fast path: 1 HEAD request when idle and nothing changed locally
+    if !force_scan && !local_dirty && !should_scan_remote_root && !cfg.last_index_etag.is_empty() {
+        if let Ok(Some(head)) = client.head(INDEX_PATH).await {
+            if head.etag.as_deref() == Some(cfg.last_index_etag.as_str()) {
+                return Ok(true);
             }
         }
     }
@@ -971,11 +1065,6 @@ pub async fn run_sync_with_client(
     };
 
     let mut sync_marks = load_sync_marks(&state.book_db.lock());
-
-    let mut report = WebDavSyncReport {
-        synced_at: now,
-        ..Default::default()
-    };
     let mut index_dirty = false;
 
     // 1. Reconcile book deletion tombstones
@@ -1549,28 +1638,28 @@ pub async fn run_sync_with_client(
         }
     }
 
-    report.summary = format_report_summary(&report);
-    cfg.last_sync_at = now;
-    cfg.last_sync_summary = report.summary.clone();
-    cfg.last_sync_error.clear();
     cfg.last_index_etag = current_etag;
     {
         let db = state.book_db.lock();
-        save_config(&db, &cfg)?;
         let _ = save_sync_marks(&db, &sync_marks);
         db.clear_sync_dirty();
     }
 
-    Ok(report)
+    let books_changed = report.uploaded_books > 0
+        || report.downloaded_books > 0
+        || report.cloud_added > 0
+        || report.updated_states > 0
+        || report.deleted_books > 0;
+    Ok(!books_changed)
 }
 
 fn format_report_summary(r: &WebDavSyncReport) -> String {
     let mut parts = Vec::new();
     if r.uploaded_books > 0 {
-        parts.push(format!("上传 {} 本", r.uploaded_books));
+        parts.push(format!("上传 {} 本书", r.uploaded_books));
     }
     if r.downloaded_books > 0 {
-        parts.push(format!("下载 {} 本", r.downloaded_books));
+        parts.push(format!("下载 {} 本书", r.downloaded_books));
     }
     if r.cloud_added > 0 {
         parts.push(format!("新增云端书 {} 本", r.cloud_added));
@@ -1579,8 +1668,9 @@ fn format_report_summary(r: &WebDavSyncReport) -> String {
         parts.push(format!("合并 {} 本进度与笔记", r.updated_states));
     }
     if r.deleted_books > 0 {
-        parts.push(format!("清理 {} 本", r.deleted_books));
+        parts.push(format!("清理 {} 本书", r.deleted_books));
     }
+    parts.extend(r.app.format_parts());
     if parts.is_empty() {
         "已是最新".to_string()
     } else {

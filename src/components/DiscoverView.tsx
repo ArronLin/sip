@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 本地音视频导入提示从 Finder 复制路径。显示任务操作。recognition 选择本机模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, SettingsObsidianPanel, PreviewDrawer, JikeFollowsDialog, Icons, format utilities
+ * [INPUT]: 使用指南通过 activeChannel.tab 直达博客、音视频与图书。 本地音视频导入提示从 Finder 复制路径。显示任务操作。recognition 选择本机模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, SettingsObsidianPanel, PreviewDrawer, JikeFollowsDialog, Icons, format utilities
  * [OUTPUT]: exports DiscoverView clean bookstore-style scrollable discovery page (in-place category & preview browsing with back breadcrumb, Readwise X leaderboard shelf & full tab, X / Weibo / Jike / Zhihu login prompts + Weibo / Jike / Zhihu follows batch import, adaptive catalogs, live YouTube/Apple Podcasts search)
  * [POS]: Full-width Studio view inside SipShell reachable from Sidebar「探索发现」、专栏管理或「+」icon
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -115,8 +115,8 @@ export function DiscoverView() {
   const activeTab = signal<DiscoverTab>(initialReturn?.tab ?? "overview");
   effect(() => {
     const ch = activeChannel();
-    if (ch.mode === "discover" && ch.tab === "books") {
-      activeTab.set("books");
+    if (ch.mode === "discover" && (ch.tab === "books" || ch.tab === "blogs" || ch.tab === "media")) {
+      activeTab.set(ch.tab);
     } else if (ch.mode === "discover" && ch.tab === "social" && sipSettings().showSocial !== false) {
       activeTab.set("social");
     } else if (ch.mode === "discover" && ch.tab === "qiaomu") {
@@ -1648,7 +1648,7 @@ export function DiscoverView() {
 
               {/* ── TAB 2: 视频与播客 (YouTube/B站 Hub + SubCast 4-Column Cover Grid) ─ */}
               <If when={(trimmedQuery() === "" || isPastedLink()) && activeTab() === "media"}>
-                <View class="flex-col gap-5">
+                <View testID="discover-media-tab" class="flex-col gap-5">
                   <VideoPlatformHub
                     onPreviewChannel={(url, title) =>
                       previewTarget.set({
@@ -2271,7 +2271,7 @@ export function DiscoverView() {
 
               {/* ── TAB 5: 独立博客目录 ──────────────────────────────────────────── */}
               <If when={(trimmedQuery() === "" || isPastedLink()) && activeTab() === "blogs"}>
-                <View class="flex-col gap-2.5">
+                <View testID="discover-blogs-tab" class="flex-col gap-2.5">
                   <Each of={chunkRows(blogItems(), 2)}>
                     {(row) => (
                       <View class="flex-row gap-3">

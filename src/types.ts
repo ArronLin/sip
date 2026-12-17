@@ -84,6 +84,8 @@ export interface QiaomuSource {
   enabled: boolean;
   subscribed?: boolean;
   divider: string;
+  unreadCount?: number;
+  latestPublishedTs?: number;
 }
 
 export interface PersonalFeed {
@@ -1070,6 +1072,31 @@ export interface DetectedCloudFolder {
   bookCount: number;
 }
 
+export interface AppSyncScopes {
+  books: boolean;
+  subscriptions: boolean;
+  mediaShows: boolean;
+  readingState: boolean;
+  highlights: boolean;
+  vocab: boolean;
+  memory: boolean;
+}
+
+export interface AppSyncReport {
+  subscriptionsSynced: number;
+  mediaShowsSynced: number;
+  readingStateSynced: number;
+  highlightsSynced: number;
+  vocabSynced: number;
+  memorySynced: boolean;
+  subscriptionsChangedLocal: boolean;
+  mediaShowsChangedLocal: boolean;
+  readingStateChangedLocal: boolean;
+  highlightsChangedLocal: boolean;
+  vocabChangedLocal: boolean;
+  memoryChangedLocal: boolean;
+}
+
 export interface WebDavConfig {
   enabled: boolean;
   mode: BookSyncMode | string;
@@ -1087,6 +1114,7 @@ export interface WebDavConfig {
   lastSyncSummary: string;
   lastSyncError: string;
   lastIndexEtag: string;
+  scopes?: AppSyncScopes;
 }
 
 export interface WebDavStatus {
@@ -1107,6 +1135,7 @@ export interface WebDavSyncReport {
   discoveredRemote: number;
   updatedStates: number;
   deletedBooks: number;
+  app?: AppSyncReport;
   syncedAt: number;
   summary: string;
 }
@@ -1394,6 +1423,64 @@ export interface RecommendFeedPayload {
   computedMs: number;
   poolSize?: number;
   cycled?: boolean;
+}
+
+export interface BriefingDeepItem {
+  id: string;
+  title: string;
+  titleOrig?: string | null;
+  sourceId: string;
+  sourceName: string;
+  tag: string;
+  slotNote: string;
+  minutes: number;
+  hook: string;
+  why: string;
+  image?: string | null;
+  isRead: boolean;
+  isExternal?: boolean;
+  publishedTs: number;
+}
+
+export interface BriefingQuickItem {
+  id: string;
+  articleIds: string[];
+  group: string;
+  headline: string;
+  headlineOrig?: string | null;
+  summary: string;
+  image?: string | null;
+  sources: string[];
+  mergedCount: number;
+  isRead: boolean;
+  isExternal?: boolean;
+  publishedTs: number;
+}
+
+export interface BriefingHotItem {
+  id: string;
+  headline: string;
+  headlineOrig?: string | null;
+  sourceName: string;
+  publishedTs: number;
+}
+
+export interface DailyBriefingPayload {
+  date: string;
+  weekday: string;
+  issueNumber: number;
+  headline: string;
+  subhead: string;
+  scannedCount: number;
+  newsletterCount?: number;
+  generatedByAi: boolean;
+  modelName?: string | null;
+  aiError?: string | null;
+  profileSummary: string;
+  deepReads: BriefingDeepItem[];
+  briefs: BriefingQuickItem[];
+  hotNews?: BriefingHotItem[];
+  availableDates?: string[];
 }
 
 export interface XSyncAccount {

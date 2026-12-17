@@ -47,6 +47,10 @@ pub struct QiaomuSource {
     #[serde(default = "default_true")]
     pub subscribed: bool,
     pub divider: String,
+    #[serde(default)]
+    pub unread_count: i64,
+    #[serde(default)]
+    pub latest_published_ts: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -679,6 +683,12 @@ impl RssDb {
                 source_mode TEXT NOT NULL DEFAULT 'cloud',
                 fetched_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS rss_sync_tombstones (
+                scope TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL,
+                PRIMARY KEY (scope, item_id)
+            );
             ",
         )?;
         crate::activity_history::ensure_schema(&conn)?;
@@ -887,12 +897,17 @@ impl RssDb {
     }
 
     pub fn save_sip_settings(&self, s: &SipSettings) -> Result<()> {
+        let prev_memory = self.get_sip_settings().ai_memory_markdown;
         let json = serde_json::to_string(s)?;
         self.conn.execute(
             "INSERT INTO kv_settings(key, value) VALUES('sip_settings', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
         )?;
+        if s.ai_memory_markdown != prev_memory {
+            let now = chrono::Utc::now().timestamp_millis();
+            let _ = self.set_kv("ai_memory_updated_at", &now.to_string());
+        }
         Ok(())
     }
 
@@ -903,6 +918,20 @@ impl RssDb {
             })
             .optional()
             .unwrap_or(None)
+    }
+
+    pub fn list_kv_keys_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let pattern = format!("{prefix}%");
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT key FROM kv_settings WHERE key LIKE ?1 ORDER BY key ASC")
+        else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![pattern], |r| r.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
     }
 
     pub fn set_kv(&self, key: &str, value: &str) -> Result<()> {
@@ -967,17 +996,30 @@ impl RssDb {
 
     pub fn list_qiaomu_sources(&self) -> Result<Vec<QiaomuSource>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,
-                    COALESCE(NULLIF(custom_name,''), name) AS display_name,
-                    name AS original_name,
-                    COALESCE(custom_name, '') AS custom_name,
-                    COALESCE(group_name, '') AS group_name,
-                    category,
-                    site_url,
-                    enabled,
-                    COALESCE(subscribed, 1) AS subscribed,
-                    divider
-             FROM qiaomu_sources WHERE enabled = 1 ORDER BY divider, display_name",
+            "SELECT q.id,
+                    COALESCE(NULLIF(q.custom_name,''), q.name) AS display_name,
+                    q.name AS original_name,
+                    COALESCE(q.custom_name, '') AS custom_name,
+                    COALESCE(q.group_name, '') AS group_name,
+                    q.category,
+                    q.site_url,
+                    q.enabled,
+                    COALESCE(q.subscribed, 1) AS subscribed,
+                    q.divider,
+                    COALESCE(s.unread_count, 0) AS unread_count,
+                    COALESCE(s.latest_ts, 0) AS latest_published_ts
+             FROM qiaomu_sources q
+             LEFT JOIN (
+               SELECT a.source_id,
+                      COALESCE(MAX(a.published_ts), 0) AS latest_ts,
+                      SUM(CASE WHEN r.article_id IS NULL THEN 1 ELSE 0 END) AS unread_count
+               FROM articles a
+               LEFT JOIN read_state r ON r.article_id = a.id
+               WHERE a.origin = 'qiaomu'
+               GROUP BY a.source_id
+             ) s ON s.source_id = q.id
+             WHERE q.enabled = 1
+             ORDER BY q.divider, display_name",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(QiaomuSource {
@@ -991,6 +1033,8 @@ impl RssDb {
                 enabled: r.get::<_, i32>(7)? != 0,
                 subscribed: r.get::<_, i32>(8)? != 0,
                 divider: r.get(9)?,
+                unread_count: r.get(10)?,
+                latest_published_ts: r.get(11)?,
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
@@ -1089,14 +1133,33 @@ impl RssDb {
             return Ok(());
         }
         if delete {
+            let now = chrono::Utc::now().timestamp_millis();
             let tx = self.conn.unchecked_transaction()?;
             for id in ids {
+                let url_opt: Option<String> = tx
+                    .query_row("SELECT url FROM personal_feeds WHERE id = ?1", params![id], |r| r.get(0))
+                    .optional()?;
                 tx.execute(
                     "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
                      AND id NOT IN (SELECT article_id FROM bookmarks)",
                     params![id],
                 )?;
                 tx.execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
+                tx.execute(
+                    "INSERT INTO rss_sync_tombstones(scope, item_id, deleted_at) VALUES('feed', ?1, ?2)
+                     ON CONFLICT(scope, item_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)",
+                    params![id, now],
+                )?;
+                if let Some(url) = url_opt {
+                    let norm = url.trim().to_ascii_lowercase();
+                    if !norm.is_empty() {
+                        tx.execute(
+                            "INSERT INTO rss_sync_tombstones(scope, item_id, deleted_at) VALUES('feed_url', ?1, ?2)
+                             ON CONFLICT(scope, item_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)",
+                            params![norm, now],
+                        )?;
+                    }
+                }
             }
             tx.commit()?;
             return Ok(());
@@ -1167,6 +1230,17 @@ impl RssDb {
             if !g.is_empty() {
                 folders_to_create.push(g.to_string());
             }
+            let _ = tx.execute(
+                "DELETE FROM rss_sync_tombstones WHERE scope = 'feed' AND item_id = ?1",
+                params![feed.id],
+            );
+            let norm_url = feed.url.trim().to_ascii_lowercase();
+            if !norm_url.is_empty() {
+                let _ = tx.execute(
+                    "DELETE FROM rss_sync_tombstones WHERE scope = 'feed_url' AND item_id = ?1",
+                    params![norm_url],
+                );
+            }
             restored += 1;
         }
         tx.commit()?;
@@ -1212,6 +1286,11 @@ impl RssDb {
                 created_at
             ],
         )?;
+        let _ = self.clear_sync_tombstone("feed", &feed.id);
+        let norm_url = feed.url.trim().to_ascii_lowercase();
+        if !norm_url.is_empty() {
+            let _ = self.clear_sync_tombstone("feed_url", &norm_url);
+        }
         Ok(())
     }
 
@@ -1533,6 +1612,11 @@ impl RssDb {
     }
 
     pub fn delete_personal_feed(&self, id: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let url_opt: Option<String> = self
+            .conn
+            .query_row("SELECT url FROM personal_feeds WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
         // Keep bookmarked articles intact; prune non-bookmarked entries of this feed
         self.conn.execute(
             "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
@@ -1541,6 +1625,13 @@ impl RssDb {
         )?;
         self.conn
             .execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
+        let _ = self.record_sync_tombstone("feed", id, now);
+        if let Some(url) = url_opt {
+            let norm = url.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                let _ = self.record_sync_tombstone("feed_url", &norm, now);
+            }
+        }
         Ok(())
     }
 
@@ -2016,15 +2107,17 @@ impl RssDb {
     }
 
     pub fn set_bookmark(&self, id: &str, bookmarked: bool) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
         if bookmarked {
-            let now = chrono::Utc::now().timestamp_millis();
             self.conn.execute(
                 "INSERT OR REPLACE INTO bookmarks(article_id, saved_at) VALUES(?1, ?2)",
                 params![id, now],
             )?;
+            let _ = self.clear_sync_tombstone("bookmark", id);
         } else {
             self.conn
                 .execute("DELETE FROM bookmarks WHERE article_id = ?1", params![id])?;
+            let _ = self.record_sync_tombstone("bookmark", id, now);
         }
         Ok(())
     }
@@ -2059,6 +2152,7 @@ impl RssDb {
                 h.external_id
             ],
         )?;
+        let _ = self.clear_sync_tombstone("highlight", &h.id);
         Ok(())
     }
 
@@ -2301,8 +2395,10 @@ impl RssDb {
     }
 
     pub fn delete_highlight(&self, id: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
         self.conn
             .execute("DELETE FROM highlights WHERE id = ?1", params![id])?;
+        let _ = self.record_sync_tombstone("highlight", id, now);
         Ok(())
     }
 
@@ -2472,15 +2568,341 @@ impl RssDb {
             "INSERT OR REPLACE INTO known_words (lemma, created_at) VALUES (?1, ?2)",
             params![clean, now],
         )?;
+        let _ = self.clear_sync_tombstone("known_word", &clean);
         Ok(())
     }
 
     pub fn remove_known_word(&self, lemma: &str) -> Result<()> {
         let clean = lemma.trim().to_ascii_lowercase();
+        let now = chrono::Utc::now().timestamp_millis();
+        self.conn
+            .execute("DELETE FROM known_words WHERE lemma = ?1", params![clean])?;
+        if !clean.is_empty() {
+            let _ = self.record_sync_tombstone("known_word", &clean, now);
+        }
+        Ok(())
+    }
+
+    // ── Full-App Multi-Device Sync Helpers ──────────────────────────────────
+
+    pub fn record_sync_tombstone(&self, scope: &str, item_id: &str, deleted_at: i64) -> Result<()> {
+        if item_id.trim().is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO rss_sync_tombstones(scope, item_id, deleted_at) VALUES(?1, ?2, ?3)
+             ON CONFLICT(scope, item_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)",
+            params![scope, item_id, deleted_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_sync_tombstone(&self, scope: &str, item_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM rss_sync_tombstones WHERE scope = ?1 AND item_id = ?2",
+            params![scope, item_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_sync_tombstones(&self, scope: &str) -> HashMap<String, i64> {
+        let mut out = HashMap::new();
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT item_id, deleted_at FROM rss_sync_tombstones WHERE scope = ?1")
+        else {
+            return out;
+        };
+        let Ok(rows) = stmt.query_map(params![scope], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) else {
+            return out;
+        };
+        for row in rows.flatten() {
+            out.insert(row.0, row.1);
+        }
+        out
+    }
+
+    pub fn merge_sync_tombstones(&self, scope: &str, map: &HashMap<String, i64>) -> Result<()> {
+        if map.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, ts) in map {
+            if id.trim().is_empty() {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO rss_sync_tombstones(scope, item_id, deleted_at) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(scope, item_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)",
+                params![scope, id, ts],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_qiaomu_source_overrides(&self) -> Result<Vec<SyncedQiaomuOverride>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, COALESCE(subscribed, 1), COALESCE(custom_name, ''), COALESCE(group_name, ''), COALESCE(updated_at, 0)
+             FROM qiaomu_sources",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SyncedQiaomuOverride {
+                id: r.get(0)?,
+                subscribed: r.get::<_, i64>(1)? != 0,
+                custom_name: r.get(2)?,
+                group_name: r.get(3)?,
+                updated_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn apply_qiaomu_source_override(&self, o: &SyncedQiaomuOverride) -> Result<()> {
+        let updated = self.conn.execute(
+            "UPDATE qiaomu_sources
+             SET subscribed = ?2, custom_name = ?3, group_name = ?4, updated_at = ?5
+             WHERE id = ?1",
+            params![
+                o.id,
+                if o.subscribed { 1_i64 } else { 0_i64 },
+                o.custom_name,
+                o.group_name,
+                o.updated_at
+            ],
+        )?;
+        if updated == 0 {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO qiaomu_sources(id, name, category, enabled, divider, updated_at, subscribed, custom_name, group_name)
+                 VALUES(?1, ?2, '', 1, '博客与资讯', ?3, ?4, ?5, ?6)",
+                params![
+                    o.id,
+                    if o.custom_name.is_empty() { o.id.as_str() } else { o.custom_name.as_str() },
+                    o.updated_at,
+                    if o.subscribed { 1_i64 } else { 0_i64 },
+                    o.custom_name,
+                    o.group_name
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn upsert_personal_feed_raw(&self, f: &PersonalFeed) -> Result<()> {
+        let kind = if f.feed_kind.trim().is_empty() {
+            "rss"
+        } else {
+            f.feed_kind.as_str()
+        };
+        self.conn.execute(
+            "INSERT INTO personal_feeds(id, title, url, group_name, site_url, updated_at, last_error, feed_kind, platform, handle, avatar_url, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(url) DO UPDATE SET
+               title = excluded.title,
+               group_name = excluded.group_name,
+               site_url = COALESCE(excluded.site_url, personal_feeds.site_url),
+               updated_at = MAX(personal_feeds.updated_at, excluded.updated_at),
+               feed_kind = CASE WHEN excluded.feed_kind != '' THEN excluded.feed_kind ELSE personal_feeds.feed_kind END,
+               platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE personal_feeds.platform END,
+               handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE personal_feeds.handle END,
+               avatar_url = COALESCE(excluded.avatar_url, personal_feeds.avatar_url),
+               created_at = CASE WHEN personal_feeds.created_at > 0 THEN personal_feeds.created_at ELSE excluded.created_at END",
+            params![
+                f.id,
+                f.title,
+                f.url,
+                f.group_name.trim(),
+                f.site_url,
+                f.updated_at,
+                kind,
+                f.platform,
+                f.handle,
+                f.avatar_url,
+                f.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_personal_feed_raw(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
+             AND id NOT IN (SELECT article_id FROM bookmarks)",
+            params![id],
+        )?;
+        self.conn
+            .execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn list_all_read_state_recent(&self, min_ts: i64, limit: usize) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT article_id, read_at FROM read_state
+             WHERE read_at >= ?1
+             ORDER BY read_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![min_ts, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_read_state_batch(&self, items: &[(String, i64)]) -> Result<usize> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0usize;
+        for (article_id, read_at) in items {
+            let n = tx.execute(
+                "INSERT INTO read_state(article_id, read_at) VALUES(?1, ?2)
+                 ON CONFLICT(article_id) DO UPDATE SET read_at = MAX(read_at, excluded.read_at)
+                 WHERE excluded.read_at > read_state.read_at",
+                params![article_id, read_at],
+            )?;
+            changed += n;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub fn list_all_bookmarks_raw(&self) -> Result<Vec<(String, i64, Option<String>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT article_id, saved_at, note FROM bookmarks ORDER BY saved_at DESC")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_bookmark_raw(&self, article_id: &str, saved_at: i64, note: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO bookmarks(article_id, saved_at, note) VALUES(?1, ?2, ?3)
+             ON CONFLICT(article_id) DO UPDATE SET
+               saved_at = MAX(saved_at, excluded.saved_at),
+               note = COALESCE(excluded.note, bookmarks.note)",
+            params![article_id, saved_at, note],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_bookmark_raw(&self, article_id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM bookmarks WHERE article_id = ?1", params![article_id])?;
+        Ok(())
+    }
+
+    pub fn list_all_article_meta_raw(&self) -> Result<Vec<SyncedArticleMeta>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT article_id, labels_json, doc_note, triage_status, updated_at
+             FROM article_meta
+             WHERE labels_json != '[]' OR doc_note != '' OR triage_status != ''",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let labels_json: String = r.get(1)?;
+            let labels: Vec<String> = serde_json::from_str(&labels_json).unwrap_or_default();
+            Ok(SyncedArticleMeta {
+                article_id: r.get(0)?,
+                labels,
+                doc_note: r.get(2)?,
+                triage_status: r.get(3)?,
+                updated_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_article_meta_raw(&self, m: &SyncedArticleMeta) -> Result<()> {
+        let labels_json = serde_json::to_string(&m.labels).unwrap_or_else(|_| "[]".to_string());
+        self.conn.execute(
+            "INSERT INTO article_meta(article_id, labels_json, doc_note, triage_status, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(article_id) DO UPDATE SET
+               labels_json = excluded.labels_json,
+               doc_note = excluded.doc_note,
+               triage_status = excluded.triage_status,
+               updated_at = excluded.updated_at
+             WHERE excluded.updated_at >= article_meta.updated_at",
+            params![m.article_id, labels_json, m.doc_note, m.triage_status, m.updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_all_non_book_highlights(&self) -> Result<Vec<HighlightItem>> {
+        let all = self.list_highlights(None, None)?;
+        Ok(all.into_iter().filter(|h| h.source_kind != "book").collect())
+    }
+
+    pub fn delete_highlight_raw(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM highlights WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn list_all_known_words_raw(&self) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT lemma, created_at FROM known_words ORDER BY created_at DESC")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn upsert_known_word_raw(&self, lemma: &str, created_at: i64) -> Result<()> {
+        let clean = lemma.trim().to_ascii_lowercase();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO known_words(lemma, created_at) VALUES(?1, ?2)
+             ON CONFLICT(lemma) DO UPDATE SET created_at = MAX(created_at, excluded.created_at)",
+            params![clean, created_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_known_word_raw(&self, lemma: &str) -> Result<()> {
+        let clean = lemma.trim().to_ascii_lowercase();
         self.conn
             .execute("DELETE FROM known_words WHERE lemma = ?1", params![clean])?;
         Ok(())
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedQiaomuOverride {
+    pub id: String,
+    pub subscribed: bool,
+    #[serde(default)]
+    pub custom_name: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedArticleMeta {
+    pub article_id: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub doc_note: String,
+    #[serde(default)]
+    pub triage_status: String,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2633,6 +3055,8 @@ fn qiaomu_optin_sync_safety_and_cross_modal_groups() -> Result<()> {
                 enabled: true,
                 subscribed: true,
                 divider: "微信公众号".into(),
+                unread_count: 0,
+                latest_published_ts: 0,
             },
             QiaomuSource {
                 id: "wechat-36kr".into(),
@@ -2645,6 +3069,8 @@ fn qiaomu_optin_sync_safety_and_cross_modal_groups() -> Result<()> {
                 enabled: true,
                 subscribed: true,
                 divider: "微信公众号".into(),
+                unread_count: 0,
+                latest_published_ts: 0,
             },
             QiaomuSource {
                 id: "importai".into(),
@@ -2657,6 +3083,8 @@ fn qiaomu_optin_sync_safety_and_cross_modal_groups() -> Result<()> {
                 enabled: true,
                 subscribed: true,
                 divider: "Newsletter".into(),
+                unread_count: 0,
+                latest_published_ts: 0,
             },
         ];
         db.upsert_qiaomu_sources(&sources)?;

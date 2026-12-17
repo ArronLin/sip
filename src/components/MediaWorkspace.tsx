@@ -62,6 +62,7 @@ import {
   returnFromPreview,
   sidebarVisible,
   sipSettings,
+  syncEpisodeProgressResult,
   transcriptFetchErrors,
   translateActiveEpisode,
   translatedTitles,
@@ -374,12 +375,25 @@ export function MediaWorkspace() {
   let playAnchorSec = 0;
   let savedPosition=0;
   let resumeVideo=0;
-  function persistPosition(force=false){
-    const seconds=currentTime();
-    if(!lastLoadedId || !Number.isFinite(seconds) || seconds===savedPosition ||
-      (!force && Math.abs(seconds-savedPosition)<10))return;
-    savedPosition=seconds;
-    void sipApi.setEpisodeProgress(lastLoadedId,seconds).catch(()=>{});
+  function persistPosition(force = false, completed = false) {
+    const dur = duration();
+    const rawSec = currentTime();
+    const seconds = completed && Number.isFinite(dur) && dur > 0 ? Math.max(rawSec, dur) : rawSec;
+    if (!lastLoadedId || !Number.isFinite(seconds)) return;
+    if (!completed && (seconds === savedPosition || (!force && Math.abs(seconds - savedPosition) < 10))) {
+      return;
+    }
+    const targetId = lastLoadedId;
+    savedPosition = seconds;
+    void sipApi
+      .setEpisodeProgress(targetId, seconds, {
+        completed,
+        duration: Number.isFinite(dur) && dur > 0 ? dur : undefined,
+      })
+      .then((res) => {
+        syncEpisodeProgressResult(targetId, seconds, res);
+      })
+      .catch(() => {});
   }
   const autoFetchedIds = new Set<string>();
   const autoTranslatedIds = new Set<string>();
@@ -877,22 +891,29 @@ export function MediaWorkspace() {
       });
       audioPlayer.on("buffer", (b) => {
         if(owner!==audioPlayer)return;
-        if (!paused()) {
-          audioBuffering.set(b.buffering);
+        if (paused()) {
+          audioBuffering.set(false);
+          if (owner.state === "playing") owner.pause();
+          return;
         }
+        audioBuffering.set(b.buffering);
       });
       audioPlayer.on("progress", (p) => {
         if(owner!==audioPlayer)return;
+        if (paused()) {
+          audioBuffering.set(false);
+          if (owner.state === "playing") owner.pause();
+          return;
+        }
         const prev = currentTime();
         currentTime.set(p.currentTime);
         listening.progress(p.currentTime,activeSegmentIndex());
         persistPosition();
         if (Number.isFinite(p.duration) && p.duration > 0) duration.set(p.duration);
         if (
-          !paused() &&
-          (Math.abs(p.currentTime - playAnchorSec) >= 0.04 ||
-            p.currentTime > prev + 0.01 ||
-            audioPlayer?.state === "playing")
+          Math.abs(p.currentTime - playAnchorSec) >= 0.04 ||
+          p.currentTime > prev + 0.01 ||
+          audioPlayer?.state === "playing"
         ) {
           audioBuffering.set(false);
         }
@@ -901,6 +922,7 @@ export function MediaWorkspace() {
         if(owner!==audioPlayer)return;
         audioBuffering.set(false);
         paused.set(true);
+        persistPosition(true, true);
         listening.end();
       });
       audioPlayer.on("error", (err) => {
@@ -921,6 +943,7 @@ export function MediaWorkspace() {
   function togglePlay() {
     const ep = activeEpisodeDetail()?.episode;
     if (!ep) return;
+    listening.cancelResume();
     if (ep.videoId && videoMode() === "embed") {
       if (embedError()) {
         embedError.set(null);
@@ -1002,7 +1025,10 @@ export function MediaWorkspace() {
         void p
           .play()
           .then(() => {
-            if (req !== playRequestId || paused()) return;
+            if (req !== playRequestId || paused()) {
+              if (p === audioPlayer) p.pause();
+              return;
+            }
             if (p.state === "playing" && currentTime() > playAnchorSec + 0.02) {
               audioBuffering.set(false);
             }
@@ -1025,9 +1051,13 @@ export function MediaWorkspace() {
   }
 
   function seekTo(seconds: number) {
-    const sec = Math.max(0, duration() > 0 ? Math.min(duration(), seconds) : seconds);
+    const dur = duration();
+    const sec = Math.max(0, dur > 0 ? Math.min(dur, seconds) : seconds);
     currentTime.set(sec);playhead.set(sec);
     playAnchorSec = sec;
+    if (dur > 0 && (sec >= dur * 0.95 || (dur > 300 && dur - sec <= 90))) {
+      persistPosition(true);
+    }
     const ep = activeEpisodeDetail()?.episode;
     if (ep?.videoId && videoMode() === "embed") {
       if (embedReady()) {
@@ -1053,12 +1083,27 @@ export function MediaWorkspace() {
     }
     if (ep?.audioUrl) {
       const p = ensureAudioPlayer(playableAudio(ep.audioUrl));
+      const req = ++playRequestId;
       audioBuffering.set(true);
       paused.set(false);
       p.seek(sec);
-      void p.play().catch(()=>{
-        if(p===audioPlayer){audioBuffering.set(false);paused.set(true);}
-      });
+      void p
+        .play()
+        .then(() => {
+          if (req !== playRequestId || paused()) {
+            if (p === audioPlayer) p.pause();
+            return;
+          }
+          if (p.state === "playing") {
+            audioBuffering.set(false);
+          }
+        })
+        .catch(() => {
+          if (req === playRequestId && p === audioPlayer) {
+            audioBuffering.set(false);
+            paused.set(true);
+          }
+        });
     }
   }
 
@@ -1221,6 +1266,7 @@ export function MediaWorkspace() {
         clearEmbedTimers();
         paused.set(true);
         videoBuffering.set(false);
+        persistPosition(true, true);
         listening.end();
       }
       return;
@@ -1437,6 +1483,7 @@ export function MediaWorkspace() {
         <View class="flex-row items-center justify-between gap-2 overflow-hidden">
           <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
             <View
+              testID="media-play-toggle"
               onPress={togglePlay}
               role="button"
               accessibilityLabel={isActuallyPlaying() ? "暂停播放" : "开始播放"}
@@ -1996,6 +2043,7 @@ export function MediaWorkspace() {
                       clearAllMediaTimers();
                       videoBuffering.set(false);
                       paused.set(true);
+                      persistPosition(true, true);
                       listening.end();
                     }}
                     onError={() => {

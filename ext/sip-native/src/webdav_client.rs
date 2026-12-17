@@ -369,6 +369,39 @@ pub fn detect_cloud_folders() -> Vec<DetectedCloudFolder> {
     push_candidate("dropbox", "Dropbox", home.join("Dropbox"));
     push_candidate("onedrive", "OneDrive", home.join("OneDrive"));
 
+    // 5. Windows cloud drive roots (OneDrive / iCloud for Windows / Nutstore / Google Drive)
+    #[cfg(target_os = "windows")]
+    {
+        for env_key in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            if let Ok(val) = std::env::var(env_key) {
+                let p = PathBuf::from(val.trim());
+                if p.is_dir() {
+                    push_candidate("onedrive", "OneDrive", p);
+                }
+            }
+        }
+        push_candidate("icloud_win", "iCloud 云盘", home.join("iCloudDrive"));
+        for rel in [
+            "Documents\\我的坚果云",
+            "Documents\\Nutstore Files",
+            "我的坚果云",
+            "Nutstore Files",
+        ] {
+            let cand = home.join(rel);
+            if cand.is_dir() {
+                push_candidate("nutstore_local", "坚果云本地盘", cand);
+                break;
+            }
+        }
+        for drive in ["G:\\My Drive", "G:\\我的云端硬盘"] {
+            let p = PathBuf::from(drive);
+            if p.is_dir() {
+                push_candidate("googledrive", "Google Drive", p);
+                break;
+            }
+        }
+    }
+
     found
 }
 

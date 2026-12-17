@@ -10,6 +10,9 @@ import {
   formatTtsVoiceLabel,
   normalizeRecentChoices,
   prependRecentChoice,
+  TTS_PREVIEW_EN,
+  TTS_PREVIEW_ZH,
+  ttsPreviewTextForVoice,
 } from "../src/utils/ttsCatalog";
 import {
   chunkingForEngine,
@@ -134,4 +137,11 @@ test("formatTtsVoiceLabel reflects actual voice instead of hardcoded label", () 
   expect(formatTtsVoiceLabel("edge", "zh-CN-YunxiNeural")).toBe("Edge · 云希");
   expect(formatTtsVoiceLabel("edge", "zh-CN-XiaoxiaoNeural")).toBe("Edge · 晓晓");
   expect(formatTtsVoiceLabel("doubao", "zh_female_vv_uranus_bigtts")).toBe("豆包 · Vivi 2.0");
+});
+
+test("ttsPreviewTextForVoice picks concise Chinese or English sample text by voice", () => {
+  expect(ttsPreviewTextForVoice("doubao", "zh_female_xiaohe_uranus_bigtts")).toBe(TTS_PREVIEW_ZH);
+  expect(ttsPreviewTextForVoice("edge", "zh-CN-YunxiNeural")).toBe(TTS_PREVIEW_ZH);
+  expect(ttsPreviewTextForVoice("edge", "en-US-AriaNeural")).toBe(TTS_PREVIEW_EN);
+  expect(ttsPreviewTextForVoice("elevenlabs", "JBFqnCBsd6RMkjVDRZzb")).toBe(TTS_PREVIEW_EN);
 });

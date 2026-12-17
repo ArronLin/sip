@@ -325,7 +325,7 @@ export function SentenceAnalysisDialog() {
           </View>
         }
       >
-        <Scroll class="flex-1" style={{ maxHeight: 520 }}>
+        <Scroll style={{ maxHeight: 520 }}>
           <View class="gap-3.5 px-5 py-4">
             {/* Loading State */}
             <If when={() => loading()}>

@@ -166,6 +166,8 @@ sipApi.syncQiaomu = async () => ({
   sources: qiaomuList,
   sync: { count: 0, hasMore: false, nextCursor: null },
 });
+sipApi.refreshPersonal = async () => ({ added: 0, count: 0, personalFeeds: personalList });
+sipApi.refreshSocial = async () => ({ added: 0, count: 0, personalFeeds: personalList });
 sipApi.hackerbooksFetch = async () => ({ data: [] });
 sipApi.queryDiscovery = async (_col, q) => ({
   items: q?.toLowerCase().includes("latent")

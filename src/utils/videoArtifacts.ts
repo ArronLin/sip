@@ -18,6 +18,8 @@ export interface VideoGenOptions {
   bilingualSubtitles: boolean;
   secondaryLang: string;
   creativeHint: string;
+  enableKeyArt?: boolean;
+  enableVlmCritique?: boolean;
   providerId?: string;
   model?: string;
 }
@@ -62,6 +64,7 @@ export const VIDEO_DURATION_PRESETS: ReadonlyArray<{
   sec: number;
   label: string;
 }> = [
+  { sec: 0, label: "智能时长" },
   { sec: 30, label: "30s 速览" },
   { sec: 45, label: "45s 精讲" },
   { sec: 75, label: "75s 深度" },
@@ -91,8 +94,10 @@ export function readVideoDefaultsFromSettings(
   const fps: 24 | 30 = s.videoFps === 30 ? 30 : 24;
   const durationSec =
     typeof s.videoDurationSec === "number" && Number.isFinite(s.videoDurationSec)
-      ? Math.max(20, Math.min(95, Math.round(s.videoDurationSec)))
-      : 45;
+      ? s.videoDurationSec <= 0
+        ? 0
+        : Math.max(20, Math.min(120, Math.round(s.videoDurationSec)))
+      : 0;
   const enableTts = typeof s.videoEnableTts === "boolean" ? s.videoEnableTts : true;
   const showSubtitles = typeof s.videoShowSubtitles === "boolean" ? s.videoShowSubtitles : true;
   const bilingualSubtitles =
@@ -105,6 +110,9 @@ export function readVideoDefaultsFromSettings(
     typeof s.videoCreativeStyle === "string" && s.videoCreativeStyle.trim()
       ? s.videoCreativeStyle.trim()
       : "auto";
+  const enableKeyArt = typeof s.videoEnableKeyArt === "boolean" ? s.videoEnableKeyArt : true;
+  const enableVlmCritique =
+    typeof s.videoEnableVlmCritique === "boolean" ? s.videoEnableVlmCritique : true;
   const providerId =
     typeof s.videoProvider === "string" && s.videoProvider.trim() ? s.videoProvider.trim() : undefined;
   const model =
@@ -120,6 +128,8 @@ export function readVideoDefaultsFromSettings(
     bilingualSubtitles,
     secondaryLang,
     creativeHint,
+    enableKeyArt,
+    enableVlmCritique,
     providerId,
     model,
   };

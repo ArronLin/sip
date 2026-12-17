@@ -223,8 +223,9 @@ pub fn ensure_clip_folder_mounted(
     is_default: bool,
 ) -> Result<ObsidianSource> {
     std::fs::create_dir_all(clip_dir)?;
-    let canon = std::fs::canonicalize(clip_dir).unwrap_or_else(|_| clip_dir.to_path_buf());
-    let canon_str = canon.to_string_lossy().to_string();
+    let canon_raw = std::fs::canonicalize(clip_dir).unwrap_or_else(|_| clip_dir.to_path_buf());
+    let canon_str = obsidian_source::normalize_folder_path(&canon_raw);
+    let canon = PathBuf::from(&canon_str);
 
     let existing_sources = state.rss_db.lock().list_obsidian_sources()?;
     for src in &existing_sources {
@@ -259,15 +260,16 @@ pub fn ensure_clip_folder_mounted(
 
 /// Updates `clip_folder_path` in settings, creates the folder if needed, and mounts it as a readable local folder.
 pub fn set_clip_folder(state: &Arc<SipState>, folder_path: &str) -> Result<Value> {
-    let trimmed = folder_path.trim().trim_end_matches('/');
+    let trimmed = obsidian_source::normalize_folder_path_str(folder_path);
     let (target_dir, is_default) = if trimmed.is_empty() {
         (default_clip_folder(), true)
     } else {
         (PathBuf::from(trimmed), false)
     };
     std::fs::create_dir_all(&target_dir)?;
-    let canon = std::fs::canonicalize(&target_dir).unwrap_or(target_dir);
-    let canon_str = canon.to_string_lossy().to_string();
+    let canon_raw = std::fs::canonicalize(&target_dir).unwrap_or(target_dir);
+    let canon_str = obsidian_source::normalize_folder_path(&canon_raw);
+    let canon = PathBuf::from(&canon_str);
 
     {
         let db = state.rss_db.lock();

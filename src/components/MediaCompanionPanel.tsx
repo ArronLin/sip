@@ -159,7 +159,11 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   const mediaImageGen = useChatImageGen(() => `media:${props.detail().episode.id}`);
   const mediaVideoGen = useChatVideoGen(() => `media:${props.detail().episode.id}`);
 
-  async function runMediaVideoGen(promptText: string, displayUserLabel?: string) {
+  async function runMediaVideoGen(
+    promptText: string,
+    displayUserLabel?: string,
+    extra?: { mode?: "create" | "restyle" | "refine"; sourceJobId?: string; refineInstruction?: string }
+  ) {
     const ep = props.detail().episode;
     const cleanPrompt =
       promptText.trim() || `请将这期节目《${ep.title}》做成一条有洞见、有创意的讲解短视频`;
@@ -189,6 +193,9 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       sourceText: guideText.slice(0, 12000),
       contentKind: "media",
       images,
+      mode: extra?.mode,
+      sourceJobId: extra?.sourceJobId,
+      refineInstruction: extra?.refineInstruction,
       onOpen: () => {
         void openEpisode(ep.id);
       },
@@ -1460,12 +1467,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           {estimateReadMeta(article(), isStreamingNow())}
                         </Text>
                       </View>
-                      <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                      <View class="flex-row items-center gap-0.5" style={{ flexShrink: 0 }}>
                         <If when={Boolean(activeDeepJob())}>
                           <SipButton
                             label="停止"
                             size="xs"
-                            variant="secondary"
+                            variant="ghost"
                             onPress={() => void cancelMediaAiJob("deep", ep().id)}
                           />
                         </If>
@@ -1474,7 +1481,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           doneLabel="已复制"
                           icon={Copy}
                           size="xs"
-                          variant="secondary"
+                          variant="ghost"
                           done={copiedDeep}
                           onPress={() => {
                             void Clipboard.write({ text: article() });
@@ -1484,12 +1491,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           }}
                         />
                         <SipButton
-                          label="导出 PDF"
+                          label="PDF"
                           loadingLabel="导出中…"
                           doneLabel="已导出"
                           icon={Download}
                           size="xs"
-                          variant="secondary"
+                          variant="ghost"
                           loading={() => exportingPdf() === "deep"}
                           done={() => exportedPdf() === "deep"}
                           onPress={() => {
@@ -1498,11 +1505,11 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           }}
                         />
                         <SipButton
-                          label="重新生成"
+                          label="重写"
                           loadingLabel="生成中…"
                           icon={RefreshCw}
                           size="xs"
-                          variant="secondary"
+                          variant="ghost"
                           loading={() => Boolean(activeDeepJob())}
                           onPress={() => generateActiveDeepArticle(ep().id, true)}
                         />
@@ -1673,22 +1680,22 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                         {estimateReadMeta(guide(), isStreamingGuide())}
                       </Text>
                     </View>
-                    <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                    <View class="flex-row items-center gap-0.5" style={{ flexShrink: 0 }}>
                       <If when={Boolean(activeGuideJob())}>
                         <SipButton
                           label="停止"
                           size="xs"
-                          variant="secondary"
+                          variant="ghost"
                           onPress={() => void cancelMediaAiJob("guide", props.detail().episode.id)}
                         />
                       </If>
                       <SipButton
-                        label="导出 PDF"
+                        label="PDF"
                         loadingLabel="导出中…"
                         doneLabel="已导出"
                         icon={Download}
                         size="xs"
-                        variant="secondary"
+                        variant="ghost"
                         loading={() => exportingPdf() === "guide"}
                         done={() => exportedPdf() === "guide"}
                         onPress={() => {
@@ -1697,11 +1704,11 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                         }}
                       />
                       <SipButton
-                        label="重新生成"
+                        label="重写"
                         loadingLabel="提炼中…"
                         icon={RefreshCw}
                         size="xs"
-                        variant="secondary"
+                        variant="ghost"
                         loading={() => Boolean(activeGuideJob())}
                         onPress={() => generateActiveGuide(props.detail().episode.id, true)}
                       />
@@ -1825,6 +1832,20 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           onSeekSeconds={props.onSeek}
                           onRegenerateVideo={(p) =>
                             void runMediaVideoGen(p, "换一种全新创意重做讲解视频")
+                          }
+                          onRestyleVideo={(v) =>
+                            void runMediaVideoGen(
+                              v.prompt || v.title,
+                              "换一套视觉风格重绘讲解视频（复用原配音）",
+                              { mode: "restyle", sourceJobId: v.id }
+                            )
+                          }
+                          onRefineVideo={(v, instr) =>
+                            void runMediaVideoGen(
+                              v.prompt || v.title,
+                              `精修讲解视频：${instr}`,
+                              { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
+                            )
                           }
                           onRedrawImage={handleRedrawMediaImage}
                           onImageToVideo={handleMediaImageToVideo}

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on signal/computed/colorScheme/Storage from "nsh", sipApi from ../api/client, types from ../types, theme helpers from ../utils/tokens, font helpers from ../utils/fonts
- * [OUTPUT]: 新增全频道分级后台自动刷新（`startAutoFeedRefresh`/`runBackgroundFeedRefresh`：今日精选/个人 RSS/本地文件夹每 15 分钟、社交动态/音视频每 30 分钟静默同步并在有真实新增时无感更新列表）与全通道精准新增计数提示；导出 `isProviderReadyInSettings` 并在 `syncChatModelFromSettings` 中自动越过未配置 Key 的旧服务商同步到就绪的默认引擎/本机 Agent；跨全类型频道切换与窗口前后台切换时完整刷盘文章阅读心跳（`flushActiveReadTracker`/`handleAppLifecycleChange`），阅读或切换已读态实时同步个人源/动态源/本地文件夹未读角标（`adjustSourceUnread`），文章与收藏列表支持 `offset` 分页加载与 `J` 键按可见筛选列表导航预取（`loadOlderArticles`/`moreArticles`/`pagingArticles`/`navigateStream`），单源刷新免 `/bootstrap` 直更订阅计数，并提供 `openHighlightFromCommand`/`pendingHighlightFocus` 直达深层金句定位与短摘要单次异步全文补抓。管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、按需水合文章原位回写（`applyHydratedArticle`）、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [OUTPUT]: 新增全频道分级后台自动刷新（`startAutoFeedRefresh`/`runBackgroundFeedRefresh`：精选栏目/个人 RSS/本地文件夹每 15 分钟、社交动态/音视频每 30 分钟静默同步并在有真实新增时无感更新列表）与全通道精准新增计数提示；导出 `isProviderReadyInSettings` 并在 `syncChatModelFromSettings` 中自动越过未配置 Key 的旧服务商同步到就绪的默认引擎/本机 Agent；跨全类型频道切换与窗口前后台切换时完整刷盘文章阅读心跳（`flushActiveReadTracker`/`handleAppLifecycleChange`），阅读或切换已读态实时同步个人源/动态源/本地文件夹未读角标（`adjustSourceUnread`），文章与收藏列表支持 `offset` 分页加载与 `J` 键按可见筛选列表导航预取（`loadOlderArticles`/`moreArticles`/`pagingArticles`/`navigateStream`），单源刷新免 `/bootstrap` 直更订阅计数，并提供 `openHighlightFromCommand`/`pendingHighlightFocus` 直达深层金句定位与短摘要单次异步全文补抓。管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、按需水合文章原位回写（`applyHydratedArticle`）、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -11,6 +11,7 @@ import { bumpSettingsWriteEpoch, getSettingsWriteEpoch, sipApi } from "../api/cl
 import { formatAiMemoryPrefix } from "../utils/aiMemoryPrompt";
 import type { AiArtifact } from "../utils/aiArtifacts";
 import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
+import { resolveAvailableUpdate, type ResolvedUpdate } from "../utils/updater";
 import { recognition } from "./transcription";
 import type {
   ChannelSelection,
@@ -46,7 +47,7 @@ import {
   normalizeSipColorMode,
   normalizeSipThemeId,
 } from "../utils/tokens";
-import { isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
+import { isEpisodeWatched, isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
 import {
   FOLLOW_ZH_FONT,
   hydrateBuiltInFonts,
@@ -119,7 +120,7 @@ export const mediaPanelWidth = signal(420);
 export const inspectorWidth = signal(INSPECTOR_DEFAULT_WIDTH);
 export const activeChannel = signal<ChannelSelection>({
   mode: "qiaomu",
-  label: "今日精选",
+  label: "精选栏目",
 });
 export const lastSavedTab = signal<"bookmarks" | "x_bookmarks">("bookmarks");
 export const lastKnowledgeTab = signal<"highlights" | "vocab" | "stats">("highlights");
@@ -232,34 +233,16 @@ export interface PendingSocialLoginRequest {
   onSuccess?: () => void | Promise<void>;
 }
 export const socialLoginPrompt = signal<PendingSocialLoginRequest | null>(null);
-export const availableUpdate = signal<{
-  kind: "pkg" | "app";
-  version: string;
-  build?: number;
-  notes?: string | null;
-} | null>(null);
+export const availableUpdate = signal<ResolvedUpdate | null>(null);
 
 export async function checkQuietUpdateOnStartup() {
   if (platform() === "windows") return;
   try {
-    const pkg = await checkForPackage({ locale: "zh-CN" }).catch(() => null);
-    if (pkg) {
-      availableUpdate.set({
-        kind: "pkg",
-        version: pkg.version,
-        build: pkg.build,
-        notes: pkg.notes,
-      });
-      return;
-    }
-    const app = await checkForUpdate({ locale: "zh-CN" }).catch(() => null);
-    if (app) {
-      availableUpdate.set({
-        kind: "app",
-        version: app.version,
-        notes: app.notes,
-      });
-    }
+    const found = await resolveAvailableUpdate({
+      checkApp: () => checkForUpdate({ locale: "zh-CN" }),
+      checkPkg: () => checkForPackage({ locale: "zh-CN" }),
+    });
+    availableUpdate.set(found);
   } catch {
     // Silent in dev or when offline
   }
@@ -1188,7 +1171,7 @@ export async function returnFromSettings() {
   const snap = settingsReturnTarget();
   settingsReturnTarget.set(null);
   if (!snap || snap.channel.mode === "settings") {
-    await selectChannel({ mode: "qiaomu", label: "今日精选" });
+    await selectChannel({ mode: "qiaomu", label: "精选栏目" });
     return;
   }
   activeChannel.set(snap.channel);
@@ -1264,7 +1247,7 @@ export async function searchLibraryFromCommand(rawQuery: string) {
   const cur = activeChannel();
   const streamModes = new Set(["qiaomu", "personal", "social", "obsidian", "x_bookmarks", "bookmarks", "media"]);
   if (!streamModes.has(cur.mode)) {
-    activeChannel.set({ mode: "qiaomu", label: "今日精选" });
+    activeChannel.set({ mode: "qiaomu", label: "精选栏目" });
   }
   searchQuery.set(q);
   await loadCurrentStream(false);
@@ -1282,7 +1265,7 @@ export async function openArticleFromCommand(articleId: string, sourceKind?: str
           ? { mode: "personal", label: "全部个人订阅" }
           : sourceKind === "x_bookmark"
             ? { mode: "x_bookmarks", label: "X 书签" }
-            : { mode: "qiaomu", label: "今日精选" };
+            : { mode: "qiaomu", label: "精选栏目" };
   if (!streamModes.has(cur.mode) || (sourceKind && cur.mode !== targetChannel.mode)) {
     activeChannel.set(targetChannel);
   }
@@ -1373,10 +1356,55 @@ export async function loadVocabBook() {
   }
 }
 
+export async function reloadAfterCloudSync(app?: {
+  subscriptionsChangedLocal?: boolean;
+  mediaShowsChangedLocal?: boolean;
+  readingStateChangedLocal?: boolean;
+  highlightsChangedLocal?: boolean;
+  vocabChangedLocal?: boolean;
+  memoryChangedLocal?: boolean;
+}) {
+  if (!app) return;
+  try {
+    if (app.subscriptionsChangedLocal || app.mediaShowsChangedLocal) {
+      const data = await sipApi.bootstrap();
+      qiaomuSources.set(data.qiaomuSources);
+      personalFeeds.set(data.personalFeeds);
+      feedFolders.set(data.folders ?? []);
+      subscriptionOrder.set(data.subscriptionOrder ?? {});
+      mediaShowGroups.set(data.showGroups ?? {});
+      mediaShows.set(data.shows);
+    }
+    if (app.readingStateChangedLocal) {
+      void loadCurrentStream(false);
+    }
+    if (app.highlightsChangedLocal) {
+      void loadHighlights();
+    }
+    if (app.vocabChangedLocal) {
+      void loadVocabBook();
+    }
+    if (app.memoryChangedLocal) {
+      void reloadSettings();
+    }
+  } catch {
+    // Non-fatal background refresh
+  }
+}
+
+let dailyBriefingPrewarmed = false;
+
 export async function bootstrapApp() {
   streamLoading.set(true);
   streamError.set(null);
   startTaskPolling();
+  if (!dailyBriefingPrewarmed) {
+    dailyBriefingPrewarmed = true;
+    // Silently prewarm today's bilingual AI briefing 4s after launch (single-flight deduplicated in Rust)
+    setTimeout(() => {
+      void sipApi.getDailyBriefing({ force: false, useAi: true }).catch(() => {});
+    }, 4000);
+  }
   const bootSettingsEpoch = getSettingsWriteEpoch();
   try {
     const data = await sipApi.bootstrap();
@@ -2134,7 +2162,7 @@ export async function runBackgroundFeedRefresh(opts?: {
     const ch = activeChannel();
     if (ch.mode === "qiaomu" && qiaomuAdded > 0) {
       await refreshVisibleArticleStreamSilently(ch);
-      notify(`今日精选已自动更新，新增 ${qiaomuAdded} 篇新内容`);
+      notify(`精选栏目已自动更新，新增 ${qiaomuAdded} 篇新内容`);
     } else if (ch.mode === "personal" && personalAdded > 0) {
       await refreshVisibleArticleStreamSilently(ch);
       notify(`个人订阅已自动更新，新增 ${personalAdded} 篇新内容`);
@@ -2166,7 +2194,7 @@ export function startAutoFeedRefresh() {
   if (autoRefreshTimer) return;
   autoRefreshTimer = setInterval(() => {
     autoRefreshTickCount += 1;
-    // Fast channels (今日精选 / 个人 RSS / 本地文件夹) every 15 min;
+    // Fast channels (精选栏目 / 个人 RSS / 本地文件夹) every 15 min;
     // Slow / rate-limited channels (社交动态 / 音视频) every 30 min.
     void runBackgroundFeedRefresh({
       includeSlowChannels: autoRefreshTickCount % 2 === 0,
@@ -2180,7 +2208,7 @@ function getNavigableEpisodes() {
   const f = streamFilter();
   return episodes().filter((ep) => {
     if (f === "transcribed" && !ep.hasTranscript) return false;
-    if (f === "unread" && ep.watchedOverride === "done") return false;
+    if (f === "unread" && isEpisodeWatched(ep)) return false;
     if (q) {
       const hay = `${ep.title} ${translatedTitles()[ep.id] ?? ""} ${ep.showTitle ?? ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -2361,6 +2389,93 @@ function adjustSourceUnread(origin: string, sourceId: string, delta: number) {
           : { ...f, unreadCount: Math.max(0, (f.unreadCount ?? 0) + delta) }
       )
     );
+  } else if (origin === "qiaomu") {
+    qiaomuSources.update((sources) =>
+      sources.map((s) =>
+        s.id !== sourceId
+          ? s
+          : { ...s, unreadCount: Math.max(0, (s.unreadCount ?? 0) + delta) }
+      )
+    );
+  }
+}
+
+export function syncEpisodeProgressResult(
+  episodeId: string,
+  seconds: number,
+  res?: {
+    episodeId?: string;
+    showId?: string;
+    progress?: number;
+    duration?: number | null;
+    watchedOverride?: string | null;
+    unplayed?: number;
+  }
+) {
+  const canonicalId = res?.episodeId || episodeId;
+  const nextProgress = typeof res?.progress === "number" ? res.progress : seconds;
+  const hasWatchedOverride = res !== undefined && "watchedOverride" in res;
+  const hasDuration = typeof res?.duration === "number" && res.duration > 0;
+
+  episodes.update((list) =>
+    list.map((ep) =>
+      ep.id === episodeId || ep.id === canonicalId
+        ? {
+            ...ep,
+            progress: nextProgress,
+            ...(hasDuration ? { duration: res!.duration } : {}),
+            ...(hasWatchedOverride ? { watchedOverride: res!.watchedOverride ?? null } : {}),
+          }
+        : ep
+    )
+  );
+
+  const cur = activeEpisodeDetail();
+  if (cur && (cur.episode.id === episodeId || cur.episode.id === canonicalId)) {
+    activeEpisodeDetail.set({
+      ...cur,
+      episode: {
+        ...cur.episode,
+        progress: nextProgress,
+        ...(hasDuration ? { duration: res!.duration } : {}),
+        ...(hasWatchedOverride ? { watchedOverride: res!.watchedOverride ?? null } : {}),
+      },
+    });
+  }
+
+  if (res?.showId && typeof res.unplayed === "number") {
+    const sid = res.showId;
+    const nextUnplayed = Math.max(0, res.unplayed);
+    mediaShows.update((list) =>
+      list.map((s) => (s.id === sid ? { ...s, unplayed: nextUnplayed } : s))
+    );
+  }
+}
+
+export async function markShowAllWatched(showId: string, label: string, isVideo = false) {
+  try {
+    const res = await sipApi.markShowWatched(showId);
+    if (Array.isArray(res.shows)) {
+      mediaShows.set(res.shows);
+    } else {
+      mediaShows.update((list) =>
+        list.map((s) => (s.id === showId ? { ...s, unplayed: 0 } : s))
+      );
+    }
+    episodes.update((list) =>
+      list.map((ep) => (ep.showId === showId ? { ...ep, watchedOverride: "done" } : ep))
+    );
+    const cur = activeEpisodeDetail();
+    if (cur && cur.episode.showId === showId) {
+      activeEpisodeDetail.set({
+        ...cur,
+        episode: { ...cur.episode, watchedOverride: "done" },
+      });
+    }
+    const verb = isVideo ? "已看" : "已听";
+    notify(res.count > 0 ? `已将「${label}」${res.count} 集标为${verb}` : `「${label}」暂无未${isVideo ? "看" : "听"}单集`);
+  } catch (e) {
+    notify(`标为已听失败：${String(e)}`, "error");
   }
 }
 
@@ -2585,6 +2700,23 @@ export async function markCurrentAllRead() {
       sourceId: ch.mode === "personal" ? ch.feedId : ch.sourceId,
     });
     if (ch.mode === "obsidian" && ch.sourceId) updateFolderUnread(ch.sourceId, "clear");
+    if (ch.mode === "personal") {
+      if (ch.feedId) {
+        personalFeeds.update((list) =>
+          list.map((f) => (f.id === ch.feedId ? { ...f, unreadCount: 0 } : f))
+        );
+      } else {
+        personalFeeds.update((list) => list.map((f) => ({ ...f, unreadCount: 0 })));
+      }
+    } else if (ch.mode === "qiaomu") {
+      if (ch.sourceId) {
+        qiaomuSources.update((list) =>
+          list.map((s) => (s.id === ch.sourceId ? { ...s, unreadCount: 0 } : s))
+        );
+      } else {
+        qiaomuSources.update((list) => list.map((s) => ({ ...s, unreadCount: 0 })));
+      }
+    }
     if (activeChannel() !== ch) return;
     const current = activeArticle();
     if (current && articles().some(a => a.id === current.id)) activeArticle.set({...current, isRead:true});
@@ -2821,7 +2953,7 @@ export async function unmountObsidianSource(id: string) {
     obsidianSources.set(res.sources);
     const ch = activeChannel();
     if (ch.mode === "obsidian" && ch.sourceId === id) {
-      await selectChannel({ mode: "qiaomu", label: "今日精选" });
+      await selectChannel({ mode: "qiaomu", label: "精选栏目" });
     }
     notify("已取消订阅，原文件保留在本机");
     return true;
@@ -3062,7 +3194,7 @@ export async function updateQiaomuSourceMeta(
     } else if (opts.subscribed === false) {
       const ch = activeChannel();
       if (ch.mode === "qiaomu" && ch.sourceId === id) {
-        await selectChannel({ mode: "qiaomu", label: "今日精选" });
+        await selectChannel({ mode: "qiaomu", label: "精选栏目" });
       } else if (ch.mode === "qiaomu" || (ch.mode === "personal" && ch.groupName)) {
         void loadCurrentStream(false);
       }
@@ -3225,6 +3357,13 @@ export async function batchMarkSourcesRead(sourceIds: string[]) {
     if (res.obsidianSources) {
       obsidianSources.set(res.obsidianSources);
     }
+    if (res.qiaomuSources) {
+      qiaomuSources.set(res.qiaomuSources);
+    } else {
+      qiaomuSources.update((list) =>
+        list.map((s) => (idSet.has(s.id) ? { ...s, unreadCount: 0 } : s))
+      );
+    }
     notify(
       res.count > 0
         ? `已将 ${sourceIds.length} 个订阅源的 ${res.count} 篇内容标为已读`
@@ -3309,6 +3448,10 @@ export async function markSourceAllRead(
       );
     } else if (origin === "obsidian") {
       updateFolderUnread(sourceId, "clear");
+    } else if (origin === "qiaomu") {
+      qiaomuSources.update((list) =>
+        list.map((s) => (s.id === sourceId ? { ...s, unreadCount: 0 } : s))
+      );
     }
     notify(count > 0 ? `已将「${label}」${count} 篇标为已读` : `「${label}」暂无未读`);
   } catch (e) {

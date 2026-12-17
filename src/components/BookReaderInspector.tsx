@@ -16,11 +16,14 @@ import {
   deleteHighlightById,
   highlights,
   notify,
+  openKnowledgeHub,
   openPosterForQuote,
   saveHighlight,
   sipSettings,
   startAiStreamPoll,
+  vocabBook,
 } from "../store/appStore";
+import { openWordCard } from "./WordCard";
 import { resolveFontFamily } from "../utils/fonts";
 import {
   bookNotes, openBookReader, weReadStatus, bookQuickPrompts,
@@ -156,7 +159,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   const bookImageGen = useChatImageGen(() => `book:${props.book().id}`);
   const bookVideoGen = useChatVideoGen(() => `book:${props.book().id}`);
 
-  async function runBookVideoGen(promptText: string, displayUserLabel?: string) {
+  async function runBookVideoGen(
+    promptText: string,
+    displayUserLabel?: string,
+    extra?: { mode?: "create" | "restyle" | "refine"; sourceJobId?: string; refineInstruction?: string }
+  ) {
     const book = props.book();
     const cleanPrompt =
       promptText.trim() || `请将《${book.title}》核心洞见做成一条有创意的讲解短视频`;
@@ -185,6 +192,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       sourceText: (ctx?.text || "").slice(0, 12000),
       contentKind: "book",
       images,
+      mode: extra?.mode,
+      sourceJobId: extra?.sourceJobId,
+      refineInstruction: extra?.refineInstruction,
       onOpen: () => {
         void openBookReader(book.id);
       },
@@ -295,6 +305,13 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
 
   // ── Notes Sub-state ────────────────────────────────────────────────────────
   const colorFilter = signal<string>("all");
+  const notesSubTab = signal<"highlights" | "vocab">("highlights");
+  const bookVocabWords = computed(() => {
+    const b = props.book();
+    if (!b) return [];
+    const bookKey = `book:${b.id}`;
+    return (vocabBook()?.words ?? []).filter((w) => w.episodeId === bookKey || w.episodeTitle === b.title);
+  });
   const editingNoteId = signal<string | null>(null);
   const editingNoteVal = signal("");
 
@@ -854,6 +871,20 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                           onRegenerateVideo={(p) =>
                             void runBookVideoGen(p, "换一种全新创意重做讲解视频")
                           }
+                          onRestyleVideo={(v) =>
+                            void runBookVideoGen(
+                              v.prompt || v.title,
+                              "换一套视觉风格重绘讲解视频（复用原配音）",
+                              { mode: "restyle", sourceJobId: v.id }
+                            )
+                          }
+                          onRefineVideo={(v, instr) =>
+                            void runBookVideoGen(
+                              v.prompt || v.title,
+                              `精修讲解视频：${instr}`,
+                              { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
+                            )
+                          }
                           onRedrawImage={handleRedrawBookImage}
                           onImageToVideo={handleBookImageToVideo}
                           onImagePress={({ image }) =>
@@ -932,6 +963,20 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                           markdown={() => imgTurn().content}
                           onRegenerateVideo={(p) =>
                             void runBookVideoGen(p, "换一种全新创意重做讲解视频")
+                          }
+                          onRestyleVideo={(v) =>
+                            void runBookVideoGen(
+                              v.prompt || v.title,
+                              "换一套视觉风格重绘讲解视频（复用原配音）",
+                              { mode: "restyle", sourceJobId: v.id }
+                            )
+                          }
+                          onRefineVideo={(v, instr) =>
+                            void runBookVideoGen(
+                              v.prompt || v.title,
+                              `精修讲解视频：${instr}`,
+                              { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
+                            )
                           }
                           onRedrawImage={handleRedrawBookImage}
                           onImageToVideo={handleBookImageToVideo}
@@ -1307,45 +1352,132 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
         </View>
       </If>
 
-      {/* ── TAB 3: 本书笔记（划线、批注、AI 笔记、Obsidian Markdown 导出） ─── */}
+      {/* ── TAB 3: 本书笔记（划线批注 | 本书生词） ─── */}
       <If when={props.tab() === "notes"}>
         <View class="flex-1 flex-col overflow-hidden">
           <View class="px-3 py-2 border-b border-border flex-row items-center justify-between bg-white/70 dark:bg-[#161514]">
-            <View class="flex-row items-center gap-1.5">
+            <View class="flex-row items-center rounded-lg bg-secondary p-0.5">
               <View
-                onPress={() => colorFilter.set("all")}
+                onPress={() => notesSubTab.set("highlights")}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class={
-                  colorFilter() === "all"
-                    ? "rounded-md bg-primary px-2 py-0.5"
-                    : "rounded-md px-2 py-0.5 hover:bg-accent"
-                }
+                class={notesSubTab() === "highlights" ? "rounded-md bg-card px-2 py-0.5" : "rounded-md px-2 py-0.5 hover:bg-muted/60 active:opacity-75"}
               >
-                <Text class={colorFilter() === "all" ? "text-[11px] text-primary-foreground" : "text-[11px] text-muted-foreground"}>
-                  全部
+                <Text class={notesSubTab() === "highlights" ? "text-[11px] font-medium text-foreground" : "text-[11px] text-muted-foreground"}>
+                  划线笔记 {bookHighlights().length > 0 ? `(${bookHighlights().length})` : ""}
                 </Text>
               </View>
-              {HIGHLIGHT_PALETTE.map((c) => (
-                <View
-                  onPress={() => colorFilter.set(c.id)}
-                  role="button"
-                  style={{
-                    cursor: "pointer",
-                    width: 16,
-                    height: 16,
-                    borderRadius: 99,
-                    backgroundColor: c.dot,
-                    borderWidth: 2,
-                    borderColor:
-                      colorFilter() === c.id
-                        ? activeThemePalette(colorScheme()).ink
-                        : "transparent",
-                  }}
-                />
-              ))}
+              <View
+                onPress={() => notesSubTab.set("vocab")}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class={notesSubTab() === "vocab" ? "rounded-md bg-card px-2 py-0.5" : "rounded-md px-2 py-0.5 hover:bg-muted/60 active:opacity-75"}
+              >
+                <Text class={notesSubTab() === "vocab" ? "text-[11px] font-medium text-foreground" : "text-[11px] text-muted-foreground"}>
+                  本书生词 {bookVocabWords().length > 0 ? `(${bookVocabWords().length})` : ""}
+                </Text>
+              </View>
             </View>
-            <SipButton label="导出 MD" icon={Copy} variant="secondary" onPress={() => void handleExportBookNote()} />
+            <If
+              when={notesSubTab() === "highlights"}
+              else={
+                <SipButton
+                  label="闪卡复习"
+                  size="xs"
+                  variant="secondary"
+                  onPress={() => void openKnowledgeHub("vocab")}
+                />
+              }
+            >
+              <SipButton label="导出 MD" icon={Copy} variant="secondary" onPress={() => void handleExportBookNote()} />
+            </If>
+          </View>
+
+          <If when={notesSubTab() === "vocab"}>
+            <Scroll class="flex-1" contentStyle={{ padding: 12, gap: 8 }}>
+              <If when={bookVocabWords().length === 0}>
+                <View class="rounded-xl border border-border bg-card p-4 gap-1.5">
+                  <Text class="text-[12.5px] font-semibold text-foreground">还没有收藏本书生词</Text>
+                  <Text class="text-[12px] text-muted-foreground">
+                    在书页中双击任意英文单词（或划词按 D/S），即可原地查词并一键收藏到本书生词表，书页正文也会自动以细虚线标注。
+                  </Text>
+                </View>
+              </If>
+              <Each of={bookVocabWords()}>
+                {(w) => (
+                  <View
+                    onPress={() =>
+                      openWordCard(
+                        {
+                          episodeId: w().episodeId,
+                          episodeTitle: w().episodeTitle,
+                          showTitle: w().showTitle || undefined,
+                          sentence: w().sentence,
+                          start: w().start,
+                          end: w().end,
+                        },
+                        w().word,
+                      )
+                    }
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="rounded-xl border border-border bg-card p-3 gap-1.5 hover:bg-secondary/35 active:opacity-85"
+                  >
+                    <View class="flex-row items-baseline justify-between gap-2">
+                      <View class="flex-row items-baseline gap-2 flex-1 min-w-0">
+                        <Text class="text-[13.5px] font-semibold text-foreground">{w().word}</Text>
+                        <If when={Boolean(w().ipa)}>
+                          <Text class="text-[11px] font-mono text-muted-foreground">{w().ipa}</Text>
+                        </If>
+                      </View>
+                      <If when={Boolean(w().tag)}>
+                        <Text class="text-[10px] text-muted-foreground">{w().tag}</Text>
+                      </If>
+                    </View>
+                    <Text class="text-[12px] leading-[18px] text-foreground/85 line-clamp-2">{w().meaning}</Text>
+                    <If when={Boolean(w().sentence)}>
+                      <Text class="text-[11px] leading-[16px] text-muted-foreground line-clamp-2">{w().sentence}</Text>
+                    </If>
+                  </View>
+                )}
+              </Each>
+            </Scroll>
+          </If>
+
+          <If when={notesSubTab() === "highlights"}>
+          <View class="px-3 py-1.5 border-b border-border/70 flex-row items-center gap-1.5 bg-white/50 dark:bg-[#161514]">
+            <View
+              onPress={() => colorFilter.set("all")}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class={
+                colorFilter() === "all"
+                  ? "rounded-md bg-primary px-2 py-0.5"
+                  : "rounded-md px-2 py-0.5 hover:bg-accent"
+              }
+            >
+              <Text class={colorFilter() === "all" ? "text-[11px] text-primary-foreground" : "text-[11px] text-muted-foreground"}>
+                全部
+              </Text>
+            </View>
+            {HIGHLIGHT_PALETTE.map((c) => (
+              <View
+                onPress={() => colorFilter.set(c.id)}
+                role="button"
+                style={{
+                  cursor: "pointer",
+                  width: 16,
+                  height: 16,
+                  borderRadius: 99,
+                  backgroundColor: c.dot,
+                  borderWidth: 2,
+                  borderColor:
+                    colorFilter() === c.id
+                      ? activeThemePalette(colorScheme()).ink
+                      : "transparent",
+                }}
+              />
+            ))}
           </View>
 
           <Scroll class="flex-1" contentStyle={{ padding: 12, gap: 10 }}>
@@ -1492,6 +1624,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
               }}
             </Each>
           </Scroll>
+          </If>
         </View>
       </If>
 
@@ -1500,24 +1633,23 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
         <View class="flex-1 flex-col overflow-hidden p-3.5 gap-3">
           <View class="flex-row items-center justify-between">
             <Text class="text-[12.5px] font-semibold text-foreground">
-              读书知识卡片 {cardsSlides().length > 0 ? `(${cardIndex() + 1}/${cardsSlides().length})` : ""}
+              知识卡片 {cardsSlides().length > 0 ? `· ${cardIndex() + 1} / ${cardsSlides().length}` : ""}
             </Text>
             <SipButton
-              label={cardsSlides().length > 0 ? "重新生成" : "生成卡片"}
+              label={cardsSlides().length > 0 ? "重绘" : "生成卡片"}
               loadingLabel="提炼中…"
               loading={() => cardsLoading()}
               icon={RefreshCw}
-              variant="primary"
+              size="xs"
+              variant={cardsSlides().length > 0 ? "ghost" : "primary"}
               onPress={() => void handleGenerateBookCards(cardsSlides().length > 0)}
             />
           </View>
           <If when={cardsSlides().length === 0 && !cardsLoading()}>
-            <View class="rounded-xl border border-border bg-white dark:bg-[#181716] p-4 gap-2">
-              <Text class="text-[12.5px] font-medium text-foreground">
-                把本书划线与当前章节一键提炼为读书卡片
-              </Text>
-              <Text class="text-[12px] leading-[18px] text-muted-foreground">
-                自动汇聚你在本书留下的金句批注与当前阅读章节，生成结构化精读卡片，并支持一键转成 1080p 海报分享。
+            <View class="rounded-xl border border-border bg-card p-4 gap-1.5">
+              <Text class="text-[12.5px] font-medium text-foreground">提炼本书核心卡片</Text>
+              <Text class="text-[12px] leading-[19px] text-muted-foreground">
+                结合本书划线与当前章节，生成结构化精读卡片，可随时导出海报分享。
               </Text>
             </View>
           </If>

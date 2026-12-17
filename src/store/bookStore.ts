@@ -19,7 +19,7 @@ import type {
   WeReadStatus,
 } from "../types";
 import { registerCustomFontNative } from "../utils/fonts";
-import { activeChannel, loadHighlights, notify } from "./appStore";
+import { activeChannel, loadHighlights, notify, reloadAfterCloudSync } from "./appStore";
 
 export const DEFAULT_BOOK_APPEARANCE: BookAppearance = {
   theme: "paper",
@@ -84,6 +84,15 @@ export const bookAppearance = signal<BookAppearance>(DEFAULT_BOOK_APPEARANCE);
 export const bookQuickPrompts = signal<BookQuickPrompt[]>([]);
 export const activeBookDetail = signal<BookDetailPayload | null>(null);
 export const activeBookLoading = signal(false);
+export const bookReaderNavTick = signal<{
+  action: "prev" | "next" | "left" | "right" | "zoomIn" | "zoomOut" | "zoomReset";
+  n: number;
+}>({ action: "next", n: 0 });
+export function triggerBookReaderNav(
+  action: "prev" | "next" | "left" | "right" | "zoomIn" | "zoomOut" | "zoomReset"
+) {
+  bookReaderNavTick.update((s) => ({ action, n: s.n + 1 }));
+}
 export const calibreModalOpen = signal(false);
 export const kindleModalBookId = signal<string | null>(null);
 export const metaScraperBookId = signal<string | null>(null);
@@ -199,28 +208,40 @@ export async function syncWebDavNow(manual = true) {
   try {
     const res = await sipApi.syncWebDav(manual);
     webDavStatus.set(res.status);
-    const changed =
+    const booksChanged =
       !res.report.upToDate &&
       (res.report.uploadedBooks > 0 ||
         res.report.downloadedBooks > 0 ||
         res.report.cloudAdded > 0 ||
         res.report.updatedStates > 0 ||
         res.report.deletedBooks > 0);
-    if (changed) {
+    if (booksChanged) {
       await reloadBooks();
       void loadHighlights();
       coverCacheBust.update((v) => v + 1);
     }
+    if (res.report.app) {
+      void reloadAfterCloudSync(res.report.app);
+    }
+    const appHadLocalPull = Boolean(
+      res.report.app &&
+        (res.report.app.subscriptionsChangedLocal ||
+          res.report.app.mediaShowsChangedLocal ||
+          res.report.app.readingStateChangedLocal ||
+          res.report.app.highlightsChangedLocal ||
+          res.report.app.vocabChangedLocal ||
+          res.report.app.memoryChangedLocal)
+    );
     if (manual) {
-      notify(`WebDAV 同步完成：${res.report.summary}`);
-    } else if (res.report.cloudAdded > 0 || res.report.downloadedBooks > 0) {
-      notify(`WebDAV 已同步：${res.report.summary}`);
+      notify(`云同步完成：${res.report.summary}`);
+    } else if (res.report.cloudAdded > 0 || res.report.downloadedBooks > 0 || appHadLocalPull) {
+      notify(`多端云同步已更新：${res.report.summary}`);
     }
     return res.report;
   } catch (e) {
     void reloadWebDavStatus();
     if (manual) {
-      notify(`WebDAV 同步失败：${String(e)}`, "error");
+      notify(`云同步失败：${String(e)}`, "error");
     }
     return null;
   } finally {
@@ -381,11 +402,20 @@ export const SUPPORTED_BOOK_EXTENSIONS = new Set([
 
 function fileUriToLocalPath(uri: string): string {
   const raw = String(uri || "").trim();
+  // Keep macOS AppKit / WeChat File Reference URLs intact for native Rust NSURL resolution
+  if (raw.includes("/.file/id=")) {
+    return raw;
+  }
   if (raw.startsWith("file://")) {
+    let rest = raw.slice("file://".length);
+    if (rest.startsWith("localhost/")) {
+      rest = rest.slice("localhost".length);
+    }
+    const clean = rest.split("?")[0].split("#")[0];
     try {
-      return decodeURIComponent(raw.slice("file://".length));
+      return decodeURIComponent(clean);
     } catch {
-      return raw.slice("file://".length);
+      return clean;
     }
   }
   return raw;
@@ -399,20 +429,35 @@ export async function importDroppedBookUris(uris: string[]): Promise<{
   const linkOnly = bookAppearance().importMode === "link";
   let added = 0;
   let skipped = 0;
+  let unsupported = 0;
+  let firstError = "";
   let firstBook: BookItem | null = null;
   for (const uri of uris) {
     const localPath = fileUriToLocalPath(uri);
-    const ext = localPath.split(".").pop()?.toLowerCase() ?? "";
-    if (!SUPPORTED_BOOK_EXTENSIONS.has(ext)) {
-      skipped++;
-      continue;
+    const isFileRef = localPath.includes("/.file/id=");
+    if (!isFileRef) {
+      const baseName = localPath.split(/[\\/]/).pop() ?? "";
+      const dotIdx = baseName.lastIndexOf(".");
+      // Only pre-skip when there is an explicit non-book extension (e.g. .png/.mp4);
+      // extensionless files (e.g. WeChat temp files) pass through to Rust magic-byte detection.
+      if (dotIdx > 0) {
+        const ext = baseName.slice(dotIdx + 1).toLowerCase();
+        if (!SUPPORTED_BOOK_EXTENSIONS.has(ext)) {
+          skipped++;
+          unsupported++;
+          continue;
+        }
+      }
     }
     try {
       const res = await sipApi.importBookPath(localPath, linkOnly);
       added++;
       if (!firstBook) firstBook = res.book;
-    } catch {
+    } catch (e) {
       skipped++;
+      if (!firstError) {
+        firstError = String(e instanceof Error ? e.message : e).replace(/^Error:\s*/i, "");
+      }
     }
   }
   if (added > 0) {
@@ -421,9 +466,11 @@ export async function importDroppedBookUris(uris: string[]): Promise<{
     notify(
       added === 1 && firstBook
         ? `已加入 Sip 本地书架：《${firstBook.title}》`
-        : `已拖入 ${added} 本书到 Sip 本地书架${skipped > 0 ? `（跳过 ${skipped} 个非电子书文件）` : ""}`
+        : `已拖入 ${added} 本书到 Sip 本地书架${skipped > 0 ? `（跳过 ${skipped} 个文件）` : ""}`
     );
-  } else if (skipped > 0) {
+  } else if (firstError) {
+    notify(`导入失败：${firstError}`, "error");
+  } else if (unsupported > 0 || skipped > 0) {
     notify("拖入的文件不是支持的电子书格式（EPUB / PDF / MOBI / AZW3 / FB2 / CBZ / MD / TXT / HTML）", "error");
   }
   return { added, skipped, firstBook };
