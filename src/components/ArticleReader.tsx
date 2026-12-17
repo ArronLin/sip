@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，articleImages 提供文档内联图片归一化与全屏灯箱入口，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, socialMeta (incl. formatDisplaySocialHandle), textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
- * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照（失败或空返回时就近展示行内重试/AI 设置/仅看原文恢复条，零静默吞错），支持微博截断长文与引用按需展开（`/social/weibo-hydrate`）、行内视频播放、外链抓全文与 Hacker News 双核精读，正文/外链/问答图片点击直达全局 MediaLightbox。 exports ArticleReader with Readwise-style header, custom toolbar tooltips, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
+ * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用分批自动双语对照（失败或空返回时就近展示行内重试/AI 设置/仅看原文恢复条，零静默吞错），支持微博截断长文与引用按需展开（`/social/weibo-hydrate`）、行内视频播放、外链抓全文与 Hacker News 双核精读，正文/外链/问答图片点击直达全局 MediaLightbox。 exports ArticleReader with Readwise-style header, custom toolbar tooltips, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -100,6 +100,7 @@ import {
   type BilingualMode,
   bilingualToggleTick,
   extractTranslatableBlocks,
+  translateArticleBatches,
   isNonChineseText,
   isPredominantlyForeignArticle,
 } from "../utils/bilingual";
@@ -671,49 +672,34 @@ export function ArticleReader() {
     if (!art || !isForeignBody()) return;
     const rawHtml = rawOriginalHtml();
     const { translatableTexts } = extractTranslatableBlocks(rawHtml);
-    const existing = force ? {} : bilingualMap();
+    // 分批写回时不应触发翻译 effect 重新请求剩余段落。
+    const existing = force ? {} : untracked(() => bilingualMap());
     const qText = socialMeta()?.quoted?.text?.trim() ?? "";
-    const existingQuoted = force ? {} : quotedZhMap();
-    const missing: string[] = [];
-    for (const t of translatableTexts) {
-      if (!existing[t] && !missing.includes(t)) missing.push(t);
-    }
+    const existingQuoted = force ? {} : untracked(() => quotedZhMap());
+    const missing = [...new Set(translatableTexts.filter((t) => !existing[t]))];
     const needQuote = qText.length >= 4 && isNonChineseText(qText) && !existingQuoted[qText];
-    if (needQuote && !missing.includes(qText)) {
-      missing.push(qText);
-    }
+    if (needQuote && !missing.includes(qText)) missing.push(qText);
     if (missing.length === 0) return;
 
     const req = ++bilingualReqId;
     const targetId = art.id;
     bilingualBusy.set(true);
     bilingualError.set(null);
-    void sipApi
-      .translateBilingualParagraphs(missing, {
-        force,
-        title: displayTitle(),
-        author: socialMeta()?.author || art.sourceName,
-      })
-      .then((res) => {
-        if (req !== bilingualReqId || activeArticle()?.id !== targetId) return;
-        const trs = res?.translations ?? [];
-        const nextMap: Record<string, string> = {};
-        let nextQ: string | null = null;
-        let translatedCount = 0;
-        missing.forEach((orig, idx) => {
-          const zh = trs[idx]?.trim();
-          if (zh) {
-            translatedCount += 1;
-            nextMap[orig] = zh;
-            if (needQuote && orig === qText) nextQ = zh;
-          }
-        });
-        if (Object.keys(nextMap).length > 0) {
-          bilingualMap.update((prev) => ({ ...prev, ...nextMap }));
+    const isCurrent = () => req === bilingualReqId && activeArticle()?.id === targetId;
+    const options = { force, title: displayTitle(), author: socialMeta()?.author || art.sourceName };
+    void translateArticleBatches(
+      missing,
+      (batch) => sipApi.translateBilingualParagraphs(batch, options),
+      isCurrent,
+      (nextMap) => {
+        bilingualMap.update((prev) => ({ ...prev, ...nextMap }));
+        if (needQuote && nextMap[qText]) {
+          quotedZhMap.update((prev) => ({ ...prev, [qText]: nextMap[qText] }));
         }
-        if (nextQ) {
-          quotedZhMap.update((prev) => ({ ...prev, [qText]: nextQ! }));
-        }
+      },
+    )
+      .then((translatedCount) => {
+        if (!isCurrent()) return;
         if (translatedCount === 0) {
           const msg = "未能获取双语译文，请检查网络代理或 AI 模型配置";
           auxiliaryModelHealth.reportFailure("bilingualArticle", msg);
@@ -724,6 +710,8 @@ export function ArticleReader() {
               onPress: () => openSettingsPage("ai"),
             });
           }
+        } else if (translatedCount < missing.length) {
+          bilingualError.set(`有 ${missing.length - translatedCount} 段未获得译文，请重试`);
         } else {
           auxiliaryModelHealth.reportSuccess("bilingualArticle");
           bilingualError.set(null);
