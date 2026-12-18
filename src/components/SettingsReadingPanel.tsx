@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SelectionSettings 配置常用、更多和隐藏。ArtRatio/ArtToggle 配置金句海报。FontChipStrip/EnglishFontChipStrip/EnglishSizeOffsetControl 提供中英阅读字体与英文字号偏移切换。depends on nsh primitives (signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
- * [OUTPUT]: exports SettingsReadingSection unifying Typography & Layout, Bilingual & Selection Translation Defaults, Selection Toolbar, and Poster/Card Export Directories
+ * [OUTPUT]: exports SettingsReadingSection unifying Typography & Layout (including ebook top-bar reading timer visibility toggle), Bilingual & Selection Translation Defaults, Selection Toolbar, and Poster/Card Export Directories
  * [POS]: Mounted as Settings › 阅读、双语与输出 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -307,6 +307,22 @@ export function SettingsReadingSection() {
               慢慢读，深度思考——每一个好想法，都始于一句安静的话。
             </Text>
           </View>
+        </View>
+
+        {/* Ebook Top-Bar Reading Timer Toggle */}
+        <View class="pt-3 border-t border-border gap-1">
+          <ArtToggle
+            id="toggle-book-reading-timer"
+            label="显示电子书顶栏阅读计时器"
+            value={() => bookAppearance().showReadingTimer === true}
+            change={(v) => {
+              void updateBookAppearance({ showReadingTimer: v });
+              notify(v ? "已开启顶栏阅读计时器" : "已隐藏顶栏阅读计时器（后台仍累计时长）");
+            }}
+          />
+          <Text class="text-[11px] text-muted-foreground">
+            默认关闭以减少阅读时的跳秒干扰；关闭后后台仍会正常累计本书与跨模态阅读时长，也可在读书界面右上角「···」随时切换。
+          </Text>
         </View>
       </View>
 

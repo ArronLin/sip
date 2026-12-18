@@ -300,6 +300,9 @@ fn make_test_state(dir: &Path) -> SipState {
         local_keys: Mutex::new(HashMap::new()),
         preview_articles: Arc::new(Mutex::new(HashMap::new())),
         preview_order: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        stream_rank_sessions: Mutex::new(HashMap::new()),
+        stream_rank_order: Mutex::new(std::collections::VecDeque::new()),
+        stream_profile_cache: Mutex::new(None),
         data_dir: dir.to_path_buf(),
     }
 }
@@ -448,6 +451,7 @@ fn webdav_end_to_end_two_devices_merge_on_demand_and_discovery() {
                 source_label: None,
                 source_cfi: None,
                 source_page: None,
+                sources: Vec::new(),
                 interrupted: false,
                 created_at: 1000,
             }],

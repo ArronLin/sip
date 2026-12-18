@@ -250,13 +250,14 @@ export function VideoPlatformHub(props: {
   }
 
   return (
-    <View testID="video-platform-hub" class="rounded-2xl border border-border bg-card p-4 flex-col gap-3.5">
-      {/* Header row: platform switch + login / import actions */}
-      <View class="flex-row flex-wrap items-center justify-between gap-2.5">
-        <View class="flex-row items-center gap-1.5">
+    <View testID="video-platform-hub" class="rounded-2xl border border-border bg-sidebar p-3 flex-col gap-2.5">
+      {/* Compact Header Row: platform switch + login / import actions */}
+      <View class="flex-row flex-wrap items-center justify-between gap-2">
+        <View class="flex-row items-center rounded-xl bg-muted p-0.5">
           <View
             testID="video-hub-tab-bilibili"
             role="button"
+            style={{ cursor: "pointer" }}
             onPress={() => {
               platform.set("bilibili");
               results.set([]);
@@ -264,20 +265,20 @@ export function VideoPlatformHub(props: {
             }}
             class={
               platform() === "bilibili"
-                ? "flex-row items-center gap-1.5 rounded-lg bg-[#FB7299]/14 px-3 py-1.5"
-                : "flex-row items-center gap-1.5 rounded-lg px-3 py-1.5 hover:bg-muted/70"
+                ? "flex-row items-center gap-1.5 rounded-lg bg-card border border-border/60 px-2.5 py-1"
+                : "flex-row items-center gap-1.5 rounded-lg px-2.5 py-1 hover:bg-accent active:opacity-75"
             }
           >
             <Ico
               icon={Tv}
-              size={13}
+              size={12.5}
               class={platform() === "bilibili" ? "text-[#FB7299]" : "text-muted-foreground"}
             />
             <Text
               class={
                 platform() === "bilibili"
-                  ? "text-[12.5px] font-semibold text-[#FB7299]"
-                  : "text-[12.5px] text-muted-foreground"
+                  ? "text-[12px] font-semibold text-foreground"
+                  : "text-[12px] text-muted-foreground"
               }
             >
               B 站
@@ -290,6 +291,7 @@ export function VideoPlatformHub(props: {
           <View
             testID="video-hub-tab-youtube"
             role="button"
+            style={{ cursor: "pointer" }}
             onPress={() => {
               platform.set("youtube");
               results.set([]);
@@ -297,20 +299,20 @@ export function VideoPlatformHub(props: {
             }}
             class={
               platform() === "youtube"
-                ? "flex-row items-center gap-1.5 rounded-lg bg-[#EF4444]/12 px-3 py-1.5"
-                : "flex-row items-center gap-1.5 rounded-lg px-3 py-1.5 hover:bg-muted/70"
+                ? "flex-row items-center gap-1.5 rounded-lg bg-card border border-border/60 px-2.5 py-1"
+                : "flex-row items-center gap-1.5 rounded-lg px-2.5 py-1 hover:bg-accent active:opacity-75"
             }
           >
             <Ico
               icon={Clapperboard}
-              size={13}
+              size={12.5}
               class={platform() === "youtube" ? "text-[#DC2626] dark:text-[#F87171]" : "text-muted-foreground"}
             />
             <Text
               class={
                 platform() === "youtube"
-                  ? "text-[12.5px] font-semibold text-[#DC2626] dark:text-[#F87171]"
-                  : "text-[12.5px] text-muted-foreground"
+                  ? "text-[12px] font-semibold text-foreground"
+                  : "text-[12px] text-muted-foreground"
               }
             >
               YouTube
@@ -339,7 +341,7 @@ export function VideoPlatformHub(props: {
             }
           >
             <View class="rounded-full bg-emerald-500/12 px-2.5 py-0.5">
-              <Text class="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+              <Text class="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                 {platform() === "bilibili" && bilibiliAuth()?.uname
                   ? `已登录 · ${bilibiliAuth()?.uname}`
                   : "已登录"}
@@ -358,19 +360,20 @@ export function VideoPlatformHub(props: {
         </View>
       </View>
 
-      {/* Search bar + mode toggle */}
+      {/* Compact Search Bar + Mode Toggle */}
       <View class="flex-row items-center gap-2">
-        <View class="flex-row items-center rounded-lg bg-muted p-0.5">
+        <View class="flex-row items-center rounded-xl bg-muted p-0.5" style={{ flexShrink: 0 }}>
           <View
             role="button"
+            style={{ cursor: "pointer" }}
             onPress={() => {
               mode.set("channel");
               if (query().trim()) void runSearch();
             }}
             class={
               mode() === "channel"
-                ? "rounded-md bg-card px-2.5 py-1"
-                : "rounded-md px-2.5 py-1"
+                ? "rounded-lg bg-card border border-border/60 px-2.5 py-1"
+                : "rounded-lg px-2.5 py-1 hover:bg-accent active:opacity-75"
             }
           >
             <Text
@@ -385,14 +388,15 @@ export function VideoPlatformHub(props: {
           </View>
           <View
             role="button"
+            style={{ cursor: "pointer" }}
             onPress={() => {
               mode.set("video");
               if (query().trim()) void runSearch();
             }}
             class={
               mode() === "video"
-                ? "rounded-md bg-card px-2.5 py-1"
-                : "rounded-md px-2.5 py-1"
+                ? "rounded-lg bg-card border border-border/60 px-2.5 py-1"
+                : "rounded-lg px-2.5 py-1 hover:bg-accent active:opacity-75"
             }
           >
             <Text
@@ -407,7 +411,7 @@ export function VideoPlatformHub(props: {
           </View>
         </View>
 
-        <View class="flex-1 flex-row items-center gap-2 rounded-xl border border-border bg-background px-3 py-1.5">
+        <View class="flex-1 flex-row items-center gap-2 rounded-xl border border-border bg-card px-3 py-1.5">
           <Ico icon={Search} size={13} class="text-muted-foreground" />
           <Input
             testID="video-hub-search-input"

@@ -985,6 +985,16 @@ pub fn get_social_config(state: &SipState) -> Value {
     let (has_jk, jk_mask) = mask_secret(get_secret(state, KEY_JIKE_COOKIE));
     let (has_zh, zh_mask) = mask_secret(get_secret(state, KEY_ZHIHU_COOKIE));
     let (has_xhs, xhs_mask) = mask_secret(get_secret(state, KEY_XHS_COOKIE));
+    let (has_wx_cookie, wx_mask) =
+        mask_secret(get_secret(state, crate::wechat_mp::KEY_WECHAT_MP_COOKIE));
+    let (has_wx_token, _) = mask_secret(get_secret(state, crate::wechat_mp::KEY_WECHAT_MP_TOKEN));
+    let (has_dajiala, dajiala_mask) =
+        mask_secret(get_secret(state, crate::wechat_mp::KEY_WECHAT_DAJIALA_KEY));
+    let (has_dajiala_vc, _) = mask_secret(get_secret(
+        state,
+        crate::wechat_mp::KEY_WECHAT_DAJIALA_VERIFYCODE,
+    ));
+    let (wx_circuit_rem, wx_circuit_reason) = crate::wechat_mp::wechat_circuit_status();
     let (has_rh, rh_mask) = mask_secret(get_secret(state, KEY_RSSHUB_KEY));
     let (x_circuit_open, x_circuit_rem, x_circuit_reason) = crate::x_client::circuit_status();
     let xhs_circuit = crate::xiaohongshu::is_xhs_circuit_open();
@@ -1011,6 +1021,17 @@ pub fn get_social_config(state: &SipState) -> Value {
         "xhsCookieMask": xhs_mask,
         "xhsCircuitOpen": xhs_circuit.is_some(),
         "xhsCircuitReason": xhs_circuit,
+        "wechatMpCookieConfigured": has_wx_cookie,
+        "wechatMpTokenConfigured": has_wx_token,
+        "wechatMpConfigured": has_wx_cookie && has_wx_token,
+        "wechatMpCookieMask": wx_mask,
+        "wechatDajialaConfigured": has_dajiala,
+        "wechatDajialaMask": dajiala_mask,
+        "wechatDajialaVerifycodeConfigured": has_dajiala_vc,
+        "wechatBridgeBaseUrl": crate::wechat_mp::clean_wechat_bridge_base(&settings.wechat_bridge_base_url),
+        "wechatCircuitOpen": wx_circuit_rem > 0,
+        "wechatCircuitRemainingSecs": wx_circuit_rem,
+        "wechatCircuitReason": wx_circuit_reason,
         "xCircuitOpen": x_circuit_open,
         "xCircuitRemainingSecs": x_circuit_rem,
         "xCircuitReason": x_circuit_reason,
@@ -1029,10 +1050,15 @@ pub fn get_social_config(state: &SipState) -> Value {
 pub fn reset_x_circuit(state: &SipState) -> Value {
     crate::x_client::reset_circuit_breaker();
     crate::xiaohongshu::reset_xhs_circuit();
+    crate::wechat_mp::reset_wechat_circuit();
     get_social_config(state)
 }
 
-pub fn capture_webview_cookie(state: &SipState, platform: &str) -> Result<Value> {
+pub fn capture_webview_cookie(
+    state: &SipState,
+    platform: &str,
+    extra_token: Option<&str>,
+) -> Result<Value> {
     let cookies = crate::wk_cookies::read_all_wk_cookies();
     let Some(extracted) = crate::wk_cookies::extract_platform_cookie(platform, &cookies) else {
         return Ok(json!({
@@ -1059,6 +1085,18 @@ pub fn capture_webview_cookie(state: &SipState, platform: &str) -> Result<Value>
         "xiaohongshu" => {
             state.set_local_api_key(KEY_XHS_COOKIE, &extracted)?;
             crate::xiaohongshu::reset_xhs_circuit();
+        }
+        "wechat" => {
+            let tok = extra_token.map(str::trim).unwrap_or("");
+            if tok.is_empty() {
+                return Ok(json!({
+                    "captured": false,
+                    "config": get_social_config(state),
+                }));
+            }
+            state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_COOKIE, &extracted)?;
+            state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_TOKEN, tok)?;
+            crate::wechat_mp::reset_wechat_circuit();
         }
         _ => return Err(anyhow!("不支持一键登录捕获的平台：{platform}")),
     }
@@ -1090,6 +1128,11 @@ pub fn logout_platform_cookie(state: &SipState, platform: &str) -> Result<Value>
             state.set_local_api_key(KEY_XHS_COOKIE, "")?;
             crate::xiaohongshu::reset_xhs_circuit();
         }
+        "wechat" => {
+            state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_COOKIE, "")?;
+            state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_TOKEN, "")?;
+            crate::wechat_mp::reset_wechat_circuit();
+        }
         _ => return Err(anyhow!("未知平台：{platform}")),
     }
     let cleared = crate::wk_cookies::clear_platform_wk_cookies(platform);
@@ -1104,6 +1147,11 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
     if let Some(base) = payload.get("rsshubBaseUrl").and_then(Value::as_str) {
         let mut settings = state.rss_db.lock().get_sip_settings();
         settings.rsshub_base_url = clean_rsshub_base(base);
+        state.rss_db.lock().save_sip_settings(&settings)?;
+    }
+    if let Some(base) = payload.get("wechatBridgeBaseUrl").and_then(Value::as_str) {
+        let mut settings = state.rss_db.lock().get_sip_settings();
+        settings.wechat_bridge_base_url = crate::wechat_mp::clean_wechat_bridge_base(base);
         state.rss_db.lock().save_sip_settings(&settings)?;
     }
     if let Some(show) = payload.get("showSocial").and_then(Value::as_bool) {
@@ -1127,6 +1175,10 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
         ("jikeCookie", KEY_JIKE_COOKIE),
         ("zhihuCookie", KEY_ZHIHU_COOKIE),
         ("xhsCookie", KEY_XHS_COOKIE),
+        ("wechatMpCookie", crate::wechat_mp::KEY_WECHAT_MP_COOKIE),
+        ("wechatMpToken", crate::wechat_mp::KEY_WECHAT_MP_TOKEN),
+        ("wechatDajialaKey", crate::wechat_mp::KEY_WECHAT_DAJIALA_KEY),
+        ("wechatDajialaVerifycode", crate::wechat_mp::KEY_WECHAT_DAJIALA_VERIFYCODE),
         ("rsshubKey", KEY_RSSHUB_KEY),
     ] {
         if let Some(v) = payload.get(field).and_then(Value::as_str) {
@@ -1170,6 +1222,11 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
                 crate::xiaohongshu::reset_xhs_circuit();
                 if clean.is_empty() {
                     crate::wk_cookies::clear_platform_wk_cookies("xiaohongshu");
+                }
+            } else if slot == crate::wechat_mp::KEY_WECHAT_MP_COOKIE {
+                crate::wechat_mp::reset_wechat_circuit();
+                if clean.is_empty() {
+                    crate::wk_cookies::clear_platform_wk_cookies("wechat");
                 }
             }
         }
@@ -6696,6 +6753,8 @@ pub async fn search_people(
 pub async fn test_social_connection(state: &SipState, platform: &str) -> Result<Value> {
     let started = std::time::Instant::now();
     match platform {
+        "wechat" => return crate::wechat_mp::test_wechat_mp_connection(state).await,
+        "wechat_dajiala" => return crate::wechat_mp::test_dajiala_connection(state).await,
         "weibo" => {
             if let Some(cookie) = get_secret(state, KEY_WEIBO_COOKIE) {
                 match crate::weibo::fetch_weibo_current_user(state, &cookie).await? {

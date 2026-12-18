@@ -203,10 +203,107 @@ export function enrichImagePromptWithContext(
   return parts.join("\n\n");
 }
 
-/** Extract markdown links or timestamp references from an answer for the collapsible SourceStack pill. */
-export function extractAnswerSources(markdown: string): AiSourceRef[] {
+export interface VerifiedSourceAnchor {
+  key: string;
+  page?: number | null;
+  label?: string | null;
+  quote: string;
+}
+
+/**
+ * Split `<think>...</think>` reasoning trace from visible answer markdown (works during streaming too).
+ * Copying/saving notes should always use `body` so internal reasoning never pollutes notes.
+ */
+export function splitThinkingAndBody(raw: string): {
+  thinking: string;
+  body: string;
+  thinkingActive: boolean;
+} {
+  if (!raw) return { thinking: "", body: "", thinkingActive: false };
+  const openIdx = raw.indexOf("<think>");
+  if (openIdx === -1) return { thinking: "", body: raw, thinkingActive: false };
+  const closeIdx = raw.indexOf("</think>", openIdx + 7);
+  if (closeIdx === -1) {
+    return {
+      thinking: raw.slice(openIdx + 7).trim(),
+      body: raw.slice(0, openIdx).trim(),
+      thinkingActive: true,
+    };
+  }
+  const thinking = raw.slice(openIdx + 7, closeIdx).trim();
+  const body = (raw.slice(0, openIdx) + raw.slice(closeIdx + 8)).trim();
+  return { thinking, body, thinkingActive: false };
+}
+
+/** Client-side mirror of book_ai.rs `build_grounded_context` for live streaming `[S1]` clickable citations. */
+export function buildClientGroundedSources(
+  rawContext: string,
+  defaultPage?: number | null
+): VerifiedSourceAnchor[] {
+  const trimmed = (rawContext || "").trim();
+  if (!trimmed) return [];
+  const out: VerifiedSourceAnchor[] = [];
+  let curPage: number | null = defaultPage ?? null;
+  for (const rawBlock of trimmed.split("\n\n")) {
+    const block = rawBlock.trim();
+    if (!block) continue;
+    const firstLine = block.split("\n")[0]?.trim() || "";
+    const zhMatch = /第\s*(\d+)\s*页/.exec(firstLine);
+    const enMatch = /^\[?Page\s+(\d+)/i.exec(firstLine);
+    let body = block;
+    if (zhMatch) {
+      curPage = Number(zhMatch[1]);
+      body = block.split("\n").slice(1).join("\n").trim();
+      if (!body) continue;
+    } else if (enMatch) {
+      curPage = Number(enMatch[1]);
+      body = block.split("\n").slice(1).join("\n").trim();
+      if (!body) continue;
+    }
+    const key = `S${out.length + 1}`;
+    out.push({
+      key,
+      page: curPage,
+      label: curPage ? `第 ${curPage} 页` : null,
+      quote: body.slice(0, 180),
+    });
+    if (out.length >= 48) break;
+  }
+  return out;
+}
+
+/** Extract markdown links and verified `[S1]` source citations from an answer for the collapsible SourceStack pill. */
+export function extractAnswerSources(
+  markdown: string,
+  verifiedSources?: VerifiedSourceAnchor[]
+): AiSourceRef[] {
   const out: AiSourceRef[] = [];
   const seen = new Set<string>();
+
+  // 1. Verified `[S1]` source citations (anti-hallucination: only keys present in verifiedSources are clickable)
+  if (verifiedSources && verifiedSources.length > 0) {
+    const byKey = new Map(verifiedSources.map((s) => [s.key, s]));
+    const citeRe = /\[(S\d{1,2})\]/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = citeRe.exec(markdown)) !== null) {
+      const key = cm[1]!;
+      const hit = byKey.get(key);
+      if (!hit || seen.has(`cite:${key}`)) continue;
+      seen.add(`cite:${key}`);
+      const preview = hit.quote.replace(/\s+/g, " ").slice(0, 42);
+      const label = hit.label ? `[${key}] ${hit.label} · ${preview}` : `[${key}] ${preview}`;
+      const target = JSON.stringify({
+        kind: "book-citation",
+        key,
+        page: hit.page ?? undefined,
+        quote: hit.quote,
+      });
+      out.push({ id: `cite-${key}`, label, target });
+      if (out.length >= 12) break;
+    }
+  }
+
+  // 2. Standard markdown links
   const linkRe = /\[([^\]]{1,48})\]\(([^)\s]+)\)/g;
   let m: RegExpExecArray | null;
   while ((m = linkRe.exec(markdown)) !== null) {
@@ -219,7 +316,7 @@ export function extractAnswerSources(markdown: string): AiSourceRef[] {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ id: `src-${out.length + 1}`, label, target });
-    if (out.length >= 8) break;
+    if (out.length >= 12) break;
   }
   return out;
 }
@@ -395,6 +492,50 @@ export function AiQuestionNavRail(props: {
             }}
           </Each>
         </Scroll>
+      </View>
+    </If>
+  );
+}
+
+/** Collapsible Trace panel for `<think>` reasoning process (expanded while thinking, auto-folded once answer lands). */
+export function AiReasoningTrace(props: {
+  thinking: () => string;
+  active?: () => boolean;
+}) {
+  const manualToggle = signal<boolean | null>(null);
+  const isOpen = () => {
+    const manual = manualToggle();
+    if (manual !== null) return manual;
+    return Boolean(props.active?.());
+  };
+  return (
+    <If when={props.thinking().length > 0}>
+      <View class="gap-1 pb-1">
+        <View
+          onPress={() => manualToggle.set(!isOpen())}
+          role="button"
+          style={{ cursor: "pointer" }}
+          class="self-start flex-row items-center gap-1.5 rounded-full border border-border bg-sidebar hover:bg-accent px-2.5 py-0.5 active:opacity-75"
+        >
+          <Ico icon={Layers} size={10} class="text-muted-foreground" />
+          <Text class="text-[10.5px] font-medium text-muted-foreground">
+            {props.active?.()
+              ? `正在推理… · ${props.thinking().length} 字`
+              : `推理过程 · ${props.thinking().length} 字`}
+          </Text>
+          <Ico
+            icon={isOpen() ? ChevronUp : ChevronDown}
+            size={10}
+            class="text-muted-foreground"
+          />
+        </View>
+        <If when={isOpen()}>
+          <View class="rounded-xl border border-border bg-sidebar p-2.5">
+            <Text class="text-[11.5px] leading-[18px] text-muted-foreground">
+              {props.thinking()}
+            </Text>
+          </View>
+        </If>
       </View>
     </If>
   );

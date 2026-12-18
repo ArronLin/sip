@@ -9,6 +9,7 @@ use crate::{
     book_webdav, cards, daily_briefing, discovery, hn, hn_discussion, kindle_sync, knowledge,
     mcp_server, media,
     obsidian_source, recommender, rss_api, rss_db::RssDb, social, state::SipState, stats,
+    stream_ranker,
     system_fonts, web_archive, weread_sync, x_bookmarks, x_sync_sources,
 };
 use anyhow::{anyhow, Result};
@@ -92,6 +93,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/media/shadow/stop" => crate::shadow_rpc::stop(),
         "/media/shadow/open-mic-settings" => crate::shadow_rpc::open_mic_settings(),
         "/export/pdf" => state.rt.block_on(crate::pdf_export::export_pdf_to_downloads(&payload))?,
+        "/export/annotated-pdf" => crate::pdf_export::save_annotated_pdf_to_downloads(&payload)?,
+        "/pdf/layout-model/status" => crate::pdf_layout_model::model_status()?,
+        "/pdf/layout-model/ensure" => state.rt.block_on(crate::pdf_layout_model::ensure_model())?,
         "/tasks" => json!({ "tasks": crate::transcription::tasks(&state) }),
         "/activity/history" => {
             let limit = payload
@@ -195,24 +199,44 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let query = payload.get("query").and_then(Value::as_str);
+            let sort = payload.get("sort").and_then(Value::as_str).unwrap_or("latest");
+            let session_id = payload.get("sessionId").and_then(Value::as_str);
+            let refresh_seed = payload.get("refreshSeed").and_then(Value::as_u64).unwrap_or(0);
             let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(120).clamp(1, 500);
             let offset = payload.get("offset").and_then(Value::as_i64).unwrap_or(0).max(0);
-            let mut articles = state.rss_read().list_articles_paged(
-                origin,
-                source_id,
-                divider,
-                group_name,
-                only_bookmarked,
-                only_unread,
-                query,
-                limit + 1,
-                offset,
-            )?;
-            let has_more = articles.len() > limit as usize;
-            if has_more {
-                articles.truncate(limit as usize);
+            if sort == "recommended" {
+                stream_ranker::rank_article_stream(
+                    &state,
+                    origin,
+                    source_id,
+                    divider,
+                    group_name,
+                    only_bookmarked,
+                    only_unread,
+                    query,
+                    limit as usize,
+                    offset as usize,
+                    session_id,
+                    refresh_seed,
+                )?
+            } else {
+                let mut articles = state.rss_read().list_articles_paged(
+                    origin,
+                    source_id,
+                    divider,
+                    group_name,
+                    only_bookmarked,
+                    only_unread,
+                    query,
+                    limit + 1,
+                    offset,
+                )?;
+                let has_more = articles.len() > limit as usize;
+                if has_more {
+                    articles.truncate(limit as usize);
+                }
+                json!({ "articles": articles, "hasMore": has_more })
             }
-            json!({ "articles": articles, "hasMore": has_more })
         }
         "/rss/article" => {
             let id = payload
@@ -1714,6 +1738,11 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             json!({ "ok": true, "provider": provider, "revoked": revoked })
         }
 
+        // ── Guided AI Reading Memory (MEMORY.md) Generator ───────────────────
+        "/ai/memory-generate" => state
+            .rt
+            .block_on(crate::ai_memory::generate_ai_memory(&state, &payload))?,
+
         // ── Conversational Image Generation (Seedream / Jimeng / Codex / Gemini / OpenAI)
         "/ai/image-gen" => state
             .rt
@@ -2226,7 +2255,28 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let event_type = payload.get("eventType").and_then(Value::as_str).unwrap_or("");
             let value = payload.get("value").and_then(Value::as_f64).unwrap_or(1.0);
             let meta_text = payload.get("metaText").and_then(Value::as_str).unwrap_or("");
-            recommender::record_event(&state, item_id, item_kind, source_id, event_type, value, meta_text)?
+            let res = recommender::record_event(&state, item_id, item_kind, source_id, event_type, value, meta_text)?;
+            state.invalidate_stream_profile_cache();
+            res
+        }
+        "/recommend/impressions" => {
+            let items: Vec<(String, String)> = payload
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            let id = v.get("id").and_then(Value::as_str)?.trim();
+                            if id.is_empty() {
+                                return None;
+                            }
+                            let sid = v.get("sourceId").and_then(Value::as_str).unwrap_or("").trim();
+                            Some((id.to_string(), sid.to_string()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            stream_ranker::record_impressions(&state, &items)?
         }
         "/recommend/daily-briefing" => {
             let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
@@ -2377,7 +2427,8 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .get("platform")
                 .and_then(Value::as_str)
                 .unwrap_or("x");
-            social::capture_webview_cookie(&state, platform)?
+            let token = payload.get("token").and_then(Value::as_str);
+            social::capture_webview_cookie(&state, platform, token)?
         }
         "/social/logout-cookie" => {
             let platform = payload
@@ -2402,6 +2453,53 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state
                 .rt
                 .block_on(social::test_social_connection(&state, platform))?
+        }
+        "/wechat/search" => {
+            let keyword = payload
+                .get("keyword")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (accounts, cached, remain_money) = state
+                .rt
+                .block_on(crate::wechat_mp::search_wechat_accounts(&state, keyword))?;
+            json!({
+                "accounts": accounts,
+                "cached": cached,
+                "remainMoney": remain_money,
+            })
+        }
+        "/wechat/search-articles" => {
+            let keyword = payload
+                .get("keyword")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (articles, cached, remain_money) = state
+                .rt
+                .block_on(crate::wechat_mp::search_wechat_articles(&state, keyword))?;
+            json!({
+                "articles": articles,
+                "cached": cached,
+                "remainMoney": remain_money,
+            })
+        }
+        "/wechat/subscribe-by-name" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少公众号名称"))?;
+            let biz = payload.get("biz").and_then(Value::as_str);
+            let ghid = payload.get("ghid").and_then(Value::as_str);
+            let avatar = payload.get("avatar").and_then(Value::as_str);
+            let group = payload.get("group").and_then(Value::as_str);
+            let (feed, count) = state.rt.block_on(crate::wechat_mp::subscribe_wechat_by_name(
+                &state, name, biz, ghid, avatar, group,
+            ))?;
+            let personal_feeds = state.rss_db.lock().list_personal_feeds()?;
+            json!({
+                "feed": feed,
+                "count": count,
+                "personalFeeds": personal_feeds,
+            })
         }
         "/social/search" => {
             let query = payload.get("query").and_then(Value::as_str).unwrap_or("");

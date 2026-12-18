@@ -32,6 +32,19 @@ pub struct TaskStatus {
     pub updated_at: i64,
 }
 
+#[derive(Clone, Debug)]
+pub struct StreamRankEntry {
+    pub id: String,
+    pub reason: Option<String>,
+    pub score: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct StreamRankSession {
+    pub items: Vec<StreamRankEntry>,
+    pub created_at: i64,
+}
+
 pub struct SipState {
     pub rt: tokio::runtime::Runtime,
     pub rss_db: Mutex<RssDb>,
@@ -47,6 +60,9 @@ pub struct SipState {
     pub local_keys: Mutex<HashMap<String, String>>,
     pub preview_articles: Arc<Mutex<HashMap<String, RssArticle>>>,
     pub preview_order: Arc<Mutex<VecDeque<String>>>,
+    pub stream_rank_sessions: Mutex<HashMap<String, StreamRankSession>>,
+    pub stream_rank_order: Mutex<VecDeque<String>>,
+    pub stream_profile_cache: Mutex<Option<(i64, Arc<crate::stream_ranker::StreamProfile>)>>,
     pub data_dir: PathBuf,
 }
 
@@ -212,6 +228,9 @@ impl SipState {
                     local_keys: Mutex::new(local_keys),
                     preview_articles: Arc::new(Mutex::new(HashMap::new())),
                     preview_order: Arc::new(Mutex::new(VecDeque::new())),
+                    stream_rank_sessions: Mutex::new(HashMap::new()),
+                    stream_rank_order: Mutex::new(VecDeque::new()),
+                    stream_profile_cache: Mutex::new(None),
                     data_dir,
                 });
                 let hook_state = Arc::clone(&arc);
@@ -251,6 +270,10 @@ impl SipState {
         }
         let idx = self.rss_read_cursor.fetch_add(1, Ordering::Relaxed) % self.rss_readers.len();
         self.rss_readers[idx].lock()
+    }
+
+    pub fn invalidate_stream_profile_cache(&self) {
+        *self.stream_profile_cache.lock() = None;
     }
 
     pub fn read_stream(&self, key: &str) -> String {

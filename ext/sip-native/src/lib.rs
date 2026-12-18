@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 /**
  * [INPUT]: card_ai 提供卡片 AI 提炼与容错解析。system_fonts 扫描并缓存本机已安装字体供原生界面与电子书安全加载。study 接入精听。shadow_rpc 接入跟读打分。pdf_export 提供原生 A4 PDF 导出。http_client 提供动态代理客户端。transcript_history 保存上一版。cohere_worker 读取暂停标记。SubCast worker_main 解码音频并执行 Whisper。social_filter 提供非 AI NSFW 与垃圾小号过滤。weibo 提供微博登录校验、长文展开、超话、关注导入、搜索与单条剪藏。zhihu 提供知乎登录校验、懒图/外链归一、答主与专栏混排、关注与专栏导入、全站搜索及单篇剪藏。xiaohongshu 提供小红书 WKWebView 串行限流引擎、15 分钟风控熔断、xsec_token 缓存、博主搜索、主页笔记流与单篇按需水合。depends on nsh_core::prelude::*, router::dispatch
  * [OUTPUT]: 转写子进程在窗口创建前退出。exports SipEngine NSH native module (`request(route, body)`) to TSX
@@ -5,6 +6,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 mod activity_history;
+mod ai_memory;
 mod ambient_brain;
 mod app_sync;
 mod bilibili;
@@ -23,6 +25,7 @@ mod cohere;
 mod http_client;
 mod image_gen;
 mod pdf_export;
+mod pdf_layout_model;
 mod shadow_rpc;
 mod video_audio;
 mod video_gen;
@@ -53,6 +56,7 @@ mod query_dsl;
 mod readability;
 mod recommend_pool;
 mod recommender;
+mod stream_ranker;
 mod daily_briefing;
 mod router;
 mod rss_api;
@@ -61,6 +65,7 @@ mod social;
 mod social_filter;
 mod stats;
 mod weibo;
+mod wechat_mp;
 mod weread_policy;
 mod state;
 mod system_fonts;

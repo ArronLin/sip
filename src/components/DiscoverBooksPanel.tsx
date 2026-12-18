@@ -23,6 +23,7 @@ import {
 } from "./Icons";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
+import { DiscoverFilterInput } from "./DiscoverPrimitives";
 
 interface HbDetail {
   id: string;
@@ -202,7 +203,7 @@ export function DiscoverBooksPanel() {
   const inlineDetail = (item: () => HackerBookEntry) => (
       <If when={hbDetailBook()?.id === item().id ? hbDetailBook() : null}>
         {(b) => (
-          <View class="rounded-2xl border border-[#DFD9CE] dark:border-[#32302B] bg-sidebar p-5 gap-3.5">
+          <View class="rounded-2xl border border-border bg-sidebar p-5 gap-3.5">
             <View class="flex-row items-start justify-between gap-3">
               <View class="flex-1 gap-1">
                 <Text class="text-[16px] font-bold text-foreground">
@@ -319,7 +320,7 @@ export function DiscoverBooksPanel() {
     <View class="gap-5 relative">
       {/* Sub-navigation & Shared Search Bar */}
       <View class="flex-row items-center justify-between flex-wrap gap-3">
-        <View class="flex-row items-center gap-1.5">
+        <View class="flex-row items-center rounded-xl bg-muted p-0.5">
           {(
             [
               ["hackerbooks", "Hacker Books 榜单"],
@@ -339,14 +340,14 @@ export function DiscoverBooksPanel() {
               style={{ cursor: "pointer" }}
               class={
                 sourceTab() === key
-                  ? "rounded-lg bg-primary px-3 py-1.5"
-                  : "rounded-lg bg-secondary hover:bg-muted px-3 py-1.5 active:opacity-75"
+                  ? "rounded-lg bg-card border border-border/60 px-3 py-1"
+                  : "rounded-lg hover:bg-accent px-3 py-1 active:opacity-75"
               }
             >
               <Text
                 class={
                   sourceTab() === key
-                    ? "text-[12px] font-medium text-primary-foreground"
+                    ? "text-[12px] font-medium text-foreground"
                     : "text-[12px] text-muted-foreground"
                 }
               >
@@ -357,20 +358,19 @@ export function DiscoverBooksPanel() {
         </View>
 
         <View class="flex-row items-center gap-2">
-          <View style={{ width: 260 }}>
-            <Input
-              value={sharedQuery()}
-              onChange={(e) => { const v = e.value; sharedQuery.set(v) }}
-              onSubmit={() => {
-                if (sourceTab() === "gutenberg") void runGutenbergSearch();
-                if (sourceTab() === "qiaomu" && qmActivated()) void runQiaomuSearch();
-              }}
-              placeholder="输入书名或作者（跨三源保留关键词）…"
-              class="h-8 rounded-lg border border-border bg-card px-3 text-[12.5px] text-foreground"
-            />
-          </View>
+          <DiscoverFilterInput
+            value={sharedQuery}
+            onChange={(v) => sharedQuery.set(v)}
+            onSubmit={() => {
+              if (sourceTab() === "gutenberg") void runGutenbergSearch();
+              if (sourceTab() === "qiaomu" && qmActivated()) void runQiaomuSearch();
+            }}
+            placeholder="输入书名或作者（跨三源保留关键词）…"
+            width={260}
+          />
           <If when={sourceTab() === "gutenberg"}>
             <SipButton
+              size="sm"
               label="搜索公版书"
               loading={() => gutBusy()}
               icon={Search}
@@ -380,6 +380,7 @@ export function DiscoverBooksPanel() {
           </If>
           <If when={sourceTab() === "qiaomu" && qmActivated()}>
             <SipButton
+              size="sm"
               label="搜乔木书库"
               loading={() => qmBusy()}
               icon={Search}

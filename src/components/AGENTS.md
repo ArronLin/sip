@@ -9,7 +9,7 @@ PixelFriends.ts: 按场景保存 18 个图集区域。两组闭眼帧另存眼�
 SipPixelFriend.tsx: NSH Canvas 按原比例显示图集局部。评分成功后可触发一次眨眼。
 SipEmptyState.tsx: 组合像素书友、业务标题、说明、标准化直达补齐主次动作（`primaryAction`/`secondaryAction`）和自定义操作。窄栏图案宽 64 pt。
 ActivityCenterDialog.tsx: 统一后台任务与待处理中心弹窗（`⌘⇧A`），分「当前进行中与待处理」（常驻完整显示）与「近期完成」（SQLite 持久保存，默认展示最近 3 条并支持展开查看全部历史与相对时间），支持停止运行中任务、清理、重试、打开产出目录与扫描找回本地历史产出，已完成产出物主按钮直达 Finder 产出文件夹。
-AiMemoryDialog.tsx: 透明可编辑的 AI 阅读记忆（`MEMORY.md`）弹窗编辑器，支持模板填充、复制与持久化保存。
+AiMemoryDialog.tsx: 双模式 AI 阅读记忆（`MEMORY.md`）弹窗编辑器，支持「快捷引导（点选关注话题/伴读风格/降权方向/术语偏好 + 可选结合本机阅读足迹由 AI 优化生成 + 一键撤销）」与「Markdown 源码」自由编辑双向同步。
 FeatureTipBanner.tsx: 克制、可永久关闭的语境式轻提示横幅，替代阻断式新手弹窗。
 SipAiCraftStage.tsx: Shared 60fps AI crafting theater (bespoke Canvas animations, 4-step live pipeline checklist, queue-state banner, task cancellation, asymptotic progress bar, and clickable rotating reading aphorisms) for Cards, Deep Read, and Guide processing.
 SipButton.tsx: Shared 5-state interactive button primitive enforcing pointer cursor, hover/active press feedback, 60fps SipSpinner loading lock with 4s slow-network tabular-nums elapsed cue and 45s safety-timeout unlock, danger variant, inline confirmation state, and optional custom SipTooltip with zero layout jitter.
@@ -19,7 +19,7 @@ Splitter.tsx: Reusable PanResponder-driven vertical column splitter supporting r
 Sidebar.tsx: 左栏导航壳，包含每日阅读与发现入口、3 项聚合书房（电子书架/收藏/知识本）、带自定义 `SipTooltip` 的折叠态图标栏、底栏设置/明暗切换，并将「订阅」区委托给 `SidebarSubscriptions`。
 SidebarSubscriptions.tsx: 侧栏「订阅」核心区块，极简 2 按钮顶栏（`+` 添加订阅 / `···` 排序与管理）、跨形态「全部订阅」总流入口、任意订阅源/乔木精选分类栏目/HN 的星标置顶一级区、可选自定义分组（默认折叠、跨模态拖拽重排/移入）、「乔木精选」折叠合集与未分组多模态订阅源统一平铺列表，严格零左竖线与零悬停抖动。
 KnowledgeHub.tsx: 「知识本」统一工作台壳，顶部单行分段 Tab 栏切换金句（`HighlightsView`）、生词本（`VocabView`）与学习统计（`StatsView`），仅开启单项时自动隐藏 Tab 栏。
-StreamList.tsx: 非当前单集支持加入或移出待播队列。 文章/动态/收藏/X书签与音视频列表均采用原生虚拟 `<List>` 按视口渲染，滚到底部无感加载下一页（`loadOlderArticles` / `loadOlderEpisodes`）。 菜单由 Popup 绘制，顶栏与 HN 图标按钮统一接入自定义 `SipTooltip`。在「收藏」模式下顶部提供「站内收藏 | X 书签」分段 Tab 切换（关闭 X 书签开关时自动隐藏）。仅在聚合「全部动态」呈现轻量化发现博主 `+` 按钮；动态模式下按已订阅平台动态呈现带未读数筛选芯片、支持「仅原创」过滤、HN 频道内嵌热度/评论排序、`SocialAvatar`/`PlatformIcon` 头像与矢量品牌角标、去重短博摘要、论坛/视觉/短博体裁自适应与 6 级缩略图兜底。文章与节目列表、筛选和搜索。本地文件夹可筛选有划线的文章。
+StreamList.tsx: 非当前单集支持加入或移出待播队列。全频道文章流支持默认「最新」与本地个性化「推荐」排序切换、换一批重排、曝光批量上报、推荐理由微标及右键「多看这类 / 少看这类」即时反馈。文章/动态/收藏/X书签与音视频列表均采用原生虚拟 `<List>` 按视口渲染，滚到底部无感加载下一页（`loadOlderArticles` / `loadOlderEpisodes`）。 菜单由 Popup 绘制，顶栏与 HN 图标按钮统一接入自定义 `SipTooltip`。在「收藏」模式下顶部提供「站内收藏 | X 书签」分段 Tab 切换（关闭 X 书签开关时自动隐藏）。仅在聚合「全部动态」呈现轻量化发现博主 `+` 按钮；动态模式下按已订阅平台动态呈现带未读数筛选芯片、支持「仅原创」过滤、HN 频道内嵌热度/评论排序、`SocialAvatar`/`PlatformIcon` 头像与矢量品牌角标、去重短博摘要、论坛/视觉/短博体裁自适应与 6 级缩略图兜底。文章与节目列表、筛选和搜索。本地文件夹可筛选有划线的文章。
 ArticleReader.tsx: 等信息流加载完再显示选文提示。顶栏与伴读栏图标按钮统一接入自定义 `SipTooltip`；动态头卡自动隐藏 `uid:...`/UUID 等内部技术 ID 并去除重复平台小徽标。显示 RSS、本地 Markdown 与全平台社交动态（Hacker News 条目路由至 `HnReaderPane` 原文×速读×评论双核阅读，其余平台保持短博 / 论坛标题优先 / 小红书视觉图集置顶三体裁自适应、`SocialAvatar` 头卡、微博截断长文与引用按需「展开完整微博」/「展开完整引用」及登录重拉闭环、非中文按行 AI 语境自动双语对照与 `双语 | 中文 | 原文` + 强制重译/`T` 快捷键 + 失败/空返回行内重试与 AI 设置恢复横幅、`BilingualArticleBody` 4 套排印样式、`SocialVideoPlayer` 内嵌视频、多图灯箱、外链卡+`抓全文阅读`、无左竖线完整包边自动折叠引用卡及完整 Aa/TTS/划线/AI 能力）。右键菜单和浮条共享工具设置。选文记录原文链接、版本与位置。漫步返回按钮内嵌顶栏，右侧伴读栏最小宽 310pt 并保护右内边距。
 HnReaderPane.tsx: Hacker News 精简双核精读组件（顶栏零冗余灰框，标题直跳 HN 原讨论、标题下紧凑展示 Lucide 点赞与评论计数），默认自动抓取「原文正文」（保留双语/Aa/划线/查词），平级切换「讨论速读」（导语/要点/分歧/可定位评论观点/本机 AI 总结）与「评论区」（进入双语/中文模式自动批量翻译评论、最佳/全部筛选、收金句与做海报）。
 SelectionTools.tsx: SelectionBar 渲染常用工具（含英文长句自动浮现的「析句」）、更多菜单、颜色和笔记。SelectionSettings 编辑位置。SelectionTranslation 使用 SipDialog 呈现分段引擎/语种切换（默认引擎自动跟随「双语对照与划词翻译」场景配置）、所在段落语境消歧、译文复制与收藏。
@@ -62,13 +62,16 @@ JokaThemes.ts: 构建脚本生成的 48 款模板目录和实际样张。
 PosterModal.tsx: 四组样张共用 JokaCanvas，断网未缓存可选字体时就近提示已暂用霞鹜文楷出图。可选字体、比例和标志。复制图片与保存分开。自动保存默认关闭。
 VocabView.tsx: 三段式生词学习工作台（闪卡复习 / 拼写练习 / 全部生词图鉴列表）；批量水合词光右侧缩略插画与英美发音、状态筛选胶囊、点击任意生词行弹出 VocabDetailDialog 学习卡、Anki/CSV 导出 Popup；最后一张评分成功后通知书友眨眼。
 VocabDetailDialog.tsx: 沉浸式单词详情学习卡（SipDialog 540px），展示 124px 高清词光插画、掌握度徽标、英美真人发音、中英文双语释义、常用搭配、词族、辨析提示、收藏原句与词光双轨例句朗读，支持上一词/下一词连翻与一键跳转拼写练习。
-VocabSpellingStage.tsx: 吸收 SubCast 拼写节奏并融合词光多模态的拼写练习台，提供插画与中文提示、语境挖空句、逐字母实时反馈格、提示字母/看答案、词光按键与连胜音效开关、以及按拼写表现自动推荐的 FSRS 四档评分闭环。
+VocabSpellingStage.tsx: 吸收 SubCast 拼写节奏并融合词光多模态的拼写练习台，采用合一式字母方框直输（透明原生 Input 覆盖方框区、诚实聚焦态边框、点完发音/提示/音效/换词自动回焦），提供插画与中文提示、语境挖空句、逐字母实时反馈格、提示字母/看答案、词光按键与连胜音效开关、以及按拼写表现自动推荐的 FSRS 四档评分闭环。
 commandCatalog.ts: 从 CommandModal 拆出的静态命令（含订阅整理台）、外观主题及已订阅频道快速跳转目录构建器（`buildCommandCatalog`）。
 CommandSearchCards.tsx: 从 `CommandSearchCanvas` 拆出的纯卡片网格渲染器（链接直达、站内知识命中、播客/视频、社交博主含精选/认证/搬运微标、乔木精选、RSS 与 Hacker Books），支持零布局抖动的 `selectedKey` 键盘选中高亮环。
 CommandSearchCanvas.tsx: 形态 2 宽屏 Cmd+K 的探索发现式搜索画布，提供吸顶范围胶囊（全部 / 博主账号 / 播客与视频 / 站内已有 / RSS 与精选 / 图书）、博主二级平台筛选（X / 微博 / 即刻 / Bluesky）、人物意图优先排序、两级渐进展开（总览 `4–6 → 10`，单分类 `10 → 20 → 搜索更多结果`）与扁平有序键盘导航投影（`CommandNavItem`）。
-CommandModal.tsx: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（空输入/> 为紧凑命令面板；输入关键词自动展开为 920×680 探索发现式搜索画布，采用四路独立流式返回与按需深搜追加结果，支持 `↑`/`↓`/`Enter` 全键盘流式锚定选择并直达深层金句定位，未按方向键回车原地搜索不误跳，点击预览在浮层内切入 `PreviewDrawer` 并支持返回搜索结果，订阅原地生效不关窗）。
+CommandModal.tsx: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（按需挂载 + `animation="none"` 瞬时唤起 + 紧凑态固定 `620×520` 消除首帧下拉闪动与 `NSVisualEffectView` 闪烁；空输入/> 为紧凑命令面板；输入关键词自动展开为 920×680 探索发现式搜索画布，采用四路独立流式返回与按需深搜追加结果，支持 `↑`/`↓`/`Enter` 全键盘流式锚定选择并直达深层金句定位，未按方向键回车原地搜索不误跳，点击预览在浮层内切入 `PreviewDrawer` 并支持返回搜索结果，订阅原地生效不关窗）。
 PreviewDrawer.tsx: Full-height editorial preview canvas for SubCast Media shows (with playable episodes and auto-bilingual titles before subscribing), Social feeds (incl. Readwise X accounts, Mastodon/Substack/GitHub/HN/V2EX/Reddit, with RSSHub & open-in-browser error recovery), Qiaomu curated columns (with subscribe/unsubscribe toggle and open stream), and RSS/Blog/WeChat feeds; supports embedded mode inside `CommandModal`.
-DiscoverView.tsx: 从指南直达博客、音视频或图书。书店式探索发现工作台，点击分类与精选源在探索发现页内钻取、预览并一键订阅，按来源展示上下文返回标签（如 `返回 Readwise 热藏榜`）且从单篇阅读返回时还原原标签页与 Readwise 筛选/分页状态；集成 Readwise X 高被引长推/单推热藏榜、首排置顶 `Hacker News` 入口（含免订阅直达 HN 速读）、X / 微博 / 即刻 / 知乎登录引导横幅、微博/即刻/知乎关注批量导入入口、音视频与独立博客发现。
+DiscoverPrimitives.tsx: 探索发现统一书店策展设计原语（`DiscoverSectionHeader` / `DiscoverFilterInput` / `DiscoverMonogram` / `DiscoverSourceCard` / `DiscoverNoticeBar` / `cleanTemplateDescription` / `formatCleanHost` / `chunkRows`），负责消除重复模板文案、提供首字/图标视觉锚点、统一零抖动 `SipButton` 与紧凑筛选栏。
+DiscoverSocialTab.tsx: 探索发现「社交动态」独立 Tab，整合紧凑单行搜索栏、多平台筛选胶囊、X/即刻/微博/知乎/HN 语境式登录与导入提示条及 Readwise 热藏榜。
+DiscoverManageTab.tsx: 探索发现「已订阅」独立 Tab，提供模态筛选、实时检索、分组圆角清单、干净域名显示与克制退订操作。
+DiscoverView.tsx: 从指南直达博客、音视频或图书。书店式探索发现工作台，收紧公共顶栏（标题旁轻量返回精选胶囊 + 统一搜索栏 + 8 个分段 Tab）、统一 2 列策展来源卡与 4 列无边框音视频封面墙，补齐独立博客实时检索与分页展开，按来源展示上下文返回标签并还原原标签页状态。
 AdaptiveMediaGrid.tsx: 自适应自然比例图片画廊组件（`onLayout` 测量容器宽并赋予显式像素高度避免 NSH flex 塌陷，自动代理兜底、按 `onLoad` 真实宽高比动态适配单图完整展示、长图标签、2/3/4/9 宫格排版与轻量比例缓存），供 `ArticleReader` 与 `SocialStreamView` 共用。
 BrandIcon.tsx: 集中化 AI 厂商/本机 Agent/模型家族彩色品牌图标组件（31 枚 3x 透明 PNG 源自 yetone/magpie MIT & @lobehub/icons MIT，支持按模型 ID 自动推断厂商图标 `inferBrandId`）、Magpie 同款 4 格递增推理强度柱状图 `EffortBars` 及通用推理档解析 `resolveProviderEfforts`（保障 Codex CLI 等原生支持推理档的模型始终可配置）。
 KubaiIcon.tsx: 基于 `kubai087/kubai-icons`（MIT）Duotone 数据的 NSH 原生 60fps Canvas 动态双色图标组件（联动 5 套四字主题强调色与明暗模式，hover/选中触发语义微动效且零布局抖动），用于侧栏核心主导航。
@@ -92,7 +95,9 @@ SettingsAiPanel.tsx: Standalone Settings › AI 模型与路由 panel with compa
 SettingsAppearancePanel.tsx: Standalone Settings › 外观与界面 panel managing 5 four-character themes, Light/Dark/System mode, 书房与侧栏栏目开关（收藏内 X 书签 Tab、知识本金句/生词本/学习统计 Tab 与动态开关）, and stream list density/thumbnail/summary options.
 SettingsReadingPanel.tsx: Standalone Settings › 阅读、双语与输出 panel unifying typography (with `FontChipStrip` / `EnglishFontChipStrip` / `EnglishSizeOffsetControl` local/custom font pairing) & media layout, bilingual display & selection translation defaults (moved from Books), selection toolbar settings, and poster/card export settings (default card aspect ratio `3:4`/`4:5`/`1:1`/`16:9`/`9:16`, footer brand `auto`/`custom`/`hidden`, and export directories).
 SettingsVoicePanel.tsx: Standalone Settings › 语音与朗读 panel with segmented sub-tabs for ASR (mutually exclusive local/cloud mode tabs + saved-key masking) and TTS (hydrated engine/voice/rate read-aloud settings with click-to-preview voice chips, sequence-token cancellation, and auto-save on ready engines).
-SettingsSocialPanel.tsx: Standalone Settings › 社交平台 workspace ([X] [微博] [即刻] [知乎] [更多平台], with feature-flagged [小红书] via `SHOW_XHS_UI_ENTRY`) uniting account connection, inline per-platform subscriptions, X Bookmarks, and collapsed advanced options.
+SettingsSocialPanel.tsx: Standalone Settings › 社交平台 workspace ([X] [微博] [即刻] [知乎] [公众号] [YouTube] [B 站] [更多平台], with feature-flagged [小红书] via `SHOW_XHS_UI_ENTRY`) uniting account connection, inline per-platform subscriptions, X Bookmarks, WeChat MP dual-track setup, and collapsed advanced options.
+SocialWechatTab.tsx: [公众号] tab in SettingsSocialPanel managing Dajiala API fallback key & free balance check, native `mp.weixin.qq.com` personal official account WKWebView QR login, connection testing, rate-limit cooldown reset, and optional custom `we-mp-rss`/`wewe-rss` bridge URL.
+WechatCatalogPanel.tsx: Discover › 微信公众号 panel offering instant 0-cost local filtering over 375+ BestBlogs & curated free WeChat feeds, with explicit on-demand Dajiala direct-subscribe (~¥0.14) and account search (~¥4, 10m cache) shown only when configured.
 SocialXTab.tsx: Unified [X] tab in SettingsSocialPanel combining X account login, inline X creator subscriptions, X Bookmarks sync & rules, and progressively disclosed Official X API v2 (default-preferred with toggle) + legacy compat options.
 SocialPlatformTab.tsx: Unified per-platform tab in SettingsSocialPanel for Weibo, Jike, Zhihu, and Xiaohongshu with clean connection status, follow batch import, inline subscriptions, and collapsed manual credentials.
 SocialVideoTab.tsx: Unified per-platform tab in SettingsSocialPanel for YouTube and Bilibili with account connection status, one-click subscription/following import modal, and inline subscribed channels/uploaders management (quick add, filter, refresh, unsubscribe).
@@ -107,12 +112,13 @@ subscriptionManagerModel.ts: SubscriptionManager 的纯数据建模、健康分�
 SettingsObsidianPanel.tsx: 发现、侧栏「本地文件夹」和设置共用本地文件夹弹窗，支持连续添加多个 Obsidian 仓库或 Markdown 目录，选择后确认并按来源编辑别名和写入偏好。
 WeReadSettings.tsx: 书架弹窗与设置复用同步配置。列出暂停和隐藏的书并提供恢复。
 SettingsBrainMcpPanel.tsx: 复制连接指引与各工具示例。手动配置和测试默认收起。
-SettingsAboutPanel.tsx: 显示图片与书籍资料占用。分开清理。区分阅读和音视频快捷键。支持连点应用图标 5 次解锁「实验功能（Labs）」开关卡片。Standalone Settings › 网络与通用 (proxy, RSS origin, live network diagnostics, optional YouTube WKWebView sign-in/sign-out card, shortcuts incl. T/⌘V/⌘F, cache, data paths with Finder links) and About (native-first dual-track auto-updater with live byte progress bar, disabled 45s stall timeout, AbortController cancel, GitHub fallback, changelog, 使用指南, WeChat & Coffee Reward QR cards).
+SettingsAboutPanel.tsx: 显示图片与书籍资料占用。分开清理。区分阅读和音视频快捷键。支持连点应用图标 5 次解锁「实验功能（Labs）」开关卡片、点击版本号徽标弹出本版更新说明浮窗并在下载/重启前缓存 OTA Release Notes。Standalone Settings › 网络与通用 (proxy, RSS origin, live network diagnostics, optional YouTube WKWebView sign-in/sign-out card, shortcuts incl. T/⌘V/⌘F, cache, data paths with Finder links) and About (native-first dual-track auto-updater with live byte progress bar, disabled 45s stall timeout, AbortController cancel, GitHub fallback, changelog, 使用指南, WeChat & Coffee Reward QR cards).
+UpdateWhatsNewCard.tsx: 右下角非模态「Sip 已更新」亮点说明浮窗，按 `version#build` 每版严格只弹一次、支持 Esc 关闭、自动避让 Toast 与随机漫步底部栏、提供「完整更新日志」外链与「知道了」确认。
 OnboardingArt.tsx: 原生画布叠加热气、水光、银杏叶和窗外雪。WGSL 绘制翻页。
 OnboardingPodcast.tsx: AudioPlayer 播放本地英文示例。字幕点按定位。离页释放。
 OnboardingOverlay.tsx: 关于页手动打开四季指南。提供播客试听、海外资讯双语试读、AI 伴读与主题对照。仅点击下载时获取离线模型。
 SettingsView.tsx: 4 组 10 项全屏设置中心（外观与阅读 / 内容与书库 / AI 与连接 / 系统），顶部内置全局设置搜索索引与一键跳转。
-SipShell.tsx: 节目页用 ⌘F 搜索字幕，非编辑态支持 ⌘V 一键直读/预览剪贴板链接，并在窗口回到前台时展示无感剪贴板智能胶囊。全局挂载统一图片 `MediaLightbox`（Esc 最优先退出，支持 `←`/`→`/`H`/`L`/`Home`/`End` 翻页、`=`/`-`/`0` 缩放、`O` 在浏览器打开）。弹窗与全屏灯箱优先于播放器/列表快捷键。`T` 键在阅读与动态页循环切换双语对照模式。漫步视频进入全屏时保留原视图。提示不加装饰圆点。 直接进入阅读，测试窗口可注入海报渲染器。挂载词卡、工具设置、译文、分组管理与统一重命名移组弹窗（`SubscriptionActionDialog`）以及按需触发的全局 `SocialLoginDialog`。弹窗关闭后漫步页响应 `←`/`→`、`J`/`K` 与空格双向切换，阅读器可返回。提示避开翻阅按钮。Borderless desktop workspace shell.
+SipShell.tsx: 节目页用 ⌘F 搜索字幕，非编辑态支持 ⌘V 一键直读/预览剪贴板链接，并在窗口回到前台时展示无感剪贴板智能胶囊。裸单键快捷键严格按活跃视图作用域隔离（文章阅读 / 音视频 / 电子书 / 漫步 / 灯箱 / 动态卡片），知识本（含生词拼写）、书架、发现与设置页屏蔽文章/媒体单字母快捷键。全局挂载统一图片 `MediaLightbox`（Esc 最优先退出，支持 `←`/`→`/`H`/`L`/`Home`/`End` 翻页、`=`/`-`/`0` 缩放、`O` 在浏览器打开）。弹窗与全屏灯箱优先于播放器/列表快捷键。`T` 键在阅读与动态页循环切换双语对照模式。漫步视频进入全屏时保留原视图。提示不加装饰圆点。 直接进入阅读，测试窗口可注入海报渲染器。挂载词卡、工具设置、译文、分组管理与统一重命名移组弹窗（`SubscriptionActionDialog`）以及按需触发的全局 `SocialLoginDialog`。弹窗关闭后漫步页响应 `←`/`→`、`J`/`K` 与空格双向切换，阅读器可返回。提示避开翻阅按钮。Borderless desktop workspace shell.
 
 WatchFolders.tsx: 浏览并选择多个目录（支持递归扫描子文件夹）。SipShell 启动定时检查，手动扫描共用去重逻辑。
 WebDavSettings.tsx: 全站多端云同步配置卡片与后台静默同步钩子（useWebDavSync），在设置与书架弹窗复用，支持「云盘文件夹（iCloud / OneDrive / 坚果云本地盘，免密码一键开启）」与「WebDAV（坚果云安全页直达 + 剪贴板填密）」，提供 7 项同步内容范围开关（电子书/订阅分组/播客视频节目/已读收藏/跨模态金句/生词本/AI 阅读记忆）、子文件夹扫描开关与浏览目录入口，已配置时默认收起表单只呈摘要。

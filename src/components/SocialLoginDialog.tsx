@@ -14,17 +14,18 @@ import { SipButton } from "./SipButton";
 import { SipSpinner } from "./SipArt";
 import { SipDialog } from "./SipDialog";
 
-const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu", string> = {
+const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat", string> = {
   x: "https://x.com/i/flow/login",
   weibo:
     "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2F",
   jike: "https://web.okjike.com",
   zhihu: "https://www.zhihu.com/signin",
   xiaohongshu: "https://www.xiaohongshu.com/explore",
+  wechat: "https://mp.weixin.qq.com/",
 };
 
 export function SocialLoginDialog(props: {
-  platform: () => "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | null;
+  platform: () => "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | null;
   reason?: () => string | null;
   onClose: () => void;
   onSuccess: (config: SocialConfigStatus) => void;
@@ -143,7 +144,34 @@ export function SocialLoginDialog(props: {
           return;
         }
       }
-      const res = await sipApi.captureSocialCookie(p);
+      let extraToken: string | undefined;
+      if (p === "wechat" && webViewRef) {
+        try {
+          const loc = await webViewRef.evaluate(
+            `(() => ({ href: location.href || "" }))()`,
+            { timeout: 2500 },
+          );
+          const v = loc?.value;
+          const href =
+            v && typeof v === "object" && !Array.isArray(v) && typeof (v as Record<string, unknown>).href === "string"
+              ? String((v as Record<string, unknown>).href)
+              : "";
+          const m = href.match(/[?&]token=(\d{5,20})/);
+          if (!m) {
+            if (manual) {
+              statusText.set("尚未进入微信公众平台后台，请先用微信扫码确认登录");
+            }
+            return;
+          }
+          extraToken = m[1];
+        } catch {
+          if (manual) {
+            statusText.set("正在等待微信公众平台跳转完成，请稍后重试");
+          }
+          return;
+        }
+      }
+      const res = await sipApi.captureSocialCookie(p, extraToken);
       if (res.captured) {
         capturedOnce = true;
         notify(
@@ -155,7 +183,9 @@ export function SocialLoginDialog(props: {
                 ? "已登录知乎，答主与专栏直连已就绪"
                 : p === "xiaohongshu"
                   ? "已登录小红书，笔记直连已就绪"
-                  : "已登录微博，实时直连已就绪"
+                  : p === "wechat"
+                    ? "已登录微信公众平台，全网公众号直连已就绪"
+                    : "已登录微博，实时直连已就绪"
         );
         props.onSuccess(res.config);
         props.onClose();
@@ -216,7 +246,9 @@ export function SocialLoginDialog(props: {
                   ? "登录知乎账号"
                   : plat() === "xiaohongshu"
                     ? "登录小红书账号"
-                    : "登录微博"
+                    : plat() === "wechat"
+                      ? "登录微信公众平台（个人订阅号）"
+                      : "登录微博"
           }
           subtitle={() => {
             const custom = props.reason?.();
@@ -229,7 +261,9 @@ export function SocialLoginDialog(props: {
                   ? "使用知乎 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
                   : plat() === "xiaohongshu"
                     ? "使用小红书 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
-                    : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
+                    : plat() === "wechat"
+                      ? "使用微信扫码登录你的免费个人订阅号，凭证仅保存在本机，成功后自动读取关闭。"
+                      : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
           }}
           bodyClass="flex-1 flex-col overflow-hidden bg-white dark:bg-[#141311]"
           footerLeft={

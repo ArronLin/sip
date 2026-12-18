@@ -217,9 +217,12 @@ export const sipApi = {
     onlyBookmarked?: boolean;
     onlyUnread?: boolean;
     query?: string;
+    sort?: "latest" | "recommended";
+    sessionId?: string;
+    refreshSeed?: number;
     limit?: number;
     offset?: number;
-  }) => rpc<{ articles: RssArticle[]; hasMore?: boolean }>("/rss/articles", opts),
+  }) => rpc<{ articles: RssArticle[]; hasMore?: boolean; sessionId?: string }>("/rss/articles", opts),
 
   getArticle: (id: string) =>
     rpc<{ article: RssArticle; chat?: ChatTurn[] }>("/rss/article", { id }),
@@ -772,6 +775,27 @@ export const sipApi = {
       aspectRatio: string;
       elapsedMs: number;
     }>("/ai/image-gen", payload),
+
+  generateAiMemory: (payload: {
+    topics: string[];
+    avoidTopics: string[];
+    replyStyles: string[];
+    languagePrefs: string[];
+    extraNote?: string;
+    existingMarkdown?: string;
+    includeFootprint?: boolean;
+  }) =>
+    rpc<{
+      markdown: string;
+      model: string;
+      usedFootprint: boolean;
+      footprintCounts?: {
+        feeds: number;
+        shows: number;
+        books: number;
+        highlights: number;
+      };
+    }>("/ai/memory-generate", payload),
 
   fetchImageModels: (payload: {
     providerId: string;
@@ -1433,6 +1457,9 @@ export const sipApi = {
     metaText?: string;
   }) => rpc<{ ok: boolean }>("/recommend/event", payload),
 
+  recordImpressions: (items: Array<{ id: string; sourceId: string }>) =>
+    rpc<{ ok: boolean; count: number }>("/recommend/impressions", { items }),
+
   getDailyBriefing: (params?: { force?: boolean; useAi?: boolean; date?: string }) =>
     rpc<DailyBriefingPayload>("/recommend/daily-briefing", params ?? {}),
 
@@ -1689,30 +1716,67 @@ export const sipApi = {
     jikeCookie?: string;
     zhihuCookie?: string;
     xhsCookie?: string;
+    wechatBridgeBaseUrl?: string;
+    wechatMpCookie?: string;
+    wechatMpToken?: string;
+    wechatDajialaKey?: string;
+    wechatDajialaVerifycode?: string;
     rsshubKey?: string;
     xTimelinePreferOfficialApi?: boolean;
   }) => rpc<SocialConfigStatus>("/social/config/save", patch),
 
   resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
 
-  captureSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu") =>
-    rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", { platform }),
+  captureSocialCookie: (
+    platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat",
+    token?: string,
+  ) =>
+    rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", {
+      platform,
+      token,
+    }),
 
-  logoutSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu") =>
+  logoutSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat") =>
     rpc<{ ok: boolean; clearedCookies: number; config: SocialConfigStatus }>(
       "/social/logout-cookie",
       { platform }
     ),
 
-  clearSocialWebview: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu") =>
+  clearSocialWebview: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat") =>
     rpc<{ ok: boolean; clearedCookies: number }>("/social/clear-webview", { platform }),
 
   testSocialConnection: (
-    platform: "weibo" | "x" | "jike" | "zhihu" | "xiaohongshu" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub"
+    platform: "weibo" | "x" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "wechat_dajiala" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub"
   ) =>
     rpc<{ ok: boolean; ms: number; message: string; fetchMode?: string; notice?: string | null }>(
       "/social/test",
       { platform }
+    ),
+
+  searchWechatAccounts: (keyword: string) =>
+    rpc<{
+      accounts: import("../types").WechatSearchAccount[];
+      cached: boolean;
+      remainMoney?: number | null;
+    }>("/wechat/search", { keyword }),
+
+  searchWechatArticles: (keyword: string) =>
+    rpc<{
+      articles: import("../types").WechatSearchArticle[];
+      cached: boolean;
+      remainMoney?: number | null;
+    }>("/wechat/search-articles", { keyword }),
+
+  subscribeWechatByName: (opts: {
+    name: string;
+    biz?: string;
+    ghid?: string;
+    avatar?: string | null;
+    group?: string;
+  }) =>
+    rpc<{ feed: PersonalFeed; count: number; personalFeeds: PersonalFeed[] }>(
+      "/wechat/subscribe-by-name",
+      opts,
     ),
 
   searchSocialPeople: (query: string, platform = "all", limit?: number) =>
@@ -1849,4 +1913,17 @@ export const sipApi = {
 
   exportPdf: (title: string, html: string) =>
     rpc<{ path: string }>("/export/pdf", { title, html }),
+
+  saveAnnotatedPdf: (title: string, base64: string) =>
+    rpc<{ path: string; bytes: number }>("/export/annotated-pdf", { title, base64 }),
+
+  pdfLayoutModelStatus: () =>
+    rpc<{ name: string; installed: boolean; bytes: number; sha256: string; path: string }>(
+      "/pdf/layout-model/status"
+    ),
+
+  pdfLayoutModelEnsure: () =>
+    rpc<{ name: string; installed: boolean; bytes: number; sha256: string; path: string }>(
+      "/pdf/layout-model/ensure"
+    ),
 };

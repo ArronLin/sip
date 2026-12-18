@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (computed, effect, keymap, Scroll, signal, Text, View), Dialog/Input from "nsh/base", sipApi, appStore, bookStore, hackerBooks, discoverSearch, commandCatalog, CommandSearchCanvas, PreviewDrawer, SipArt (SipSpinner), Icons, format utilities, tokens
- * [OUTPUT]: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（空输入/> 为紧凑命令面板；输入关键词平滑展开为 920×680 书店式全站+全网发现搜索画布，支持 ↑/↓/回车 全键盘选择并打开或预览结果，点击金句直达目标金句定位，点击预览在浮层内切入 PreviewDrawer 并可按 Esc 分层返回搜索结果，订阅原地生效不关窗）。exports CommandModal, dismissCommandStep
+ * [OUTPUT]: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（按需挂载 + animation="none" 瞬时唤起 + 紧凑态固定 620×520 防首帧高度跳变；空输入/> 为紧凑命令面板；输入关键词平滑展开为 920×680 书店式全站+全网发现搜索画布，支持 ↑/↓/回车 全键盘选择并打开或预览结果，点击金句直达目标金句定位，点击预览在浮层内切入 PreviewDrawer 并可按 Esc 分层返回搜索结果，订阅原地生效不关窗）。exports CommandModal, dismissCommandStep
  * [POS]: In-place wide search studio and command launcher mounted inside SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -37,7 +37,7 @@ import type {
 } from "../types";
 import { buildLinkDirectSpec, type CommandSearchScope, normDiscoverUrl } from "../utils/discoverSearch";
 import { looksLikeLink } from "../utils/format";
-import { SIP_ACCENT, SIP_BACKDROP } from "../utils/tokens";
+import { SIP_ACCENT } from "../utils/tokens";
 import { buildCommandCatalog, type CommandAction } from "./commandCatalog";
 import { type CommandNavItem, CommandSearchCanvas } from "./CommandSearchCanvas";
 import { loadCatalog, type Catalog } from "./hackerBooks";
@@ -59,6 +59,7 @@ export function CommandModal() {
   const localCatalogQuery = signal("");
   const previewTarget = signal<DiscoverPreviewTarget | null>(null);
   const linkSubscribing = signal(false);
+  const wechatDajialaConfigured = signal(false);
   const knowledgeHits = signal<BrainSearchHit[]>([]);
   const knowledgeTotal = signal(0);
   const liveMediaResults = signal<MediaSearchResult[]>([]);
@@ -94,6 +95,7 @@ export function CommandModal() {
   let searchSeq = 0;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let localQueryTimer: ReturnType<typeof setTimeout> | null = null;
+  let socialConfigFetched = false;
 
   function clearTimer() {
     if (searchTimer) {
@@ -160,6 +162,15 @@ export function CommandModal() {
       wideNavItems.set([]);
       wideNavIdx.set(-1);
       return;
+    }
+    if (!socialConfigFetched) {
+      socialConfigFetched = true;
+      void sipApi
+        .getSocialConfig()
+        .then((c) => wechatDajialaConfigured.set(Boolean(c.wechatDajialaConfigured)))
+        .catch(() => {
+          socialConfigFetched = false;
+        });
     }
     if (!hbCatalog()) {
       void loadCatalog()
@@ -618,33 +629,33 @@ export function CommandModal() {
   }
 
   return (
-    <Dialog
-      open={commandOpen()}
-      closeOnBackdropPress={false}
-      closeOnEscape={false}
-      onOpenChange={(e) => {
-        if (!e.open) closeModal();
-      }}
-      animation="fade"
-      backdropStyle={{ backgroundColor: "rgba(20, 19, 17, 0.36)" }}
-      class="flex-1 items-center pt-12 px-4 relative"
-    >
-      <View
-        testID="command-backdrop"
-        onPress={closeModal}
-        focusable={false}
-        class="absolute inset-0"
-      />
-      <View
-        onPress={() => {}}
-        macos={SIP_BACKDROP.popover}
-        class="w-full rounded-2xl bg-popover/95 border border-border overflow-hidden flex-col shadow-2xl"
-        style={
-          isWideSearchMode()
-            ? { width: 920, maxWidth: "94%", height: 680, maxHeight: "86%" }
-            : { width: 620, maxWidth: "92%", maxHeight: 540 }
-        }
+    <If when={commandOpen()}>
+      <Dialog
+        open={true}
+        closeOnBackdropPress={false}
+        closeOnEscape={false}
+        onOpenChange={(e) => {
+          if (!e.open) closeModal();
+        }}
+        animation="none"
+        backdropStyle={{ backgroundColor: "rgba(20, 19, 17, 0.36)" }}
+        class="flex-1 items-center pt-12 px-4 relative"
       >
+        <View
+          testID="command-backdrop"
+          onPress={closeModal}
+          focusable={false}
+          class="absolute inset-0"
+        />
+        <View
+          onPress={() => {}}
+          class="rounded-2xl bg-card border border-border overflow-hidden flex-col shadow-2xl"
+          style={
+            isWideSearchMode()
+              ? { width: 920, maxWidth: "94%", height: 680, maxHeight: "86%" }
+              : { width: 620, maxWidth: "92%", height: 520, maxHeight: "82%" }
+          }
+        >
         <If
           when={previewTarget()}
           else={
@@ -783,6 +794,7 @@ export function CommandModal() {
                   bookMatches={() => bookMatches()}
                   subscribingKey={() => subscribingKey()}
                   linkSubscribing={() => linkSubscribing()}
+                  wechatDajialaConfigured={() => wechatDajialaConfigured()}
                   selectedKey={() => {
                     const idx = wideNavIdx();
                     return idx >= 0 ? (wideNavItems()[idx]?.key ?? null) : null;
@@ -847,7 +859,8 @@ export function CommandModal() {
             />
           )}
         </If>
-      </View>
-    </Dialog>
+        </View>
+      </Dialog>
+    </If>
   );
 }

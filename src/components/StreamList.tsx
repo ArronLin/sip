@@ -15,6 +15,7 @@ import {
   articles,
   episodes,
   escapeDismissTick,
+  feedbackStreamArticle,
   groupIndex,
   isEffectiveMediaView,
   isUnifiedStreamChannel,
@@ -22,16 +23,20 @@ import {
   loadOlderArticles,
   markCurrentAllRead,
   moreArticles,
+  muteSourceForRecommendation,
   openArticle,
   openDiscoverPage,
   openEpisode, loadOlderEpisodes, moreEpisodes, pagingArticles, pagingEpisodes,
   openSettingsPage,
+  queueArticleImpressions,
+  rerankRecommendedStream,
   searchOpen,
   searchQuery,
   selectChannel,
   selectedArticleId,
   selectedEpisodeId,
   setStreamModality,
+  setStreamSortMode,
   sidebarVisible,
   sipSettings,
   socialFeeds,
@@ -40,8 +45,10 @@ import {
   streamFilter,
   streamLoading,
   streamModality,
+  streamSortMode,
   streamWidth,
   subscribedShows,
+  supportsRecommendedSort,
   translatedTitles,
   updateSipTypography,
 } from "../store/appStore";
@@ -225,6 +232,88 @@ export function StreamList() {
     const m = activeChannel().mode;
     return m !== "bookmarks";
   });
+
+  const canRecommendSort = computed(
+    () =>
+      !isMedia() &&
+      !isHnView() &&
+      !searchOpen() &&
+      !searchQuery().trim() &&
+      supportsRecommendedSort(activeChannel())
+  );
+
+  const reranking = signal(false);
+
+  function SortModeSegmented() {
+    return (
+      <View class="flex-row items-center gap-1">
+        <View class="flex-row items-center rounded-md bg-muted/75 p-0.5 border border-border/60">
+          <View
+            testID="stream-sort-latest"
+            role="button"
+            style={{ cursor: "pointer" }}
+            onPress={() => void setStreamSortMode("latest")}
+            class={
+              streamSortMode() === "latest"
+                ? "rounded px-1.5 py-0.5 bg-card border border-border/80"
+                : "rounded px-1.5 py-0.5 border border-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-75"
+            }
+          >
+            <Text
+              class={
+                streamSortMode() === "latest"
+                  ? "text-[10.5px] font-medium text-foreground"
+                  : "text-[10.5px] text-muted-foreground"
+              }
+            >
+              最新
+            </Text>
+          </View>
+          <View
+            testID="stream-sort-recommended"
+            role="button"
+            style={{ cursor: "pointer" }}
+            onPress={() => void setStreamSortMode("recommended")}
+            class={
+              streamSortMode() === "recommended"
+                ? "rounded px-1.5 py-0.5 bg-card border border-border/80"
+                : "rounded px-1.5 py-0.5 border border-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-75"
+            }
+          >
+            <Text
+              class={
+                streamSortMode() === "recommended"
+                  ? "text-[10.5px] font-medium text-sip-accent"
+                  : "text-[10.5px] text-muted-foreground"
+              }
+            >
+              推荐
+            </Text>
+          </View>
+        </View>
+        <If when={streamSortMode() === "recommended"}>
+          <View
+            testID="stream-sort-rerank"
+            role="button"
+            tooltip={<SipTooltip label="换一批推荐（已曝光内容自动沉底）" placement="bottom" />}
+            style={{ cursor: reranking() ? "default" : "pointer" }}
+            onPress={() => {
+              if (reranking()) return;
+              reranking.set(true);
+              void rerankRecommendedStream().finally(() => reranking.set(false));
+            }}
+            class={
+              reranking()
+                ? "rounded-md p-1 opacity-50"
+                : "rounded-md p-1 hover:bg-accent active:opacity-75"
+            }
+          >
+            <Ico icon={RefreshCw} size={11} class="text-muted-foreground" />
+          </View>
+        </If>
+      </View>
+    );
+  }
 
   const unreadArticleCount = computed(
     () => articles().filter((a) => !a.isRead).length
@@ -631,12 +720,23 @@ export function StreamList() {
               </View>
             </If>
             <View class="flex-1" />
-            <Text class="text-[11px] text-muted-foreground">
+            <If when={canRecommendSort()}>
+              <SortModeSegmented />
+            </If>
+            <Text class="text-[11px] text-muted-foreground ml-1">
               {streamLoading()
                 ? "同步中…"
                 : isMedia()
                   ? `${filteredEpisodes().length} 集`
                   : `${visibleArticles().length} ${isSocial() ? "条" : "篇"}`}
+            </Text>
+          </View>
+        </If>
+        <If when={!showFilterRow() && canRecommendSort()}>
+          <View class="flex-row items-center justify-between px-3.5 py-1.5 border-b border-border">
+            <SortModeSegmented />
+            <Text class="text-[11px] text-muted-foreground">
+              {streamLoading() ? "同步中…" : `${visibleArticles().length} 篇`}
             </Text>
           </View>
         </If>
@@ -889,31 +989,67 @@ export function StreamList() {
                     if (!ms || ms <= 0) return "";
                     return formatDuration(Math.round(ms / 1000));
                   };
+                  // Real viewport dwell impression (800ms) for virtualized <List> rows in recommended mode
+                  effect(() => {
+                    if (streamSortMode() !== "recommended" || !canRecommendSort()) return;
+                    const art = item();
+                    if (!art.id) return;
+                    const timer = setTimeout(() => {
+                      queueArticleImpressions([{ id: art.id, sourceId: art.sourceId }]);
+                    }, 800);
+                    cleanup(() => clearTimeout(timer));
+                  });
                   return (
                     <View class="px-2 py-0.5">
                       <View
                         onPress={() => void openArticle(item().id)}
                         onContextMenu={(e) => {
-                          if (item().origin !== "x_bookmark") return;
                           const art = item();
+                          if (art.origin === "x_bookmark") {
+                            const items: MenuItem[] = [
+                              {
+                                label: "在 X 查看原帖",
+                                onSelect: () => {
+                                  if (art.link) void openUrl(art.link);
+                                },
+                              },
+                              { type: "separator" },
+                              {
+                                label: "移除 / 取消 X 书签…",
+                                onSelect: () => xDeleteDialogTarget.set(art),
+                              },
+                              { type: "separator" },
+                              {
+                                label: "X 书签同步设置…",
+                                onSelect: () => openSettingsPage("x_bookmarks"),
+                              },
+                            ];
+                            void Menu.popup(items, e.pagePosition);
+                            return;
+                          }
                           const items: MenuItem[] = [
                             {
-                              label: "在 X 查看原帖",
-                              onSelect: () => {
-                                if (art.link) void openUrl(art.link);
-                              },
+                              label: "多看这类内容",
+                              onSelect: () => void feedbackStreamArticle(art, "more_like"),
                             },
-                            { type: "separator" },
                             {
-                              label: "移除 / 取消 X 书签…",
-                              onSelect: () => xDeleteDialogTarget.set(art),
+                              label: "少看这类 / 隐藏此条",
+                              onSelect: () => void feedbackStreamArticle(art, "not_interested"),
                             },
-                            { type: "separator" },
                             {
-                              label: "X 书签同步设置…",
-                              onSelect: () => openSettingsPage("x_bookmarks"),
+                              label: `暂不看「${art.sourceName}」`,
+                              onSelect: () => void muteSourceForRecommendation(art),
                             },
                           ];
+                          if (art.link) {
+                            items.push(
+                              { type: "separator" },
+                              {
+                                label: "在浏览器打开原文",
+                                onSelect: () => void openUrl(art.link),
+                              }
+                            );
+                          }
                           void Menu.popup(items, e.pagePosition);
                         }}
                         role="button"
@@ -1134,12 +1270,23 @@ export function StreamList() {
                               </If>
                               <If
                                 when={
+                                  Boolean(streamSortMode() === "recommended" && item().recommendReason) ||
                                   item().origin === "obsidian" ||
                                   (item().highlightCount ?? 0) > 0 ||
                                   (item().origin !== "social" && (item().labels?.length ?? 0) > 0)
                                 }
                               >
                                 <View class="flex-row items-center flex-wrap gap-1.5 pt-0.5">
+                                  <If when={streamSortMode() === "recommended" && Boolean(item().recommendReason)}>
+                                    <View
+                                      testID="stream-recommend-reason"
+                                      class="rounded bg-[#FFF3EB] dark:bg-[#2F2117] px-1.5 py-0.5"
+                                    >
+                                      <Text class="text-[10px] font-medium text-[#C85A17] dark:text-[#FFA266]">
+                                        {item().recommendReason ?? ""}
+                                      </Text>
+                                    </View>
+                                  </If>
                                   <If when={item().origin === "obsidian"}>
                                     <View class="flex-row items-center gap-1 rounded bg-muted px-1.5 py-0.5">
                                       <Ico icon={FolderSync} size={9.5} class="text-muted-foreground" />

@@ -1173,7 +1173,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       }
       return null;
     };
-    const rowRef =
+    const rowRef: (el: ViewRef | null) => void =
       p.draggable !== false
         ? useDropTarget(
             () => `sub:${p.bucket}:${m().subKey}`,
@@ -1185,7 +1185,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
               subKind: m().kind,
             })
           )
-        : undefined;
+        : () => {};
     const dragHandlers =
       p.draggable !== false
         ? makeDragHandlers(() => ({

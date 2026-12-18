@@ -879,7 +879,7 @@ fn discover_feed_url_from_html(base_url: &str, html: &str) -> Option<String> {
     None
 }
 
-async fn fetch_feed_text(state: &SipState, url: &str) -> Result<String> {
+pub(crate) async fn fetch_feed_text(state: &SipState, url: &str) -> Result<String> {
     let resp = state
         .http()
         .get(url)
@@ -938,6 +938,10 @@ pub async fn subscribe_personal_feed(
     group_name: Option<&str>,
 ) -> Result<(PersonalFeed, usize)> {
     let trimmed = url.trim();
+    if crate::wechat_mp::is_wechat_article_url(trimmed) {
+        return crate::wechat_mp::subscribe_wechat_url(state, trimmed, custom_title, group_name)
+            .await;
+    }
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err(anyhow!("请输入完整的 http(s):// 订阅地址"));
     }
@@ -1000,6 +1004,9 @@ pub async fn refresh_personal_feed(state: &SipState, feed_id: &str) -> Result<(u
         .lock()
         .get_personal_feed(feed_id)?
         .ok_or_else(|| anyhow!("订阅源不存在：{feed_id}"))?;
+    if crate::wechat_mp::is_wechat_mp_feed_url(&feed.url) {
+        return crate::wechat_mp::refresh_wechat_feed(state, &feed).await;
+    }
     match state.http().get(&feed.url).send().await {
         Ok(resp) if resp.status().is_success() => {
             let text = resp.text().await?;
@@ -1034,7 +1041,15 @@ pub async fn refresh_all_personal_feeds(state: &SipState) -> Result<(usize, usiz
     let mut ok = 0usize;
     let mut total_items = 0usize;
     let mut total_added = 0usize;
+    let now_ms = chrono::Utc::now().timestamp_millis();
     for feed in feeds {
+        // Protect paid Dajiala balance during bulk "refresh all": skip wechat-mp:// feeds refreshed < 4h ago
+        if crate::wechat_mp::is_wechat_mp_feed_url(&feed.url)
+            && crate::wechat_mp::get_dajiala_credentials(state).is_some()
+            && now_ms.saturating_sub(feed.updated_at) < 4 * 3600 * 1000
+        {
+            continue;
+        }
         if let Ok((n, added)) = refresh_personal_feed(state, &feed.id).await {
             ok += 1;
             total_items += n;

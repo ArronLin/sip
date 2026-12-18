@@ -6,7 +6,7 @@
  */
 import { colorScheme } from "nsh";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
-import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { cleanup, Clipboard, computed, effect, openUrl, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Input, TextView } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -51,15 +51,19 @@ import {
   AiAnswerActionBar,
   AiFollowUpChips,
   AiQuestionNavRail,
+  AiReasoningTrace,
   AiSourceStack,
   AiThinkingPill,
   AiUnifiedComposer,
+  buildClientGroundedSources,
   buildDiagramPromptFromAnswer,
   extractAnswerSources,
   detectImageIntent,
   parseImageCommand,
+  splitThinkingAndBody,
   type AiComposerMode,
   type ImageAspectRatio,
+  type VerifiedSourceAnchor,
 } from "./AiChatPrimitives";
 import { expandSlashQuickPrompt } from "../utils/quickPrompts";
 import { useChatImageGen } from "../utils/useChatImageGen";
@@ -123,7 +127,7 @@ export interface BookReaderInspectorProps {
   searchHits: () => BookSearchHit[];
   searchBusy: () => boolean;
   onRunSearch: (q: string) => void;
-  onJumpTo: (opts: { cfi?: string; href?: string; page?: number; saveReturnPoint?: boolean }) => void;
+  onJumpTo: (opts: { cfi?: string; href?: string; page?: number; quote?: string; saveReturnPoint?: boolean }) => void;
   onBookmarksChanged: (list: BookBookmark[]) => void;
   onChatsChanged: (list: BookChatSession[]) => void;
   onRequestChapterText: () => Promise<string>;
@@ -135,6 +139,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   const draft = signal("");
   const sending = signal(false);
   const streamText = signal("");
+  const liveSources = signal<VerifiedSourceAnchor[]>([]);
   const contextExpanded = signal(false);
   const promptManagerOpen = signal(false);
   const morePromptsOpen = signal(false);
@@ -485,6 +490,13 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
     morePromptsOpen.set(false);
     sending.set(true);
     streamText.set("");
+    const ctxSnapshot = props.aiContext();
+    liveSources.set(
+      buildClientGroundedSources(
+        ctxSnapshot?.text ?? "",
+        ctxSnapshot?.page ?? props.currentPage()
+      )
+    );
 
     const streamKey = `book:${reqBookId}:${Date.now()}`;
     activeStopPoll?.();
@@ -542,6 +554,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       if (activeStopPoll === stopPoll) activeStopPoll = null;
       sending.set(false);
       streamText.set("");
+      liveSources.set([]);
     }
   }
 
@@ -866,33 +879,38 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     <If
                       when={isUser()}
                       else={
-                        <AiArtifactMessage
-                          markdown={() => turn().content}
-                          onRegenerateVideo={(p) =>
-                            void runBookVideoGen(p, "换一种全新创意重做讲解视频")
-                          }
-                          onRestyleVideo={(v) =>
-                            void runBookVideoGen(
-                              v.prompt || v.title,
-                              "换一套视觉风格重绘讲解视频（复用原配音）",
-                              { mode: "restyle", sourceJobId: v.id }
-                            )
-                          }
-                          onRefineVideo={(v, instr) =>
-                            void runBookVideoGen(
-                              v.prompt || v.title,
-                              `精修讲解视频：${instr}`,
-                              { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
-                            )
-                          }
-                          onRedrawImage={handleRedrawBookImage}
-                          onImageToVideo={handleBookImageToVideo}
-                          onImagePress={({ image }) =>
-                            openMarkdownImageLightbox(turn().content, image.src)
-                          }
-                          styles={chatMarkdownStyles()}
-                          class="text-foreground"
-                        />
+                        <View class="gap-1.5">
+                          <AiReasoningTrace
+                            thinking={() => splitThinkingAndBody(turn().content).thinking}
+                          />
+                          <AiArtifactMessage
+                            markdown={() => splitThinkingAndBody(turn().content).body || turn().content}
+                            onRegenerateVideo={(p) =>
+                              void runBookVideoGen(p, "换一种全新创意重做讲解视频")
+                            }
+                            onRestyleVideo={(v) =>
+                              void runBookVideoGen(
+                                v.prompt || v.title,
+                                "换一套视觉风格重绘讲解视频（复用原配音）",
+                                { mode: "restyle", sourceJobId: v.id }
+                              )
+                            }
+                            onRefineVideo={(v, instr) =>
+                              void runBookVideoGen(
+                                v.prompt || v.title,
+                                `精修讲解视频：${instr}`,
+                                { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
+                              )
+                            }
+                            onRedrawImage={handleRedrawBookImage}
+                            onImageToVideo={handleBookImageToVideo}
+                            onImagePress={({ image }) =>
+                              openMarkdownImageLightbox(turn().content, image.src)
+                            }
+                            styles={chatMarkdownStyles()}
+                            class="text-foreground"
+                          />
+                        </View>
                       }
                     >
                       <Text class="text-[13px] leading-[21px] text-foreground">
@@ -902,13 +920,34 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
 
                     <If when={!isUser()}>
                       <AiSourceStack
-                        sources={() => extractAnswerSources(turn().content)}
+                        sources={() =>
+                          extractAnswerSources(
+                            splitThinkingAndBody(turn().content).body,
+                            turn().sources
+                          )
+                        }
+                        onOpenSource={(target) => {
+                          try {
+                            const parsed = JSON.parse(target);
+                            if (parsed?.kind === "book-citation") {
+                              props.onJumpTo({
+                                page: parsed.page,
+                                quote: parsed.quote,
+                                saveReturnPoint: true,
+                              });
+                              return;
+                            }
+                          } catch {}
+                          if (/^https?:\/\//i.test(target)) {
+                            void openUrl(target).catch(() => {});
+                          }
+                        }}
                       />
                       <AiAnswerActionBar
                         modelLabel={() =>
                           `${turn().interrupted ? "已中断 · " : ""}${turn().model || "AI"}`
                         }
-                        content={() => turn().content}
+                        content={() => splitThinkingAndBody(turn().content).body || turn().content}
                         drawing={() => aiDrawingTurnIdx() === idx()}
                         imageRatio={() => bookImageGen.ratio()}
                         onDrawDiagram={(overrideRatio) =>
@@ -1012,12 +1051,38 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 }
               >
                 <View class="rounded-xl bg-white dark:bg-[#181716] border border-border p-3.5 gap-1.5">
-                  <AiArtifactMessage
-                    markdown={() => streamText()}
-                    streaming={() => true}
-                    streamingCaret={<AiStreamCaret />}
-                    styles={chatMarkdownStyles()}
-                    class="text-foreground"
+                  <AiReasoningTrace
+                    thinking={() => splitThinkingAndBody(streamText()).thinking}
+                    active={() => splitThinkingAndBody(streamText()).thinkingActive}
+                  />
+                  <If when={splitThinkingAndBody(streamText()).body.length > 0}>
+                    <AiArtifactMessage
+                      markdown={() => splitThinkingAndBody(streamText()).body}
+                      streaming={() => true}
+                      streamingCaret={<AiStreamCaret />}
+                      styles={chatMarkdownStyles()}
+                      class="text-foreground"
+                    />
+                  </If>
+                  <AiSourceStack
+                    sources={() =>
+                      extractAnswerSources(
+                        splitThinkingAndBody(streamText()).body,
+                        liveSources()
+                      )
+                    }
+                    onOpenSource={(target) => {
+                      try {
+                        const parsed = JSON.parse(target);
+                        if (parsed?.kind === "book-citation") {
+                          props.onJumpTo({
+                            page: parsed.page,
+                            quote: parsed.quote,
+                            saveReturnPoint: true,
+                          });
+                        }
+                      } catch {}
+                    }}
                   />
                 </View>
               </If>

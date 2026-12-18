@@ -72,7 +72,9 @@ import {
   openImageLightbox,
   openPosterForQuote,
   openSettingsPage,
+  findSubscribedChannelForPreview,
   previewSession,
+  selectChannel,
   resetTypographyScope,
   returnFromPreview,
   saveArticleMeta,
@@ -1754,41 +1756,67 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
         </Popup>
       </If>
 
-      {/* Calm Preview Return & Subscribe Banner when reading an unsubscribed Discover preview item */}
+      {/* Calm Preview Return & Subscribe Banner when reading a Discover preview item */}
       <If when={Boolean(previewSession())}>
-        <View
-          testID="article-preview-banner"
-          class="flex-row items-center justify-between gap-3 px-6 py-2 bg-secondary border-b border-border"
-        >
-          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+        {() => {
+          const subscribedChannel = () => findSubscribedChannelForPreview();
+          return (
             <View
-              onPress={() => returnFromPreview()}
-              role="button"
-              style={{ cursor: "pointer" }}
-              class="rounded-md border border-border bg-background px-2.5 py-1 hover:bg-accent active:opacity-75"
+              testID="article-preview-banner"
+              class="flex-row items-center justify-between gap-3 px-6 py-2 bg-secondary border-b border-border"
             >
-              <Text class="text-[11.5px] font-medium text-foreground">
-                ← 返回探索发现
-              </Text>
+              <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                <View
+                  onPress={() => returnFromPreview()}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="rounded-md border border-border bg-background px-2.5 py-1 hover:bg-accent active:opacity-75"
+                >
+                  <Text class="text-[11.5px] font-medium text-foreground">
+                    ← 返回探索发现
+                  </Text>
+                </View>
+                <Text class="line-clamp-1 text-[12px] text-muted-foreground">
+                  {subscribedChannel()
+                    ? `已订阅「${previewSession()?.title ?? ""}」`
+                    : `正在预览「${previewSession()?.title ?? ""}」`}
+                </Text>
+              </View>
+              <If
+                when={Boolean(subscribedChannel())}
+                else={
+                  <View
+                    onPress={() => void subscribeFromPreview()}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class="flex-row items-center gap-1.5 rounded-lg bg-primary px-3 py-1 hover:opacity-90 active:opacity-75"
+                  >
+                    <If when={previewSubBusy()}>
+                      <SipSpinner size={11} color={activeThemePalette(colorScheme()).btnFg} />
+                    </If>
+                    <Text class="text-[11.5px] font-medium text-primary-foreground">
+                      {previewSubBusy() ? "订阅中…" : "订阅此源"}
+                    </Text>
+                  </View>
+                }
+              >
+                <View
+                  onPress={() => {
+                    const ch = subscribedChannel();
+                    if (ch) void selectChannel(ch);
+                  }}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="flex-row items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 hover:bg-emerald-500/15 active:opacity-75"
+                >
+                  <Text class="text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                    ✓ 已订阅 · 进入频道
+                  </Text>
+                </View>
+              </If>
             </View>
-            <Text class="line-clamp-1 text-[12px] text-muted-foreground">
-              {`正在预览「${previewSession()?.title ?? ""}」`}
-            </Text>
-          </View>
-          <View
-            onPress={() => void subscribeFromPreview()}
-            role="button"
-            style={{ cursor: "pointer" }}
-            class="flex-row items-center gap-1.5 rounded-lg bg-primary px-3 py-1 hover:opacity-90 active:opacity-75"
-          >
-            <If when={previewSubBusy()}>
-              <SipSpinner size={11} color={activeThemePalette(colorScheme()).btnFg} />
-            </If>
-            <Text class="text-[11.5px] font-medium text-primary-foreground">
-              {previewSubBusy() ? "订阅中…" : "订阅此源"}
-            </Text>
-          </View>
-        </View>
+          );
+        }}
       </If>
 
       {/* Delicate 1.5px Reading Progress Hairline */}

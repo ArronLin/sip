@@ -35,7 +35,10 @@ import {
   SocialGrid,
   type SubscribeSourceArgs,
 } from "./CommandSearchCards";
-import { Compass, Ico, Search } from "./Icons";
+import { Compass, Ico, MessageCircle, Plus, Search } from "./Icons";
+import { sipApi } from "../api/client";
+import { notify, personalFeeds } from "../store/appStore";
+import type { WechatSearchAccount } from "../types";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 
@@ -64,6 +67,7 @@ export interface CommandSearchCanvasProps {
   bookMatches: () => HackerBookEntry[];
   subscribingKey: () => string | null;
   linkSubscribing?: () => boolean;
+  wechatDajialaConfigured?: () => boolean;
   selectedKey?: () => string | null;
   onNavItemsChange?: (items: CommandNavItem[]) => void;
   onOpenLocalHit: (hit: BrainSearchHit) => void;
@@ -84,10 +88,16 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
   const activeSocialPlatform = signal<string>("all");
   const allExpanded = signal<Record<string, boolean>>({});
   const scopeVisibleLimit = signal<number>(10);
+  const wechatSearching = signal(false);
+  const wechatResults = signal<WechatSearchAccount[]>([]);
+  const wechatSubBusy = signal<string | null>(null);
 
   let prevQuery = "";
   effect(() => {
     const q = props.query().trim();
+    if (q !== prevQuery) {
+      wechatResults.set([]);
+    }
     if (q !== prevQuery) {
       prevQuery = q;
       activeScope.set("all");
@@ -881,6 +891,116 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                 <Text class="text-[13px] text-muted-foreground text-center">
                   {`未找到与「${trimmedQ()}」相关的站内内容或全网源，可以换个词、粘贴链接，或输入 > 搜索命令`}
                 </Text>
+              </View>
+            </If>
+
+            {/* On-demand WeChat Official Account bar (ONLY visible when Dajiala API Key is configured; never auto-fires on keystroke) */}
+            <If when={Boolean(props.wechatDajialaConfigured?.()) && trimmedQ().length >= 2}>
+              <View class="flex-col gap-2.5 rounded-xl border border-border bg-card px-4 py-3">
+                <View class="flex-row items-center justify-between gap-3">
+                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                    <Ico icon={MessageCircle} size={14} class="text-emerald-600 dark:text-emerald-400" />
+                    <Text class="line-clamp-1 text-[12px] text-muted-foreground">
+                      {`全网微信公众号（按需查询，未收录于 BestBlogs 免费库时使用）`}
+                    </Text>
+                  </View>
+                  <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
+                    <SipButton
+                      testID="cmd-wechat-direct-sub"
+                      size="xs"
+                      variant="primary"
+                      icon={Plus}
+                      label={`直订「${trimmedQ()}」（约¥0.14）`}
+                      loadingLabel="订阅中…"
+                      loading={() => wechatSubBusy() === `name:${trimmedQ()}`}
+                      onPress={() => {
+                        const name = trimmedQ();
+                        if (!name || wechatSubBusy()) return;
+                        wechatSubBusy.set(`name:${name}`);
+                        void sipApi
+                          .subscribeWechatByName({ name, group: "微信公众号" })
+                          .then((res) => {
+                            personalFeeds.set(res.personalFeeds);
+                            notify(`已订阅公众号：${res.feed.title}（拉取 ${res.count} 篇）`);
+                          })
+                          .catch((e) => notify(`订阅失败：${String(e)}`, "error"))
+                          .finally(() => wechatSubBusy.set(null));
+                      }}
+                    />
+                    <SipButton
+                      testID="cmd-wechat-remote-search"
+                      size="xs"
+                      variant="secondary"
+                      icon={Search}
+                      label="搜候选（约¥4）"
+                      loadingLabel="搜索中…"
+                      loading={() => wechatSearching()}
+                      onPress={() => {
+                        const q = trimmedQ();
+                        if (!q || wechatSearching()) return;
+                        wechatSearching.set(true);
+                        void sipApi
+                          .searchWechatAccounts(q)
+                          .then((res) => {
+                            wechatResults.set(res.accounts);
+                            if (res.accounts.length === 0) {
+                              notify(`未找到与「${q}」匹配的公众号`, "error");
+                            }
+                          })
+                          .catch((e) => notify(`搜索公众号失败：${String(e)}`, "error"))
+                          .finally(() => wechatSearching.set(false));
+                      }}
+                    />
+                  </View>
+                </View>
+
+                <If when={wechatResults().length > 0}>
+                  <View class="flex-col gap-1.5 pt-1 border-t border-border">
+                    <Each of={wechatResults().slice(0, 6)} key={(a) => a.biz}>
+                      {(acc) => (
+                        <View class="flex-row items-center justify-between gap-2 py-1">
+                          <View class="flex-col flex-1 min-w-0">
+                            <Text class="text-[12.5px] font-medium text-foreground line-clamp-1">
+                              {acc().name}
+                            </Text>
+                            <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                              {[acc().wxid ? `微信号: ${acc().wxid}` : "", acc().ownerName]
+                                .filter(Boolean)
+                                .join(" · ") || acc().ghid || acc().biz}
+                            </Text>
+                          </View>
+                          <SipButton
+                            size="xs"
+                            variant="primary"
+                            icon={Plus}
+                            label="订阅"
+                            loadingLabel="订阅中…"
+                            loading={() => wechatSubBusy() === `biz:${acc().biz}`}
+                            onPress={() => {
+                              const k = `biz:${acc().biz}`;
+                              if (wechatSubBusy()) return;
+                              wechatSubBusy.set(k);
+                              void sipApi
+                                .subscribeWechatByName({
+                                  name: acc().name,
+                                  biz: acc().biz,
+                                  ghid: acc().ghid,
+                                  avatar: acc().avatar,
+                                  group: "微信公众号",
+                                })
+                                .then((res) => {
+                                  personalFeeds.set(res.personalFeeds);
+                                  notify(`已订阅公众号：${res.feed.title}（拉取 ${res.count} 篇）`);
+                                })
+                                .catch((e) => notify(`订阅失败：${String(e)}`, "error"))
+                                .finally(() => wechatSubBusy.set(null));
+                            }}
+                          />
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
               </View>
             </If>
 

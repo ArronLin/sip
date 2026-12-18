@@ -161,6 +161,7 @@ pub fn clear_platform_wk_cookies(platform: &str) -> i32 {
         "xiaohongshu" => ffi::clear_domains("xiaohongshu.com,www.xiaohongshu.com,edith.xiaohongshu.com"),
         "youtube" => ffi::clear_domains("youtube.com,google.com"),
         "bilibili" => ffi::clear_domains("bilibili.com,www.bilibili.com,api.bilibili.com,passport.bilibili.com,space.bilibili.com"),
+        "wechat" => ffi::clear_domains("mp.weixin.qq.com"),
         _ => 0,
     }
 }
@@ -299,6 +300,29 @@ pub fn extract_platform_cookie(platform: &str, cookies: &[WkCookieItem]) -> Opti
                         parts.push(format!("{extra}={val}"));
                     }
                 }
+            }
+            Some(parts.join("; "))
+        }
+        "wechat" => {
+            let sid = pick_cookie(cookies, "slave_sid", &["mp.weixin.qq.com"])?;
+            let user = pick_cookie(cookies, "slave_user", &["mp.weixin.qq.com"])?;
+            if sid.len() < 12 || user.is_empty() {
+                return None;
+            }
+            let mut parts = vec![format!("slave_sid={sid}"), format!("slave_user={user}")];
+            let mut seen = std::collections::HashSet::new();
+            seen.insert("slave_sid".to_string());
+            seen.insert("slave_user".to_string());
+            for c in cookies {
+                if !domain_matches(&c.domain, "mp.weixin.qq.com") {
+                    continue;
+                }
+                let name = c.name.trim();
+                let val = c.value.trim();
+                if name.is_empty() || val.is_empty() || !seen.insert(name.to_string()) {
+                    continue;
+                }
+                parts.push(format!("{name}={val}"));
             }
             Some(parts.join("; "))
         }
@@ -540,6 +564,22 @@ mod tests {
         assert!(header.contains("web_session=040069b1a2c3d4e5f6070809"));
         assert!(header.contains("a1=190a1b2c3d4e5"));
         assert!(header.contains("webId=wid123"));
+    }
+
+    #[test]
+    fn extracts_wechat_mp_cookie() {
+        let incomplete = vec![mk("slave_user", "gh_abc123", "mp.weixin.qq.com", true)];
+        assert_eq!(extract_platform_cookie("wechat", &incomplete), None);
+
+        let valid = vec![
+            mk("slave_sid", "AbCdEfGhIjKlMnOpQrStUvWx", "mp.weixin.qq.com", true),
+            mk("slave_user", "gh_abc123", "mp.weixin.qq.com", true),
+            mk("bizuin", "3008229483", "mp.weixin.qq.com", true),
+        ];
+        let header = extract_platform_cookie("wechat", &valid).unwrap();
+        assert!(header.contains("slave_sid=AbCdEfGhIjKlMnOpQrStUvWx"));
+        assert!(header.contains("slave_user=gh_abc123"));
+        assert!(header.contains("bizuin=3008229483"));
     }
 
     #[test]

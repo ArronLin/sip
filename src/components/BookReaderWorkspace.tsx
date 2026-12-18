@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。FontPicker 提供内置、已导入与本机字体选择并通过 resolveBookWebFont 注入 WKWebView。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, lifecycle, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
- * [OUTPUT]: 仅在前台激活态累计阅读秒数，并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
+ * [OUTPUT]: 仅在前台激活态累计阅读秒数，顶栏阅读计时器默认隐藏（可通过 `bookAppearance.showReadingTimer` 在更多菜单或阅读设置中开关，关闭后后台仍静默累计），并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
  * [POS]: Dedicated reading workspace mounted inside SipShell when activeChannel().mode === "book-reader"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -17,6 +17,7 @@ import {
   computed,
   effect,
   lifecycle,
+  openUrl,
   Scroll,
   signal,
   Text,
@@ -28,6 +29,7 @@ import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
+  deleteHighlightById,
   escapeDismissTick,
   highlights,
   inspectorVisible,
@@ -164,6 +166,60 @@ export function BookReaderWorkspace() {
   let dirtyProgress = false;
   let unflushedSeconds = 0;
   let pendingChapterResolver: ((text: string) => void) | null = null;
+  const pdfViewMode = signal<"original" | "split" | "reflow" | "translation">("original");
+  const layoutModelBusy = signal(false);
+  const exportingAnnotatedPdf = signal(false);
+  const highlightUndoStack = signal<string[]>([]);
+
+  function switchPdfViewMode(mode: "original" | "split" | "reflow" | "translation") {
+    pdfViewMode.set(mode);
+    postToCanvas({ type: "setPdfViewMode", mode });
+  }
+
+  async function ensurePdfLayoutModel() {
+    if (layoutModelBusy()) return;
+    layoutModelBusy.set(true);
+    notify("正在检查/下载本地深度版面模型（PP-DocLayoutV3 · 67MB）…");
+    try {
+      const res = await sipApi.pdfLayoutModelEnsure();
+      notify(`本地深度版面模型已就绪（${res.name}）`);
+    } catch (e) {
+      notify(`下载版面模型失败：${String(e)}`, "error");
+    } finally {
+      layoutModelBusy.set(false);
+    }
+  }
+
+  async function undoLastHighlight() {
+    const stack = highlightUndoStack();
+    if (!stack.length) {
+      notify("暂无可撤销的批注操作");
+      return;
+    }
+    const targetId = stack[stack.length - 1]!;
+    highlightUndoStack.set(stack.slice(0, -1));
+    try {
+      await deleteHighlightById(targetId);
+      const b = book();
+      if (b) {
+        books.update((list) =>
+          list.map((x) =>
+            x.id === b.id ? { ...x, highlightCount: Math.max(0, x.highlightCount - 1) } : x
+          )
+        );
+      }
+      notify("已撤销最近一次批注");
+    } catch (e) {
+      notify(`撤销失败：${String(e)}`, "error");
+    }
+  }
+
+  function triggerExportAnnotatedPdf() {
+    if (!isPdf() || exportingAnnotatedPdf()) return;
+    exportingAnnotatedPdf.set(true);
+    notify("正在将批注无损写入 PDF 副本…");
+    postToCanvas({ type: "exportAnnotatedPdf", requestId: `pdf-exp-${Date.now()}` });
+  }
   const BOOK_TTS_OWNER = "book-reader";
 
   // ── Core Reader State ──────────────────────────────────────────────────────
@@ -658,6 +714,101 @@ export function BookReaderWorkspace() {
       }
       return;
     }
+    if (type === "undoHighlight") {
+      void undoLastHighlight();
+      return;
+    }
+    if (type === "pdfTranslateBlocks") {
+      const blocks = Array.isArray(msg.blocks)
+        ? (msg.blocks as Array<{ id: string; text: string; kind?: string }>)
+        : [];
+      if (!blocks.length) return;
+      const b = book();
+      const force = Boolean(msg.force);
+      void sipApi
+        .translateBilingualParagraphs(
+          blocks.map((x) => x.text),
+          { force, title: b?.title, author: b?.author }
+        )
+        .then((res) => {
+          const items = blocks.map((blk, idx) => ({
+            id: blk.id,
+            translation: res.translations?.[idx] ?? "",
+          }));
+          postToCanvas({ type: "applyPdfBlockTranslations", items });
+        })
+        .catch((e) => {
+          postToCanvas({
+            type: "applyPdfBlockTranslations",
+            items: blocks.map((blk) => ({ id: blk.id, translation: "" })),
+          });
+          notify(`PDF 段落翻译失败：${String(e)}`, "error");
+        });
+      return;
+    }
+    if (type === "openExternalUrl") {
+      const url = String(msg.url || "").trim();
+      if (/^https?:\/\//i.test(url)) void openUrl(url).catch(() => {});
+      return;
+    }
+    if (type === "annotatedPdfReady") {
+      exportingAnnotatedPdf.set(false);
+      if (msg.error) {
+        notify(`导出带批注 PDF 失败：${String(msg.error)}`, "error");
+        return;
+      }
+      const b = book();
+      const title = `${b?.title || "Sip"}-带批注`;
+      const exportedCount = Number(msg.exported || 0);
+      const skippedCount = Number(msg.skipped || 0);
+      void sipApi
+        .saveAnnotatedPdf(title, String(msg.base64 || ""))
+        .then((res) => {
+          const skipNote = skippedCount > 0 ? `（跳过 ${skippedCount} 条无法定位）` : "";
+          notify(`已保存带批注 PDF（写入 ${exportedCount} 条批注${skipNote}）：${res.path}`);
+        })
+        .catch((e) => {
+          notify(`保存带批注 PDF 失败：${String(e)}`, "error");
+        });
+      return;
+    }
+    if (type === "pdfRegionSelected") {
+      const page = Number(msg.page || currentPage());
+      const cfi = String(msg.cfi || `pdf-page:${page}`);
+      const label = String(msg.label || `[图表区域 · 第 ${page} 页]`);
+      const surrounding = String(msg.surrounding || "");
+      const sel: SelectionPayload = {
+        text: label,
+        sentence: surrounding || label,
+        cfi,
+        page,
+        rect: (msg.rect as SelectionPayload["rect"]) || { x: 240, y: 180, width: 120, height: 60 },
+      };
+      selection.set(sel);
+      selectionNoteOpen.set(false);
+      inlinePopoverMode.set(null);
+      held.set(false);
+      selectionBounds.set(null);
+      void canvas?.measure().then((bounds) => {
+        if (selection() !== sel || !bounds) return;
+        const { x, y, width, height } = sel.rect;
+        selectionBounds.set({
+          origin: { x: bounds.pagePosition.x + x, y: bounds.pagePosition.y + y },
+          size: { width, height },
+        });
+      });
+      if (inspectorVisible() && inspectorTab() === "ai") {
+        aiContext.set({
+          kind: "selection",
+          label: `图表区域 · 第 ${page} 页`,
+          text: `${label}\n\n【上下文】\n${surrounding}`,
+          sourceChars: surrounding.length,
+          cfi,
+          page,
+        });
+      }
+      return;
+    }
     if (type === "selection") {
       const sel: SelectionPayload = {
         text: String(msg.text || ""),
@@ -896,13 +1047,17 @@ export function BookReaderWorkspace() {
   }
 
   // ── Navigation Helpers ─────────────────────────────────────────────────────
-  function jumpTo(opts: { cfi?: string; href?: string; page?: number; saveReturnPoint?: boolean }) {
+  function jumpTo(opts: { cfi?: string; href?: string; page?: number; quote?: string; saveReturnPoint?: boolean }) {
     if (opts.saveReturnPoint && !returnPoint()) {
       returnPoint.set({
         cfi: currentCfi() || undefined,
         page: currentPage(),
         label: currentChapter() || `第 ${currentPage()} 页`,
       });
+    }
+    if (isPdf() && opts.page && opts.quote) {
+      postToCanvas({ type: "flashPdfQuote", page: opts.page, quote: opts.quote });
+      return;
     }
     if (opts.href) postToCanvas({ type: "navigate", action: "gotoHref", target: opts.href });
     else if (opts.cfi) postToCanvas({ type: "navigate", action: "gotoCfi", target: opts.cfi });
@@ -920,7 +1075,12 @@ export function BookReaderWorkspace() {
   function selectedPassage(){
     const b=book()!,sel=selection()!,prefs=bookAppearance();
     return {...bookPassage(b,sel,currentChapter()),engine:prefs.translateEngine,target:prefs.translateTo,
-      onSaved:()=>books.update(list=>list.map(x=>x.id===b.id?{...x,highlightCount:x.highlightCount+1}:x))};
+      onSaved:(saved?: { id?: string })=>{
+        if (saved?.id) {
+          highlightUndoStack.update((s) => [...s.slice(-99), saved.id!]);
+        }
+        books.update(list=>list.map(x=>x.id===b.id?{...x,highlightCount:x.highlightCount+1}:x));
+      }};
   }
   function askAboutSelection(){
     const sel=selection();
@@ -1012,6 +1172,40 @@ export function BookReaderWorkspace() {
 
             {/* Right: PDF Zoom, Timer, Search, TTS, Aa, Inspector, Overflow */}
             <View class="flex-row items-center gap-1.5">
+              {/* PDF 4-View Mode Switcher (Original / Split / Reflow / Translation) */}
+              <If when={isPdf()}>
+                <View class="flex-row items-center rounded-lg border border-border bg-black/[0.03] dark:bg-white/[0.05] p-0.5 h-7">
+                  {(
+                    [
+                      { id: "original", label: "原文" },
+                      { id: "split", label: "对照" },
+                      { id: "reflow", label: "重排" },
+                      { id: "translation", label: "译文" },
+                    ] as const
+                  ).map((item) => (
+                    <View
+                      onPress={() => switchPdfViewMode(item.id)}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class={
+                        pdfViewMode() === item.id
+                          ? "px-2 py-0.5 rounded-md bg-white dark:bg-[#2A2927]"
+                          : "px-2 py-0.5 rounded-md hover:bg-black/5 dark:hover:bg-white/5"
+                      }
+                    >
+                      <Text
+                        class={
+                          pdfViewMode() === item.id
+                            ? "text-[11px] font-semibold text-foreground"
+                            : "text-[11px] text-muted-foreground"
+                        }
+                      >
+                        {item.label}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </If>
               {/* PDF Independent Zoom Controls (50% - 300%) */}
               <If when={isPdf()}>
                 <View class="flex-row items-center rounded-lg border border-border bg-black/[0.03] dark:bg-white/[0.05] px-1 h-7">
@@ -1055,22 +1249,26 @@ export function BookReaderWorkspace() {
                 </View>
               </If>
 
-              {/* Reading Timer Pill */}
-              <View ref={timerPopoverOpenAnchor.ref}
-                onPress={() => {
-                  timerPopoverOpen.update((v) => !v);
-                  aaPopoverOpen.set(false);
-                  overflowOpen.set(false);
-                }}
-                role="button"
-                style={{ cursor: "pointer" }}
-                class="flex-row items-center gap-1 rounded-lg px-2 h-7 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
-              >
-                <Ico icon={Clock} size={12.5} class="text-muted-foreground" />
-                <Text class="text-[11.5px] font-medium text-muted-foreground">
-                  {formatTimer(sessionSeconds())}
-                </Text>
-              </View>
+              {/* Reading Timer Pill (hidden by default to reduce visual distraction; background tracking stays active) */}
+              <If when={bookAppearance().showReadingTimer === true}>
+                <View
+                  ref={timerPopoverOpenAnchor.ref}
+                  testID="book-reading-timer-pill"
+                  onPress={() => {
+                    timerPopoverOpen.update((v) => !v);
+                    aaPopoverOpen.set(false);
+                    overflowOpen.set(false);
+                  }}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="flex-row items-center gap-1 rounded-lg px-2 h-7 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+                >
+                  <Ico icon={Clock} size={12.5} class="text-muted-foreground" />
+                  <Text class="text-[11.5px] font-medium text-muted-foreground">
+                    {formatTimer(sessionSeconds())}
+                  </Text>
+                </View>
+              </If>
 
               {/* Book Search */}
               <View
@@ -1499,7 +1697,7 @@ export function BookReaderWorkspace() {
           </If>
 
           {/* Popover: Reading Timer */}
-          <If when={timerPopoverOpen()}>
+          <If when={bookAppearance().showReadingTimer === true && timerPopoverOpen()}>
             <Popup anchor={timerPopoverOpenAnchor} close={()=>timerPopoverOpen.set(false)}>
             <View
               class="w-[220px] rounded-xl border border-border bg-card p-3.5 gap-2 shadow-xl"
@@ -1556,6 +1754,25 @@ export function BookReaderWorkspace() {
                 </Text>
               </View>
               <View
+                testID="book-overflow-toggle-timer"
+                onPress={() => {
+                  const next = bookAppearance().showReadingTimer !== true;
+                  overflowOpen.set(false);
+                  if (!next) timerPopoverOpen.set(false);
+                  void updateBookAppearance({ showReadingTimer: next });
+                  notify(next ? "已开启顶栏阅读计时器" : "已隐藏顶栏阅读计时器（后台仍累计时长）");
+                }}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
+              >
+                <Text class="text-[12.5px] text-foreground">
+                  {bookAppearance().showReadingTimer === true
+                    ? "隐藏顶栏阅读计时器"
+                    : "显示顶栏阅读计时器"}
+                </Text>
+              </View>
+              <View
                 onPress={async () => {
                   overflowOpen.set(false);
                   const b = book();
@@ -1570,6 +1787,53 @@ export function BookReaderWorkspace() {
               >
                 <Text class="text-[12.5px] text-foreground">导出本书 Markdown 笔记</Text>
               </View>
+              <If when={isPdf()}>
+                <View
+                  onPress={() => {
+                    overflowOpen.set(false);
+                    triggerExportAnnotatedPdf();
+                  }}
+                  role="button"
+                  style={{ cursor: exportingAnnotatedPdf() ? "default" : "pointer" }}
+                  class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
+                >
+                  <Text class="text-[12.5px] text-foreground">
+                    {exportingAnnotatedPdf()
+                      ? "正在导出带批注 PDF…"
+                      : "导出带批注原版 PDF（兼容预览）"}
+                  </Text>
+                </View>
+                <View
+                  onPress={() => {
+                    overflowOpen.set(false);
+                    void ensurePdfLayoutModel();
+                  }}
+                  role="button"
+                  style={{ cursor: layoutModelBusy() ? "default" : "pointer" }}
+                  class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
+                >
+                  <Text class="text-[12.5px] text-foreground">
+                    {layoutModelBusy()
+                      ? "正在下载本地版面模型…"
+                      : "下载本地深度版面模型（67MB）"}
+                  </Text>
+                </View>
+              </If>
+              <If when={highlightUndoStack().length > 0}>
+                <View
+                  onPress={() => {
+                    overflowOpen.set(false);
+                    void undoLastHighlight();
+                  }}
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="rounded-lg px-3 py-2 hover:bg-accent active:opacity-75"
+                >
+                  <Text class="text-[12.5px] text-foreground">
+                    撤销最近批注（{highlightUndoStack().length}）
+                  </Text>
+                </View>
+              </If>
               <View
                 onPress={() => {
                   overflowOpen.set(false);

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: FontPicker 提供全局本机字体选择器。自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。MediaLightbox 提供全局全屏图片灯箱。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
- * [OUTPUT]: 窗口前后台切换同步触发阅读心跳刷盘（`handleAppLifecycleChange`）。L 仅在媒体页快进，灯箱激活时 ←/→/H/L/Home/End 切图、=/−/0 缩放、O 打开原图、Esc 优先退出灯箱。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。漫步页支持 ←/→、J/K 与空格切换并受弹层守卫拦截。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with global keyboard shortcuts and zero redundant top TitleBar
+ * [OUTPUT]: 窗口前后台切换同步触发阅读心跳刷盘（`handleAppLifecycleChange`）。裸单键快捷键严格按活跃视图作用域隔离（文章阅读 / 音视频 / 电子书 / 漫步 / 灯箱 / 动态卡片），知识本（含生词拼写）、书架、发现与设置页不响应文章/媒体单字母快捷键。L 仅在媒体页快进，灯箱激活时 ←/→/H/L/Home/End 切图、=/−/0 缩放、O 打开原图、Esc 优先退出灯箱。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。漫步页支持 ←/→、J/K 与空格切换并受弹层守卫拦截。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with scoped global keyboard shortcuts and zero redundant top TitleBar
  * [POS]: Top-level UI shell orchestrating full-height 3-pane layout, Knowledge Studio views, global keymap, and modals
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -42,6 +42,8 @@ import {
   openSingleUrlInReader,
   pauseToastTimer,
   pendingDiscoverPreview,
+  dismissPostUpdateNotice,
+  postUpdateNotice,
   posterDraft,
   registerDialogEpochReader,
   resumeToastTimer,
@@ -92,6 +94,7 @@ import { AiMemoryDialog } from "./AiMemoryDialog";
 import { AiArtifactModal } from "./AiArtifactModal";
 import { openActivityCenter } from "../store/activity";
 import { SettingsView } from "./SettingsView";
+import { UpdateWhatsNewCard } from "./UpdateWhatsNewCard";
 import { SubscriptionActionDialog } from "./FeedGroups";
 import { FeedGroupDialog } from "./SettingsFeedsPanel";
 import { groupDialogOpen } from "./FeedGroups";
@@ -195,6 +198,28 @@ export function SipShell(props: PosterOptions = {}) {
   const fromWalk = isFromWalk;
   const walking = () => activeChannel().mode === "walk";
   const readingBook = () => activeChannel().mode === "book-reader";
+  const isSocialCards = () =>
+    activeChannel().mode === "social" && sipSettings().socialViewMode === "cards";
+  const isKnowledgeOrUtilityMode = () => {
+    const m = activeChannel().mode;
+    return (
+      m === "vocab" ||
+      m === "highlights" ||
+      m === "stats" ||
+      m === "discover" ||
+      m === "recommend" ||
+      m === "books" ||
+      m === "settings"
+    );
+  };
+  const isStudioMode = () =>
+    isKnowledgeOrUtilityMode() || walking() || fromWalk() || readingBook() || isSocialCards();
+  // True only when ArticleReader is mounted (standard article stream or single-article drill-down from Walk)
+  const isArticleReadingView = () =>
+    (!isStudioMode() && !isEffectiveMediaView()) ||
+    (fromWalk() && activeChannel().mode !== "media");
+  // True only when StreamList is mounted alongside ArticleReader
+  const isStreamNavigableView = () => !isStudioMode() && !isEffectiveMediaView();
   const overlayBlocked = () =>
     Boolean(
       lightboxActive() ||
@@ -264,6 +289,7 @@ export function SipShell(props: PosterOptions = {}) {
       }
       if (configuringTools()) { configuringTools.set(false); return; }
       if (magicClip()) { magicClip.set(null); return; }
+      if (postUpdateNotice()) { dismissPostUpdateNotice(); return; }
       if (commandOpen()) {
         dismissCommandStep();
         return;
@@ -318,7 +344,8 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("next");
           return;
         }
-        if (!media("back")) navigateStream(1);
+        if (media("back")) return;
+        if (isStreamNavigableView()) navigateStream(1);
       },
       down: () => {
         if (overlayBlocked()) return;
@@ -326,7 +353,8 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("next");
           return;
         }
-        if (!media("next")) navigateStream(1);
+        if (media("next")) return;
+        if (isStreamNavigableView()) navigateStream(1);
       },
       up: () => {
         if (overlayBlocked()) return;
@@ -334,7 +362,8 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("prev");
           return;
         }
-        if (!media("previous")) navigateStream(-1);
+        if (media("previous")) return;
+        if (isStreamNavigableView()) navigateStream(-1);
       },
       pagedown: () => {
         if (overlayBlocked()) return;
@@ -399,10 +428,10 @@ export function SipShell(props: PosterOptions = {}) {
         if (!overlayBlocked()) media("slower");
       },
       n: () => {
-        if (!overlayBlocked()) navigateStream(1);
+        if (!overlayBlocked() && isStreamNavigableView()) navigateStream(1);
       },
       p: () => {
-        if (!overlayBlocked()) navigateStream(-1);
+        if (!overlayBlocked() && isStreamNavigableView()) navigateStream(-1);
       },
       left: () => {
         if (lightboxActive()) {
@@ -418,7 +447,8 @@ export function SipShell(props: PosterOptions = {}) {
           walk.previous();
           return;
         }
-        if (!media("back")) {
+        if (media("back")) return;
+        if (isSocialCards()) {
           cardDeckNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
         }
       },
@@ -436,7 +466,8 @@ export function SipShell(props: PosterOptions = {}) {
           void walk.next();
           return;
         }
-        if (!media("forward")) {
+        if (media("forward")) return;
+        if (isSocialCards()) {
           cardDeckNavTick.update((s) => ({ dir: 1, n: s.n + 1 }));
         }
       },
@@ -446,7 +477,7 @@ export function SipShell(props: PosterOptions = {}) {
   keymap.bind(
     {
       "[": () => {
-        if (overlayBlocked()) return;
+        if (overlayBlocked() || activeChannel().mode === "vocab") return;
         if (!sidebarVisible()) {
           sidebarVisible.set(true);
           sidebarCollapsed.set(false);
@@ -455,21 +486,27 @@ export function SipShell(props: PosterOptions = {}) {
         }
       },
       "]": () => {
-        if (!overlayBlocked()) inspectorVisible.update((v) => !v);
+        if (overlayBlocked()) return;
+        if (isArticleReadingView() || isEffectiveMediaView()) {
+          inspectorVisible.update((v) => !v);
+        }
       },
       "/": () => {
-        if (!overlayBlocked()) searchOpen.set(true);
+        if (overlayBlocked()) return;
+        if (isArticleReadingView() || isStreamNavigableView()) {
+          searchOpen.set(true);
+        }
       },
       e: () => {
-        if (!overlayBlocked() && !walking() && !fromWalk()) void archiveAndAdvance();
+        if (!overlayBlocked() && isStreamNavigableView()) void archiveAndAdvance();
       },
       s: () => {
-        if (overlayBlocked() || walking()) return;
+        if (overlayBlocked() || !isArticleReadingView()) return;
         const art = activeArticle();
         if (art) void toggleArticleBookmark(art);
       },
       b: () => {
-        if (overlayBlocked() || walking()) return;
+        if (overlayBlocked() || !isArticleReadingView()) return;
         const art = activeArticle();
         if (art) void toggleArticleBookmark(art);
       },
@@ -487,7 +524,7 @@ export function SipShell(props: PosterOptions = {}) {
         if (!overlayBlocked()) media("forward");
       },
       m: () => {
-        if (overlayBlocked() || media("mute") || walking()) return;
+        if (overlayBlocked() || media("mute") || !isArticleReadingView()) return;
         const art = activeArticle();
         if (art) void toggleArticleRead(art);
       },
@@ -496,7 +533,7 @@ export function SipShell(props: PosterOptions = {}) {
           lightboxActionTick.update((s) => ({ kind: "openExternal", n: s.n + 1 }));
           return;
         }
-        if (overlayBlocked() || walking()) return;
+        if (overlayBlocked() || !isArticleReadingView()) return;
         const art = activeArticle();
         if (art?.link) void openUrl(art.link);
       },
@@ -525,33 +562,33 @@ export function SipShell(props: PosterOptions = {}) {
         }
       },
       r: () => {
-        if (overlayBlocked() || walking()) return;
-        if (activeChannel().mode !== "media" && activeArticle()) {
+        if (overlayBlocked() || !isArticleReadingView()) return;
+        if (activeArticle()) {
           articleReadAloudTick.update((n) => n + 1);
         }
       },
       t: () => {
         if (overlayBlocked() || walking()) return;
-        if (activeChannel().mode === "media") {
+        if (isEffectiveMediaView()) {
           const next = !showCiteStamps();
           showCiteStamps.set(next);
           notify(next ? "已显示正文时间戳" : "已隐藏正文时间戳");
           return;
         }
-        if (activeChannel().mode === "social" || activeArticle()) {
+        if (activeChannel().mode === "social" || (isArticleReadingView() && activeArticle())) {
           bilingualToggleTick.update((n) => n + 1);
         }
       },
       "1": () => {
-        if (overlayBlocked() || walking()) return;
+        if (overlayBlocked() || !isArticleReadingView()) return;
         if (activeArticle()?.rewriteBody) articleVersion.set("rewrite");
       },
       "2": () => {
-        if (overlayBlocked() || walking()) return;
+        if (overlayBlocked() || !isArticleReadingView()) return;
         if (activeArticle()?.translationMd) articleVersion.set("translation");
       },
       "3": () => {
-        if (overlayBlocked() || walking()) return;
+        if (overlayBlocked() || !isArticleReadingView()) return;
         if (activeArticle()) articleVersion.set("original");
       },
       h: () => {
@@ -559,7 +596,7 @@ export function SipShell(props: PosterOptions = {}) {
           lightboxNavTick.update((s) => ({ dir: -1, n: s.n + 1 }));
           return;
         }
-        if (overlayBlocked() || walking()) return;
+        if (overlayBlocked() || !isArticleReadingView()) return;
         inspectorTab.set("notes");
         inspectorVisible.set(true);
       },
@@ -573,7 +610,8 @@ export function SipShell(props: PosterOptions = {}) {
           triggerBookReaderNav("prev");
           return;
         }
-        if (!media("toggle")) navigateStream(-1);
+        if (media("toggle")) return;
+        if (isStreamNavigableView()) navigateStream(-1);
       },
       space: () => {
         if (overlayBlocked()) return;
@@ -592,22 +630,6 @@ export function SipShell(props: PosterOptions = {}) {
     },
     { when: "notEditing", overFocused: "pointer" }
   );
-
-  const isStudioMode = () => {
-    const m = activeChannel().mode;
-    return (
-      m === "discover" ||
-      m === "recommend" ||
-      m === "walk" || fromWalk() ||
-      m === "stats" ||
-      (m === "social" && sipSettings().socialViewMode === "cards") ||
-      m === "highlights" ||
-      m === "vocab" ||
-      m === "settings" ||
-      m === "books" ||
-      m === "book-reader"
-    );
-  };
 
   return (
     <View class="flex-1 bg-background flex-row overflow-hidden">
@@ -798,6 +820,9 @@ export function SipShell(props: PosterOptions = {}) {
           );
         }}
       </If>
+
+      {/* Bottom-right non-modal post-update What's New card */}
+      <UpdateWhatsNewCard walking={walking} />
 
       {/* Theme-Adaptive Floating Toast with Smooth Spring Entrance & Accessible Dark-Mode Contrast */}
       <If when={toastMessage()}>

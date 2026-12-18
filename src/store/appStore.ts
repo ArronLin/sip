@@ -12,6 +12,13 @@ import { formatAiMemoryPrefix } from "../utils/aiMemoryPrompt";
 import type { AiArtifact } from "../utils/aiArtifacts";
 import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
 import { resolveAvailableUpdate, type ResolvedUpdate } from "../utils/updater";
+import {
+  buildCurrentVersionNotice,
+  evaluatePostUpdateNotice,
+  resolveCurrentRuntimeVersion,
+  type PendingUpdateCache,
+  type UpdateNoticePayload,
+} from "../utils/whatsNew";
 import { recognition } from "./transcription";
 import type {
   ChannelSelection,
@@ -34,6 +41,7 @@ import type {
   SipSettings,
   SipThemeId,
   StreamModality,
+  StreamSortMode,
   TaskStatus,
   UnifiedSettings,
   VocabBookResponse,
@@ -228,12 +236,89 @@ export function closeAiArtifactModal() {
 }
 
 export interface PendingSocialLoginRequest {
-  platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu";
+  platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat";
   reason?: string;
   onSuccess?: () => void | Promise<void>;
 }
 export const socialLoginPrompt = signal<PendingSocialLoginRequest | null>(null);
 export const availableUpdate = signal<ResolvedUpdate | null>(null);
+export const postUpdateNotice = signal<UpdateNoticePayload | null>(null);
+
+const WHATS_NEW_SEEN_KEY = "sip.whatsNew.lastSeenKey.v1";
+const WHATS_NEW_PENDING_KEY = "sip.whatsNew.pendingUpdate.v1";
+
+export async function cachePendingUpdateNotice(
+  cache: Omit<PendingUpdateCache, "savedAt">,
+) {
+  try {
+    const payload: PendingUpdateCache = {
+      ...cache,
+      savedAt: Date.now(),
+    };
+    await Storage.setItem(WHATS_NEW_PENDING_KEY, JSON.stringify(payload));
+  } catch {
+    // Best-effort cache before restart
+  }
+}
+
+export function dismissPostUpdateNotice() {
+  const cur = postUpdateNotice();
+  postUpdateNotice.set(null);
+  if (cur?.releaseKey) {
+    void Storage.setItem(WHATS_NEW_SEEN_KEY, cur.releaseKey).catch(() => {});
+  }
+}
+
+export function openCurrentVersionWhatsNew() {
+  postUpdateNotice.set(buildCurrentVersionNotice());
+}
+
+export async function checkPostUpdateNoticeOnStartup() {
+  try {
+    const current = resolveCurrentRuntimeVersion();
+    const [lastSeenKey, rawPending] = await Promise.all([
+      Storage.getItem(WHATS_NEW_SEEN_KEY).catch(() => null),
+      Storage.getItem(WHATS_NEW_PENDING_KEY).catch(() => null),
+    ]);
+    let pending: PendingUpdateCache | null = null;
+    if (rawPending) {
+      try {
+        pending = JSON.parse(rawPending) as PendingUpdateCache;
+      } catch {
+        pending = null;
+      }
+    }
+    const decision = evaluatePostUpdateNotice({
+      current,
+      lastSeenKey: lastSeenKey || null,
+      pending,
+    });
+    if (decision.clearPending) {
+      void Storage.removeItem(WHATS_NEW_PENDING_KEY).catch(() => {});
+    }
+    if (decision.action === "init-silent") {
+      void Storage.setItem(WHATS_NEW_SEEN_KEY, decision.nextSeenKey).catch(() => {});
+      return;
+    }
+    if (decision.action === "none") {
+      return;
+    }
+    // Persist immediately so each updated version notifies strictly once.
+    void Storage.setItem(WHATS_NEW_SEEN_KEY, decision.nextSeenKey).catch(() => {});
+    if (onboardingOpen()) {
+      return;
+    }
+    if (decision.action === "show-card" && decision.payload) {
+      postUpdateNotice.set(decision.payload);
+      return;
+    }
+    if (decision.action === "show-toast") {
+      notify(`Sip 已更新至 v${current.version}`);
+    }
+  } catch {
+    // Non-critical startup check
+  }
+}
 
 export async function checkQuietUpdateOnStartup() {
   if (platform() === "windows") return;
@@ -515,6 +600,155 @@ export const moreArticles = signal(false);
 export const pagingArticles = signal(false);
 let articlePageGen = 0;
 
+export const streamSortMode = computed<StreamSortMode>(() =>
+  sipSettings().streamSortMode === "recommended" ? "recommended" : "latest"
+);
+let streamRankSessionId = "";
+let streamRankSeed = 0;
+const impressionPending = new Map<string, { id: string; sourceId: string }>();
+const impressionSentInBatch = new Set<string>();
+let impressionTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function supportsRecommendedSort(ch: ChannelSelection): boolean {
+  switch (ch.mode) {
+    case "all":
+      return streamModality() !== "media";
+    case "qiaomu":
+    case "obsidian":
+    case "bookmarks":
+    case "x_bookmarks":
+      return true;
+    case "personal":
+      return !(ch.groupName && streamModality() === "media");
+    case "social":
+      return !(ch.platform === "hn" && !ch.feedId);
+    default:
+      return false;
+  }
+}
+
+export function queueArticleImpressions(list: Array<{ id: string; sourceId: string }>) {
+  if (streamSortMode() !== "recommended" || list.length === 0) return;
+  let added = 0;
+  for (const item of list) {
+    if (!item.id || impressionSentInBatch.has(item.id)) continue;
+    impressionSentInBatch.add(item.id);
+    impressionPending.set(item.id, item);
+    added += 1;
+  }
+  if (added === 0) return;
+  if (impressionTimer) clearTimeout(impressionTimer);
+  impressionTimer = setTimeout(() => {
+    impressionTimer = null;
+    const batch = Array.from(impressionPending.values());
+    impressionPending.clear();
+    if (batch.length === 0) return;
+    void sipApi.recordImpressions(batch).catch(() => {});
+  }, 1200);
+}
+
+export async function setStreamSortMode(mode: StreamSortMode) {
+  if (streamSortMode() === mode) return;
+  streamRankSessionId = "";
+  if (mode === "recommended") {
+    streamRankSeed += 1;
+    impressionSentInBatch.clear();
+  }
+  await updateSipTypography({ streamSortMode: mode });
+  await loadCurrentStream(false);
+}
+
+export async function rerankRecommendedStream() {
+  if (streamSortMode() !== "recommended") {
+    await setStreamSortMode("recommended");
+    return;
+  }
+  // Flush any pending impressions first so seen items sink immediately on refresh
+  if (impressionTimer) {
+    clearTimeout(impressionTimer);
+    impressionTimer = null;
+  }
+  const pending = Array.from(impressionPending.values());
+  impressionPending.clear();
+  if (pending.length > 0) {
+    try {
+      await sipApi.recordImpressions(pending);
+    } catch {
+      // non-fatal
+    }
+  }
+  impressionSentInBatch.clear();
+  streamRankSessionId = "";
+  streamRankSeed += 1;
+  await loadCurrentStream(false);
+  notify("已刷新推荐排序");
+}
+
+export async function feedbackStreamArticle(
+  article: RssArticle,
+  action: "more_like" | "not_interested"
+) {
+  const metaText = `${article.title} ${(article.summary ?? "").slice(0, 120)}`;
+  if (action === "not_interested") {
+    const prevList = articles();
+    const idx = prevList.findIndex((a) => a.id === article.id);
+    const nextList = prevList.filter((a) => a.id !== article.id);
+    articles.set(nextList);
+    if (selectedArticleId() === article.id) {
+      const nextTarget = nextList[idx] ?? nextList[idx - 1];
+      if (nextTarget) {
+        void openArticle(nextTarget.id);
+      } else {
+        selectedArticleId.set(null);
+        activeArticle.set(null);
+      }
+    }
+    notify("已隐藏，后续将减少类似内容");
+  } else {
+    notify("已记住偏好，后续将多推荐此类内容");
+  }
+  try {
+    await sipApi.recordBehaviorEvent({
+      itemId: article.id,
+      itemKind: "article",
+      sourceId: article.sourceId,
+      eventType: action,
+      value: 1,
+      metaText,
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function muteSourceForRecommendation(article: RssArticle) {
+  const sid = article.sourceId;
+  const prevList = articles();
+  const nextList = sid ? prevList.filter((a) => a.sourceId !== sid) : prevList.filter((a) => a.id !== article.id);
+  articles.set(nextList);
+  if (selectedArticleId() && !nextList.some((a) => a.id === selectedArticleId())) {
+    if (nextList[0]) {
+      void openArticle(nextList[0].id);
+    } else {
+      selectedArticleId.set(null);
+      activeArticle.set(null);
+    }
+  }
+  notify(`已暂时降权「${article.sourceName}」`);
+  try {
+    await sipApi.recordBehaviorEvent({
+      itemId: article.id,
+      itemKind: "article",
+      sourceId: sid,
+      eventType: "not_interested",
+      value: 2,
+      metaText: `${article.sourceName} ${article.title}`,
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
 export const episodes = signal<MediaEpisode[]>([]);
 export const moreEpisodes=signal(false);
 export const pagingEpisodes=signal(false);
@@ -528,6 +762,18 @@ function buildArticleListParams(
   ch: ChannelSelection,
   offset = 0
 ): Parameters<typeof sipApi.listArticles>[0] | null {
+  const useRecommended =
+    supportsRecommendedSort(ch) &&
+    streamSortMode() === "recommended" &&
+    !searchQuery().trim();
+  const sortExtra = useRecommended
+    ? {
+        sort: "recommended" as const,
+        sessionId: offset > 0 && streamRankSessionId ? streamRankSessionId : undefined,
+        refreshSeed: streamRankSeed || undefined,
+      }
+    : { sort: "latest" as const };
+
   switch (ch.mode) {
     case "all": {
       const mod = streamModality();
@@ -539,6 +785,7 @@ function buildArticleListParams(
         query: searchQuery(),
         limit: 120,
         offset,
+        ...sortExtra,
       };
     }
     case "qiaomu":
@@ -551,6 +798,7 @@ function buildArticleListParams(
         query: searchQuery(),
         limit: 120,
         offset,
+        ...sortExtra,
       };
     case "personal": {
       const mod = ch.groupName ? streamModality() : "all";
@@ -570,6 +818,7 @@ function buildArticleListParams(
         query: searchQuery(),
         limit: 120,
         offset,
+        ...sortExtra,
       };
     }
     case "social":
@@ -582,6 +831,7 @@ function buildArticleListParams(
         query: searchQuery(),
         limit: 120,
         offset,
+        ...sortExtra,
       };
     case "obsidian":
       return {
@@ -592,6 +842,7 @@ function buildArticleListParams(
         query: streamFilter() === "highlighted" ? `has:highlights ${searchQuery()}` : searchQuery(),
         limit: 120,
         offset,
+        ...sortExtra,
       };
     case "x_bookmarks": {
       const folderFilter = ch.folder ? `label:"${ch.folder}"` : "";
@@ -603,6 +854,7 @@ function buildArticleListParams(
         query: combinedQuery,
         limit: 120,
         offset,
+        ...sortExtra,
       };
     }
     case "bookmarks":
@@ -611,21 +863,33 @@ function buildArticleListParams(
         query: searchQuery(),
         limit: 120,
         offset,
+        ...sortExtra,
       };
     default:
       return null;
   }
 }
 
+async function fetchArticleListPage(ch: ChannelSelection, offset: number) {
+  const params = buildArticleListParams(ch, offset);
+  if (!params) return null;
+  const page = await sipApi.listArticles(params);
+  if (offset === 0) {
+    streamRankSessionId = page.sessionId ?? "";
+  } else if (page.sessionId) {
+    streamRankSessionId = page.sessionId;
+  }
+  return page;
+}
+
 export async function loadOlderArticles() {
   const ch = activeChannel();
   if (previewSession() || !moreArticles() || pagingArticles()) return;
-  const params = buildArticleListParams(ch, articles().length);
-  if (!params) return;
   const generation = articlePageGen;
   pagingArticles.set(true);
   try {
-    const page = await sipApi.listArticles(params);
+    const page = await fetchArticleListPage(ch, articles().length);
+    if (!page) return;
     if (generation !== articlePageGen || activeChannel() !== ch) return;
     const seen = new Set(articles().map((a) => a.id));
     const fresh = page.articles.filter((a) => !seen.has(a.id));
@@ -1199,6 +1463,55 @@ export interface DiscoverReturnState {
 }
 
 export const previewSession = signal<PreviewSessionState | null>(null);
+
+function normUrlKey(u?: string | null): string {
+  return (u ?? "").trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function normTitleKey(t?: string | null): string {
+  return (t ?? "").trim().replace(/\s+/g, "").toLowerCase();
+}
+
+/** Resolves the already-subscribed channel if the current previewSession matches a subscribed feed/source. */
+export function findSubscribedChannelForPreview(): ChannelSelection | null {
+  const sess = previewSession();
+  if (!sess) return null;
+  const target = sess.target;
+  if (target?.kind === "qiaomu") {
+    const q = qiaomuSources().find((s) => s.id === target.sourceId && s.subscribed);
+    if (q) return { mode: "qiaomu", sourceId: q.id, label: q.name };
+  }
+  const urlKey = normUrlKey(sess.url);
+  const titleKey = normTitleKey(sess.title);
+  const isWechatLike =
+    urlKey.includes("wechat2rss.bestblogs.dev") ||
+    urlKey.includes("rss.t5t6.com/weread") ||
+    urlKey.startsWith("wechat-mp://") ||
+    urlKey.includes("mp.weixin.qq.com");
+
+  const pf = personalFeeds().find((f) => {
+    const fUrl = normUrlKey(f.url);
+    if (urlKey && fUrl === urlKey) return true;
+    if (isWechatLike && titleKey && normTitleKey(f.title) === titleKey) return true;
+    return false;
+  });
+  if (pf) {
+    return {
+      mode: pf.feedKind === "social" ? "social" : "personal",
+      feedId: pf.id,
+      label: pf.title,
+    };
+  }
+  if (titleKey) {
+    const qByName = qiaomuSources().find(
+      (s) => s.subscribed && normTitleKey(s.name) === titleKey,
+    );
+    if (qByName) {
+      return { mode: "qiaomu", sourceId: qByName.id, label: qByName.name };
+    }
+  }
+  return null;
+}
 export const pendingDiscoverPreview = signal<DiscoverPreviewTarget | null>(null);
 export const pendingDiscoverReturn = signal<DiscoverReturnState | null>(null);
 export const pendingDiscoverQiaomuDivider = signal<string | null>(null);
@@ -1483,10 +1796,11 @@ export async function bootstrapApp() {
       }
     }, 250);
 
-    // Wave 2 (+1200ms): slow system font scan, CLI agents, and silent OTA check
+    // Wave 2 (+1200ms): slow system font scan, CLI agents, post-update What's New, and silent OTA check
     setTimeout(() => {
       void loadSystemFonts(false);
       void scanLocalAgents(true);
+      void checkPostUpdateNoticeOnStartup();
       void checkQuietUpdateOnStartup();
     }, 1200);
 
@@ -1777,7 +2091,7 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const artGen = ++articlePageGen;
       moreArticles.set(false);
       pagingArticles.set(false);
-      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      const res = (await fetchArticleListPage(ch, 0))!;
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
@@ -1803,7 +2117,7 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const artGen = ++articlePageGen;
       moreArticles.set(false);
       pagingArticles.set(false);
-      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      const res = (await fetchArticleListPage(ch, 0))!;
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
@@ -1843,7 +2157,7 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const artGen = ++articlePageGen;
       moreArticles.set(false);
       pagingArticles.set(false);
-      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      const res = (await fetchArticleListPage(ch, 0))!;
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
@@ -1913,7 +2227,7 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const artGen = ++articlePageGen;
       moreArticles.set(false);
       pagingArticles.set(false);
-      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      const res = (await fetchArticleListPage(ch, 0))!;
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
@@ -1949,7 +2263,7 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const artGen = ++articlePageGen;
       moreArticles.set(false);
       pagingArticles.set(false);
-      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      const res = (await fetchArticleListPage(ch, 0))!;
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
@@ -1976,7 +2290,7 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const artGen = ++articlePageGen;
       moreArticles.set(false);
       pagingArticles.set(false);
-      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      const res = (await fetchArticleListPage(ch, 0))!;
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
@@ -1992,7 +2306,7 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       const artGen = ++articlePageGen;
       moreArticles.set(false);
       pagingArticles.set(false);
-      const res = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+      const res = (await fetchArticleListPage(ch, 0))!;
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
@@ -2031,7 +2345,7 @@ export async function syncQiaomuCurrent(showFeedback: boolean) {
     const artGen = ++articlePageGen;
     moreArticles.set(false);
     pagingArticles.set(false);
-    const list = await sipApi.listArticles(buildArticleListParams(ch, 0)!);
+    const list = (await fetchArticleListPage(ch, 0))!;
     if (artGen !== articlePageGen || activeChannel() !== ch) return;
     moreArticles.set(Boolean(list.hasMore));
     articles.set(list.articles);
@@ -2065,11 +2379,9 @@ let autoRefreshTickCount = 0;
 
 async function refreshVisibleArticleStreamSilently(expectedChannel: ChannelSelection) {
   if (activeChannel() !== expectedChannel || searchQuery().trim()) return;
-  const params = buildArticleListParams(expectedChannel, 0);
-  if (!params) return;
   const artGen = ++articlePageGen;
-  const list = await sipApi.listArticles(params);
-  if (artGen !== articlePageGen || activeChannel() !== expectedChannel) return;
+  const list = await fetchArticleListPage(expectedChannel, 0);
+  if (!list || artGen !== articlePageGen || activeChannel() !== expectedChannel) return;
   moreArticles.set(Boolean(list.hasMore));
   articles.set(list.articles);
   ensureBilingualTitles(
@@ -3102,12 +3414,22 @@ export async function subscribeSmart(
       notify(`已打开单集：${ep.title}`);
     }
   } else {
-    const res = await sipApi.subscribeRss(trimmed, undefined, group);
-    personalFeeds.set(res.personalFeeds);
-    if (navigateAfter) {
-      await selectChannel({ mode: "personal", feedId: res.feed.id, label: res.feed.title });
+    try {
+      const res = await sipApi.subscribeRss(trimmed, undefined, group);
+      personalFeeds.set(res.personalFeeds);
+      if (navigateAfter) {
+        await selectChannel({ mode: "personal", feedId: res.feed.id, label: res.feed.title });
+      }
+      notify(`已订阅：${res.feed.title}（拉取 ${res.count} 篇）`);
+    } catch (e) {
+      const prompted = await tryPromptSocialLogin(e, {
+        url: trimmed,
+        onRetry: async () => {
+          await subscribeSmart(trimmed, preferredKind, group, navigateAfter);
+        },
+      });
+      if (!prompted) throw e;
     }
-    notify(`已订阅 RSS：${res.feed.title}（拉取 ${res.count} 篇）`);
   }
 }
 
@@ -4373,7 +4695,9 @@ export async function tryPromptSocialLogin(
           ? Boolean(cfg?.zhihuCookieConfigured)
           : platform === "xiaohongshu"
             ? Boolean(cfg?.xhsCookieConfigured)
-            : Boolean(cfg?.jikeCookieConfigured);
+            : platform === "wechat"
+              ? Boolean(cfg?.wechatMpConfigured)
+              : Boolean(cfg?.jikeCookieConfigured);
 
   const msg = String(err ?? "");
   const explicitAuthHint =
@@ -4395,7 +4719,9 @@ export async function tryPromptSocialLogin(
           ? "知乎"
           : platform === "xiaohongshu"
             ? "小红书"
-            : "微博";
+            : platform === "wechat"
+              ? "微信公众平台"
+              : "微博";
   const reason = opts.label
     ? `读取「${opts.label}」需要先登录${platName}，登录成功后将自动继续`
     : `请先登录${platName}，登录成功后将自动继续`;

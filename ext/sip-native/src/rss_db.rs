@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on rusqlite::{Connection, params}, serde, serde_json, chrono
- * [OUTPUT]: 提供 `list_articles_paged` 偏移分页及零 Schema 迁移的 `FTS5 trigram + 零分配 INSTR/LIKE 正文与作者融合召回`（覆盖 1–2 字中文短词、英文缩写与中英混合检索）。支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
+ * [INPUT]: depends on rusqlite::{Connection, params}, crate::discovery::lookup_bestblogs_wechat_for_legacy_t5t6, serde, serde_json, chrono
+ * [OUTPUT]: 提供 `list_articles_paged` 偏移分页、旧 `rss.t5t6.com` 微信公众号订阅自动迁移至 BestBlogs 源及零 Schema 迁移的 `FTS5 trigram + 零分配 INSTR/LIKE 正文与作者融合召回`（覆盖 1–2 字中文短词、英文缩写与中英混合检索）。支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
  * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -213,6 +213,7 @@ fn default_theme_id() -> String { "frost-amber".to_string() }
 fn default_color_mode() -> String { "system".to_string() }
 fn default_social_sidebar_view() -> String { "people".to_string() }
 fn default_sidebar_sort_mode() -> String { "manual".to_string() }
+fn default_stream_sort_mode() -> String { "latest".to_string() }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -246,6 +247,8 @@ pub struct SipSettings {
     pub social_view_mode: String,
     #[serde(default = "default_rsshub_base")]
     pub rsshub_base_url: String,
+    #[serde(default)]
+    pub wechat_bridge_base_url: String,
     // Customizable Stream List Display
     #[serde(default = "default_list_density")]
     pub list_density: String,
@@ -333,6 +336,8 @@ pub struct SipSettings {
     pub hn_source_mode: String,
     #[serde(default = "default_sidebar_sort_mode")]
     pub sidebar_sort_mode: String,
+    #[serde(default = "default_stream_sort_mode")]
+    pub stream_sort_mode: String,
     #[serde(default)]
     pub sidebar_expanded_folders: Vec<String>,
     #[serde(default)]
@@ -360,6 +365,7 @@ impl Default for SipSettings {
             show_stats: true,
             social_view_mode: default_social_view_mode(),
             rsshub_base_url: default_rsshub_base(),
+            wechat_bridge_base_url: String::new(),
             list_density: default_list_density(),
             show_thumbnails: true,
             show_summary: true,
@@ -401,6 +407,7 @@ impl Default for SipSettings {
             hn_origin: default_hn_origin(),
             hn_source_mode: default_hn_source_mode(),
             sidebar_sort_mode: default_sidebar_sort_mode(),
+            stream_sort_mode: default_stream_sort_mode(),
             sidebar_expanded_folders: Vec::new(),
             sidebar_pinned_keys: Vec::new(),
             ai_memory_markdown: String::new(),
@@ -635,6 +642,13 @@ impl RssDb {
             );
             CREATE INDEX IF NOT EXISTS idx_behavior_created ON behavior_events(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_behavior_source ON behavior_events(source_id, event_type);
+            CREATE TABLE IF NOT EXISTS article_impressions (
+                item_id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL DEFAULT '',
+                seen_count INTEGER NOT NULL DEFAULT 1,
+                last_seen_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_impressions_seen ON article_impressions(last_seen_at DESC);
             CREATE TABLE IF NOT EXISTS article_meta (
                 article_id TEXT PRIMARY KEY,
                 local_path TEXT,
@@ -736,6 +750,7 @@ impl RssDb {
         let db = Self { conn };
         let _ = db.migrate_clean_highlight_colors();
         let _ = db.migrate_qiaomu_wechat_opt_in();
+        let _ = db.migrate_legacy_t5t6_wechat_feeds();
         db.ensure_fts5_indexes()?;
         Ok(db)
     }
@@ -844,6 +859,43 @@ impl RssDb {
             .collect();
         self.conn.execute(&sql, param_refs.as_slice())?;
         self.set_kv("qiaomu_wechat_optin_migrated_v1", "1")?;
+        Ok(())
+    }
+
+    /// Idempotent migration: upgrades stale `rss.t5t6.com/weread/MP_WXS_*.xml` personal feeds
+    /// to live BestBlogs WeChat RSS URLs when available, clearing stale `last_error` without
+    /// violating the `personal_feeds.url` UNIQUE constraint.
+    fn migrate_legacy_t5t6_wechat_feeds(&self) -> Result<()> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, url FROM personal_feeds WHERE LOWER(url) LIKE '%rss.t5t6.com/weread/mp_wxs_%'",
+        )?;
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        for (id, title, url) in rows {
+            let Some((_, bestblogs_url)) =
+                crate::discovery::lookup_bestblogs_wechat_for_legacy_t5t6(&url, &title)
+            else {
+                continue;
+            };
+            let duplicate_exists: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM personal_feeds WHERE url = ?1 AND id <> ?2)",
+                    params![bestblogs_url, id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                != 0;
+            if duplicate_exists {
+                continue;
+            }
+            let _ = self.conn.execute(
+                "UPDATE personal_feeds SET url = ?2, last_error = NULL WHERE id = ?1",
+                params![id, bestblogs_url],
+            );
+        }
         Ok(())
     }
 
@@ -2494,6 +2546,66 @@ impl RssDb {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    pub fn record_impressions(&self, items: &[(String, String)]) -> Result<usize> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut count = 0usize;
+        for (item_id, source_id) in items.iter().take(120) {
+            let id = item_id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            let sid = source_id.trim();
+            self.conn.execute(
+                "INSERT INTO article_impressions(item_id, source_id, seen_count, last_seen_at)
+                 VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(item_id) DO UPDATE SET
+                   source_id = CASE WHEN excluded.source_id <> '' THEN excluded.source_id ELSE article_impressions.source_id END,
+                   seen_count = MIN(article_impressions.seen_count + 1, 50),
+                   last_seen_at = excluded.last_seen_at",
+                params![id, sid, now],
+            )?;
+            count += 1;
+        }
+        let cutoff = now - 14_i64 * 86_400_000;
+        let _ = self.conn.execute(
+            "DELETE FROM article_impressions WHERE last_seen_at < ?1",
+            params![cutoff],
+        );
+        Ok(count)
+    }
+
+    pub fn list_recent_impressions(
+        &self,
+        days: i64,
+    ) -> Result<(std::collections::HashMap<String, i64>, std::collections::HashMap<String, i64>)> {
+        let cutoff = chrono::Utc::now().timestamp_millis() - days * 86_400_000;
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, source_id, seen_count
+             FROM article_impressions
+             WHERE last_seen_at >= ?1",
+        )?;
+        let mut by_item = std::collections::HashMap::new();
+        let mut by_source = std::collections::HashMap::new();
+        let rows = stmt.query_map(params![cutoff], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows.flatten() {
+            let (item_id, source_id, seen) = row;
+            by_item.insert(item_id, seen);
+            if !source_id.is_empty() {
+                *by_source.entry(source_id).or_insert(0) += seen;
+            }
+        }
+        Ok((by_item, by_source))
+    }
+
     pub fn get_hn_discussion(&self, hn_id: &str) -> Result<Option<HnDiscussionRow>> {
         self.conn
             .query_row(
@@ -3538,5 +3650,75 @@ fn upsert_articles_returns_exact_newly_inserted_count() -> Result<()> {
     ])?;
     assert_eq!(third, 1);
 
+    Ok(())
+}
+
+#[test]
+fn migrate_legacy_t5t6_wechat_feeds_switches_to_bestblogs_and_clears_error() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "sip-migrate-t5t6-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    {
+        let db = RssDb::open(&dir)?;
+        db.conn.execute(
+            "INSERT INTO personal_feeds(id, title, url, group_name, last_error) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "feed:agentju",
+                "AGENT橘",
+                "https://rss.t5t6.com/weread/MP_WXS_3903697567.xml",
+                "微信公众号",
+                "error sending request"
+            ],
+        )?;
+        db.conn.execute(
+            "INSERT INTO personal_feeds(id, title, url, group_name, last_error) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "feed:zangai",
+                "葬AI",
+                "https://rss.t5t6.com/weread/MP_WXS_3988614169.xml",
+                "微信公众号",
+                Option::<String>::None
+            ],
+        )?;
+        // Also insert an already-existing BestBlogs feed for 赛博禅心 and a duplicate legacy t5t6 feed
+        db.conn.execute(
+            "INSERT INTO personal_feeds(id, title, url, group_name) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                "feed:cyberzen-bb",
+                "赛博禅心",
+                "https://wechat2rss.bestblogs.dev/feed/752c31ca0446b837339463fc5440539e20267d2f.xml",
+                "微信公众号"
+            ],
+        )?;
+        db.conn.execute(
+            "INSERT INTO personal_feeds(id, title, url, group_name) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                "feed:cyberzen-old",
+                "赛博禅心",
+                "https://rss.t5t6.com/weread/MP_WXS_3934419561.xml",
+                "微信公众号"
+            ],
+        )?;
+    }
+
+    let db2 = RssDb::open(&dir)?;
+    let feeds = db2.list_personal_feeds()?;
+    let agentju = feeds.iter().find(|f| f.id == "feed:agentju").unwrap();
+    assert_eq!(
+        agentju.url,
+        "https://wechat2rss.bestblogs.dev/feed/6cef434b771dd75a91864b2e699a622cb4e3eb33.xml"
+    );
+    assert!(agentju.last_error.is_none());
+
+    // Account without BestBlogs entry remains untouched
+    let zangai = feeds.iter().find(|f| f.id == "feed:zangai").unwrap();
+    assert_eq!(zangai.url, "https://rss.t5t6.com/weread/MP_WXS_3988614169.xml");
+
+    // Duplicate legacy row is skipped cleanly without UNIQUE constraint error
+    let cyber_old = feeds.iter().find(|f| f.id == "feed:cyberzen-old").unwrap();
+    assert_eq!(cyber_old.url, "https://rss.t5t6.com/weread/MP_WXS_3934419561.xml");
+
+    let _ = std::fs::remove_file(&dir);
     Ok(())
 }

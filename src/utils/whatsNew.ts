@@ -1,0 +1,354 @@
+/**
+ * [INPUT]: depends on runningPackage and shellInfo from "nsh/updater", SIP_RELEASES_URL from "./updater"
+ * [OUTPUT]: exports CHANGELOG_ITEMS, ChangelogEntry, RuntimeVersionInfo, PendingUpdateCache, UpdateNoticePayload, normalizeVersion, buildReleaseKey, parseReleaseNotes, findBundledChangelog, resolveCurrentRuntimeVersion, evaluatePostUpdateNotice, and buildCurrentVersionNotice
+ * [POS]: Single source of truth for bundled release highlights and post-update What's New decision logic shared by appStore, UpdateWhatsNewCard, and SettingsAboutPanel
+ * [PROTOCOL]: Update this header on change, then check ../GEMINI.md
+ */
+import { runningPackage, shellInfo } from "nsh/updater";
+import { SIP_RELEASES_URL } from "./updater";
+
+export interface ChangelogEntry {
+  ver: string;
+  date: string;
+  notes: readonly string[];
+}
+
+export const CHANGELOG_ITEMS: readonly ChangelogEntry[] = [
+  {
+    ver: "v0.3.9",
+    date: "2026-12-18",
+    notes: [
+      "PDF 精读与双语引擎全面升级：支持 PDF 版式识别与双语对照视图、主题纸张适配、批注与划线导出，以及读书界面专注计时器设置。",
+      "微信公众号订阅全面升级：集成 BestBlogs 精选公众号目录并修复公众号抓取与登录态同步，新增独立公众号管理标签页。",
+      "探索发现页全新重构：模块化拆分资讯、书城、社交与订阅管理视图，浏览与一键订阅更清晰流畅。",
+      "智能信息流排序与每日简报升级：引入本地信息流排序引擎优化推荐相关度与时效平衡，每日简报升级为杂志化精读排版。",
+      "AI 阅读记忆、全局粘贴直达与更新体验打磨：新增可视化 AI 阅读记忆配置、Cmd+K 支持剪贴板 URL 粘贴直达、版本更新后自动弹出「新特性」卡片，并修复单词拼写快捷键冲突。",
+    ],
+  },
+  {
+    ver: "v0.3.8",
+    date: "2026-12-17",
+    notes: [
+      "全新「今日细品」每日 3+10 杂志简报：结合本机阅读画像每日编排 3 篇必精读 + 10 条事件聚类速览与旧知回温，支持往期合订本翻期与一键「听早报」连贯语音播报。",
+      "全站多端云同步：同时支持免密码本机云盘文件夹（iCloud / OneDrive / 坚果云本地盘）与 WebDAV，覆盖电子书、订阅分组、音视频节目、已读收藏、跨模态金句、生词本与 AI 阅读记忆 7 大数据域并支持按需开关。",
+      "AI 讲解视频引擎大幅升级：内置 6 套大师色板、Vox 原文真迹微距镜头、零依赖程序化转场音效与 4 套氛围 BGM 自动 Ducking 混音、亚秒级离屏体检自动热修补与 Hero Frame 封面精准截取。",
+      "电子书精读体验升级：新增锚定式原地轻量词卡（双击英文单词/生词虚线秒查词、收生词、翻译与存双语划线）、EPUB/TXT 整章内联双语对照，以及 EPUB/CBZ 5 级内嵌封面自动提取。",
+      "全新四季交互式使用指南与原生优先增量自动更新：支持播客双语试听、海外资讯试读、主题明暗实时对照，以及实时字节进度条、可取消下载与 GitHub 手动下载兜底。",
+    ],
+  },
+  {
+    ver: "v0.3.7",
+    date: "2026-12-16",
+    notes: [
+      "新增 B 站原生视听引擎与一键登录：支持扫码登录 B 站、一键导入我的关注列表、WBI 搜索 UP 主与单视频、订阅 UP 主节目更新，以及原生高清视频播放、B 站官方/AI 字幕拉取与音频下载转写精读。",
+      "完善 YouTube 账号与搜索闭环：支持一键导入我的 YouTube 订阅频道、频道与单条视频双模式搜索，并在代理触发校验时自动复用本机 WebKit 登录态。",
+      "设置中心「社交平台」新增 YouTube 与 B 站一级标签页，Cmd+K 全局搜索与探索发现同步接入双平台实时检索并统一为「整行预览 + 一键订阅」交互。",
+      "多项体验与稳定性打磨：AI 信息图卡片与问答体验增强、本地文件夹与书籍元数据导入优化、社交与音频流稳定性提升。",
+    ],
+  },
+  {
+    ver: "v0.3.6",
+    date: "2026-12-15",
+    notes: [
+      "全新三层网页正文提取引擎：站点特化提取器（微信/GitHub/Substack/arXiv）+ 纯 Rust HTML5 DOM 解析（dom_smoothie）+ macOS 离屏 WKWebView 内嵌 Defuddle 兜底，彻底告别正文提取乱码与属性泄漏。",
+      "文章外链右键新增「抓取」：一键将任意外部链接保存为本地图文 Markdown（自动下载配图），侧栏呼吸高亮 +1 动画标出落点并支持「立即查看」。",
+      "设置拆分「订阅管理」与「本地文件夹」独立 Tab；支持浏览修改已有本地文件夹路径与自定义网页剪藏位置，本地剪藏在侧栏靠前展示。",
+      "全新 4 步交互式欢迎引导（Onboarding）：支持实时试切 5 套主题与明暗模式、查看 AI 与离线转写就绪态及高频快捷键。",
+      "英文精读支持难词高亮标注与长难句解析；新增 AntV Infographic 信息图卡片、对话生图与活动中心历史记录。",
+    ],
+  },
+  {
+    ver: "v0.3.5",
+    date: "2026-12-15",
+    notes: [
+      "纯客户端 AI 讲解视频生成（HTML/SVG 自由舞台 + TTS 配音 + 双语字幕 + VideoToolbox 硬件封装 MP4）。",
+      "对话内直接生图与 AI Artifact 交互卡片、Magpie 模型选择器、统一 TTS 朗读控制条与词光（Word Atlas）富媒体词典。",
+    ],
+  },
+  {
+    ver: "v0.3.4",
+    date: "2026-12-14",
+    notes: [
+      "卡片工具栏与小红书知识卡片 AI 提炼引擎升级，支持流式容错解析与防盗链图片加载。",
+      "优化本机字体检索、中英文字体分离与阅读排版细节。",
+    ],
+  },
+  {
+    ver: "v0.3.2",
+    date: "2026-12",
+    notes: [
+      "全新「知识本」统一工作台：金句与海报、生词与闪卡、跨模态学习统计与 24 小时生物钟整合于一处。",
+      "全应用 5 套主题色系深度校准、零悬停/选中抖动体验优化与 Cmd+K 跨模态即时搜索升级。",
+      "支持 X / 微博 / 即刻 / 知乎原生登录与关注批量导入、Hacker News 双轨加速与 iCloud / 坚果云 / WebDAV 书库双向云同步。",
+    ],
+  },
+  {
+    ver: "v0.2.0",
+    date: "2026-12",
+    notes: [
+      "随机漫步一次遇见一条书摘、文章、播客或生词。英文内容可切换原文和译文。",
+      "本地书架和微信读书并排切换。拖动分栏看书摘，点击复制或制作金句海报。",
+      "在「频道与播客」查看全部音视频。双击视频全屏，按频道记住倍速，精读支持朗读。",
+      "在字幕区切换引擎重新识别。支持停止识别，Cohere 识别时还可暂停和继续。",
+      "在「网络与通用」清理图片和微信读书缓存。",
+    ],
+  },
+  {
+    ver: "v0.1.0",
+    date: "2026-12",
+    notes: [
+      "原生 NSH 0.9 + Rust 架构，整合乔木 RSS 精选、个人 RSS/OPML、1,342 独立博客、视频/播客精听与本地电子书（EPUB / PDF / MOBI / AZW3 / MD / TXT）阅读引擎。",
+      "全量电子书能力：Foliate/PDF.js 离线引擎、12 套纸张主题、霞鹜文楷/思源/朱雀仿宋字体、AI 伴读 Markdown 流式问答、句级 TTS 高亮跟随、Finder 拖入导入、Calibre 与 Kindle 无线传书。",
+      "原生 macOS 视觉打磨：NSVisualEffectView 毛玻璃侧栏与浮层、统一 48px 顶栏基准线、红绿灯安全区适配与极简三段式侧边栏。",
+      "新增「为你推荐」纯本地隐私算法栏目（跨文章/视听/电子书 TF-IDF + MMR 多样性 + 15% 探索）及 GitHub Releases 双轨增量在线更新通道。",
+    ],
+  },
+];
+
+export interface RuntimeVersionInfo {
+  version: string;
+  build?: number;
+  kind: "app" | "pkg";
+  releaseKey: string;
+}
+
+export interface PendingUpdateCache {
+  version: string;
+  build?: number;
+  kind: "app" | "pkg";
+  notes?: string | null;
+  url?: string | null;
+  savedAt: number;
+}
+
+export interface UpdateNoticePayload {
+  version: string;
+  build?: number;
+  releaseKey: string;
+  date?: string;
+  kind: "app" | "pkg";
+  notes: string[];
+  releaseUrl: string;
+  source: "ota" | "bundled" | "manual";
+}
+
+export interface PostUpdateDecision {
+  action: "init-silent" | "none" | "show-card" | "show-toast";
+  nextSeenKey: string;
+  payload?: UpdateNoticePayload;
+  clearPending: boolean;
+}
+
+export function normalizeVersion(raw: string): string {
+  return String(raw ?? "").trim().replace(/^[vV]+/, "");
+}
+
+export function buildReleaseKey(version: string, build?: number | null): string {
+  const ver = normalizeVersion(version) || "0.0.0";
+  if (typeof build === "number" && Number.isFinite(build) && build > 0) {
+    return `${ver}#${Math.floor(build)}`;
+  }
+  return ver;
+}
+
+export function buildTagReleaseUrl(version: string, fallbackUrl?: string | null): string {
+  const cleaned = String(fallbackUrl ?? "").trim();
+  if (cleaned.startsWith("https://") || cleaned.startsWith("http://")) {
+    return cleaned;
+  }
+  const ver = normalizeVersion(version);
+  if (!ver) return SIP_RELEASES_URL;
+  return `https://github.com/joeseesun/sip/releases/tag/v${ver}`;
+}
+
+export function parseReleaseNotes(raw?: string | null, maxItems = 5): string[] {
+  if (!raw) return [];
+  const lines = String(raw)
+    .replace(/\r\n?/g, "\n")
+    .split("\n");
+  const out: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Skip markdown headings, horizontal rules, HTML comments, and diff/compare footers
+    if (/^#{1,6}\s+/.test(trimmed)) continue;
+    if (/^[-*_]{3,}$/.test(trimmed)) continue;
+    if (/^<!--/.test(trimmed)) continue;
+    if (/^Full Changelog:/i.test(trimmed)) continue;
+
+    const cleaned = trimmed
+      .replace(/^([-*•+]|\d+[.)、])\s+/, "")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .trim();
+
+    if (cleaned.length < 2) continue;
+    if (!out.includes(cleaned)) {
+      out.push(cleaned);
+    }
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+export function findBundledChangelog(version: string): ChangelogEntry | null {
+  const target = normalizeVersion(version);
+  if (!target) return null;
+  for (const item of CHANGELOG_ITEMS) {
+    if (normalizeVersion(item.ver) === target) {
+      return item;
+    }
+  }
+  return null;
+}
+
+export function resolveCurrentRuntimeVersion(): RuntimeVersionInfo {
+  let pkg: { version: string; build: number } | null = null;
+  let shell: { version: string; build?: number } = { version: "0.3.8", build: 18 };
+  try {
+    const p = runningPackage();
+    if (p && p.version) {
+      pkg = { version: p.version, build: p.build };
+    }
+  } catch {
+    pkg = null;
+  }
+  try {
+    const s = shellInfo();
+    if (s && s.version) {
+      shell = { version: s.version, build: s.build ?? undefined };
+    }
+  } catch {
+    // Fallback to latest known bundled version in headless/test environments
+  }
+
+  if (pkg) {
+    const ver = normalizeVersion(pkg.version);
+    return {
+      version: ver,
+      build: pkg.build,
+      kind: "pkg",
+      releaseKey: buildReleaseKey(ver, pkg.build),
+    };
+  }
+  const ver = normalizeVersion(shell.version);
+  return {
+    version: ver,
+    build: shell.build,
+    kind: "app",
+    releaseKey: buildReleaseKey(ver, shell.build),
+  };
+}
+
+function doesPendingMatchCurrent(
+  pending: PendingUpdateCache | null,
+  current: RuntimeVersionInfo,
+): pending is PendingUpdateCache {
+  if (!pending) return false;
+  if (normalizeVersion(pending.version) !== normalizeVersion(current.version)) {
+    return false;
+  }
+  if (
+    typeof pending.build === "number" &&
+    pending.build > 0 &&
+    typeof current.build === "number" &&
+    current.build > 0 &&
+    pending.build !== current.build
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function evaluatePostUpdateNotice(input: {
+  current: RuntimeVersionInfo;
+  lastSeenKey: string | null;
+  pending: PendingUpdateCache | null;
+}): PostUpdateDecision {
+  const { current, lastSeenKey, pending } = input;
+  const nextSeenKey = current.releaseKey;
+
+  // Fresh install: record baseline silently and never interrupt onboarding/first read.
+  if (!lastSeenKey) {
+    return {
+      action: "init-silent",
+      nextSeenKey,
+      clearPending: Boolean(pending),
+    };
+  }
+
+  if (lastSeenKey === nextSeenKey) {
+    return {
+      action: "none",
+      nextSeenKey,
+      clearPending: Boolean(pending && doesPendingMatchCurrent(pending, current)),
+    };
+  }
+
+  const bundled = findBundledChangelog(current.version);
+
+  // Prefer OTA cached notes when available and matching current version/build.
+  if (doesPendingMatchCurrent(pending, current)) {
+    const otaNotes = parseReleaseNotes(pending.notes, 5);
+    if (otaNotes.length > 0) {
+      return {
+        action: "show-card",
+        nextSeenKey,
+        clearPending: true,
+        payload: {
+          version: current.version,
+          build: current.build,
+          releaseKey: current.releaseKey,
+          date: bundled?.date,
+          kind: pending.kind,
+          notes: otaNotes,
+          releaseUrl: buildTagReleaseUrl(current.version, pending.url),
+          source: "ota",
+        },
+      };
+    }
+  }
+
+  // Fallback to bundled changelog notes (works 100% offline & for DMG installs).
+  if (bundled && bundled.notes.length > 0) {
+    return {
+      action: "show-card",
+      nextSeenKey,
+      clearPending: Boolean(pending),
+      payload: {
+        version: current.version,
+        build: current.build,
+        releaseKey: current.releaseKey,
+        date: bundled.date,
+        kind: current.kind,
+        notes: [...bundled.notes.slice(0, 5)],
+        releaseUrl: buildTagReleaseUrl(current.version),
+        source: "bundled",
+      },
+    };
+  }
+
+  // Minor hotfix without highlights: degrade to a lightweight toast.
+  return {
+    action: "show-toast",
+    nextSeenKey,
+    clearPending: Boolean(pending),
+  };
+}
+
+export function buildCurrentVersionNotice(
+  current: RuntimeVersionInfo = resolveCurrentRuntimeVersion(),
+): UpdateNoticePayload {
+  const bundled = findBundledChangelog(current.version) ?? CHANGELOG_ITEMS[0];
+  return {
+    version: current.version,
+    build: current.build,
+    releaseKey: current.releaseKey,
+    date: bundled?.date,
+    kind: current.kind,
+    notes: bundled ? [...bundled.notes.slice(0, 5)] : [],
+    releaseUrl: buildTagReleaseUrl(current.version),
+    source: "manual",
+  };
+}

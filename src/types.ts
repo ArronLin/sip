@@ -302,6 +302,29 @@ export type JikeFollowingResult = SocialFollowingResult;
 export type WeiboFollowingResult = SocialFollowingResult;
 export type ZhihuFollowingResult = SocialFollowingResult;
 
+export interface WechatSearchAccount {
+  name: string;
+  biz: string;
+  ghid: string;
+  wxid: string;
+  ownerName: string;
+  avatar?: string | null;
+  weekArticles: number;
+  fans: number;
+}
+
+export interface WechatSearchArticle {
+  title: string;
+  url: string;
+  summary: string;
+  cover?: string | null;
+  wxName: string;
+  ghid: string;
+  publishedTs: number;
+  readCount: number;
+  praiseCount: number;
+}
+
 export interface SocialConfigStatus {
   showSocial: boolean;
   rsshubBaseUrl: string;
@@ -322,6 +345,17 @@ export interface SocialConfigStatus {
   xhsCookieMask?: string;
   xhsCircuitOpen?: boolean;
   xhsCircuitReason?: string | null;
+  wechatMpCookieConfigured?: boolean;
+  wechatMpTokenConfigured?: boolean;
+  wechatMpConfigured?: boolean;
+  wechatMpCookieMask?: string;
+  wechatDajialaConfigured?: boolean;
+  wechatDajialaMask?: string;
+  wechatDajialaVerifycodeConfigured?: boolean;
+  wechatBridgeBaseUrl?: string;
+  wechatCircuitOpen?: boolean;
+  wechatCircuitRemainingSecs?: number;
+  wechatCircuitReason?: string | null;
   xCircuitOpen?: boolean;
   xCircuitRemainingSecs?: number;
   xCircuitReason?: string;
@@ -379,6 +413,8 @@ export interface RssArticle {
   readingMinutes?: number;
   highlightCount?: number;
   socialMetaJson?: string | null;
+  recommendReason?: string;
+  recommendScore?: number;
 }
 
 export interface MediaShow {
@@ -831,6 +867,8 @@ export interface ActivityHistoryRecord {
   updatedAt: number;
 }
 
+export type StreamSortMode = "latest" | "recommended";
+
 export interface SipSettings {
   rssOrigin: string;
   fontFamily: string;
@@ -847,6 +885,7 @@ export interface SipSettings {
   showXBookmarks?: boolean;
   socialViewMode?: "split" | "cards";
   rsshubBaseUrl?: string;
+  wechatBridgeBaseUrl?: string;
   listDensity: "comfortable" | "compact";
   showThumbnails: boolean;
   showSummary: boolean;
@@ -887,6 +926,7 @@ export interface SipSettings {
   hnOrigin?: string;
   hnSourceMode?: "hybrid" | "local";
   sidebarSortMode?: SidebarSortMode;
+  streamSortMode?: StreamSortMode;
   sidebarExpandedFolders?: string[];
   sidebarPinnedKeys?: string[];
   cardAspectRatio?: "3:4" | "4:5" | "1:1" | "16:9" | "9:16";
@@ -1182,6 +1222,13 @@ export interface BookBookmark {
   createdAt: number;
 }
 
+export interface BookGroundedSource {
+  key: string;
+  page?: number | null;
+  label?: string | null;
+  quote: string;
+}
+
 export interface BookChatTurn {
   role: "user" | "assistant";
   content: string;
@@ -1190,6 +1237,7 @@ export interface BookChatTurn {
   sourceLabel?: string | null;
   sourceCfi?: string | null;
   sourcePage?: number | null;
+  sources?: BookGroundedSource[];
   interrupted?: boolean;
   createdAt: number;
 }
@@ -1245,6 +1293,7 @@ export interface BookAppearance {
   watchFolder?: string;
   watchFolders?: string[];
   watchAutoScrape?: boolean;
+  showReadingTimer?: boolean;
 }
 
 export interface BookAudioCue {

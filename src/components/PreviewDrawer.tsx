@@ -96,7 +96,7 @@ export function PreviewDrawer(props: {
   const socialPlatform = signal<string>("");
   const socialFetchMode = signal<string>("");
   const socialNotice = signal<string | null>(null);
-  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | null>(null);
+  const loginPlatform = signal<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | null>(null);
   const openingArtId = signal<string | null>(null);
 
   const attempt = signal(0);

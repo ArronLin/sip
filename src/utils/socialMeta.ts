@@ -773,7 +773,7 @@ export function prepareSocialArticleView(
 export function inferSocialAuthPlatform(
   err: unknown,
   hintUrl?: string | null,
-): "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | null {
+): "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | null {
   const msg = String(err ?? "").toLowerCase();
   if (
     msg.includes("账号本身不可用") ||
@@ -781,7 +781,9 @@ export function inferSocialAuthPlatform(
     msg.includes("已被封禁") ||
     msg.includes("已设为私密") ||
     msg.includes("暂无公开推文") ||
-    msg.includes("安全熔断中")
+    msg.includes("安全熔断中") ||
+    msg.includes("已自动冷却") ||
+    msg.includes("已进入冷却")
   ) {
     return null;
   }
@@ -799,6 +801,15 @@ export function inferSocialAuthPlatform(
     msg.includes("过期") ||
     msg.includes("失败");
   if (!hasFailSignal) return null;
+
+  if (
+    msg.includes("微信公众平台") ||
+    msg.includes("mp.weixin.qq.com") ||
+    hint.includes("mp.weixin.qq.com") ||
+    hint.startsWith("wechat-mp://")
+  ) {
+    return "wechat";
+  }
 
   if (
     msg.includes("小红书") ||

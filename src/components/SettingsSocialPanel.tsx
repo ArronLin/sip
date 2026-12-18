@@ -15,7 +15,7 @@ import {
 import { refreshXStatus } from "../store/xBookmarks";
 import type { SocialConfigStatus } from "../types";
 import { SHOW_XHS_UI_ENTRY } from "../utils/socialMeta";
-import { Globe, Ico } from "./Icons";
+import { Globe, Ico, MessageCircle } from "./Icons";
 import {
   JikeFollowsDialog,
   WeiboFollowsDialog,
@@ -27,18 +27,21 @@ import { SocialLoginDialog } from "./SocialLoginDialog";
 import { SocialMorePlatformsTab } from "./SocialMorePlatformsTab";
 import { SocialPlatformTab, type ManagedSocialPlatform } from "./SocialPlatformTab";
 import { SocialVideoTab, YouTubeBrandIcon } from "./SocialVideoTab";
+import { SocialWechatTab } from "./SocialWechatTab";
 import { SocialXTab } from "./SocialXTab";
 import { bilibiliAuth, refreshBilibiliAuthStatus } from "./BilibiliLoginDialog";
 import { refreshYouTubeAuthStatus, youtubeSignedIn } from "./YouTubeLoginDialog";
 
-export type SocialTabId = "x" | "weibo" | "jike" | "zhihu" | "youtube" | "bilibili" | "xiaohongshu" | "more";
-type LoginPlatformId = "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu";
+export type SocialTabId = "x" | "weibo" | "jike" | "zhihu" | "wechat" | "youtube" | "bilibili" | "xiaohongshu" | "more";
+type LoginPlatformId = "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat";
 type TestPlatformId =
   | "weibo"
   | "x"
   | "jike"
   | "zhihu"
   | "xiaohongshu"
+  | "wechat"
+  | "wechat_dajiala"
   | "bluesky"
   | "reddit"
   | "github"
@@ -51,6 +54,7 @@ const SOCIAL_TABS: { id: SocialTabId; label: string }[] = [
   { id: "weibo", label: "微博" },
   { id: "jike", label: "即刻" },
   { id: "zhihu", label: "知乎" },
+  { id: "wechat", label: "公众号" },
   { id: "youtube", label: "YouTube" },
   { id: "bilibili", label: "B 站" },
   ...(SHOW_XHS_UI_ENTRY ? [{ id: "xiaohongshu" as const, label: "小红书" }] : []),
@@ -90,6 +94,7 @@ export function SettingsSocialPanel() {
       raw === "weibo" ||
       raw === "jike" ||
       raw === "zhihu" ||
+      raw === "wechat" ||
       raw === "youtube" ||
       raw === "bilibili" ||
       (SHOW_XHS_UI_ENTRY && raw === "xiaohongshu") ||
@@ -112,6 +117,8 @@ export function SettingsSocialPanel() {
         return Boolean(c.jikeCookieConfigured);
       case "zhihu":
         return Boolean(c.zhihuCookieConfigured);
+      case "wechat":
+        return Boolean(c.wechatMpConfigured || c.wechatDajialaConfigured);
       case "youtube":
         return Boolean(youtubeSignedIn());
       case "bilibili":
@@ -135,6 +142,9 @@ export function SettingsSocialPanel() {
       if (patch.rsshubBaseUrl) {
         await updateSipTypography({ rsshubBaseUrl: next.rsshubBaseUrl });
       }
+      if (patch.wechatBridgeBaseUrl !== undefined) {
+        await updateSipTypography({ wechatBridgeBaseUrl: next.wechatBridgeBaseUrl ?? "" });
+      }
       notify(`已保存${label}`);
     } catch (e) {
       notify(`保存失败：${String(e)}`, "error");
@@ -155,6 +165,7 @@ export function SettingsSocialPanel() {
         jike: "已退出即刻登录态",
         zhihu: "已退出知乎登录态",
         xiaohongshu: "已退出小红书登录态",
+        wechat: "已退出微信公众平台登录态",
       };
       notify(labelMap[platform]);
     } catch (e) {
@@ -185,7 +196,12 @@ export function SettingsSocialPanel() {
       const res = await sipApi.testSocialConnection(platform);
       testResults.update((m) => ({
         ...m,
-        [platform]: { ok: true, text: `✓ ${res.message} · ${res.ms}ms` },
+        [platform]: {
+          ok: Boolean(res.ok),
+          text: res.ok
+            ? `✓ ${res.message} · ${res.ms}ms`
+            : `✗ ${res.message}${res.ms ? ` · ${res.ms}ms` : ""}`,
+        },
       }));
     } catch (e) {
       testResults.update((m) => ({
@@ -222,17 +238,28 @@ export function SettingsSocialPanel() {
                     : "flex-row items-center gap-1.5 rounded-lg border border-transparent px-3 py-1.5 hover:bg-accent active:opacity-80"
                 }
               >
-                <If
-                  when={tab().id === "more"}
-                  else={
-                    <If
-                      when={tab().id === "youtube"}
-                      else={<PlatformIcon platform={tab().id} size={14} variant="badge" />}
-                    >
-                      <YouTubeBrandIcon size={14} />
-                    </If>
-                  }
-                >
+                  <If
+                    when={tab().id === "more"}
+                    else={
+                      <If
+                        when={tab().id === "wechat"}
+                        else={
+                          <If
+                            when={tab().id === "youtube"}
+                            else={<PlatformIcon platform={tab().id} size={14} variant="badge" />}
+                          >
+                            <YouTubeBrandIcon size={14} />
+                          </If>
+                        }
+                      >
+                        <Ico
+                          icon={MessageCircle}
+                          size={13}
+                          class={active() ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}
+                        />
+                      </If>
+                    }
+                  >
                   <Ico
                     icon={Globe}
                     size={13}
@@ -323,6 +350,23 @@ export function SettingsSocialPanel() {
                   ? () => zhihuFollowsOpen.set(true)
                   : undefined
           }
+          onSavePatch={savePatch}
+        />
+      </If>
+
+      <If when={activeTab() === "wechat"}>
+        <SocialWechatTab
+          cfg={() => cfg()}
+          saving={() => saving()}
+          loggingOut={() => loggingOut()}
+          resettingCircuit={() => resettingCircuit()}
+          testingPlatform={() => testingPlatform()}
+          testResults={() => testResults()}
+          onOpenLogin={() => loginPlatform.set("wechat")}
+          onLogout={() => handleLogout("wechat")}
+          onResetCircuit={handleResetCircuit}
+          onRunTest={() => runTest("wechat")}
+          onRunDajialaTest={() => runTest("wechat_dajiala")}
           onSavePatch={savePatch}
         />
       </If>

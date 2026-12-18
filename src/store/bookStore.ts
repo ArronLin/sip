@@ -42,6 +42,7 @@ export const DEFAULT_BOOK_APPEARANCE: BookAppearance = {
   selectionToolbar: ["highlight", "note", "translate", "ask", "poster", "readAloud", "copy"],
   watchFolder: "",
   watchAutoScrape: true,
+  showReadingTimer: false,
 };
 
 export interface BookThemePreset {
