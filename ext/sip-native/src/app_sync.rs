@@ -320,6 +320,8 @@ struct SubscriptionsPayload {
     #[serde(default)]
     feed_folders: Vec<String>,
     #[serde(default)]
+    deleted_folders: BTreeMap<String, i64>,
+    #[serde(default)]
     media_show_groups: BTreeMap<String, String>,
     #[serde(default)]
     media_show_names: BTreeMap<String, String>,
@@ -358,6 +360,8 @@ fn collect_local_subscriptions(state: &SipState) -> Result<SubscriptionsPayload>
         .map(|o| (o.id.clone(), o))
         .collect();
     let feed_folders = db.list_feed_folders();
+    let deleted_folders: BTreeMap<String, i64> =
+        db.list_sync_tombstones("folder").into_iter().collect();
     let media_show_groups = db.get_media_show_groups();
     let media_show_names = db.get_media_show_names();
     let subscription_order = db.get_subscription_order();
@@ -379,6 +383,7 @@ fn collect_local_subscriptions(state: &SipState) -> Result<SubscriptionsPayload>
         deleted_feed_urls,
         qiaomu_overrides,
         feed_folders,
+        deleted_folders,
         media_show_groups,
         media_show_names,
         subscription_order,
@@ -526,9 +531,21 @@ async fn sync_subscriptions(
         merged_qm.insert(id, winner);
     }
 
-    // Merge folders (union preserving order) + show groups/names + subscription order
-    let mut merged_folders = local.feed_folders.clone();
-    for f in &remote.feed_folders {
+    // Merge folder tombstones so deleted/renamed folders never resurrect across devices
+    let mut del_folders = local.deleted_folders.clone();
+    for (name, ts) in &remote.deleted_folders {
+        let entry = del_folders.entry(name.clone()).or_insert(*ts);
+        if *ts > *entry {
+            *entry = *ts;
+        }
+    }
+
+    // Merge folders (union preserving order, minus deleted tombstones) + show groups/names + subscription order
+    let mut merged_folders: Vec<String> = Vec::new();
+    for f in local.feed_folders.iter().chain(remote.feed_folders.iter()) {
+        if del_folders.contains_key(f) {
+            continue;
+        }
         if !merged_folders.contains(f) {
             merged_folders.push(f.clone());
         }
@@ -562,6 +579,7 @@ async fn sync_subscriptions(
         deleted_feed_urls: del_urls.clone(),
         qiaomu_overrides: merged_qm,
         feed_folders: merged_folders.clone(),
+        deleted_folders: del_folders.clone(),
         media_show_groups: merged_show_groups.clone(),
         media_show_names: merged_show_names.clone(),
         subscription_order: merged_order.clone(),
@@ -573,6 +591,7 @@ async fn sync_subscriptions(
         let db = state.rss_db.lock();
         let _ = db.merge_sync_tombstones("feed", &del_ids.into_iter().collect());
         let _ = db.merge_sync_tombstones("feed_url", &del_urls.into_iter().collect());
+        let _ = db.merge_sync_tombstones("folder", &del_folders.into_iter().collect());
         for fid in &local_deletes {
             let _ = db.delete_personal_feed_raw(fid);
         }

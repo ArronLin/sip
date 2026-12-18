@@ -1489,6 +1489,7 @@ impl RssDb {
         if clean.is_empty() {
             return Err(anyhow::anyhow!("分组名称不能为空"));
         }
+        let _ = self.clear_sync_tombstone("folder", clean);
         let mut folders = self.list_feed_folders();
         if !folders.iter().any(|f| f == clean) {
             folders.push(clean.to_string());
@@ -1557,6 +1558,10 @@ impl RssDb {
             let _ = self.set_subscription_order(&sub_orders);
         }
         self.set_kv("feed_folders", &serde_json::to_string(&out)?)?;
+        if old != next {
+            let _ = self.record_sync_tombstone("folder", old, chrono::Utc::now().timestamp_millis());
+        }
+        let _ = self.clear_sync_tombstone("folder", next);
         Ok(out)
     }
 
@@ -1606,6 +1611,7 @@ impl RssDb {
             .filter(|f| f != target)
             .collect();
         self.set_kv("feed_folders", &serde_json::to_string(&folders)?)?;
+        let _ = self.record_sync_tombstone("folder", target, chrono::Utc::now().timestamp_millis());
         Ok(folders)
     }
 

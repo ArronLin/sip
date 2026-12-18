@@ -235,8 +235,6 @@ export async function syncWebDavNow(manual = true) {
     );
     if (manual) {
       notify(`云同步完成：${res.report.summary}`);
-    } else if (res.report.cloudAdded > 0 || res.report.downloadedBooks > 0 || appHadLocalPull) {
-      notify(`多端云同步已更新：${res.report.summary}`);
     }
     return res.report;
   } catch (e) {

@@ -189,10 +189,25 @@ export function CommandModal() {
     () => Boolean(previewTarget()) || (query().trim() !== "" && !isCommandOnlyMode())
   );
 
+  const ESSENTIAL_COMMAND_IDS = [
+    "nav-inbox",
+    "nav-recommend",
+    "nav-bookshelf",
+    "act-activity-center",
+    "act-ai-memory",
+    "act-manage-subscriptions",
+  ];
+
   const visibleCommands = computed<CommandAction[]>(() => {
     const raw = query().trim();
     const list = allCommands();
-    if (!raw) return list.slice(0, 18);
+    if (!raw) {
+      const byId = new Map(list.map((c) => [c.id, c]));
+      const picked = ESSENTIAL_COMMAND_IDS.map((id) => byId.get(id)).filter(
+        (c): c is CommandAction => Boolean(c)
+      );
+      return picked.length > 0 ? picked : list.slice(0, 6);
+    }
     if (!raw.startsWith(">")) return [];
     const q = raw.slice(1).trim().toLowerCase();
     if (!q) return list.slice(0, 22);
