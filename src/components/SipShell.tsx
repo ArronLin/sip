@@ -47,6 +47,7 @@ import {
   posterDraft,
   registerDialogEpochReader,
   resumeToastTimer,
+  saveHighlight,
   searchOpen,
   selectChannel,
   setImageLightboxIndex,
@@ -92,7 +93,14 @@ import { PosterModal, type PosterOptions } from "./PosterModal";
 import { ActivityCenterDialog } from "./ActivityCenterDialog";
 import { AiMemoryDialog } from "./AiMemoryDialog";
 import { AiArtifactModal } from "./AiArtifactModal";
+import { BriefingMiniPlayer } from "./BriefingMiniPlayer";
 import { openActivityCenter } from "../store/activity";
+import {
+  DEFAULT_GLOBAL_CLIP_SHORTCUT,
+  syncGlobalClipShortcut,
+  unregisterGlobalClipShortcut,
+} from "../utils/globalClipper";
+import { sipApi } from "../api/client";
 import { SettingsView } from "./SettingsView";
 import { UpdateWhatsNewCard } from "./UpdateWhatsNewCard";
 import { SubscriptionActionDialog } from "./FeedGroups";
@@ -106,6 +114,7 @@ import { WordCard, closeWordCard, wordCardVisible } from "./WordCard";
 import { Sidebar } from "./Sidebar";
 import { SocialLoginDialog } from "./SocialLoginDialog";
 import { BilibiliLoginDialog } from "./BilibiliLoginDialog";
+import { TedLoginDialog } from "./TedLoginDialog";
 import { YouTubeLoginDialog } from "./YouTubeLoginDialog";
 import { SocialStreamView } from "./SocialStreamView";
 import { Splitter } from "./Splitter";
@@ -132,6 +141,38 @@ export function SipShell(props: PosterOptions = {}) {
       clearTimeout(magicClipTimer);
       magicClipTimer = null;
     }
+    unregisterGlobalClipShortcut();
+  });
+
+  effect(() => {
+    const s = sipSettings();
+    const enabled = s.globalClipEnabled !== false;
+    const shortcut = s.globalClipShortcut || DEFAULT_GLOBAL_CLIP_SHORTCUT;
+    void syncGlobalClipShortcut(enabled, shortcut, {
+      notify,
+      saveSnippet: async (text: string) => {
+        await saveHighlight(
+          {
+            sourceKind: "web_clip",
+            sourceId: `clip-${Date.now()}`,
+            sourceTitle: "随手闪念",
+            sourceAuthor: "全局剪藏",
+            sourceUrl: "",
+            quoteOrig: text,
+            quoteZh: "",
+            note: "",
+            color: "amber",
+          },
+          "已收入随手闪念到金句本"
+        );
+      },
+      subscribeMediaUrl: async (url: string) => {
+        await subscribeSmart(url, "media");
+      },
+      onClippedFolderReady: async () => {
+        await sipApi.listObsidianSources().catch(() => {});
+      },
+    });
   });
 
   function showMagicClip(hit: ClassifiedClipboardUrl) {
@@ -743,6 +784,7 @@ export function SipShell(props: PosterOptions = {}) {
       />
       <YouTubeLoginDialog />
       <BilibiliLoginDialog />
+      <TedLoginDialog />
 
       {/* Magic Clipboard Smart Floating Capsule (appears silently when returning to Sip with a supported URL) */}
       <If when={magicClip()}>
@@ -820,6 +862,9 @@ export function SipShell(props: PosterOptions = {}) {
           );
         }}
       </If>
+
+      {/* Persistent Daily Briefing Mini Player (continues playing across views) */}
+      <BriefingMiniPlayer walking={walking} />
 
       {/* Bottom-right non-modal post-update What's New card */}
       <UpdateWhatsNewCard walking={walking} />

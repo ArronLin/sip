@@ -1,11 +1,13 @@
 /**
- * [INPUT]: macOS WebKit (WKWebsiteDataStore / WKHTTPCookieStore / WKWebsiteDataRecord) and Foundation (NSHTTPCookie / NSJSONSerialization)
- * [OUTPUT]: C ABI helpers sip_read_wk_cookies_json, sip_clear_wk_cookies, sip_wk_fetch_page_json, and sip_free_cstr for ext/sip-native
- * [POS]: Native macOS Objective-C bridge reading HttpOnly cookies and clearing cookies/localStorage/sessionStorage from Sip's embedded WKWebView login dialogs
+ * [INPUT]: macOS WebKit (WKWebsiteDataStore / WKHTTPCookieStore / WKWebsiteDataRecord / WKUIDelegate), AppKit (NSWindow), and Foundation (NSHTTPCookie / NSJSONSerialization)
+ * [OUTPUT]: C ABI helpers sip_read_wk_cookies_json, sip_clear_wk_cookies, sip_wk_fetch_page_json, sip_wk_fetch_page_with_script, sip_open_native_login_window, sip_close_native_login_window, sip_native_login_window_is_open, and sip_free_cstr for ext/sip-native
+ * [POS]: Native macOS Objective-C bridge reading HttpOnly cookies, clearing storage, and hosting popup-capable OAuth WKWebView login windows (Google/Apple Sign-In) sharing WKWebsiteDataStore.defaultDataStore
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <WebKit/WebKit.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -311,4 +313,214 @@ char *sip_wk_fetch_page_with_script(
 
 char *sip_wk_fetch_page_json(const char *url_cstr, const char *js_expr_cstr, int timeout_ms) {
     return sip_wk_fetch_page_with_script(url_cstr, NULL, js_expr_cstr, timeout_ms);
+}
+
+/* ── Native Popup-Capable OAuth Login Window (Google / Apple Sign-In) ────── */
+
+@interface SipNativeLoginController : NSObject <WKUIDelegate, NSWindowDelegate>
+@property (nonatomic, strong) NSWindow *mainWindow;
+@property (nonatomic, strong) WKWebView *mainWebView;
+@property (nonatomic, strong) NSMutableArray<NSWindow *> *popupWindows;
+@end
+
+static SipNativeLoginController *g_sipLoginController = nil;
+static _Atomic int g_sipLoginWindowOpen = 0;
+
+@implementation SipNativeLoginController
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _popupWindows = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)closeAllPopups {
+    NSArray<NSWindow *> *popups = [self.popupWindows copy];
+    [self.popupWindows removeAllObjects];
+    for (NSWindow *win in popups) {
+        win.delegate = nil;
+        if ([win.contentView isKindOfClass:[WKWebView class]]) {
+            WKWebView *wv = (WKWebView *)win.contentView;
+            wv.UIDelegate = nil;
+            [wv stopLoading];
+        }
+        [win orderOut:nil];
+        [win close];
+    }
+}
+
+- (void)closeAll {
+    [self closeAllPopups];
+    if (self.mainWindow) {
+        NSWindow *win = self.mainWindow;
+        self.mainWindow = nil;
+        win.delegate = nil;
+        if (self.mainWebView) {
+            self.mainWebView.UIDelegate = nil;
+            [self.mainWebView stopLoading];
+            self.mainWebView = nil;
+        }
+        [win orderOut:nil];
+        [win close];
+    }
+    if (g_sipLoginController == self) {
+        g_sipLoginController = nil;
+        atomic_store(&g_sipLoginWindowOpen, 0);
+    }
+}
+
+- (WKWebView *)webView:(WKWebView *)webView
+createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+           forNavigationAction:(WKNavigationAction *)navigationAction
+                windowFeatures:(WKWindowFeatures *)windowFeatures {
+    CGFloat w = windowFeatures.width ? [windowFeatures.width doubleValue] : 520.0;
+    CGFloat h = windowFeatures.height ? [windowFeatures.height doubleValue] : 660.0;
+    if (w < 420.0 || w > 960.0) w = 520.0;
+    if (h < 500.0 || h > 900.0) h = 660.0;
+
+    configuration.preferences.javaScriptCanOpenWindowsAutomatically = YES;
+    WKWebView *popupWebView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, w, h) configuration:configuration];
+    popupWebView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    popupWebView.customUserAgent = webView.customUserAgent;
+    popupWebView.UIDelegate = self;
+
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
+    NSWindow *popupWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
+                                                     styleMask:style
+                                                       backing:NSBackingStoreBuffered
+                                                         defer:NO];
+    popupWin.title = @"第三方账号授权登录";
+    popupWin.releasedWhenClosed = NO;
+    popupWin.delegate = self;
+    popupWin.contentView = popupWebView;
+    [popupWin center];
+    [self.popupWindows addObject:popupWin];
+    [popupWin makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+
+    return popupWebView;
+}
+
+- (void)webViewDidClose:(WKWebView *)webView {
+    NSWindow *found = nil;
+    for (NSWindow *win in self.popupWindows) {
+        if (win.contentView == webView) {
+            found = win;
+            break;
+        }
+    }
+    if (found) {
+        [self.popupWindows removeObject:found];
+        found.delegate = nil;
+        webView.UIDelegate = nil;
+        [found orderOut:nil];
+        [found close];
+        if (self.mainWindow) {
+            [self.mainWindow makeKeyAndOrderFront:nil];
+        }
+        return;
+    }
+    if (webView == self.mainWebView) {
+        [self closeAll];
+    }
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    NSWindow *closing = notification.object;
+    if (closing == self.mainWindow) {
+        self.mainWindow = nil;
+        [self closeAllPopups];
+        if (self.mainWebView) {
+            self.mainWebView.UIDelegate = nil;
+            [self.mainWebView stopLoading];
+            self.mainWebView = nil;
+        }
+        if (g_sipLoginController == self) {
+            g_sipLoginController = nil;
+            atomic_store(&g_sipLoginWindowOpen, 0);
+        }
+    } else if ([self.popupWindows containsObject:closing]) {
+        [self.popupWindows removeObject:closing];
+        closing.delegate = nil;
+        if ([closing.contentView isKindOfClass:[WKWebView class]]) {
+            WKWebView *wv = (WKWebView *)closing.contentView;
+            wv.UIDelegate = nil;
+            [wv stopLoading];
+        }
+        if (self.mainWindow) {
+            [self.mainWindow makeKeyAndOrderFront:nil];
+        }
+    }
+}
+
+@end
+
+int sip_open_native_login_window(const char *url_cstr, const char *title_cstr) {
+    if (!url_cstr || url_cstr[0] == '\0') {
+        return 0;
+    }
+    NSString *urlStr = [NSString stringWithUTF8String:url_cstr];
+    NSString *titleStr = (title_cstr && title_cstr[0] != '\0')
+        ? [NSString stringWithUTF8String:title_cstr]
+        : @"登录账号";
+    NSURL *targetUrl = [NSURL URLWithString:urlStr];
+    if (!targetUrl) {
+        return 0;
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (g_sipLoginController) {
+                [g_sipLoginController closeAll];
+            }
+            SipNativeLoginController *ctrl = [[SipNativeLoginController alloc] init];
+            g_sipLoginController = ctrl;
+
+            WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+            cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+            cfg.preferences.javaScriptCanOpenWindowsAutomatically = YES;
+
+            WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 640, 680) configuration:cfg];
+            wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            wv.customUserAgent = @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15";
+            wv.UIDelegate = ctrl;
+
+            NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
+            NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 680)
+                                                        styleMask:style
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:NO];
+            win.title = titleStr;
+            win.releasedWhenClosed = NO;
+            win.delegate = ctrl;
+            win.contentView = wv;
+            [win center];
+
+            ctrl.mainWindow = win;
+            ctrl.mainWebView = wv;
+            atomic_store(&g_sipLoginWindowOpen, 1);
+
+            [wv loadRequest:[NSURLRequest requestWithURL:targetUrl]];
+            [win makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+    });
+    return 1;
+}
+
+int sip_native_login_window_is_open(void) {
+    return atomic_load(&g_sipLoginWindowOpen);
+}
+
+void sip_close_native_login_window(void) {
+    atomic_store(&g_sipLoginWindowOpen, 0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (g_sipLoginController) {
+                [g_sipLoginController closeAll];
+            }
+        }
+    });
 }

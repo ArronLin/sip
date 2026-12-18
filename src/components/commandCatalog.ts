@@ -124,7 +124,7 @@ export function buildCommandCatalog(): CommandAction[] {
       ? [
           {
             id: "nav-social",
-            label: "前往全部动态（X / 微博 / RSSHub）",
+            label: "前往全部动态（X / 微博 / 即刻 / 知乎）",
             group: "导航",
             icon: MessageCircle,
             run: () => void selectChannel({ mode: "social", label: "全部动态" }),
@@ -397,7 +397,7 @@ export function buildCommandCatalog(): CommandAction[] {
       run: () => void selectChannel({ mode: "personal", feedId: f.id, label: f.title }),
     }));
 
-  const socialPlatSet = new Set(socialFeeds().map((f) => (f.platform || "rsshub").toLowerCase()));
+  const socialPlatSet = new Set(socialFeeds().map((f) => (f.platform || "web").toLowerCase()));
   const socialPlatCmds: CommandAction[] = PLATFORM_ORDER.filter((pid) =>
     socialPlatSet.has(pid)
   ).map((pid) => {

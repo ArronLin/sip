@@ -60,6 +60,7 @@ export function CommandModal() {
   const previewTarget = signal<DiscoverPreviewTarget | null>(null);
   const linkSubscribing = signal(false);
   const wechatDajialaConfigured = signal(false);
+  const wechatMpConfigured = signal(false);
   const knowledgeHits = signal<BrainSearchHit[]>([]);
   const knowledgeTotal = signal(0);
   const liveMediaResults = signal<MediaSearchResult[]>([]);
@@ -167,7 +168,10 @@ export function CommandModal() {
       socialConfigFetched = true;
       void sipApi
         .getSocialConfig()
-        .then((c) => wechatDajialaConfigured.set(Boolean(c.wechatDajialaConfigured)))
+        .then((c) => {
+          wechatDajialaConfigured.set(Boolean(c.wechatDajialaConfigured));
+          wechatMpConfigured.set(Boolean(c.wechatMpConfigured));
+        })
         .catch(() => {
           socialConfigFetched = false;
         });
@@ -686,7 +690,7 @@ export function CommandModal() {
                   testID="command-input"
                   value={query()}
                   autoFocus
-                  placeholder="搜站内文章/单集/书架、全网播客/博主/博客，粘贴链接，或输入 > 搜命令…"
+                  placeholder="搜站内/全网，或粘贴任意链接（公众号/X/YouTube/小宇宙/博客）立即精读，> 搜命令…"
                   onChange={(e) => query.set(e.value)}
                   onSubmit={handleSubmit}
                   class="flex-1 text-[14px] text-foreground"
@@ -810,6 +814,7 @@ export function CommandModal() {
                   subscribingKey={() => subscribingKey()}
                   linkSubscribing={() => linkSubscribing()}
                   wechatDajialaConfigured={() => wechatDajialaConfigured()}
+                  wechatMpConfigured={() => wechatMpConfigured()}
                   selectedKey={() => {
                     const idx = wideNavIdx();
                     return idx >= 0 ? (wideNavItems()[idx]?.key ?? null) : null;

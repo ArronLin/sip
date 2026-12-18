@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (Text, View), appStore (openSettingsPage, selectChannel, socialLoginPrompt), SocialSearchPerson, SHOW_XHS_UI_ENTRY, DiscoverPrimitives, and SipButton
- * [OUTPUT]: exports DiscoverSocialTab rendering the clean, compact social creator discovery workspace (unified search bar, platform pills, contextual login/import strips, Readwise X leaderboard, and 2-column creator grid)
+ * [OUTPUT]: exports DiscoverSocialTab rendering the clean, compact social creator discovery workspace (platform pills, contextual login/import strips, Readwise X leaderboard, and 2-column creator grid, sharing the unified top search bar)
  * [POS]: Mounted inside DiscoverView when activeTab === "social"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,7 +8,7 @@ import { Text, View } from "nsh";
 import { openSettingsPage, selectChannel, socialLoginPrompt } from "../store/appStore";
 import type { SocialSearchPerson } from "../types";
 import { SHOW_XHS_UI_ENTRY } from "../utils/socialMeta";
-import { chunkRows, DiscoverFilterInput, DiscoverNoticeBar } from "./DiscoverPrimitives";
+import { chunkRows, DiscoverNoticeBar } from "./DiscoverPrimitives";
 import { SipButton } from "./SipButton";
 
 const PRIMARY_PLATFORMS = [
@@ -18,9 +18,11 @@ const PRIMARY_PLATFORMS = [
   { id: "zhihu", label: "知乎" },
   { id: "jike", label: "即刻" },
   { id: "weibo", label: "微博" },
+  { id: "bilibili", label: "B 站" },
   { id: "reddit", label: "Reddit" },
   { id: "github", label: "GitHub" },
   { id: "hn", label: "Hacker News" },
+  { id: "bluesky", label: "Bluesky" },
 ] as const;
 
 export interface DiscoverSocialTabProps {
@@ -62,13 +64,7 @@ export interface DiscoverSocialTabProps {
 
 export function DiscoverSocialTab(props: DiscoverSocialTabProps) {
   const extraPlatforms = [
-    { id: "bluesky", label: "Bluesky" },
-    { id: "mastodon", label: "Mastodon" },
-    { id: "substack", label: "Substack" },
-    { id: "v2ex", label: "V2EX" },
     ...(SHOW_XHS_UI_ENTRY ? [{ id: "xiaohongshu", label: "小红书" }] : []),
-    { id: "threads", label: "Threads" },
-    { id: "bilibili", label: "B 站" },
   ];
 
   function PlatformPill(p: { id: string; label: string }) {
@@ -102,27 +98,17 @@ export function DiscoverSocialTab(props: DiscoverSocialTabProps) {
 
   return (
     <View testID="discover-social-tab" class="flex-col gap-4">
-      {/* Compact Unified Toolbar (Search + Settings + Platform Pills) */}
-      <View class="flex-col gap-2.5">
-        <View class="flex-row items-center gap-2">
-          <DiscoverFilterInput
-            testID="social-person-search-input"
-            value={props.socialBrowseQuery}
-            onChange={props.setSocialBrowseQuery}
-            onSubmit={() => props.onSearchDirectory(props.socialBrowseQuery(), props.socialPlatform())}
-            placeholder="搜索创作者、圈子或仓库（X 中文昵称 / 即刻 / 微博 / Readwise 榜单）…"
-          />
-          <SipButton
-            label="搜索"
-            loadingLabel="搜索中…"
-            loading={() => props.socialBrowseLoading() || props.readwiseLoading()}
-            variant="primary"
-            size="sm"
-            onPress={() => props.onSearchDirectory(props.socialBrowseQuery(), props.socialPlatform())}
-          />
+      {/* Platform Filter Pills + Quick Settings (Unified search lives in the top bar) */}
+      <View class="flex-col gap-2">
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-[12.5px] text-muted-foreground">
+            {props.socialPlatform() === "readwise_x"
+              ? "Readwise 全球读者高频收藏与引用的 X 创作者榜单"
+              : "各平台热门精选账号，点击即可预览最新动态；在上方搜索框输入关键词可实时全站检索"}
+          </Text>
           <SipButton
             label="凭证配置"
-            size="sm"
+            size="xs"
             variant="ghost"
             onPress={() => openSettingsPage("social")}
           />
@@ -133,19 +119,21 @@ export function DiscoverSocialTab(props: DiscoverSocialTabProps) {
             <Each of={[...PRIMARY_PLATFORMS]}>
               {(opt) => <PlatformPill id={opt().id} label={opt().label} />}
             </Each>
-            <View
-              testID="discover-social-more-platforms"
-              onPress={props.toggleMorePlatforms}
-              role="button"
-              style={{ cursor: "pointer" }}
-              class="rounded-full border border-border bg-card hover:bg-accent px-3 py-1 items-center justify-center active:opacity-75"
-            >
-              <Text class="text-[11.5px] text-muted-foreground">
-                {props.morePlatformsOpen() ? "收起 ▴" : "更多平台 ▾"}
-              </Text>
-            </View>
+            <If when={extraPlatforms.length > 0}>
+              <View
+                testID="discover-social-more-platforms"
+                onPress={props.toggleMorePlatforms}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-full border border-border bg-card hover:bg-accent px-3 py-1 items-center justify-center active:opacity-75"
+              >
+                <Text class="text-[11.5px] text-muted-foreground">
+                  {props.morePlatformsOpen() ? "收起 ▴" : "更多平台 ▾"}
+                </Text>
+              </View>
+            </If>
           </View>
-          <If when={props.morePlatformsOpen()}>
+          <If when={extraPlatforms.length > 0 && props.morePlatformsOpen()}>
             <View class="flex-row flex-wrap items-center gap-1.5">
               <Each of={extraPlatforms}>
                 {(opt) => <PlatformPill id={opt().id} label={opt().label} />}

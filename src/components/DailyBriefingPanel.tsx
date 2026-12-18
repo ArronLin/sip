@@ -4,15 +4,20 @@
  * [POS]: Primary default view inside ForYouView ("今日细品"), balancing print-magazine craft with crisp desktop surface hierarchy
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { cleanup, computed, Image, Scroll, signal, Text, View } from "nsh";
+import { computed, Image, Scroll, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
-import { highlights, notify, openHighlightFromCommand, sipSettings } from "../store/appStore";
+import { notify, sipSettings } from "../store/appStore";
+import {
+  currentBriefingSegment,
+  isBriefingAudioPlaying,
+  toggleBriefingAudio,
+} from "../store/briefingAudio";
 import type { BriefingDeepItem, BriefingQuickItem, DailyBriefingPayload } from "../types";
 import { resolveFontFamily } from "../utils/fonts";
 import { SIP_ACCENT } from "../utils/tokens";
-import { sipTts } from "../utils/ttsController";
 import { BriefingQuickSection, type GroupedBriefs } from "./BriefingQuickSection";
-import { BookOpen, ChevronLeft, ChevronRight, EyeOff, Ico, RefreshCw, Square, Volume2 } from "./Icons";
+import { FirstTouchShowcase } from "./FirstTouchShowcase";
+import { BookOpen, ChevronLeft, ChevronRight, EyeOff, Ico, Square, Volume2 } from "./Icons";
 import { SipSpinner } from "./SipArt";
 import { SipEmptyState } from "./SipEmptyState";
 import { SipTooltip } from "./SipTooltip";
@@ -44,47 +49,13 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
   const dismissedDeepIds = signal<string[]>([]);
   const markingAll = signal(false);
   const hiddenImages = signal<Record<string, boolean>>({});
-  const quoteOffset = signal(0);
 
-  const BRIEFING_TTS_OWNER = "daily-briefing-audio";
-  const isSpeakingBriefing = computed(() => {
-    const st = sipTts.state();
-    return sipTts.ownerId() === BRIEFING_TTS_OWNER && (st === "playing" || st === "loading");
-  });
-  cleanup(() => {
-    if (sipTts.ownerId() === BRIEFING_TTS_OWNER) {
-      sipTts.stop(BRIEFING_TTS_OWNER);
-    }
-  });
+  const isSpeakingBriefing = isBriefingAudioPlaying;
+  const isItemCurrentlySpoken = (articleId: string) =>
+    currentBriefingSegment()?.articleId === articleId;
 
   function toggleAudioBriefing() {
-    if (isSpeakingBriefing()) {
-      sipTts.stop(BRIEFING_TTS_OWNER);
-      return;
-    }
-    const cur = props.briefing();
-    if (!cur) return;
-    const segments: Array<{ text: string }> = [];
-    segments.push({
-      text: `欢迎收听今日细品，${cur.date} ${cur.weekday}，第 ${cur.issueNumber} 期。今日主题：${cur.headline}。${cur.subhead}`,
-    });
-    cur.deepReads.forEach((d, idx) => {
-      segments.push({
-        text: `必精读第 ${idx + 1} 篇，来自 ${d.sourceName}：${d.title}。${d.hook}`,
-      });
-    });
-    if (cur.briefs.length > 0) {
-      segments.push({ text: `接下来是今日 ${cur.briefs.length} 条速览摘要。` });
-      cur.briefs.forEach((b, idx) => {
-        segments.push({ text: `第 ${idx + 1} 条：${b.headline}。${b.summary}` });
-      });
-    }
-    segments.push({ text: "以上就是本期今日细品的全部内容，祝你阅读愉快。" });
-    sipTts.start({
-      ownerId: BRIEFING_TTS_OWNER,
-      items: segments,
-      index: 0,
-    });
+    toggleBriefingAudio(props.briefing());
   }
 
   // Past-issue archive navigation
@@ -102,20 +73,6 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
     const idx = currentDateIndex();
     const list = availableDates();
     return idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null;
-  });
-
-  // Daily Quote Revisit ("旧知新读"): deterministic per-day pick from user's own highlights/books
-  const dailyRevisitQuote = computed(() => {
-    const all = highlights().filter((h) => (h.quoteOrig || "").trim().length >= 16);
-    if (all.length === 0) return null;
-    const now = Date.now();
-    const older = all.filter((h) => h.createdAt > 0 && now - h.createdAt > 3 * 86_400_000);
-    const pool = older.length >= 3 ? older : all;
-    const seedStr = props.briefing()?.date || "today";
-    let hash = 0;
-    for (let i = 0; i < seedStr.length; i++) hash = (hash * 31 + seedStr.charCodeAt(i)) >>> 0;
-    const idx = (hash + quoteOffset()) % pool.length;
-    return pool[idx] ?? null;
   });
 
   function visibleImage(url?: string | null): string | null {
@@ -404,9 +361,11 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
     return (
       <View
         class={
-          item.isRead
-            ? "flex-1 rounded-2xl border border-border bg-card overflow-hidden justify-between opacity-65"
-            : "flex-1 rounded-2xl border border-border bg-card overflow-hidden justify-between"
+          isItemCurrentlySpoken(item.id)
+            ? "flex-1 rounded-2xl border border-sip-accent bg-card overflow-hidden justify-between"
+            : item.isRead
+              ? "flex-1 rounded-2xl border border-border bg-card overflow-hidden justify-between opacity-65"
+              : "flex-1 rounded-2xl border border-border bg-card overflow-hidden justify-between"
         }
         style={{ minWidth: 320 }}
       >
@@ -513,9 +472,11 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
     return (
       <View
         class={
-          item.isRead
-            ? "flex-1 rounded-2xl border border-border bg-card overflow-hidden justify-between opacity-65"
-            : "flex-1 rounded-2xl border border-border bg-card overflow-hidden justify-between"
+          isItemCurrentlySpoken(item.id)
+            ? "flex-1 rounded-2xl border border-sip-accent bg-card overflow-hidden justify-between"
+            : item.isRead
+              ? "flex-1 rounded-2xl border border-border bg-card overflow-hidden justify-between opacity-65"
+              : "flex-1 rounded-2xl border border-border bg-card overflow-hidden justify-between"
         }
       >
         <View
@@ -617,6 +578,11 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
 
         {/* Empty State */}
         <If when={!props.loading() && (!props.briefing() || (deepReads().length === 0 && briefs().length === 0))}>
+          <FirstTouchShowcase
+            onToggleAudioBriefing={toggleAudioBriefing}
+            isSpeakingBriefing={isSpeakingBriefing}
+            hasBriefingContent={() => false}
+          />
           <SipEmptyState
             kind="compass"
             title="今天还没有可编排的新内容"
@@ -744,6 +710,12 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
             </View>
           </View>
 
+          <FirstTouchShowcase
+            onToggleAudioBriefing={toggleAudioBriefing}
+            isSpeakingBriefing={isSpeakingBriefing}
+            hasBriefingContent={() => deepReads().length > 0 || briefs().length > 0}
+          />
+
           {/* Section 01: 必精读 · 1 + 2 非对称精致卡片头版（一屏尽览 3 篇） */}
           <If when={deepReads().length > 0}>
             <View class="gap-3.5">
@@ -848,55 +820,6 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
                 </Each>
               </View>
             </View>
-          </If>
-
-          {/* Daily Quote Revisit ("旧知新读" — unnumbered personal highlight gem) */}
-          <If when={Boolean(dailyRevisitQuote())}>
-            {() => {
-              const q = () => dailyRevisitQuote()!;
-              return (
-                <View class="rounded-2xl border border-border bg-secondary/40 overflow-hidden">
-                  <View
-                    onPress={() => void openHighlightFromCommand(q().id)}
-                    role="button"
-                    accessibilityLabel="查看这条划线出处"
-                    style={{ cursor: "pointer" }}
-                    class="p-6 pb-4 gap-3 hover:bg-secondary/60 active:opacity-90"
-                  >
-                    <View class="flex-row items-center gap-2">
-                      <Text class="text-[12.5px] font-semibold text-foreground">旧知新读</Text>
-                      <Text class="text-[11.5px] text-muted-foreground">来自你的划线与书架</Text>
-                    </View>
-                    <Text
-                      style={{ fontFamily: serifFamily() }}
-                      class="text-[16px] leading-[27px] text-foreground/92"
-                    >
-                      “{q().quoteOrig.trim()}”
-                    </Text>
-                    <If when={Boolean(q().note && q().note.trim())}>
-                      <Text class="text-[12.5px] leading-[20px] text-muted-foreground">
-                        当时的想法：{q().note.trim()}
-                      </Text>
-                    </If>
-                  </View>
-                  <View class="px-6 pb-4 pt-1 flex-row items-center justify-between gap-2">
-                    <Text class="text-[11.5px] text-muted-foreground line-clamp-1 flex-1">
-                      {q().sourceTitle ? `《${q().sourceTitle}》` : "我的知识本"}
-                      {q().sourceAuthor ? ` · ${q().sourceAuthor}` : ""}
-                    </Text>
-                    <View
-                      onPress={() => quoteOffset.update((n) => n + 1)}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class="flex-row items-center gap-1 rounded-lg px-2 py-1 hover:bg-secondary active:opacity-75"
-                    >
-                      <Ico icon={RefreshCw} size={11} class="text-muted-foreground" />
-                      <Text class="text-[11px] text-muted-foreground">换一条</Text>
-                    </View>
-                  </View>
-                </View>
-              );
-            }}
           </If>
 
           {/* Completion Ritual Banner */}

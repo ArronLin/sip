@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 为 Sip 的单集数据库注册上一版快照。depends on subcast_core::ctx::{CoreCtx, ProgressEvent}, rss_db::{RssArticle, RssDb}, tokio::runtime::Runtime
- * [OUTPUT]: exports SipState singleton (with bounded preview article cache & unified resolver), TaskStatus progress tracker, live stream text/status hub, and CLI concurrency/abort registries
+ * [OUTPUT]: exports SipState singleton (with bounded preview article cache, unified resolver, and `#[cfg(test)]` temp-dir data isolation), TaskStatus progress tracker, live stream text/status hub, and CLI concurrency/abort registries
  * [POS]: Process-wide native runtime container shared by all SipEngine RPC routes in ext/sip-native
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::book_db::BookDb;
 use crate::book_server::BookAssetServer;
 use crate::rss_db::{RssArticle, RssDb};
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -145,8 +145,23 @@ pub fn sip_data_dir() -> Result<PathBuf> {
             return Ok(PathBuf::from(trimmed));
         }
     }
+    #[cfg(test)]
+    {
+        static TEST_DATA_DIR: OnceCell<PathBuf> = OnceCell::new();
+        let dir = TEST_DATA_DIR.get_or_init(|| {
+            let p = std::env::temp_dir().join(format!(
+                "sip-native-test-{}-{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_millis()
+            ));
+            let _ = std::fs::create_dir_all(&p);
+            p
+        });
+        return Ok(dir.clone());
+    }
+    #[cfg(not(test))]
     Ok(dirs::data_dir()
-        .ok_or_else(|| anyhow!("cannot determine application data directory"))?
+        .ok_or_else(|| anyhow::anyhow!("cannot determine application data directory"))?
         .join(SIP_APP_ID))
 }
 
@@ -204,7 +219,9 @@ impl SipState {
                     Arc::new(CoreCtx::open(None)?)
                 } else {
                     let sip_media_dir = data_dir.join("media-core");
-                    migrate_legacy_subcast_dir_if_needed(&sip_media_dir);
+                    if !cfg!(test) {
+                        migrate_legacy_subcast_dir_if_needed(&sip_media_dir);
+                    }
                     Arc::new(CoreCtx::open(Some(sip_media_dir))?)
                 };
                 if let Ok(eff) = subcast_core::settings::load_effective(&subcast) {
@@ -252,8 +269,10 @@ impl SipState {
                             .flatten()
                     })
                 }));
-                crate::obsidian_source::start_or_refresh_watcher(Arc::clone(&arc));
-                crate::mcp_server::start_mcp_server(Arc::clone(&arc));
+                if !cfg!(test) {
+                    crate::obsidian_source::start_or_refresh_watcher(Arc::clone(&arc));
+                    crate::mcp_server::start_mcp_server(Arc::clone(&arc));
+                }
                 Ok(arc)
             })
             .map(Arc::clone)
@@ -852,5 +871,24 @@ mod tests {
         drop(sip_conn);
         drop(conn);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sip_data_dir_uses_isolated_temp_dir_in_tests() {
+        let dir = sip_data_dir().expect("test data dir");
+        if std::env::var("SIP_DATA_DIR")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .is_none()
+        {
+            if let Some(prod_base) = dirs::data_dir() {
+                let prod_dir = prod_base.join(SIP_APP_ID);
+                assert_ne!(
+                    dir, prod_dir,
+                    "unit tests must never write to the user's real Sip data directory"
+                );
+            }
+            assert!(dir.starts_with(std::env::temp_dir()));
+        }
     }
 }

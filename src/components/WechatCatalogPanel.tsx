@@ -21,8 +21,11 @@ import { SipButton } from "./SipButton";
 export function WechatCatalogPanel(props: {
   items: () => DiscoveryItem[];
   dajialaConfigured: () => boolean;
+  mpConfigured?: () => boolean;
   renderFreeCard: (item: DiscoveryItem) => any;
 }) {
+  const canSearchAccounts = () => Boolean(props.mpConfigured?.()) || props.dajialaConfigured();
+  const freeAccountSearch = () => Boolean(props.mpConfigured?.());
   const mode = signal<"accounts" | "articles">("accounts");
   const localQuery = signal("");
   const visibleLimit = signal(40);
@@ -91,13 +94,15 @@ export function WechatCatalogPanel(props: {
     if (!q || searchingRemote()) return;
     searchingRemote.set(true);
     try {
-      const res = await sipApi.searchWechatAccounts(q);
+      const res = await sipApi.searchWechatAccounts(q, 5);
       remoteResults.set(res.accounts);
       remoteSearchedFor.set(q);
       if (res.accounts.length === 0) {
         notify(`未在全网找到与「${q}」匹配的公众号`, "error");
+      } else if (!res.cached && res.source === "mp") {
+        notify(`已通过微信公众平台免费找到 ${res.accounts.length} 个候选公众号`);
       } else if (!res.cached && typeof res.remainMoney === "number") {
-        notify(`找到 ${res.accounts.length} 个公众号（极致了余额 ¥${res.remainMoney.toFixed(2)}）`);
+        notify(`找到 ${res.accounts.length} 个候选公众号（极致了余额 ¥${res.remainMoney.toFixed(2)}）`);
       }
     } catch (e) {
       notify(`全网搜索失败：${String(e)}`, "error");
@@ -186,37 +191,28 @@ export function WechatCatalogPanel(props: {
             onSubmit={() => {
               if (props.dajialaConfigured() && mode() === "articles" && trimmed().length >= 2) {
                 void handleArticleSearch();
+              } else if (canSearchAccounts() && mode() === "accounts" && trimmed().length >= 2) {
+                void handleRemoteSearch();
               }
             }}
             placeholder={() =>
               mode() === "articles" && props.dajialaConfigured()
                 ? "输入关键词按回车搜索全网微信文章…"
-                : `筛选 ${props.items().length} 个免费精选公众号…`
+                : `筛选 ${props.items().length} 个免费精选公众号，或输入名称搜候选…`
             }
           />
 
-          <If when={props.dajialaConfigured() && mode() === "accounts" && trimmed().length >= 2}>
-            <SipButton
-              testID="discover-wechat-direct-sub-btn"
-              size="sm"
-              variant="primary"
-              icon={Plus}
-              label={`一步直订「${trimmed()}」`}
-              loadingLabel="订阅中…"
-              loading={() => busySubKey() === `name:${trimmed()}`}
-              onPress={() =>
-                void handleDirectSubscribe({
-                  key: `name:${trimmed()}`,
-                  name: trimmed(),
-                })
-              }
-            />
+          <If when={canSearchAccounts() && mode() === "accounts" && trimmed().length >= 2}>
             <SipButton
               testID="discover-wechat-remote-search-btn"
               size="sm"
-              variant="secondary"
+              variant="primary"
               icon={Search}
-              label="搜全网候选（约¥4）"
+              label={() =>
+                freeAccountSearch()
+                  ? `搜「${trimmed()}」候选（免费）`
+                  : `搜前 5 个候选（≤¥1）`
+              }
               loadingLabel="搜索中…"
               loading={() => searchingRemote()}
               onPress={() => void handleRemoteSearch()}
@@ -239,9 +235,11 @@ export function WechatCatalogPanel(props: {
         <Text class="text-[11.5px] text-muted-foreground px-0.5">
           {mode() === "articles" && props.dajialaConfigured()
             ? "按需搜索全网微信文章（10 分钟缓存，显式点击或回车才请求），点开即可精读。"
-            : props.dajialaConfigured()
-              ? `收录 ${props.items().length} 个免费精选公众号（本地筛选 0 费用）；未收录时输入 2 字以上可「一步直订」（约 ¥0.14）或「搜全网候选」。`
-              : `收录 ${props.items().length} 个免费精选公众号（含 BestBlogs 公开源），免登录一键试读与订阅。`}
+            : freeAccountSearch()
+              ? `收录 ${props.items().length} 个免费精选公众号；未收录时输入 2 字以上按回车即可免费搜前 5 个候选，对照头像和简介确认后再订阅。`
+              : props.dajialaConfigured()
+                ? `收录 ${props.items().length} 个免费精选公众号（本地筛选 0 费用）；未收录时「搜前 5 个候选」按实际返回条数计费（¥0.2/条，最多 ¥1），对照头像和简介确认后再订阅。登录个人订阅号后台可免费搜候选。`
+                : `收录 ${props.items().length} 个免费精选公众号（含 BestBlogs 公开源），免登录一键试读与订阅。`}
         </Text>
       </View>
 
@@ -333,27 +331,40 @@ export function WechatCatalogPanel(props: {
                         else={
                           <View
                             class="items-center justify-center rounded-full bg-emerald-500/12"
-                            style={{ width: 34, height: 34, flexShrink: 0 }}
+                            style={{ width: 40, height: 40, flexShrink: 0 }}
                           >
-                            <MessageCircle size={15} class="text-emerald-600 dark:text-emerald-400" />
+                            <MessageCircle size={17} class="text-emerald-600 dark:text-emerald-400" />
                           </View>
                         }
                       >
                         <Image
                           src={acc().avatar!}
                           class="rounded-full object-cover"
-                          style={{ width: 34, height: 34, flexShrink: 0 }}
+                          style={{ width: 40, height: 40, flexShrink: 0 }}
                         />
                       </If>
-                      <View class="flex-col flex-1 min-w-0">
-                        <Text class="text-[13px] font-medium text-foreground line-clamp-1">
-                          {acc().name}
-                        </Text>
-                        <Text class="text-[11.5px] text-muted-foreground line-clamp-1">
+                      <View class="flex-col flex-1 min-w-0 gap-0.5">
+                        <View class="flex-row items-center gap-2 min-w-0">
+                          <Text class="text-[13.5px] font-medium text-foreground line-clamp-1">
+                            {acc().name}
+                          </Text>
+                          <If when={Boolean(acc().wxid)}>
+                            <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                              {acc().wxid}
+                            </Text>
+                          </If>
+                        </View>
+                        <If when={Boolean(acc().intro)}>
+                          <Text class="text-[12px] leading-[17px] text-muted-foreground line-clamp-2">
+                            {acc().intro}
+                          </Text>
+                        </If>
+                        <Text class="text-[11px] text-muted-foreground/80 line-clamp-1">
                           {[
-                            acc().wxid ? `微信号: ${acc().wxid}` : "",
                             acc().ownerName || "",
                             acc().weekArticles > 0 ? `周更 ${acc().weekArticles} 篇` : "",
+                            acc().fans > 0 ? `${acc().fans} 粉` : "",
+                            acc().source === "mp" ? "微信官方检索" : "",
                           ]
                             .filter(Boolean)
                             .join(" · ") || acc().ghid || acc().biz}
@@ -420,11 +431,13 @@ export function WechatCatalogPanel(props: {
               {`免费精选库中暂未收录「${trimmed()}」`}
             </Text>
             <Text class="text-[12px] text-muted-foreground text-center">
-              {props.dajialaConfigured()
-                ? "你可以直接点击上方「一步直订」（约 ¥0.14）或粘贴该公众号的任意文章链接订阅。"
-                : "你可以直接粘贴该公众号的任意文章链接订阅，或前往「设置 › 社交平台 › 公众号」开启全网按名称订阅。"}
+              {freeAccountSearch()
+                ? "你可以点击上方「搜候选（免费）」对照头像与简介确认后再订阅，或粘贴该公众号的任意文章链接订阅。"
+                : props.dajialaConfigured()
+                  ? "你可以点击上方「搜前 5 个候选」（¥0.2/条，最多 ¥1）对照头像与简介确认后再订阅，或粘贴该公众号的任意文章链接免费解析订阅。"
+                  : "你可以直接粘贴该公众号的任意文章链接订阅，或前往「设置 › 社交平台 › 公众号」扫码登录订阅号后台开启免费搜候选。"}
             </Text>
-            <If when={!props.dajialaConfigured()}>
+            <If when={!canSearchAccounts()}>
               <SipButton
                 size="xs"
                 variant="secondary"

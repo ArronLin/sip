@@ -59,9 +59,9 @@ export function KnowledgeHub() {
       <If when={showHubBar()}>
         <View
           desktop={{ windowDrag: true }}
-          class="flex-row items-center justify-between border-b border-border bg-sidebar/65 pr-5"
+          class="flex-row items-center justify-between border-b border-border bg-background pr-4"
           style={{
-            height: 46,
+            height: SIP_LAYOUT.TOP_BAR_H,
             paddingLeft: sidebarVisible() ? 16 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
           }}
         >
@@ -82,11 +82,11 @@ export function KnowledgeHub() {
             </View>
             <View class="flex-row items-center gap-1.5">
               <Ico icon={BookMarked} size={15} class={SIP_ACCENT.icon} />
-              <Text class="text-[14px] font-semibold text-foreground">知识本</Text>
+              <Text class="text-[14.5px] font-semibold text-foreground">知识本</Text>
             </View>
 
             {/* Segmented Tab Strip (zero left vertical bars, zero hover/async layout jitter) */}
-            <View class="flex-row items-center gap-0.5 rounded-lg bg-muted/75 p-0.5 border border-border/60">
+            <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
               <If when={showHighlights()}>
                 <View
                   testID="knowledge-tab-highlights"

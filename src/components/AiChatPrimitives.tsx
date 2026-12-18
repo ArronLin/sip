@@ -1,11 +1,11 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (cleanup, computed, signal, Text, View), Clipboard from "nsh", Icons, SipSpinner, appStore.notify
- * [OUTPUT]: exports AiThinkingPill, AiQuestionNavRail, classifyRhythmStep, AiAnswerActionBar, AiSourceStack, AiComposerModeBar, AiFollowUpChips, parseImageCommand, detectImageIntent, extractAnswerSources, buildDiagramPromptFromAnswer
+ * [OUTPUT]: exports AiThinkingPill, AiQuestionNavRail, createChatAutoScroll, classifyRhythmStep, AiAnswerActionBar, AiSourceStack, AiComposerModeBar, AiFollowUpChips, parseImageCommand, detectImageIntent, extractAnswerSources, buildDiagramPromptFromAnswer
  * [POS]: Shared Designme.dev-inspired conversational AI primitives reused across ArticleReader, MediaCompanionPanel, and BookReaderInspector
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
-import { cleanup, Clipboard, computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, keymap, Scroll, signal, Text, View, type ScrollEvent, type ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { escapeDismissTick, notify } from "../store/appStore";
 import {
@@ -33,6 +33,7 @@ import { Popup, popupAnchor } from "./Popup";
 import { QuickPromptsPopover } from "./QuickPromptsPopover";
 import { SipSpinner } from "./SipArt";
 import { SipTooltip } from "./SipTooltip";
+import { summarizeBuiltInPrompt } from "./AiUserMessageBubble";
 import {
   extractImageRatioFromText,
   IMAGE_ASPECT_RATIOS,
@@ -462,7 +463,9 @@ export function AiQuestionNavRail(props: {
             {(item, pos) => {
               const active = () => props.activeIndex?.() === item().index;
               const preview = () => {
-                const clean = item().label.replace(/\s+/g, " ").trim();
+                const raw = item().label;
+                const preset = summarizeBuiltInPrompt(raw);
+                const clean = (preset ? preset.label : raw).replace(/\s+/g, " ").trim();
                 return clean.length > 42 ? `${clean.slice(0, 42)}…` : clean;
               };
               return (
@@ -495,6 +498,90 @@ export function AiQuestionNavRail(props: {
       </View>
     </If>
   );
+}
+
+export interface ChatAutoScrollController {
+  bottomRef: (r: ViewRef | null) => void;
+  onScroll: (e: ScrollEvent) => void;
+  onScrollDragStart: () => void;
+  scrollToBottom: (animated?: boolean, settle?: boolean) => void;
+  followIfPinned: (animated?: boolean) => void;
+  pauseForJump: () => void;
+  dispose: () => void;
+}
+
+/**
+ * Keeps an AI chat `<Scroll>` pinned to its latest message at the bottom when
+ * opening the drawer, switching sessions, asking about a selection, or streaming,
+ * while immediately yielding control when the user scrolls up or jumps via Q1..Qn.
+ */
+export function createChatAutoScroll(): ChatAutoScrollController {
+  let bottomEl: ViewRef | null = null;
+  let settleTimer1: ReturnType<typeof setTimeout> | null = null;
+  let settleTimer2: ReturnType<typeof setTimeout> | null = null;
+  let pinned = true;
+  let ignoreScrollUntil = 0;
+
+  function clearTimers() {
+    if (settleTimer1) {
+      clearTimeout(settleTimer1);
+      settleTimer1 = null;
+    }
+    if (settleTimer2) {
+      clearTimeout(settleTimer2);
+      settleTimer2 = null;
+    }
+  }
+
+  function revealBottom(animated: boolean) {
+    if (!bottomEl) return;
+    ignoreScrollUntil = Date.now() + (animated ? 220 : 120);
+    bottomEl.reveal({ vertical: "end", animated });
+  }
+
+  function scrollToBottom(animated = false, settle = false) {
+    pinned = true;
+    clearTimers();
+    revealBottom(animated);
+    if (settle) {
+      settleTimer1 = setTimeout(() => {
+        settleTimer1 = null;
+        if (pinned) revealBottom(false);
+      }, 90);
+      settleTimer2 = setTimeout(() => {
+        settleTimer2 = null;
+        if (pinned) revealBottom(false);
+      }, 240);
+    }
+  }
+
+  return {
+    bottomRef(r) {
+      bottomEl = r;
+      if (r) scrollToBottom(false, true);
+    },
+    onScroll(e) {
+      if (Date.now() < ignoreScrollUntil) return;
+      const dist = e.contentSize.height - (e.offset.y + e.size.height);
+      pinned = dist <= 72;
+    },
+    onScrollDragStart() {
+      clearTimers();
+      ignoreScrollUntil = 0;
+    },
+    scrollToBottom,
+    followIfPinned(animated = false) {
+      if (pinned) revealBottom(animated);
+    },
+    pauseForJump() {
+      pinned = false;
+      clearTimers();
+    },
+    dispose() {
+      clearTimers();
+      bottomEl = null;
+    },
+  };
 }
 
 /** Collapsible Trace panel for `<think>` reasoning process (expanded while thinking, auto-folded once answer lands). */

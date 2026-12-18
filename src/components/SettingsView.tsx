@@ -180,10 +180,17 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     : []),
   {
     section: "social",
+    subTab: "reddit",
+    title: "Reddit 社区订阅与一键登录",
+    desc: "一键登录 Reddit 后直连订阅任意 r/LocalLLaMA 等社区与用户主页",
+    keywords: "reddit subreddit localllama claudeai 社区 一键登录 cookie",
+  },
+  {
+    section: "social",
     subTab: "more",
     title: "更多开放平台与扩展",
-    desc: "Bluesky、GitHub、Hacker News 加速模式、Substack、Mastodon、V2EX 与 RSSHub",
-    keywords: "bluesky github hn hacker news substack mastodon v2ex reddit rsshub bilibili threads 开放平台",
+    desc: "Bluesky、GitHub 与 Hacker News 加速模式",
+    keywords: "bluesky github hn hacker news bilibili 开放平台",
   },
   {
     section: "books",

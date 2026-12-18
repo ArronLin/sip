@@ -1,5 +1,5 @@
 # Sip (细品) - Native AI Information Learning Client (RSS + Video/Podcast + Ebooks + Transcription)
-Native Shell (nsh 0.9) + TSX (Solid Signals) + Embedded WKWebView Book Engine (`foliate-js` + `pdfjs-dist` + `marked`) + Rust (`ext/sip-native` + `subcast-core`) + SQLite + Lucide (`nsh-icon-lucide`)
+Native Shell (nsh 0.10) + TSX (Solid Signals) + Embedded WKWebView Book Engine (`foliate-js` + `pdfjs-dist` + `marked`) + Rust (`ext/sip-native` + `subcast-core`) + SQLite + Lucide (`nsh-icon-lucide`)
 
 <directory>
 .github/ - 缺陷、建议与 PR 模板。

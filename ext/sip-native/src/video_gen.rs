@@ -1169,13 +1169,46 @@ fn spawn_ffmpeg_encoder(
         cmd.arg("-i").arg(audio);
     }
     if use_videotoolbox {
-        cmd.args(["-c:v", "h264_videotoolbox", "-b:v", "5000k"]);
+        cmd.args([
+            "-c:v",
+            "h264_videotoolbox",
+            "-b:v",
+            "8000k",
+            "-maxrate",
+            "12000k",
+            "-bufsize",
+            "16000k",
+            "-profile:v",
+            "high",
+            "-allow_sw",
+            "1",
+        ]);
     } else {
-        cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "22"]);
+        cmd.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "19",
+            "-profile:v",
+            "high",
+        ]);
     }
-    cmd.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
+    cmd.args([
+        "-pix_fmt",
+        "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-movflags",
+        "+faststart",
+    ]);
     if audio_path.is_some() {
-        cmd.args(["-c:a", "aac", "-b:a", "128k", "-shortest"]);
+        cmd.args(["-c:a", "aac", "-b:a", "160k", "-shortest"]);
     } else {
         cmd.arg("-an");
     }
@@ -1272,8 +1305,20 @@ async fn render_stage_to_mp4(
     tokio::task::spawn_blocking(move || match try_encode(true) {
         Ok(()) => Ok(()),
         Err(e) => {
-            if e.to_string().contains("取消") {
+            let msg = e.to_string();
+            if msg.contains("取消") {
                 return Err(e);
+            }
+            // If failure was a transient WebKit/snapshot glitch rather than FFmpeg VideoToolbox,
+            // retry once with hardware encoding before falling back to software libx264.
+            let is_render_glitch = msg.contains("帧渲染失败")
+                || msg.contains("渲染超时")
+                || msg.contains("内核进程");
+            if is_render_glitch {
+                std::thread::sleep(std::time::Duration::from_millis(450));
+                if let Ok(()) = try_encode(true) {
+                    return Ok(());
+                }
             }
             try_encode(false)
         }

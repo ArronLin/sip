@@ -90,7 +90,6 @@ export function looksLikeLink(input: string): boolean {
     low.startsWith("feed://") ||
     low.startsWith("podcast://") ||
     low.startsWith("itpc://") ||
-    low.startsWith("rsshub://") ||
     low.startsWith("x:") ||
     low.startsWith("twitter:") ||
     low.startsWith("weibo:") ||
@@ -134,7 +133,6 @@ function isMastodonProfileUrl(s: string): boolean {
 export function isLikelySocialUrl(input: string): boolean {
   const s = input.trim().toLowerCase();
   return (
-    s.startsWith("rsshub://") ||
     s.startsWith("x:") ||
     s.startsWith("twitter:") ||
     s.startsWith("weibo:") ||
@@ -170,9 +168,7 @@ export function isLikelySocialUrl(input: string): boolean {
     s.includes("xiaohongshu.com/") ||
     s.includes("xhslink.com/") ||
     s.includes("threads.net/") ||
-    s.includes("threads.com/") ||
-    s.includes("rsshub.app/") ||
-    s.includes("rsshub.")
+    s.includes("threads.com/")
   );
 }
 
@@ -185,6 +181,9 @@ export function isLikelyMediaUrl(input: string): boolean {
     s.includes("bilibili.com") ||
     s.includes("b23.tv") ||
     /^bv[0-9a-z]{10}$/i.test(s) ||
+    s.includes("ted.com/talks/") ||
+    s.includes("ted.com/topics/") ||
+    s.startsWith("ted:") ||
     s.includes("podcasts.apple.com") ||
     s.includes("xiaoyuzhoufm.com") ||
     s.includes("xyzfm.space") ||
@@ -270,6 +269,12 @@ export function classifyClipboardUrl(raw: string): ClassifiedClipboardUrl | null
   }
   if (low.includes("mp.weixin.qq.com/s")) {
     return { url: s, kind: "article", label: "公众号文章" };
+  }
+  if (/ted\.com\/talks\/[a-z0-9][a-z0-9_-]{2,}/i.test(s)) {
+    return { url: s, kind: "media", platform: "ted", label: "TED 演讲" };
+  }
+  if (/ted\.com\/topics\/[a-z0-9][a-z0-9_+-]*/i.test(s)) {
+    return { url: s, kind: "media", platform: "ted", label: "TED 主题" };
   }
   if (isLikelyMediaUrl(s)) {
     return { url: s, kind: "media", label: "播客 / 视频频道" };

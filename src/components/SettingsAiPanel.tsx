@@ -540,18 +540,18 @@ export function SettingsAiPanel() {
 
               {/* OAuth One-Click Login Banner (ChatGPT SIWC / TokenDance / OpenRouter) */}
               <If when={Boolean(activeProv()?.oauthSupported)}>
-                <View class="rounded-xl border border-border bg-card p-3 gap-2">
+                <View class="border-t border-border/60 pt-3 gap-2">
                   <View class="flex-row items-center justify-between gap-2">
                     <View class="flex-1 min-w-0 gap-0.5">
                       <Text class="text-[12px] font-semibold text-foreground">
                         {selectedProvider() === "chatgpt"
-                          ? "使用 ChatGPT 账号一键登录（SIWC）"
-                          : `浏览器一键授权登录 ${activeProv()?.name ?? ""}`}
+                          ? "ChatGPT 账号一键登录"
+                          : `一键授权 ${activeProv()?.name ?? ""}`}
                       </Text>
                       <Text class="text-[11px] text-muted-foreground">
                         {selectedProvider() === "chatgpt"
-                          ? "直连你的 ChatGPT Plus/Pro 套餐进行问答，无需单独购买 API Key（生图请使用 Codex CLI 或其他生图模型）"
-                          : "通过 OAuth PKCE 在浏览器授权并自动安全写入 API Key，也可在下方手动粘贴密钥"}
+                          ? "直连 ChatGPT Plus/Pro 套餐进行问答，无需 API Key"
+                          : "浏览器授权后自动填充密钥，也可手动粘贴"}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>

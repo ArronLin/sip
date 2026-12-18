@@ -29,6 +29,7 @@ import type {
   CalibreBookItem,
   ChatTurn,
   CustomFontEntry,
+  DiagnosticsReport,
   DiscoveryItem,
   DiscoveredVault,
   EpisodeDetail,
@@ -63,8 +64,10 @@ import type {
   WordMemoryTipsResult,
   RssPreviewResult,
   SocialConfigStatus,
+  SocialContentItem,
   SocialPreviewResult,
   SocialSearchPerson,
+  StarterPack,
   StatsOverviewPayload,
   StatsRange,
   SystemFontEntry,
@@ -142,6 +145,7 @@ export const sipApi = {
       folders?: string[];
       showGroups?: Record<string, string>;
       shows: MediaShow[];
+      mediaCollections?: { linkCount: number; localCount: number };
       settings: UnifiedSettings;
       books?: BookItem[];
       bookAppearance?: BookAppearance;
@@ -181,6 +185,23 @@ export const sipApi = {
       "/activity/open-outputs",
       kind ? { kind } : {}
     ),
+
+  appendChatTurns: (payload: {
+    targetKey: string;
+    turns: Array<{
+      role: "user" | "assistant";
+      content: string;
+      model?: string;
+      createdAt?: number;
+    }>;
+    sessionId?: string;
+  }) =>
+    rpc<{
+      ok: boolean;
+      chat?: Array<{ role: "user" | "assistant"; content: string; model?: string; createdAt?: number }>;
+      session?: BookChatSession;
+      sessions?: BookChatSession[];
+    }>("/chat/append", payload),
 
   readAiStream: (key: string, offset?: number) =>
     rpc<{
@@ -384,16 +405,67 @@ export const sipApi = {
   previewMedia: (input: string, cachedOnly = false) =>
     rpc<MediaPreviewResult>("/media/preview", { input, cachedOnly }),
 
-  listShows: () => rpc<{ shows: MediaShow[] }>("/media/shows"),
+  listShows: () =>
+    rpc<{ shows: MediaShow[]; collections?: { linkCount: number; localCount: number } }>("/media/shows"),
 
-  listEpisodes: (showId?: string, limit = 80, offset = 0) =>
-    rpc<{ episodes: MediaEpisode[]; hasMore: boolean }>("/media/episodes", { showId, limit, offset }),
+  listEpisodes: (
+    showId?: string,
+    limit = 80,
+    offset = 0,
+    collection?: "link" | "local",
+    platform?: string
+  ) =>
+    rpc<{ episodes: MediaEpisode[]; hasMore: boolean }>("/media/episodes", {
+      showId,
+      limit,
+      offset,
+      ...(collection ? { collection } : {}),
+      ...(platform ? { platform } : {}),
+    }),
+
+  deleteMediaEpisode: (id: string, deleteManagedFile = false) =>
+    rpc<{
+      deleted: boolean;
+      removedFile: boolean;
+      collections?: { linkCount: number; localCount: number };
+    }>("/media/episode/delete", { id, deleteManagedFile }),
+
+  renameMediaEpisode: (id: string, title: string) =>
+    rpc<{ updated: boolean; episode?: MediaEpisode | null }>("/media/episode/rename", { id, title }),
+
+  pickLocalMediaFiles: (multiple = true) =>
+    rpc<{ paths: string[] }>("/media/local/pick", { multiple }),
+
+  importLocalMedia: (paths: string[], mode: "managed" | "reference" = "managed") =>
+    rpc<{
+      imported: Array<{ episode: MediaEpisode; duplicate: boolean }>;
+      skipped: Array<{ path: string; reason: string }>;
+      collections?: { linkCount: number; localCount: number };
+    }>("/media/local/import", { paths, mode }),
+
+  relocateLocalMedia: (id: string, path: string) =>
+    rpc<{ ok: boolean; sourcePath: string }>("/media/local/relocate", { id, path }),
+
+  revealLocalMedia: (id: string) =>
+    rpc<{ ok: boolean; path: string }>("/media/local/reveal", { id }),
+
+  localMediaStats: () =>
+    rpc<{ localEpisodes: number; managedFiles: number; managedBytes: number }>("/media/local/stats"),
 
   subscribeMedia: (input: string) =>
     rpc<{
       added: { show?: MediaShow | null; episode?: MediaEpisode | null };
       shows: MediaShow[];
+      collections?: { linkCount: number; localCount: number };
     }>("/media/subscribe", { input }),
+
+  seedStarterMedia: (force = false) =>
+    rpc<{
+      seeded: boolean;
+      showId: string;
+      episodeId: string;
+      shows: MediaShow[];
+    }>("/media/seed-starter", { force }),
 
   refreshMedia: (showId?: string) => rpc<Record<string, unknown>>("/media/refresh", { showId }),
 
@@ -513,6 +585,92 @@ export const sipApi = {
       page: number;
       hasMore: boolean;
     }>("/media/bilibili/followings", { page, pageSize }),
+
+  tedAuthStatus: () =>
+    rpc<{
+      signedIn: boolean;
+      supported?: boolean;
+      windowOpen?: boolean;
+      userId?: string | null;
+      loginUrl?: string;
+    }>("/media/ted-auth/status"),
+  tedAuthRefresh: () =>
+    rpc<{
+      signedIn: boolean;
+      supported?: boolean;
+      windowOpen?: boolean;
+      userId?: string | null;
+      loginUrl?: string;
+    }>("/media/ted-auth/refresh"),
+  tedSignOut: () =>
+    rpc<{ ok: boolean; signedIn: boolean; clearedCookies?: number }>("/media/ted-auth/sign-out"),
+  tedSearch: (query: string, limit = 12) =>
+    rpc<{
+      results: Array<{
+        kind: "video";
+        id: string;
+        videoId: string;
+        slug: string;
+        title: string;
+        author: string;
+        authorUrl?: string | null;
+        intro?: string;
+        cover?: string | null;
+        feedUrl: string;
+        duration?: number | null;
+        views?: number | null;
+        publishedText?: string;
+        hasSubtitles?: boolean | null;
+        source: "ted";
+        subscribed: boolean;
+      }>;
+    }>("/media/ted/search", { query, limit }),
+  tedBrowse: (topic = "newest", limit = 16) =>
+    rpc<{
+      topic: string;
+      results: Array<{
+        kind: "video";
+        id: string;
+        videoId: string;
+        slug: string;
+        title: string;
+        author: string;
+        authorUrl?: string | null;
+        intro?: string;
+        cover?: string | null;
+        feedUrl: string;
+        duration?: number | null;
+        views?: number | null;
+        publishedText?: string;
+        hasSubtitles?: boolean | null;
+        source: "ted";
+        subscribed: boolean;
+      }>;
+    }>("/media/ted/browse", { topic, limit }),
+  tedMyList: () =>
+    rpc<{
+      items: Array<{
+        id: string;
+        slug: string;
+        title: string;
+        author: string;
+        cover?: string | null;
+        feedUrl: string;
+        source: "ted";
+        subscribed: boolean;
+      }>;
+      total: number;
+      hasMore: boolean;
+    }>("/media/ted/my-list"),
+  tedEnsureLatest: (force = false) =>
+    rpc<{
+      seeded: boolean;
+      alreadySubscribed?: boolean;
+      skipped?: boolean;
+      episodesCount?: number;
+      show?: MediaShow;
+      shows?: MediaShow[];
+    }>("/media/ted/ensure-latest", { force }),
   setBlueskyFilterBypass: (enabled?: boolean) =>
     rpc<{ bypassBlueskyFilter: boolean }>(
       "/labs/bluesky-filter",
@@ -565,8 +723,8 @@ export const sipApi = {
   translateWalk: (payload: { id: string; title?: string; summary?: string }) =>
     rpc<{ title?: string; summary?: string }>("/walk/translate", payload),
 
-  translateTitles: (items: { id: string; text: string }[]) =>
-    rpc<{ titles: Record<string, string> }>("/media/translate-titles", { items }),
+  translateTitles: (items: { id: string; text: string }[], force = false) =>
+    rpc<{ titles: Record<string, string> }>("/media/translate-titles", { items, force }),
 
   generateDeepArticle: (
     id: string,
@@ -1201,7 +1359,7 @@ export const sipApi = {
     passage?: string;
     bookTitle?: string;
     target?: string;
-    engine?: "auto" | "microsoft" | "google" | "google2" | "yandex" | "deepl" | "ai";
+    engine?: "auto" | "bilibili" | "microsoft" | "google" | "google2" | "yandex" | "deepl" | "ai";
   }) => rpc<BookLookupResponse>("/books/lookup", payload),
 
   exportBookReadingNote: (id: string) =>
@@ -1618,6 +1776,14 @@ export const sipApi = {
   selfTestMcp: () =>
     rpc<{ ok: boolean; toolsCount: number; status: McpStatusPayload }>("/mcp/self-test"),
 
+  runDiagnostics: () => rpc<DiagnosticsReport>("/diagnostics/run"),
+
+  listCapabilities: () =>
+    rpc<{
+      count: number;
+      capabilities: { name: string; route: string; access: "read" | "write"; description: string }[];
+    }>("/capabilities/list"),
+
   // ── X (Twitter) Bookmarks Sync, Native GraphQL & Bidirectional Delete ─────
   getXStatus: () => rpc<XBookmarksStatus>("/x/status"),
 
@@ -1704,31 +1870,30 @@ export const sipApi = {
     );
   },
 
-  // ── Social Subscriptions (X / Weibo / Bluesky / Jike / RSSHub) ────────────
+  // ── Social Subscriptions (X / Weibo / Bluesky / Jike / Zhihu / Reddit) ───
   getSocialConfig: () => rpc<SocialConfigStatus>("/social/config"),
 
   saveSocialConfig: (patch: {
     showSocial?: boolean;
-    rsshubBaseUrl?: string;
     weiboCookie?: string;
     twitterApiKey?: string;
     xCookie?: string;
     jikeCookie?: string;
     zhihuCookie?: string;
     xhsCookie?: string;
+    redditCookie?: string;
     wechatBridgeBaseUrl?: string;
     wechatMpCookie?: string;
     wechatMpToken?: string;
     wechatDajialaKey?: string;
     wechatDajialaVerifycode?: string;
-    rsshubKey?: string;
     xTimelinePreferOfficialApi?: boolean;
   }) => rpc<SocialConfigStatus>("/social/config/save", patch),
 
   resetSocialCircuit: () => rpc<SocialConfigStatus>("/social/reset-circuit"),
 
   captureSocialCookie: (
-    platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat",
+    platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit",
     token?: string,
   ) =>
     rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", {
@@ -1736,29 +1901,36 @@ export const sipApi = {
       token,
     }),
 
-  logoutSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat") =>
+  logoutSocialCookie: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit") =>
     rpc<{ ok: boolean; clearedCookies: number; config: SocialConfigStatus }>(
       "/social/logout-cookie",
       { platform }
     ),
 
-  clearSocialWebview: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat") =>
+  clearSocialWebview: (platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit") =>
     rpc<{ ok: boolean; clearedCookies: number }>("/social/clear-webview", { platform }),
 
+  openNativeSocialLogin: (url: string, title: string) =>
+    rpc<{ ok: boolean }>("/social/open-native-login", { url, title }),
+
+  closeNativeSocialLogin: () =>
+    rpc<{ ok: boolean }>("/social/close-native-login"),
+
   testSocialConnection: (
-    platform: "weibo" | "x" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "wechat_dajiala" | "bluesky" | "reddit" | "github" | "hn" | "v2ex" | "rsshub"
+    platform: "weibo" | "x" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "wechat_dajiala" | "bluesky" | "reddit" | "github" | "hn" | "v2ex"
   ) =>
     rpc<{ ok: boolean; ms: number; message: string; fetchMode?: string; notice?: string | null }>(
       "/social/test",
       { platform }
     ),
 
-  searchWechatAccounts: (keyword: string) =>
+  searchWechatAccounts: (keyword: string, limit = 5) =>
     rpc<{
       accounts: import("../types").WechatSearchAccount[];
       cached: boolean;
       remainMoney?: number | null;
-    }>("/wechat/search", { keyword }),
+      source?: string;
+    }>("/wechat/search", { keyword, limit }),
 
   searchWechatArticles: (keyword: string) =>
     rpc<{
@@ -1799,6 +1971,16 @@ export const sipApi = {
       limit === undefined ? { query, platform } : { query, platform, limit }
     ),
 
+  getStarterPacks: () => rpc<{ packs: StarterPack[] }>("/social/starter-packs"),
+
+  searchSocialContent: (query: string, platform: string, limit = 16) =>
+    rpc<{
+      platform: string;
+      items: SocialContentItem[];
+      notice?: string | null;
+      supportsContentSearch: boolean;
+    }>("/social/search-content", { query, platform, limit }),
+
   getJikeFollowing: (opts: { query?: string; refresh?: boolean } = {}) =>
     rpc<JikeFollowingResult>("/social/jike-following", opts),
 
@@ -1813,6 +1995,9 @@ export const sipApi = {
 
   getZhihuFollowing: (opts: { query?: string; refresh?: boolean } = {}) =>
     rpc<ZhihuFollowingResult>("/social/zhihu-following", opts),
+
+  getRedditFollowing: (opts: { query?: string; refresh?: boolean } = {}) =>
+    rpc<ZhihuFollowingResult>("/social/reddit-following", opts),
 
   getReadwiseLeaderboard: (
     opts: { mode?: "threads" | "tweets"; query?: string; limit?: number; refresh?: boolean } = {}

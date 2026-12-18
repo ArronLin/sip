@@ -1,5 +1,5 @@
-//! Fast multi-engine free machine translation (Microsoft Edge, Google2, Google, Yandex Free, DeepL Free,
-//! plus elon.qiaomu.ai relay fallback) with per-endpoint cooldowns and native batching.
+//! Fast multi-engine free translation (Bilibili Index-Translate-35B-A3B, Microsoft Edge, Google2, Google,
+//! Yandex Free, DeepL Free, plus elon.qiaomu.ai relay fallback) with per-endpoint cooldowns and native batching.
 use crate::net;
 use anyhow::{anyhow, Result};
 use futures_util::stream::{self, StreamExt};
@@ -27,6 +27,11 @@ fn google2_key() -> String {
         .collect();
     String::from_utf8(bytes).unwrap_or_default()
 }
+const BILIBILI_TRANSLATE_URL: &str = "https://index-translate.bilibili.com/v1/chat/completions";
+const BILIBILI_TRANSLATE_MODEL: &str = "Index-Translate-35B-A3B";
+const BILIBILI_TIMEOUT: Duration = Duration::from_secs(12);
+const BILIBILI_BATCH_MAX_ITEMS: usize = 20;
+const BILIBILI_BATCH_MAX_CHARS: usize = 2500;
 const MICROSOFT_URL: &str = "https://edge.microsoft.com/translate/translatetext";
 const YANDEX_FREE_URL: &str = "https://translate.yandex.net/api/v1/tr.json/translate";
 const DEEPL_FREE_URL: &str = "https://www2.deepl.com/jsonrpc";
@@ -43,6 +48,7 @@ const COOLDOWN_TTL: Duration = Duration::from_secs(300);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreeEngine {
     Auto,
+    Bilibili,
     Microsoft,
     Google,
     Google2,
@@ -53,6 +59,7 @@ pub enum FreeEngine {
 impl FreeEngine {
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
+            "bilibili" | "bili" | "index-translate" => Self::Bilibili,
             "microsoft" | "bing" | "edge" => Self::Microsoft,
             "google" => Self::Google,
             "google2" => Self::Google2,
@@ -65,6 +72,7 @@ impl FreeEngine {
     pub fn id(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::Bilibili => "bilibili",
             Self::Microsoft => "microsoft",
             Self::Google => "google",
             Self::Google2 => "google2",
@@ -396,6 +404,174 @@ async fn deepl_single(text: &str, tl: &str) -> Result<(String, String)> {
     Ok((translated, detected))
 }
 
+fn bilibili_target_label(tl: &str) -> &'static str {
+    match tl.trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh-hans" => "简体中文",
+        "zh-tw" | "zh-hk" | "zh-hant" => "繁体中文",
+        "en" | "en-us" | "en-gb" => "英文",
+        "ja" | "jp" => "日文",
+        "ko" | "kr" => "韩文",
+        "fr" => "法文",
+        "de" => "德文",
+        "es" => "西班牙文",
+        _ => "简体中文",
+    }
+}
+
+fn parse_bilibili_translations_json(raw: &str, expected: usize) -> Option<Vec<String>> {
+    let trimmed = raw.trim();
+    let unfenced = if trimmed.starts_with("```") {
+        let body = trimmed.trim_start_matches("```");
+        let body = body.strip_prefix("json").or_else(|| body.strip_prefix("JSON")).unwrap_or(body);
+        body.trim().trim_end_matches("```").trim()
+    } else {
+        trimmed
+    };
+    let slice = match (unfenced.find('{'), unfenced.rfind('}')) {
+        (Some(s), Some(e)) if e > s => &unfenced[s..=e],
+        _ => unfenced,
+    };
+    let v: Value = serde_json::from_str(slice).ok()?;
+    let arr = v.get("translations")?.as_array()?;
+    if arr.len() != expected {
+        return None;
+    }
+    let out: Vec<String> = arr
+        .iter()
+        .map(|item| item.as_str().unwrap_or("").trim().to_string())
+        .collect();
+    if out.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    Some(out)
+}
+
+async fn bilibili_chat(messages: Value, max_tokens: u32) -> Result<String> {
+    let body = json!({
+        "model": BILIBILI_TRANSLATE_MODEL,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": 0.1
+    });
+    let res = net::client()
+        .post(BILIBILI_TRANSLATE_URL)
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .timeout(BILIBILI_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| {
+            mark_endpoint_failed("bilibili");
+            e
+        })?;
+    if !res.status().is_success() {
+        mark_endpoint_failed("bilibili");
+        return Err(anyhow!("B 站免费翻译返回 {}", res.status().as_u16()));
+    }
+    let data: Value = res.json().await.map_err(|e| {
+        mark_endpoint_failed("bilibili");
+        e
+    })?;
+    let content = data["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if content.is_empty() {
+        mark_endpoint_failed("bilibili");
+        return Err(anyhow!("B 站免费翻译没有返回内容"));
+    }
+    clear_endpoint_cooldown("bilibili");
+    Ok(content)
+}
+
+async fn bilibili_single(text: &str, tl: &str) -> Result<(String, String)> {
+    let target = bilibili_target_label(tl);
+    let system_prompt = format!(
+        "你是专业科技与人文双语翻译，请将用户输入准确自然地翻译为{target}。\
+        保留行业公认的公司名、产品名、专有名词和常见缩写（如 LLMs、AI、a16z 等），不要把 LLMs 误译为法学硕士；\
+        只输出译文正文，不要加引号、前缀或解释。"
+    );
+    let out = bilibili_chat(
+        json!([
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": text }
+        ]),
+        512,
+    )
+    .await?;
+    Ok((out, String::new()))
+}
+
+async fn bilibili_batch(lines: &[String], tl: &str) -> Result<Vec<String>> {
+    if lines.is_empty() {
+        return Ok(vec![]);
+    }
+    if lines.len() == 1 {
+        let (t, _) = bilibili_single(&lines[0], tl).await?;
+        return Ok(vec![t]);
+    }
+    let target = bilibili_target_label(tl);
+    let system_prompt = format!(
+        "你是资深科技与人文双语编辑，请将输入数组中的每一条文本翻译为自然、准确、简洁的{target}：\n\
+        1. 保留行业公认或无通译的公司名、产品名、专有名词及缩写（如 LLMs、AI、a16z 等），严禁将 LLMs 误译为法学硕士；\n\
+        2. 不要加多余引号或解释，严格保持输入数组逐项 1:1 对应，不得合并或遗漏；\n\
+        3. 仅返回合法 JSON 对象：{{\"translations\": [\"译文1\", \"译文2\", ...]}}，长度与输入完全一致。"
+    );
+    let payload: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, s)| json!({ "i": i, "text": s }))
+        .collect();
+    let user_prompt = serde_json::to_string(&payload).unwrap_or_default();
+    let raw = bilibili_chat(
+        json!([
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]),
+        2048,
+    )
+    .await?;
+    parse_bilibili_translations_json(&raw, lines.len()).ok_or_else(|| {
+        mark_endpoint_failed("bilibili");
+        anyhow!("B 站免费翻译批量 JSON 格式不匹配")
+    })
+}
+
+async fn run_bilibili_lines(lines: &[String], tl: &str) -> Result<Vec<String>> {
+    let mut batches: Vec<Vec<String>> = Vec::new();
+    let mut cur = Vec::new();
+    let mut chars = 0usize;
+    for l in lines {
+        let len = l.chars().count();
+        if !cur.is_empty()
+            && (cur.len() >= BILIBILI_BATCH_MAX_ITEMS || chars + len > BILIBILI_BATCH_MAX_CHARS)
+        {
+            batches.push(std::mem::take(&mut cur));
+            chars = 0;
+        }
+        chars += len;
+        cur.push(l.clone());
+    }
+    if !cur.is_empty() {
+        batches.push(cur);
+    }
+    let tl_owned = tl.to_string();
+    let res: Vec<Result<Vec<String>>> = stream::iter(batches)
+        .map(|b| {
+            let t = tl_owned.clone();
+            async move { bilibili_batch(&b, &t).await }
+        })
+        .buffered(4)
+        .collect()
+        .await;
+    let mut out = Vec::with_capacity(lines.len());
+    for r in res {
+        out.extend(r?);
+    }
+    Ok(out)
+}
+
 fn chunk_array(lines: &[String]) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     let mut cur = Vec::new();
@@ -711,37 +887,50 @@ async fn run_deepl_lines(lines: &[String], tl: &str) -> Result<Vec<String>> {
 fn engine_order(engine: FreeEngine) -> &'static [FreeEngine] {
     match engine {
         FreeEngine::Auto => &[
+            FreeEngine::Bilibili,
             FreeEngine::Microsoft,
             FreeEngine::Google2,
             FreeEngine::Google,
             FreeEngine::Yandex,
             FreeEngine::Deepl,
         ],
+        FreeEngine::Bilibili => &[
+            FreeEngine::Bilibili,
+            FreeEngine::Microsoft,
+            FreeEngine::Google2,
+            FreeEngine::Google,
+            FreeEngine::Yandex,
+        ],
         FreeEngine::Microsoft => &[
             FreeEngine::Microsoft,
+            FreeEngine::Bilibili,
             FreeEngine::Google2,
             FreeEngine::Google,
             FreeEngine::Yandex,
         ],
         FreeEngine::Google => &[
             FreeEngine::Google,
+            FreeEngine::Bilibili,
             FreeEngine::Microsoft,
             FreeEngine::Google2,
             FreeEngine::Yandex,
         ],
         FreeEngine::Google2 => &[
             FreeEngine::Google2,
+            FreeEngine::Bilibili,
             FreeEngine::Microsoft,
             FreeEngine::Google,
             FreeEngine::Yandex,
         ],
         FreeEngine::Yandex => &[
             FreeEngine::Yandex,
+            FreeEngine::Bilibili,
             FreeEngine::Microsoft,
             FreeEngine::Google,
         ],
         FreeEngine::Deepl => &[
             FreeEngine::Deepl,
+            FreeEngine::Bilibili,
             FreeEngine::Microsoft,
             FreeEngine::Google,
         ],
@@ -750,6 +939,7 @@ fn engine_order(engine: FreeEngine) -> &'static [FreeEngine] {
 
 fn cooldown_key(engine: FreeEngine) -> Option<&'static str> {
     match engine {
+        FreeEngine::Bilibili => Some("bilibili"),
         FreeEngine::Microsoft => Some("microsoft"),
         FreeEngine::Google2 => Some("google2"),
         FreeEngine::Yandex => Some("yandex"),
@@ -783,6 +973,7 @@ pub async fn translate_lines_with_engine(
             }
         }
         let res = match candidate {
+            FreeEngine::Bilibili => run_bilibili_lines(lines, tl).await,
             FreeEngine::Microsoft => run_microsoft_lines(lines, tl).await,
             FreeEngine::Google2 => run_google2_lines(lines, tl).await,
             FreeEngine::Google | FreeEngine::Auto => run_google_lines(lines, tl, !explicit).await,
@@ -815,6 +1006,7 @@ pub async fn translate_single_with_engine(
             }
         }
         let res = match candidate {
+            FreeEngine::Bilibili => bilibili_single(text, tl).await,
             FreeEngine::Microsoft => microsoft_batch(&[text.to_string()], tl)
                 .await
                 .and_then(|mut v| v.pop().ok_or_else(|| anyhow!("微软翻译空返回"))),
@@ -862,12 +1054,21 @@ mod tests {
     }
     #[test]
     fn engine_parsing_supports_all_free_engines() {
+        assert_eq!(FreeEngine::parse("bilibili"), FreeEngine::Bilibili);
+        assert_eq!(FreeEngine::parse("bili"), FreeEngine::Bilibili);
         assert_eq!(FreeEngine::parse("microsoft"), FreeEngine::Microsoft);
         assert_eq!(FreeEngine::parse("google2"), FreeEngine::Google2);
         assert_eq!(FreeEngine::parse("google"), FreeEngine::Google);
         assert_eq!(FreeEngine::parse("yandex"), FreeEngine::Yandex);
         assert_eq!(FreeEngine::parse("deepl"), FreeEngine::Deepl);
         assert_eq!(FreeEngine::parse("auto"), FreeEngine::Auto);
+        assert_eq!(engine_order(FreeEngine::Auto)[0], FreeEngine::Bilibili);
+        let parsed = parse_bilibili_translations_json(
+            "```json\n{\"translations\": [\"松鼠会做而大语言模型不会的事\"]}\n```",
+            1,
+        )
+        .expect("should parse fenced json");
+        assert_eq!(parsed, vec!["松鼠会做而大语言模型不会的事"]);
         let k = google2_key();
         assert_eq!(k.len(), 39);
         assert!(k.as_bytes().starts_with(&[0x41, 0x49, 0x7a, 0x61]));

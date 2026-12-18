@@ -231,7 +231,8 @@ export async function syncWebDavNow(manual = true) {
           res.report.app.readingStateChangedLocal ||
           res.report.app.highlightsChangedLocal ||
           res.report.app.vocabChangedLocal ||
-          res.report.app.memoryChangedLocal)
+          res.report.app.memoryChangedLocal ||
+          res.report.app.settingsChangedLocal)
     );
     if (manual) {
       notify(`云同步完成：${res.report.summary}`);

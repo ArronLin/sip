@@ -8,6 +8,7 @@ import { computed, effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
+  invalidateTranslatedTitles,
   notify,
   sipSettings,
   unifiedSettings,
@@ -26,6 +27,13 @@ import {
   resolveFontFamily,
 } from "../utils/fonts";
 import { ArtRatio, ArtToggle } from "./ArtControls";
+import {
+  DEFAULT_GLOBAL_CLIP_SHORTCUT,
+  GLOBAL_CLIP_SHORTCUT_PRESETS,
+  formatShortcutLabel,
+  globalClipError,
+  globalClipRegistered,
+} from "../utils/globalClipper";
 import {
   Check,
   Columns2,
@@ -640,6 +648,7 @@ export function SettingsReadingSection() {
             {(
               [
                 ["auto", "智能切换"],
+                ["bilibili", "B 站翻译"],
                 ["microsoft", "微软翻译"],
                 ["google", "Google 翻译"],
                 ["google2", "Google2"],
@@ -655,7 +664,10 @@ export function SettingsReadingSection() {
                 onPress={() => {
                   void updateBookAppearance({ translateEngine: id });
                   if (id !== "ai") {
-                    void sipApi.saveSettings({ subcast: { freeTranslateEngine: id } }).catch(() => {});
+                    void sipApi
+                      .saveSettings({ subcast: { freeTranslateEngine: id } })
+                      .then(() => invalidateTranslatedTitles())
+                      .catch(() => {});
                   }
                 }}
               />
@@ -931,6 +943,97 @@ export function SettingsReadingSection() {
             onPress={() => void saveExportDirs()}
           />
         </View>
+      </View>
+
+      <View class="rounded-2xl border border-border bg-card p-4 gap-3.5">
+        <View class="gap-0.5">
+          <Text class="text-[13.5px] font-semibold text-foreground">心流加速与全局剪藏</Text>
+          <Text class="text-[11.5px] text-muted-foreground">
+            静默预热下两篇正文与双语，随时按快捷键后台收集剪贴板内容
+          </Text>
+        </View>
+
+        <View class="gap-1">
+          <ArtToggle
+            id="reading-prefetch-toggle"
+            label="零等待静默预热"
+            value={() => s().prefetchEnabled !== false}
+            change={(v) => void updateSipTypography({ prefetchEnabled: v })}
+          />
+          <Text class="text-[11px] text-muted-foreground">
+            停留当前篇时后台预取下 2 篇全文与首屏双语译文
+          </Text>
+        </View>
+
+        <View class="h-[1px] bg-border" />
+
+        <View class="gap-1">
+          <ArtToggle
+            id="reading-global-clip-toggle"
+            label="全局快捷键静默剪藏"
+            value={() => s().globalClipEnabled !== false}
+            change={(v) => void updateSipTypography({ globalClipEnabled: v })}
+          />
+          <Text class="text-[11px] text-muted-foreground">
+            复制任意网页、音视频或文本，在任意应用按快捷键后台收入 Sip
+          </Text>
+        </View>
+
+        <If when={s().globalClipEnabled !== false}>
+          <View class="gap-2 pl-0.5">
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-[11.5px] font-medium text-muted-foreground">触发快捷键</Text>
+              <Text
+                class={
+                  globalClipError()
+                    ? "text-[11px] text-red-500"
+                    : "text-[11px] text-muted-foreground"
+                }
+              >
+                {globalClipError()
+                  ? globalClipError()!
+                  : globalClipRegistered()
+                    ? `已生效 · ${formatShortcutLabel(globalClipRegistered()!)}`
+                    : "待生效"}
+              </Text>
+            </View>
+            <View class="flex-row flex-wrap gap-1.5">
+              <Each of={GLOBAL_CLIP_SHORTCUT_PRESETS}>
+                {(preset) => {
+                  const active = () =>
+                    (s().globalClipShortcut || DEFAULT_GLOBAL_CLIP_SHORTCUT).toLowerCase() ===
+                    preset().value;
+                  return (
+                    <View
+                      onPress={() =>
+                        void updateSipTypography({
+                          globalClipShortcut: preset().value,
+                        })
+                      }
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class={
+                        active()
+                          ? "rounded-lg border border-sip-accent bg-sip-accent/10 px-2.5 py-1"
+                          : "rounded-lg border border-border bg-sidebar px-2.5 py-1 hover:bg-accent"
+                      }
+                    >
+                      <Text
+                        class={
+                          active()
+                            ? "text-[11.5px] font-medium text-sip-accent"
+                            : "text-[11.5px] text-foreground"
+                        }
+                      >
+                        {preset().label}
+                      </Text>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+        </If>
       </View>
     </View>
   );

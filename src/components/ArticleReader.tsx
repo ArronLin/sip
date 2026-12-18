@@ -25,6 +25,7 @@ import {
 import { colorScheme } from "nsh";
 import { Menu } from "nsh/desktop";
 import { SelectionBar,selectionAction } from "./SelectionTools";
+import { FirstTouchQuickBar } from "./FirstTouchShowcase";
 import { TtsTransportBar } from "./TtsTransportBar";
 import { resolveActiveTtsProfile } from "../utils/ttsCatalog";
 import { sipTts } from "../utils/ttsController";
@@ -60,8 +61,11 @@ import {
   companionPrefs,
   deleteHighlightById,
   escapeDismissTick,
+  fulltextErrorById,
+  fulltextLoadingArticleId,
   hasAiReady,
   highlights,
+  hydrateArticleFulltext,
   INSPECTOR_DEFAULT_WIDTH,
   INSPECTOR_MIN_WIDTH,
   inspectorTab,
@@ -74,6 +78,7 @@ import {
   openSettingsPage,
   findSubscribedChannelForPreview,
   previewSession,
+  activeChannel,
   selectChannel,
   resetTypographyScope,
   returnFromPreview,
@@ -82,6 +87,10 @@ import {
   sidebarVisible,
   sipSettings,
   openArticleFromCommand,
+  openEpisodeFromCommand,
+  openHighlightFromCommand,
+  pendingChatFocus,
+  requestChatFocus,
   subscribeSmart,
   tryPromptSocialLogin,
   toggleArticleBookmark,
@@ -97,6 +106,15 @@ import {
   resolveEnglishFontSize,
   resolveFontFamily,
 } from "../utils/fonts";
+import {
+  isWebArticleEligibleForFulltext,
+  needsFulltextEnrichment,
+  visibleArticleTextLength,
+} from "../utils/articleFulltext";
+import {
+  getPrefetchedBilingual,
+  mergePrefetchedBilingual,
+} from "../utils/articlePrefetch";
 import { formatDuration, formatRelativeTime } from "../utils/format";
 import {
   type BilingualMode,
@@ -136,6 +154,7 @@ import {
   stripHighlightColorTag,
 } from "../utils/textHighlights";
 import { ARTICLE_PROMPTS, AiChatEmptyIntro, AiStreamCaret } from "./AiChatEmptyIntro";
+import { AmbientRecallPill, AmbientRecallSection } from "./AmbientRecallCards";
 import { AiArtifactMessage } from "./AiArtifactCard";
 import {
   AiAnswerActionBar,
@@ -145,12 +164,14 @@ import {
   AiThinkingPill,
   AiUnifiedComposer,
   buildDiagramPromptFromAnswer,
+  createChatAutoScroll,
   extractAnswerSources,
   detectImageIntent,
   parseImageCommand,
   type AiComposerMode,
   type ImageAspectRatio,
 } from "./AiChatPrimitives";
+import { AiUserMessageBubble } from "./AiUserMessageBubble";
 import { expandSlashQuickPrompt } from "../utils/quickPrompts";
 import { useChatImageGen } from "../utils/useChatImageGen";
 import { useChatVideoGen } from "../utils/useChatVideoGen";
@@ -407,7 +428,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     ambientConnections.set([]);
     expandedQuoteId.set(null);
     bilingualReqId++;
-    bilingualMap.set({});
+    bilingualMap.set(art?.id ? (getPrefetchedBilingual(art.id) ?? {}) : {});
     bilingualBusy.set(false);
     bilingualError.set(null);
     quotedZhMap.set({});
@@ -731,6 +752,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
         });
         if (Object.keys(nextMap).length > 0) {
           bilingualMap.update((prev) => ({ ...prev, ...nextMap }));
+          mergePrefetchedBilingual(targetId, nextMap);
         }
         if (nextQ) {
           quotedZhMap.update((prev) => ({ ...prev, [qText]: nextQ! }));
@@ -869,27 +891,80 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   const aiChatMode = signal<AiComposerMode>("ask");
   const jumpedArticleTurnIdx = signal<number | null>(null);
   const articleTurnRefs = new Map<number, ViewRef>();
+  const articleChatScroll = createChatAutoScroll();
   let articleJumpTimer: ReturnType<typeof setTimeout> | null = null;
   cleanup(() => {
     if (articleJumpTimer) clearTimeout(articleJumpTimer);
+    articleChatScroll.dispose();
+  });
+
+  effect(() => {
+    const visible = inspectorVisible() && inspectorTab() === "ai";
+    const aid = activeArticle()?.id ?? "";
+    if (!visible || !aid) return;
+    articleChatScroll.scrollToBottom(false, true);
+  });
+
+  let prevArticleTurnCount = 0;
+  effect(() => {
+    const visible = inspectorVisible() && inspectorTab() === "ai";
+    const count = articleChat().length;
+    const busy = articleChatBusy();
+    if (!visible) {
+      prevArticleTurnCount = count;
+      return;
+    }
+    if (busy || count > prevArticleTurnCount) {
+      articleChatScroll.scrollToBottom(true, true);
+    }
+    prevArticleTurnCount = count;
+  });
+
+  effect(() => {
+    const stream = articleChatStream();
+    if (
+      inspectorVisible() &&
+      inspectorTab() === "ai" &&
+      stream &&
+      stream.articleId === activeArticle()?.id &&
+      stream.text.length > 0
+    ) {
+      articleChatScroll.followIfPinned(false);
+    }
   });
   const aiDrawingTurnIdx = signal<number | null>(null);
   const articleImageGen = useChatImageGen(() => `article:${activeArticle()?.id ?? ""}`);
   const articleVideoGen = useChatVideoGen(() => `article:${activeArticle()?.id ?? ""}`);
-  const pendingArticleVideoReplies = new Map<
-    string,
-    Array<{ role: "assistant"; content: string; model: string; createdAt: number }>
-  >();
 
   effect(() => {
     const aid = activeArticle()?.id;
-    if (!aid) return;
-    const queued = pendingArticleVideoReplies.get(aid);
-    if (queued && queued.length > 0) {
-      pendingArticleVideoReplies.delete(aid);
-      articleChat.update((list) => [...list, ...queued]);
+    const focus = pendingChatFocus();
+    if (!aid || !focus) return;
+    if (focus === `article:${aid}`) {
+      inspectorVisible.set(true);
+      inspectorTab.set("ai");
+      pendingChatFocus.set(null);
     }
   });
+
+  function appendPersistedArticleTurn(
+    originArticleId: string,
+    turn: { role: "user" | "assistant"; content: string; model?: string; createdAt?: number }
+  ) {
+    const createdAt = turn.createdAt ?? Date.now();
+    const fullTurn = { ...turn, createdAt };
+    if (activeArticle()?.id === originArticleId) {
+      articleChat.update((list) => [...list, fullTurn]);
+    }
+    if (originArticleId) {
+      void sipApi
+        .appendChatTurns({
+          targetKey: `article:${originArticleId}`,
+          turns: [fullTurn],
+        })
+        .catch(() => {});
+    }
+  }
 
   async function runArticleVideoGen(
     promptText: string,
@@ -901,10 +976,10 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     const art = activeArticle();
     const originArticleId = art?.id ?? "";
     const targetKey = `article:${originArticleId}`;
-    articleChat.update((list) => [
-      ...list,
-      { role: "user", content: displayUserLabel || `/视频 ${cleanPrompt}`, createdAt: Date.now() },
-    ]);
+    appendPersistedArticleTurn(originArticleId, {
+      role: "user",
+      content: displayUserLabel || `/视频 ${cleanPrompt}`,
+    });
     const images: Array<{ url: string; caption?: string }> = [];
     if (art?.image) images.push({ url: art.image, caption: displayTitle() });
     await articleVideoGen.start({
@@ -919,6 +994,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
       sourceJobId: extra?.sourceJobId,
       refineInstruction: extra?.refineInstruction,
       onOpen: () => {
+        if (originArticleId) requestChatFocus(`article:${originArticleId}`);
         inspectorVisible.set(true);
         inspectorTab.set("ai");
         if (originArticleId && activeArticle()?.id !== originArticleId) {
@@ -926,22 +1002,18 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
         }
       },
       onSuccess: (markdown, modelLabel) => {
-        const turn = { role: "assistant" as const, content: markdown, model: modelLabel, createdAt: Date.now() };
-        if (activeArticle()?.id === originArticleId) {
-          articleChat.update((list) => [...list, turn]);
-        } else if (originArticleId) {
-          const prev = pendingArticleVideoReplies.get(originArticleId) ?? [];
-          pendingArticleVideoReplies.set(originArticleId, [...prev, turn]);
-        }
+        appendPersistedArticleTurn(originArticleId, {
+          role: "assistant",
+          content: markdown,
+          model: modelLabel,
+        });
       },
       onError: (errMd) => {
-        const turn = { role: "assistant" as const, content: errMd, model: "VideoGen", createdAt: Date.now() };
-        if (activeArticle()?.id === originArticleId) {
-          articleChat.update((list) => [...list, turn]);
-        } else if (originArticleId) {
-          const prev = pendingArticleVideoReplies.get(originArticleId) ?? [];
-          pendingArticleVideoReplies.set(originArticleId, [...prev, turn]);
-        }
+        appendPersistedArticleTurn(originArticleId, {
+          role: "assistant",
+          content: errMd,
+          model: "VideoGen",
+        });
       },
     });
   }
@@ -959,11 +1031,10 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     const originArticleId = art?.id ?? "";
     const targetKey = `article:${originArticleId}`;
     if (turnIdx !== undefined) aiDrawingTurnIdx.set(turnIdx);
-    const now = Date.now();
-    articleChat.update((list) => [
-      ...list,
-      { role: "user", content: displayUserLabel || `/画图 ${promptText}`, createdAt: now },
-    ]);
+    appendPersistedArticleTurn(originArticleId, {
+      role: "user",
+      content: displayUserLabel || `/画图 ${promptText}`,
+    });
     try {
       await articleImageGen.start({
         targetKey,
@@ -974,6 +1045,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
         kindLabel: "文章",
         aspectRatio: overrideRatio,
         onOpen: () => {
+          if (originArticleId) requestChatFocus(`article:${originArticleId}`);
           inspectorVisible.set(true);
           inspectorTab.set("ai");
           if (originArticleId && activeArticle()?.id !== originArticleId) {
@@ -981,22 +1053,18 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
           }
         },
         onSuccess: (markdown, modelLabel) => {
-          const turn = { role: "assistant" as const, content: markdown, model: modelLabel, createdAt: Date.now() };
-          if (activeArticle()?.id === originArticleId) {
-            articleChat.update((list) => [...list, turn]);
-          } else if (originArticleId) {
-            const prev = pendingArticleVideoReplies.get(originArticleId) ?? [];
-            pendingArticleVideoReplies.set(originArticleId, [...prev, turn]);
-          }
+          appendPersistedArticleTurn(originArticleId, {
+            role: "assistant",
+            content: markdown,
+            model: modelLabel,
+          });
         },
         onError: (errMd) => {
-          const turn = { role: "assistant" as const, content: errMd, model: "ImageGen", createdAt: Date.now() };
-          if (activeArticle()?.id === originArticleId) {
-            articleChat.update((list) => [...list, turn]);
-          } else if (originArticleId) {
-            const prev = pendingArticleVideoReplies.get(originArticleId) ?? [];
-            pendingArticleVideoReplies.set(originArticleId, [...prev, turn]);
-          }
+          appendPersistedArticleTurn(originArticleId, {
+            role: "assistant",
+            content: errMd,
+            model: "ImageGen",
+          });
         },
       });
     } finally {
@@ -1084,17 +1152,18 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
       <View
         onPress={() => articleVersion.set(props.id)}
         role="button"
+        style={{ cursor: "pointer", height: 24 }}
         class={
           active()
-            ? "rounded-md bg-white dark:bg-[#272623] px-2.5 py-1 border border-border"
-            : "rounded-md border border-transparent px-2.5 py-1 hover:bg-[#ECEAE5]/70 dark:hover:bg-[#232220]"
+            ? "justify-center rounded-md bg-background px-2.5 shadow-xs"
+            : "justify-center rounded-md px-2.5 hover:bg-background/50 active:opacity-75"
         }
       >
         <Text
           class={
             active()
               ? "text-[12px] font-medium text-foreground"
-              : "text-[12px] text-muted-foreground"
+              : "text-[12px] font-medium text-muted-foreground"
           }
         >
           {props.label}
@@ -1168,6 +1237,36 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     inspectorVisible.set(true);
     inspectorTab.set("ai");
     void submitAiQuestion(`请帮我深入解读并延伸这段原文：\n「${quote.slice(0, 600)}」`);
+  }
+
+  function openAmbientSource(conn: AmbientConnection) {
+    const kind = (conn.sourceKind || "").toLowerCase();
+    if (kind === "media" || kind === "episode" || kind === "podcast" || kind === "video") {
+      if (conn.sourceId) {
+        void openEpisodeFromCommand(conn.sourceId);
+        return;
+      }
+    }
+    if (kind === "article" || kind === "rss" || kind === "social" || kind === "obsidian") {
+      if (conn.sourceId) {
+        void openArticleFromCommand(conn.sourceId, kind);
+        return;
+      }
+    }
+    if (conn.highlightId) {
+      void openHighlightFromCommand(conn.highlightId, conn.sourceTitle || "");
+    }
+  }
+
+  function compareAmbientWithAi(conn: AmbientConnection) {
+    const quote = (conn.quoteOrig || conn.quoteZh || "").trim().slice(0, 420);
+    const notePart = conn.note?.trim() ? `\n我当时的想法：「${conn.note.trim().slice(0, 200)}」` : "";
+    const timePart = conn.timeLabel?.trim() ? `（${conn.timeLabel.trim()}）` : "";
+    inspectorVisible.set(true);
+    inspectorTab.set("ai");
+    void submitAiQuestion(
+      `结合我之前在《${conn.sourceTitle || "历史笔记"}》${timePart}留下的这条历史摘录：\n「${quote}」${notePart}\n\n请对比它与当前这篇文章的观点：有哪些呼应、补充或分歧？给我 2-3 条有启发性的洞察。`
+    );
   }
 
   function handleSelectionChange(e: { text: string; start?: number | null; dragging: boolean; pageBounds?: Bounds | null }) {
@@ -1513,6 +1612,13 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
 
               {/* Control 4: Expand Right AI Assistant (shown ONLY when right column is collapsed; close button lives inside right column!) */}
               <If when={!inspectorVisible()}>
+                <AmbientRecallPill
+                  connections={ambientConnections}
+                  onOpen={() => {
+                    inspectorVisible.set(true);
+                    inspectorTab.set("notes");
+                  }}
+                />
                 <View
                   onPress={() => inspectorVisible.set(true)}
                   role="button"
@@ -1598,6 +1704,35 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
               </Text>
             </View>
             <View class="my-1 border-t border-border" />
+            <If when={isWebArticleEligibleForFulltext(activeArticle())}>
+              <View
+                testID="article-menu-fetch-fulltext"
+                onPress={async () => {
+                  const art = activeArticle();
+                  if (!art || fulltextLoadingArticleId() === art.id) return;
+                  moreOpen.set(false);
+                  articleVersion.set("original");
+                  await hydrateArticleFulltext(art, { force: true });
+                }}
+                role="button"
+                style={{
+                  cursor: fulltextLoadingArticleId() === activeArticle()?.id ? "default" : "pointer",
+                }}
+                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
+              >
+                <If
+                  when={fulltextLoadingArticleId() === activeArticle()?.id}
+                  else={<Ico icon={RefreshCw} size={13} class="text-muted-foreground" />}
+                >
+                  <SipSpinner size={13} color={SIP_ACCENT.mark} />
+                </If>
+                <Text class="text-[12px] text-foreground">
+                  {fulltextLoadingArticleId() === activeArticle()?.id
+                    ? "正在抓取原文全文…"
+                    : "抓取原文全文"}
+                </Text>
+              </View>
+            </If>
             <View
               onPress={() => {
                 moreOpen.set(false);
@@ -1830,6 +1965,11 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
             }}
           />
         </View>
+      </If>
+
+      {/* Quiet dismissible first-touch showcase bar on the default curated stream */}
+      <If when={activeChannel().mode === "qiaomu" && !previewSession() && !props.hideSidebarToggle}>
+        <FirstTouchQuickBar />
       </If>
 
       {/* Unified Zero-Jitter Article Read-Aloud Bar */}
@@ -2265,7 +2405,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                     articleLoading() &&
                     !art().rewriteBody &&
                     !art().translationMd &&
-                    (!art().contentHtml || art().contentHtml!.length < 180)
+                    visibleArticleTextLength(art().contentHtml) < 120
                   }
                   else={
                     <If
@@ -2349,6 +2489,59 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   }
                 >
                   <SipArticleSkeleton />
+                </If>
+
+                {/* Auto-Fulltext Hydration Progress & Manual Recovery Strip (RSS / Briefing / Qiaomu) */}
+                <If
+                  when={
+                    articleVersion() === "original" &&
+                    fulltextLoadingArticleId() === art().id
+                  }
+                >
+                  <View
+                    testID="article-fulltext-loading-banner"
+                    class="flex-row items-center gap-2.5 rounded-xl border border-border bg-muted/60 px-4 py-2.5"
+                  >
+                    <SipSpinner size={13} color={SIP_ACCENT.mark} />
+                    <Text class="text-[12.5px] text-muted-foreground">
+                      正在从原网页提取完整正文…
+                    </Text>
+                  </View>
+                </If>
+                <If
+                  when={
+                    articleVersion() === "original" &&
+                    fulltextLoadingArticleId() !== art().id &&
+                    isWebArticleEligibleForFulltext(art()) &&
+                    (needsFulltextEnrichment(art()) || Boolean(fulltextErrorById()[art().id]))
+                  }
+                >
+                  <View
+                    testID="article-fulltext-banner"
+                    class="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-muted/60 px-4 py-3"
+                  >
+                    <Text class="text-[12.5px] text-muted-foreground flex-1">
+                      {fulltextErrorById()[art().id] ||
+                        "当前订阅源仅提供了封面图或简短摘要，可尝试提取原网页完整正文。"}
+                    </Text>
+                    <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                      <SipButton
+                        size="xs"
+                        variant="primary"
+                        icon={RefreshCw}
+                        label={fulltextErrorById()[art().id] ? "重试提取" : "抓取原文全文"}
+                        testID="article-fetch-fulltext-btn"
+                        onPress={() => void hydrateArticleFulltext(art(), { force: true })}
+                      />
+                      <SipButton
+                        size="xs"
+                        variant="secondary"
+                        icon={ExternalLink}
+                        label="打开原文"
+                        onPress={() => void openUrl(art().link)}
+                      />
+                    </View>
+                  </View>
                 </If>
 
                 {/* Weibo Truncated Longtext Expand Card (when auto-hydration failed or needs login) */}
@@ -2596,16 +2789,16 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                         <If when={Boolean(q)}>
                           <View
                             testID="social-quote-card"
-                            class="rounded-2xl border border-[#E8E4DC] dark:border-[#2C2A26] bg-[#F6F4EE] dark:bg-[#1A1916] p-4 gap-2.5"
+                            class="rounded-xl border border-border bg-sidebar p-4 gap-2.5"
                           >
                             <View class="flex-row items-center justify-between gap-2">
                               <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
-                                <View class="rounded bg-[#EAE6DC] dark:bg-[#2B2924] px-1.5 py-0.5" style={{ flexShrink: 0 }}>
-                                  <Text class="text-[10px] font-medium text-[#6B6760] dark:text-[#B5B0A6]">
+                                <View class="rounded bg-muted px-1.5 py-0.5" style={{ flexShrink: 0 }}>
+                                  <Text class="text-[10.5px] font-medium text-muted-foreground">
                                     引用原帖
                                   </Text>
                                 </View>
-                                <Text class="line-clamp-1 text-[12.5px] font-semibold text-[#2E2C28] dark:text-[#EAE5DC]">
+                                <Text class="line-clamp-1 text-[12.5px] font-semibold text-foreground">
                                   {q!.author}
                                 </Text>
                                 <If when={Boolean(q!.handle)}>
@@ -2624,7 +2817,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                                       cursor: hydratingWeibo() ? "default" : "pointer",
                                       opacity: hydratingWeibo() ? 0.72 : 1,
                                     }}
-                                    class="flex-row items-center gap-1 rounded-md bg-white/80 dark:bg-[#252420] border border-[#E2DDD3] dark:border-[#34312C] px-2 py-0.5 hover:opacity-85 active:opacity-75"
+                                    class="flex-row items-center gap-1 rounded-md bg-background border border-border px-2 py-0.5 hover:bg-accent active:opacity-75"
                                   >
                                     <If when={hydratingWeibo()}>
                                       <SipSpinner size={10} color={SIP_ACCENT.mark} />
@@ -2642,7 +2835,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                                     }
                                     role="button"
                                     style={{ cursor: "pointer" }}
-                                    class="rounded-md bg-white/80 dark:bg-[#252420] border border-[#E2DDD3] dark:border-[#34312C] px-2 py-0.5 hover:opacity-85 active:opacity-75"
+                                    class="rounded-md bg-background border border-border px-2 py-0.5 hover:bg-accent active:opacity-75"
                                   >
                                     <Text class="text-[11px] font-medium text-sip-accent">
                                       {qExpanded ? "收起引用" : `展开（${q!.text.length}字）`}
@@ -2654,7 +2847,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                                     onPress={() => void openUrl(q!.url!)}
                                     role="button"
                                     style={{ cursor: "pointer" }}
-                                    class="flex-row items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                                    class="flex-row items-center gap-0.5 rounded-md px-1.5 py-0.5 hover:bg-accent active:opacity-75"
                                   >
                                     <Text class="text-[11px] text-muted-foreground">原帖</Text>
                                     <Ico icon={ExternalLink} size={10} class="text-muted-foreground" />
@@ -2667,8 +2860,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                               <Text
                                 class={
                                   qLong && !qExpanded
-                                    ? "line-clamp-3 text-[13.5px] leading-[21px] text-[#57534D] dark:text-[#B5B0A6]"
-                                    : "text-[13.5px] leading-[22px] text-[#45423D] dark:text-[#CEC9C0]"
+                                    ? "line-clamp-3 text-[13.5px] leading-[21px] text-muted-foreground"
+                                    : "text-[13.5px] leading-[22px] text-foreground/85"
                                 }
                               >
                                 {q!.text}
@@ -2676,7 +2869,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                             </If>
 
                             <If when={Boolean(qZh) && bilingualMode() !== "orig"}>
-                              <View class="rounded-xl bg-white/75 dark:bg-[#23221E] border border-[#E6E2D8] dark:border-[#32302B] px-3 py-2 gap-0.5">
+                              <View class="pt-2 border-t border-border/60 gap-0.5">
                                 <Text class="text-[10.5px] font-medium text-sip-accent">
                                   引用译文
                                 </Text>
@@ -3053,13 +3246,19 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   }
                   activeIndex={() => jumpedArticleTurnIdx()}
                   onJump={(turnIdx) => {
+                    articleChatScroll.pauseForJump();
                     jumpedArticleTurnIdx.set(turnIdx);
                     articleTurnRefs.get(turnIdx)?.reveal({ vertical: "start", animated: true });
                     if (articleJumpTimer) clearTimeout(articleJumpTimer);
                     articleJumpTimer = setTimeout(() => jumpedArticleTurnIdx.set(null), 1600);
                   }}
                 />
-                <Scroll class="flex-1" contentClass="p-3.5 gap-3">
+                <Scroll
+                  class="flex-1"
+                  contentClass="p-3.5 gap-3"
+                  onScroll={articleChatScroll.onScroll}
+                  onScrollDragStart={articleChatScroll.onScrollDragStart}
+                >
                   <If
                     when={
                       articleChat().length > 0 ||
@@ -3078,21 +3277,40 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                                 连接 AI 模型开始提问
                               </Text>
                               <Text class="text-[12px] text-muted-foreground leading-[19px]">
-                                配置 DeepSeek / OpenAI / Anthropic 或本机 Coding Agent 后，即可随时就文章内容流式对话。
+                                免费双语翻译、Edge 神经朗读与离线查词已开箱可用。连接 DeepSeek / Gemini / OpenAI 或本机 Coding Agent 后，即可就文章内容实时深聊。
                               </Text>
                             </View>
-                            <SipButton
-                              label="去配置 AI 模型"
-                              size="sm"
-                              variant="primary"
-                              onPress={() => openSettingsPage("ai")}
-                            />
+                            <View class="flex-row items-center gap-2 flex-wrap">
+                              <SipButton
+                                label="去配置 AI 模型"
+                                size="sm"
+                                variant="primary"
+                                onPress={() => openSettingsPage("ai")}
+                              />
+                              <SipButton
+                                label="先看精读示范"
+                                size="sm"
+                                variant="secondary"
+                                onPress={() =>
+                                  void import("../store/firstTouch").then((m) =>
+                                    m.openShowcasePodcast("zhangxiaojun")
+                                  )
+                                }
+                              />
+                            </View>
                           </View>
                         }
                       >
                         <AiChatEmptyIntro
                           kind="article"
+                          disabled={() => Boolean(articleChatBusy() || articleVideoGen.busy())}
                           onSelect={(prompt) => void submitAiQuestion(prompt)}
+                          onGenerateVideo={() =>
+                            void runArticleVideoGen(
+                              `请直接基于《${displayTitle()}》这篇文章的原文核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦原文主旨、关键论据与启发，不要只复述简短对话回复）。`,
+                              "根据原文生成讲解视频"
+                            )
+                          }
                         />
                       </If>
                     }
@@ -3106,10 +3324,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                           }}
                           class={
                             turn().role === "user"
-                              ? jumpedArticleTurnIdx() === idx()
-                                ? "rounded-2xl bg-primary border border-sip-dot px-3.5 py-2.5 self-end max-w-[88%]"
-                                : "rounded-2xl bg-primary border border-transparent px-3.5 py-2.5 self-end max-w-[88%]"
-                              : "rounded-2xl border border-border bg-card px-3.5 py-3"
+                              ? "self-stretch"
+                              : "self-stretch px-1 py-1.5 gap-1.5"
                           }
                         >
                           <If
@@ -3211,9 +3427,16 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                               </View>
                             }
                           >
-                            <Text class="text-[13px] leading-[20px] text-primary-foreground">
-                              {turn().content}
-                            </Text>
+                            <AiUserMessageBubble
+                              content={() => turn().content}
+                              jumped={() => jumpedArticleTurnIdx() === idx()}
+                              fontSize={() => companionPrefs().chatFontSize}
+                              lineHeight={() =>
+                                Math.round(
+                                  companionPrefs().chatFontSize * companionPrefs().chatLineHeight
+                                )
+                              }
+                            />
                           </If>
                         </View>
                       )}
@@ -3235,7 +3458,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                         />
                       }
                     >
-                      <View class="rounded-2xl border border-border bg-card px-3.5 py-3">
+                      <View class="self-stretch px-1 py-1.5 gap-1.5">
                         <AiArtifactMessage
                           markdown={() => articleChatStream()?.text ?? ""}
                           streaming={() => true}
@@ -3306,6 +3529,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                       onPick={(p) => void submitAiQuestion(p)}
                     />
                   </If>
+                  <View ref={articleChatScroll.bottomRef} style={{ height: 1 }} />
                 </Scroll>
 
                 <If when={articleVideoGen.popoverOpen()}>
@@ -3538,60 +3762,13 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   </Each>
                 </If>
 
-                {/* Ambient Connections: Cross-Modal Historical Highlights Surfaced While Reading */}
-                <If when={ambientConnections().length > 0}>
-                  <View class="pt-2 border-t border-border gap-2">
-                    <View class="flex-row items-center justify-between">
-                      <Text class="text-[11.5px] font-semibold text-muted-foreground">
-                        相关笔记 ({ambientConnections().length})
-                      </Text>
-                      <Text class="text-[10px] text-muted-foreground">来自你的笔记</Text>
-                    </View>
-                    <Each of={ambientConnections()}>
-                      {(conn) => (
-                        <View class="rounded-xl border border-border bg-card p-3 gap-1.5">
-                          <View class="flex-row items-center justify-between gap-2">
-                            <Text class="text-[11px] font-medium text-[#615D56] dark:text-muted-foreground line-clamp-1 flex-1">
-                              {conn().sourceTitle}
-                            </Text>
-                            <Text class="text-[10px] font-mono text-sip-accent">
-                              {Math.round(conn().score)}%
-                            </Text>
-                          </View>
-                          <Text class="text-[12px] leading-[18.5px] text-foreground line-clamp-4">
-                            {conn().quoteOrig || conn().quoteZh}
-                          </Text>
-                          <View class="flex-row items-center justify-between gap-1 pt-0.5">
-                            <View class="flex-row flex-wrap gap-1 flex-1">
-                              <Each of={conn().matchedTerms.slice(0, 3)}>
-                                {(term) => (
-                                  <View class="rounded bg-muted px-1.5 py-0.5">
-                                    <Text class="text-[9.5px] text-muted-foreground">
-                                      {term()}
-                                    </Text>
-                                  </View>
-                                )}
-                              </Each>
-                            </View>
-                            <View
-                              onPress={() => {
-                                void Clipboard.write({
-                                  text: `${conn().quoteOrig}\n—— ${conn().sourceTitle}`,
-                                });
-                                notify("已复制关联历史摘录");
-                              }}
-                              role="button"
-                              style={{ cursor: "pointer" }}
-                              class="p-1 rounded hover:bg-accent"
-                            >
-                              <Ico icon={Copy} size={11} class="text-muted-foreground" />
-                            </View>
-                          </View>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </If>
+                {/* Ambient Connections: Active Recall ("记忆闪电") */}
+                <AmbientRecallSection
+                  connections={ambientConnections}
+                  onOpenSource={openAmbientSource}
+                  onCompareWithAi={compareAmbientWithAi}
+                  onCopied={() => notify("已带出处复制历史摘录")}
+                />
 
                 <If
                   when={noteComposerOpen()}

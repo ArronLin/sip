@@ -42,6 +42,8 @@ pub struct QiaomuSource {
     #[serde(default)]
     pub group_name: String,
     pub category: String,
+    #[serde(default)]
+    pub description: String,
     pub site_url: Option<String>,
     pub enabled: bool,
     #[serde(default = "default_true")]
@@ -186,7 +188,6 @@ pub struct HighlightItem {
 
 fn default_true() -> bool { true }
 fn default_feed_kind() -> String { "rss".to_string() }
-fn default_rsshub_base() -> String { "https://rsshub.app".to_string() }
 fn default_rss_origin() -> String { "https://rss.qiaomu.ai".to_string() }
 fn default_hn_origin() -> String { "https://hn.qiaomu.ai".to_string() }
 fn default_hn_source_mode() -> String { "hybrid".to_string() }
@@ -245,8 +246,6 @@ pub struct SipSettings {
     pub show_stats: bool,
     #[serde(default = "default_social_view_mode")]
     pub social_view_mode: String,
-    #[serde(default = "default_rsshub_base")]
-    pub rsshub_base_url: String,
     #[serde(default)]
     pub wechat_bridge_base_url: String,
     // Customizable Stream List Display
@@ -343,9 +342,25 @@ pub struct SipSettings {
     #[serde(default)]
     pub sidebar_pinned_keys: Vec<String>,
     #[serde(default)]
+    pub card_aspect_ratio: Option<String>,
+    #[serde(default)]
+    pub card_brand_mode: Option<String>,
+    #[serde(default)]
+    pub card_brand_text: String,
+    #[serde(default)]
     pub ai_memory_markdown: String,
     #[serde(default)]
     pub dismissed_tips: Vec<String>,
+    #[serde(default = "default_true")]
+    pub prefetch_enabled: bool,
+    #[serde(default = "default_true")]
+    pub global_clip_enabled: bool,
+    #[serde(default = "default_global_clip_shortcut")]
+    pub global_clip_shortcut: String,
+}
+
+fn default_global_clip_shortcut() -> String {
+    "alt+shift+s".to_string()
 }
 
 impl Default for SipSettings {
@@ -364,7 +379,6 @@ impl Default for SipSettings {
             show_social: true,
             show_stats: true,
             social_view_mode: default_social_view_mode(),
-            rsshub_base_url: default_rsshub_base(),
             wechat_bridge_base_url: String::new(),
             list_density: default_list_density(),
             show_thumbnails: true,
@@ -410,8 +424,14 @@ impl Default for SipSettings {
             stream_sort_mode: default_stream_sort_mode(),
             sidebar_expanded_folders: Vec::new(),
             sidebar_pinned_keys: Vec::new(),
+            card_aspect_ratio: None,
+            card_brand_mode: None,
+            card_brand_text: String::new(),
             ai_memory_markdown: String::new(),
             dismissed_tips: Vec::new(),
+            prefetch_enabled: true,
+            global_clip_enabled: true,
+            global_clip_shortcut: default_global_clip_shortcut(),
         }
     }
 }
@@ -949,15 +969,21 @@ impl RssDb {
     }
 
     pub fn save_sip_settings(&self, s: &SipSettings) -> Result<()> {
-        let prev_memory = self.get_sip_settings().ai_memory_markdown;
+        let prev = self.get_sip_settings();
         let json = serde_json::to_string(s)?;
         self.conn.execute(
             "INSERT INTO kv_settings(key, value) VALUES('sip_settings', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
         )?;
-        if s.ai_memory_markdown != prev_memory {
-            let now = chrono::Utc::now().timestamp_millis();
+        let now = chrono::Utc::now().timestamp_millis();
+        // 仅在云同步白名单字段真实变化（或尚无时间戳）时刷新 sip_settings_updated_at，避免本机布局/主题调整污染云同步时间戳
+        let synced_changed = crate::app_sync::synced_settings_changed(&prev, s)
+            || self.get_kv("sip_settings_updated_at").is_none();
+        if synced_changed {
+            let _ = self.set_kv("sip_settings_updated_at", &now.to_string());
+        }
+        if s.ai_memory_markdown != prev.ai_memory_markdown {
             let _ = self.set_kv("ai_memory_updated_at", &now.to_string());
         }
         Ok(())
@@ -1074,13 +1100,17 @@ impl RssDb {
              ORDER BY q.divider, display_name",
         )?;
         let rows = stmt.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let original_name: String = r.get(2)?;
+            let description = crate::discovery::lookup_qiaomu_source_description(&id, &original_name);
             Ok(QiaomuSource {
-                id: r.get(0)?,
+                id,
                 name: r.get(1)?,
-                original_name: r.get(2)?,
+                original_name,
                 custom_name: r.get(3)?,
                 group_name: r.get(4)?,
                 category: r.get(5)?,
+                description,
                 site_url: r.get(6)?,
                 enabled: r.get::<_, i32>(7)? != 0,
                 subscribed: r.get::<_, i32>(8)? != 0,
@@ -1768,13 +1798,29 @@ impl RssDb {
                       AND COALESCE(excluded.social_meta_json, '') LIKE '%\"truncated\":true%'
                       AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
                      THEN articles.title
+                     WHEN (articles.id LIKE 'social:x:%' OR articles.id LIKE 'x:%')
+                      AND COALESCE(articles.content_html, '') LIKE '%x-article-body%'
+                      AND COALESCE(excluded.content_html, '') NOT LIKE '%x-article-body%'
+                      AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
+                     THEN articles.title
                      ELSE excluded.title
                    END,
-                   title_zh = COALESCE(excluded.title_zh, articles.title_zh),
+                   title_zh = CASE
+                     WHEN (articles.id LIKE 'social:x:%' OR articles.id LIKE 'x:%')
+                      AND COALESCE(excluded.content_html, '') LIKE '%x-article-body%'
+                      AND COALESCE(articles.content_html, '') NOT LIKE '%x-article-body%'
+                     THEN excluded.title_zh
+                     ELSE COALESCE(excluded.title_zh, articles.title_zh)
+                   END,
                    summary = CASE
                      WHEN articles.id LIKE 'social:wb:%'
                       AND COALESCE(articles.social_meta_json, '') NOT LIKE '%\"truncated\":true%'
                       AND COALESCE(excluded.social_meta_json, '') LIKE '%\"truncated\":true%'
+                      AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
+                     THEN articles.summary
+                     WHEN (articles.id LIKE 'social:x:%' OR articles.id LIKE 'x:%')
+                      AND COALESCE(articles.content_html, '') LIKE '%x-article-body%'
+                      AND COALESCE(excluded.content_html, '') NOT LIKE '%x-article-body%'
                       AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
                      THEN articles.summary
                      WHEN excluded.summary != '' THEN excluded.summary
@@ -1792,6 +1838,11 @@ impl RssDb {
                       AND COALESCE(excluded.social_meta_json, '') LIKE '%\"truncated\":true%'
                       AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
                      THEN articles.content_html
+                     WHEN (articles.id LIKE 'social:x:%' OR articles.id LIKE 'x:%')
+                      AND COALESCE(articles.content_html, '') LIKE '%x-article-body%'
+                      AND COALESCE(excluded.content_html, '') NOT LIKE '%x-article-body%'
+                      AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
+                     THEN articles.content_html
                      ELSE COALESCE(excluded.content_html, articles.content_html)
                    END,
                    rewrite_title = COALESCE(excluded.rewrite_title, articles.rewrite_title),
@@ -1802,6 +1853,11 @@ impl RssDb {
                      WHEN articles.id LIKE 'social:wb:%'
                       AND COALESCE(articles.social_meta_json, '') NOT LIKE '%\"truncated\":true%'
                       AND COALESCE(excluded.social_meta_json, '') LIKE '%\"truncated\":true%'
+                      AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
+                     THEN articles.social_meta_json
+                     WHEN (articles.id LIKE 'social:x:%' OR articles.id LIKE 'x:%')
+                      AND COALESCE(articles.content_html, '') LIKE '%x-article-body%'
+                      AND COALESCE(excluded.content_html, '') NOT LIKE '%x-article-body%'
                       AND length(COALESCE(articles.content_html, '')) > length(COALESCE(excluded.content_html, ''))
                      THEN articles.social_meta_json
                      ELSE COALESCE(excluded.social_meta_json, articles.social_meta_json)
@@ -3169,6 +3225,7 @@ fn qiaomu_optin_sync_safety_and_cross_modal_groups() -> Result<()> {
                 custom_name: String::new(),
                 group_name: String::new(),
                 category: "wechat".into(),
+                description: String::new(),
                 site_url: Some("https://mp.weixin.qq.com/1".into()),
                 enabled: true,
                 subscribed: true,
@@ -3183,6 +3240,7 @@ fn qiaomu_optin_sync_safety_and_cross_modal_groups() -> Result<()> {
                 custom_name: String::new(),
                 group_name: String::new(),
                 category: "wechat".into(),
+                description: String::new(),
                 site_url: Some("https://mp.weixin.qq.com/2".into()),
                 enabled: true,
                 subscribed: true,
@@ -3197,6 +3255,7 @@ fn qiaomu_optin_sync_safety_and_cross_modal_groups() -> Result<()> {
                 custom_name: String::new(),
                 group_name: String::new(),
                 category: "newsletter".into(),
+                description: String::new(),
                 site_url: Some("https://importai.substack.com".into()),
                 enabled: true,
                 subscribed: true,

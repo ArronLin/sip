@@ -193,7 +193,7 @@ export function buildSubscribedRows(input: {
   const soc: UnifiedSubRow[] = input.personal
     .filter((f) => f.feedKind === "social")
     .map((f) => {
-      const pid = (f.platform || "rsshub").toLowerCase();
+      const pid = (f.platform || "web").toLowerCase();
       const badge = platformBadgeMeta(pid);
       const created = normTs(f.createdAt) || normTs(f.updatedAt);
       const latest = normTs(f.latestPublishedTs);

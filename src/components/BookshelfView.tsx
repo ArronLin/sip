@@ -315,25 +315,25 @@ function ShelfContent(props: { onDiscover: () => void }) {
           </View>
           <If
             when={hasWeReadShelf()}
-            else={<Text class="text-[12px] text-muted-foreground">本地书架 ({books().length})</Text>}
+            else={<Text class="text-[14.5px] font-semibold text-foreground">本地书架 ({books().length})</Text>}
           >
             <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
               <View
                 testID="bookshelf-tab-local"
                 onPress={() => shelfTab.set("local")}
                 role="button"
-                style={{ cursor: "pointer" }}
+                style={{ cursor: "pointer", height: 24 }}
                 class={
                   shelfTab() === "local"
-                    ? "rounded-md bg-white dark:bg-[#2A2825] px-2.5 py-0.5"
-                    : "rounded-md px-2.5 py-0.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                    ? "justify-center rounded-md bg-background px-2.5 shadow-xs"
+                    : "justify-center rounded-md px-2.5 hover:bg-background/50 active:opacity-75"
                 }
               >
                 <Text
                   class={
                     shelfTab() === "local"
                       ? "text-[11.5px] font-medium text-foreground"
-                      : "text-[11.5px] text-muted-foreground"
+                      : "text-[11.5px] font-medium text-muted-foreground"
                   }
                 >
                   本地书架 ({books().length})
@@ -343,18 +343,18 @@ function ShelfContent(props: { onDiscover: () => void }) {
                 testID="bookshelf-tab-weread"
                 onPress={() => shelfTab.set("weread")}
                 role="button"
-                style={{ cursor: "pointer" }}
+                style={{ cursor: "pointer", height: 24 }}
                 class={
                   shelfTab() === "weread"
-                    ? "rounded-md bg-white dark:bg-[#2A2825] px-2.5 py-0.5"
-                    : "rounded-md px-2.5 py-0.5 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                    ? "justify-center rounded-md bg-background px-2.5 shadow-xs"
+                    : "justify-center rounded-md px-2.5 hover:bg-background/50 active:opacity-75"
                 }
               >
                 <Text
                   class={
                     shelfTab() === "weread"
                       ? "text-[11.5px] font-medium text-foreground"
-                      : "text-[11.5px] text-muted-foreground"
+                      : "text-[11.5px] font-medium text-muted-foreground"
                   }
                 >
                   微信读书 ({weReadBooks().length})
@@ -389,16 +389,16 @@ function ShelfContent(props: { onDiscover: () => void }) {
                     size={14}
                     class={
                       webDavStatus()?.config.lastSyncError
-                        ? "text-[#C44234] dark:text-[#F08074]"
+                        ? "text-red-600 dark:text-red-400"
                         : "text-muted-foreground"
                     }
                   />
                 }
               >
-                <SipSpinner size={13} color="#E96F1A" />
+                <SipSpinner size={13} color={SIP_ACCENT.mark} />
               </If>
               <If when={Boolean(webDavStatus()?.config.lastSyncError) && !webDavSyncing()}>
-                <View class="w-1.5 h-1.5 rounded-full bg-[#C44234] absolute top-1 right-1" />
+                <View class="w-1.5 h-1.5 rounded-full bg-red-600 dark:bg-red-400 absolute top-1 right-1" />
               </If>
             </View>
           </If>
@@ -425,7 +425,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
                   autoFocus
                   onChange={(e) => { const v = e.value; query.set(v) }}
                   placeholder={shelfTab()==="local"?"搜书名、作者或格式…":"搜书名、作者或分类…"}
-                  class="h-7 rounded-lg bg-[#F5F4F1] dark:bg-[#1B1A18] border border-border px-2.5 text-[12px] text-foreground"
+                  class="h-7 rounded-lg bg-muted border border-border px-2.5 text-[12px] text-foreground"
                 />
               </View>
               <View

@@ -75,6 +75,8 @@ test("视频双击与 F 全屏，精读逐句跳转，语速和节目倍速分�
 test("字幕保留旧文，重转指定语言，可切本机或云端",async()=>{
   using app=await open("./Player.tsx",{platform:"macos"});
   await app.setViewport(1380,860);
+  await app.waitFor("id:sub-more");
+  await app.press("id:sub-more");
   await app.waitFor("id:asr-redo");
   await app.press("id:asr-redo");
   await app.waitFor("id:engine-dialog");
@@ -87,8 +89,10 @@ test("字幕保留旧文，重转指定语言，可切本机或云端",async()=>
   await app.press("id:asr-pause");
   await app.waitFor("text:暂停");
   await app.press("id:asr-stop");
-  await app.waitFor("id:asr-redo");
+  await app.waitFor("id:sub-more");
   expect(app.shows("text:树梢上的鸟儿醒了。")).toBe(true);
+  await app.press("id:sub-more");
+  await app.waitFor("id:asr-redo");
   await app.press("id:asr-redo");
   await app.press("id:engine-cloud");
   await app.press("id:engine-demo");
@@ -102,9 +106,13 @@ test("字幕保留旧文，重转指定语言，可切本机或云端",async()=>
 test("字幕可恢复上一版并再次切回",async()=>{
   using app=await open("./Player.tsx",{platform:"macos"});
   await app.setViewport(1380,860);
+  await app.waitFor("id:sub-more");
+  await app.press("id:sub-more");
   await app.waitFor("id:asr-restore");
   await app.press("id:asr-restore");
   await app.waitFor("text:上一版的鸟鸣。");
+  await app.press("id:sub-more");
+  await app.waitFor("id:asr-restore");
   await app.press("id:asr-restore");
   await app.waitFor("text:树梢上的鸟儿醒了。");
 });
@@ -173,6 +181,8 @@ test("切换到一万句双语字幕，搜索译文能定位最后一句",async(
   await app.setViewport(1380,860);
   await app.waitFor("id:sub-more");
   await app.press("id:sub-more");
+  await app.waitFor("id:sub-source");
+  await app.press("id:sub-source");
   await app.press("id:study-tracks");
   await app.waitFor("text:en · 官方字幕");
   await app.press("text:en · 官方字幕");

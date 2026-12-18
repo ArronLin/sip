@@ -8,7 +8,7 @@ license = "AGPL-3.0-only"
 [workspace]
 
 [dependencies]
-nsh-core = "0.9.0"
+nsh-core = "0.10.1"
 subcast-core = { path = "../subcast-core" }
 anyhow = "1"
 libloading = "0.8.9"

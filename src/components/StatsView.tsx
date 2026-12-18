@@ -356,14 +356,10 @@ export function StatsView(props: { embedded?: boolean } = {}) {
     <View testID="stats-view" class="flex-1 flex-col bg-background overflow-hidden">
       {/* Embedded Single Unified Contextual Toolbar */}
       <If when={props.embedded}>
-        <View class="border-b border-border/60 bg-background px-8 py-2.5 items-center">
-          <View class="w-full flex-row flex-wrap items-center justify-between gap-2.5" style={{ maxWidth: 880 }}>
-            <Text class="text-[12px] text-muted-foreground">
-              跨媒介学习概览 · 数据仅存在你的本机
-            </Text>
-
+        <View class="border-b border-border/60 bg-background px-8 py-2 items-center">
+          <View class="w-full flex-row flex-wrap items-center justify-end gap-2" style={{ maxWidth: 880 }}>
             <View class="flex-row items-center gap-2">
-              <View class="flex-row items-center rounded-lg border border-border/50 bg-muted/70 p-0.5 gap-0.5">
+              <View class="flex-row items-center rounded-lg bg-muted p-0.5 gap-0.5">
                 <Each of={RANGES}>
                   {(r) => {
                     const on = () => range() === r().id;
@@ -372,18 +368,18 @@ export function StatsView(props: { embedded?: boolean } = {}) {
                         testID={`stats-range-${r().id}`}
                         onPress={() => range.set(r().id)}
                         role="button"
-                        style={{ cursor: "pointer" }}
+                        style={{ cursor: "pointer", height: 24 }}
                         class={
                           on()
-                            ? "rounded-md bg-card border border-border/75 px-2.5 py-1 shadow-xs"
-                            : "rounded-md border border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.05] active:opacity-75 px-2.5 py-1"
+                            ? "justify-center rounded-md bg-background px-2.5 shadow-xs"
+                            : "justify-center rounded-md hover:bg-background/50 active:opacity-75 px-2.5"
                         }
                       >
                         <Text
                           class={
                             on()
                               ? "text-[12px] font-medium text-foreground"
-                              : "text-[12px] text-muted-foreground"
+                              : "text-[12px] font-medium text-muted-foreground"
                           }
                         >
                           {r().label}
@@ -419,10 +415,10 @@ export function StatsView(props: { embedded?: boolean } = {}) {
       <If when={!props.embedded}>
         <View
           desktop={{ windowDrag: true }}
-          class="flex-row items-center justify-between pr-5 border-b border-border bg-sidebar/65"
+          class="flex-row items-center justify-between pr-4 border-b border-border bg-background"
           style={{
-            height: 46,
-            paddingLeft: sidebarVisible() ? 20 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+            height: SIP_LAYOUT.TOP_BAR_H,
+            paddingLeft: sidebarVisible() ? 16 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
           }}
         >
           <View class="flex-row items-center gap-2.5">

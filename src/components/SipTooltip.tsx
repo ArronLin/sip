@@ -86,14 +86,14 @@ export function SipTooltip(props: SipTooltipProps) {
       margin={8}
       delay={props.delay ?? 260}
       disabled={resolvedDisabled()}
-      class="flex-row items-center gap-1.5 rounded-lg border border-white/10 dark:border-[#3D3A35] bg-[#181715] dark:bg-[#2A2825] px-2.5 py-1 shadow-md"
+      class="flex-row items-center gap-1.5 rounded-lg border border-transparent dark:border-border bg-primary dark:bg-popover px-2.5 py-1 shadow-md"
     >
-      <Text class="text-[11.5px] leading-[16px] font-medium text-[#FAF9F6]">
+      <Text class="text-[11.5px] leading-[16px] font-medium text-primary-foreground dark:text-foreground">
         {resolvedLabel()}
       </Text>
       <If when={Boolean(shortcutDisplay())}>
-        <View class="rounded bg-white/15 px-1.5 py-0.5">
-          <Text class="text-[10px] leading-[12px] font-mono text-[#E7E5DF]">
+        <View class="rounded bg-white/15 dark:bg-muted px-1.5 py-0.5">
+          <Text class="text-[10px] leading-[12px] font-mono text-primary-foreground/85 dark:text-muted-foreground">
             {shortcutDisplay()}
           </Text>
         </View>

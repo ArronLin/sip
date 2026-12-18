@@ -12,6 +12,7 @@ import {
   activeChatModel,
   activeChatProviderId,
   escapeDismissTick,
+  invalidateTranslatedTitles,
   isProviderReadyInSettings,
   localAgents,
   notify,
@@ -452,6 +453,16 @@ export function SettingsAiScenarios() {
       activeChatProviderId.set(effChatP);
       activeChatModel.set(normalizeModelId(effChatP, effChatM));
 
+      if (
+        "titleTranslateMode" in patch ||
+        "titleProvider" in patch ||
+        "titleModel" in patch ||
+        "defaultProvider" in patch ||
+        "defaultModel" in patch
+      ) {
+        invalidateTranslatedTitles();
+      }
+
       notify(`已更新「${label}」模型配置`);
     } catch (e) {
       notify(`保存失败：${String(e)}`, "error");
@@ -549,7 +560,7 @@ export function SettingsAiScenarios() {
             };
 
             const providerDisplay = () => {
-              if (isGoogleTranslate()) return "谷歌翻译（免费）";
+              if (isGoogleTranslate()) return "免费翻译（B站/微软/谷歌）";
               if (isDefaultRow()) return providerLabel(defaultProviderId());
               if (!rawProvVal()) return `跟随默认（${providerLabel(defaultProviderId())}）`;
               return providerLabel(rawProvVal());
@@ -566,8 +577,8 @@ export function SettingsAiScenarios() {
               if (supportsGoogle()) {
                 opts.push({
                   value: "__google__",
-                  label: "谷歌翻译（免费）",
-                  sub: "不消耗模型额度，极速出字",
+                  label: "免费翻译（B站/微软/谷歌）",
+                  sub: "免 Key 免费，优先 B 站翻译模型",
                 });
               }
               const base = baseProviderChoices();

@@ -51,6 +51,7 @@ interface SavedPreviewSession {
   index: number;
   rate: number;
   profile: TtsProfile;
+  wasRunning: boolean;
   progressKey?: string;
   fingerprint?: string;
   selectionOnly?: boolean;
@@ -410,15 +411,32 @@ export class SipTtsController {
   }
 
   /**
-   * Applies a newly selected voice/engine to the active session.
-   * Preserves paused state if currently paused.
+   * Applies a newly selected voice/engine/model to the active session.
+   * If currently auditioning a preview, restores the suspended session with the new profile
+   * and resumes playback if it was running before preview.
+   * Otherwise preserves paused state if currently paused.
    */
   applyProfile(nextProfile: TtsProfile): void {
     this.profile.set(nextProfile);
+    if (this.ownerId() === PREVIEW_OWNER_ID) {
+      this.previewingVoice.set(null);
+      const saved = this.savedForPreview;
+      this.savedForPreview = null;
+      if (saved) {
+        this.start({
+          ...saved,
+          profile: nextProfile,
+          paused: !saved.wasRunning,
+        });
+      } else {
+        this.stop(PREVIEW_OWNER_ID);
+      }
+      return;
+    }
     if (this.savedForPreview) {
       this.savedForPreview.profile = nextProfile;
     }
-    if (!this.ownerId() || this.ownerId() === PREVIEW_OWNER_ID) return;
+    if (!this.ownerId()) return;
     const wasPaused = this.state() === "paused";
     const idx = this.index();
     this.generation++;
@@ -463,12 +481,14 @@ export class SipTtsController {
 
     const curOwner = this.ownerId();
     if (curOwner && curOwner !== PREVIEW_OWNER_ID && !this.savedForPreview && this.items().length > 0) {
+      const curState = this.state();
       this.savedForPreview = {
         ownerId: curOwner,
         items: this.items(),
         index: this.index(),
         rate: this.rate(),
         profile: this.profile(),
+        wasRunning: curState === "playing" || curState === "loading",
         progressKey: this.progressKey,
         fingerprint: this.fingerprint,
         selectionOnly: this.selectionOnly,

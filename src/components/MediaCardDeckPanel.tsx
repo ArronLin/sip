@@ -1037,7 +1037,7 @@ export function MediaCardDeckPanel(props: {
                       <Text
                         class={
                           selected()
-                            ? "text-[11px] font-medium text-foreground"
+                            ? "text-[11px] font-medium text-[#181715]"
                             : "text-[11px] text-white/85"
                         }
                       >

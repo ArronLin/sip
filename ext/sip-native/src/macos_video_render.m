@@ -1,6 +1,6 @@
 /**
- * [INPUT]: macOS AppKit (NSWindow, NSImage, NSBitmapImageRep), WebKit (WKWebView, WKSnapshotConfiguration, WKNavigationDelegate), CoreGraphics, Foundation
- * [OUTPUT]: C ABI helpers sip_render_html_video_frames(...) and sip_audit_html_video_stage(...) for deterministic offscreen RGBA streaming, Hero Frame poster capture, and sub-second preflight DOM/JS audit
+ * [INPUT]: macOS AppKit (NSWindow, NSImage, NSBitmapImageRep), WebKit (WKWebView, WKSnapshotConfiguration, WKNavigationDelegate), CoreGraphics (sRGB + High interpolation), Foundation (NSProcessInfo App Nap guard)
+ * [OUTPUT]: C ABI helpers sip_render_html_video_frames(...) and sip_audit_html_video_stage(...) for resilient offscreen RGBA streaming (per-frame retry, WebContent crash/stall auto-recovery, dynamic timeout), Hero Frame poster capture, and sub-second preflight DOM/JS audit
  * [POS]: Native macOS offscreen HTML/SVG animation frame-capture engine for ext/sip-native powering AI explainer video MP4 generation
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -46,10 +46,17 @@ typedef int (*SipVideoFrameCallback)(
 @property (nonatomic, strong) dispatch_queue_t encodeQueue;
 @property (nonatomic, strong) dispatch_group_t encodeGroup;
 @property (nonatomic, strong) dispatch_semaphore_t pipeSlots;
+@property (nonatomic, strong) id<NSObject> processActivity;
+@property (nonatomic, assign) int frameRetryCount;
+@property (nonatomic, assign) int recoveryCount;
+@property (nonatomic, assign) BOOL recovering;
+@property (nonatomic, assign) uint64_t captureGeneration;
+@property (nonatomic, assign) CFAbsoluteTime lastProgressAt;
 @property (nonatomic, assign) BOOL finishing;
 @property (nonatomic, assign) BOOL aborted;
 - (void)start;
 - (void)abortWithError:(NSString *)reason;
+- (void)triggerStallRecovery;
 @end
 
 @implementation SipVideoFrameRenderer
@@ -85,6 +92,11 @@ typedef int (*SipVideoFrameCallback)(
     }
     self.webView = nil;
     self.window = nil;
+
+    if (self.processActivity) {
+        [[NSProcessInfo processInfo] endActivity:self.processActivity];
+        self.processActivity = nil;
+    }
 
     if (self.sem) {
         dispatch_semaphore_signal(self.sem);
@@ -125,30 +137,32 @@ typedef int (*SipVideoFrameCallback)(
     }
 }
 
-- (void)start {
+- (void)rebuildWebViewAndLoad {
+    if (self.finishing || self.finished || !self.window) return;
+    self.captureGeneration += 1;
+    self.started = NO;
+    self.frameRetryCount = 0;
+    self.lastProgressAt = CFAbsoluteTimeGetCurrent();
+
+    if (self.webView) {
+        self.webView.navigationDelegate = nil;
+        [self.webView stopLoading];
+        [self.window setContentView:nil];
+        self.webView = nil;
+    }
+
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
     cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
     if ([cfg respondsToSelector:@selector(defaultWebpagePreferences)]) {
         cfg.defaultWebpagePreferences.allowsContentJavaScript = YES;
     }
 
-    NSRect frame = NSMakeRect(-16000, -16000, (CGFloat)self.width, (CGFloat)self.height);
-    NSWindow *win = [[NSWindow alloc] initWithContentRect:frame
-                                                styleMask:NSWindowStyleMaskBorderless
-                                                  backing:NSBackingStoreBuffered
-                                                    defer:NO];
-    [win setReleasedWhenClosed:NO];
-    [win setOpaque:YES];
-    [win setBackgroundColor:[NSColor blackColor]];
-
     WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, (CGFloat)self.width, (CGFloat)self.height)
                                        configuration:cfg];
     wv.navigationDelegate = self;
-    [win setContentView:wv];
+    [self.window setContentView:wv];
     // Order out of sight while keeping WindowServer backing active for snapshots.
-    [win orderBack:nil];
-
-    self.window = win;
+    [self.window orderBack:nil];
     self.webView = wv;
 
     NSURL *htmlURL = [NSURL fileURLWithPath:self.htmlPath];
@@ -160,6 +174,57 @@ typedef int (*SipVideoFrameCallback)(
     [wv loadFileURL:htmlURL allowingReadAccessToURL:baseURL];
 }
 
+- (void)recoverWebViewWithReason:(NSString *)reason {
+    if (self.finishing || self.finished) return;
+    if (self.recovering) return;
+    if (self.recoveryCount >= 2) {
+        [self finishWithError:reason ?: @"视频帧渲染多次重试失败"];
+        return;
+    }
+    self.recovering = YES;
+    self.recoveryCount += 1;
+    self.lastProgressAt = CFAbsoluteTimeGetCurrent();
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(self) s = weakSelf;
+        if (!s || s.finishing || s.finished) return;
+        s.recovering = NO;
+        [s rebuildWebViewAndLoad];
+    });
+}
+
+- (void)triggerStallRecovery {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.finishing || self.finished) return;
+        if (self.recoveryCount < 2) {
+            [self recoverWebViewWithReason:@"视频离屏渲染卡顿超时"];
+        } else {
+            [self finishWithError:@"视频离屏渲染超时"];
+        }
+    });
+}
+
+- (void)start {
+    // Prevent macOS App Nap and idle sleep from throttling offscreen WKWebView snapshots.
+    self.processActivity = [[NSProcessInfo processInfo]
+        beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
+                          reason:@"Sip offscreen video rendering"];
+    self.lastProgressAt = CFAbsoluteTimeGetCurrent();
+
+    NSRect frame = NSMakeRect(-16000, -16000, (CGFloat)self.width, (CGFloat)self.height);
+    NSWindow *win = [[NSWindow alloc] initWithContentRect:frame
+                                                styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    [win setReleasedWhenClosed:NO];
+    [win setOpaque:YES];
+    [win setBackgroundColor:[NSColor blackColor]];
+    self.window = win;
+
+    [self rebuildWebViewAndLoad];
+}
+
 - (BOOL)rasterizeImage:(NSImage *)image intoRGBA:(unsigned char *)dst width:(int)w height:(int)h {
     if (!image || !dst || w <= 0 || h <= 0) return NO;
     NSRect rect = NSMakeRect(0, 0, (CGFloat)w, (CGFloat)h);
@@ -168,13 +233,14 @@ typedef int (*SipVideoFrameCallback)(
 
     CGContextRef ctx = self.bitmapCtx;
     if (!ctx) {
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (!cs) cs = CGColorSpaceCreateDeviceRGB();
         if (!cs) return NO;
         CGBitmapInfo bitmapInfo = (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big;
         ctx = CGBitmapContextCreate(dst, (size_t)w, (size_t)h, 8, (size_t)w * 4, cs, bitmapInfo);
         CGColorSpaceRelease(cs);
         if (!ctx) return NO;
-        CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
         self.bitmapCtx = ctx;
     }
 
@@ -192,20 +258,21 @@ typedef int (*SipVideoFrameCallback)(
     if (!cgImg) return;
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cgImg];
     NSData *jpeg = [rep representationUsingType:NSBitmapImageFileTypeJPEG
-                                     properties:@{ NSImageCompressionFactor: @(0.88) }];
+                                     properties:@{ NSImageCompressionFactor: @(0.90) }];
     if (jpeg.length > 0) {
         [jpeg writeToFile:self.posterPath atomically:YES];
     }
 }
 
 - (void)captureNextFrame {
-    if (self.finishing || self.finished || !self.webView) return;
+    if (self.finishing || self.finished || self.recovering || !self.webView) return;
     if (self.currentFrame >= self.totalFrames) {
         [self finishWithError:nil];
         return;
     }
 
     int idx = self.currentFrame;
+    uint64_t gen = self.captureGeneration;
     double t = (double)idx / (double)self.fps;
     if (t > self.durationSec) t = self.durationSec;
 
@@ -218,17 +285,36 @@ typedef int (*SipVideoFrameCallback)(
     __weak typeof(self) weakSelf = self;
     [self.webView evaluateJavaScript:js completionHandler:^(id _Nullable _res, NSError * _Nullable _err) {
         __strong typeof(self) s2 = weakSelf;
-        if (!s2 || s2.finishing || s2.finished || !s2.webView) return;
+        if (!s2 || s2.finishing || s2.finished || s2.recovering || !s2.webView || s2.captureGeneration != gen) return;
 
         [s2.webView takeSnapshotWithConfiguration:s2.snapCfg
                                 completionHandler:^(NSImage * _Nullable img, NSError * _Nullable snapErr) {
             __strong typeof(self) s3 = weakSelf;
-            if (!s3 || s3.finishing || s3.finished) return;
+            if (!s3 || s3.finishing || s3.finished || s3.recovering || s3.captureGeneration != gen) return;
             if (snapErr || !img) {
                 NSString *msg = snapErr ? snapErr.localizedDescription : @"截帧返回空图像";
+                if (s3.frameRetryCount < 3) {
+                    s3.frameRetryCount += 1;
+                    s3.lastProgressAt = CFAbsoluteTimeGetCurrent();
+                    int64_t delayMs = s3.frameRetryCount == 1 ? 120 : (s3.frameRetryCount == 2 ? 300 : 600);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMs * NSEC_PER_MSEC),
+                                   dispatch_get_main_queue(), ^{
+                        __strong typeof(self) sr = weakSelf;
+                        if (!sr || sr.finishing || sr.finished || sr.captureGeneration != gen) return;
+                        [sr captureNextFrame];
+                    });
+                    return;
+                }
+                if (s3.recoveryCount < 2) {
+                    [s3 recoverWebViewWithReason:[NSString stringWithFormat:@"第 %d 帧渲染失败：%@", idx, msg]];
+                    return;
+                }
                 [s3 finishWithError:[NSString stringWithFormat:@"第 %d 帧渲染失败：%@", idx, msg]];
                 return;
             }
+
+            s3.frameRetryCount = 0;
+            s3.lastProgressAt = CFAbsoluteTimeGetCurrent();
 
             // Backpressure slot (max 2 in-flight frames) so WebKit overlaps next capture with
             // background RGBA rasterization + FFmpeg pipe writes without unbounded memory growth.
@@ -261,26 +347,33 @@ typedef int (*SipVideoFrameCallback)(
 }
 
 - (void)waitForAssetsAndStartCapture {
-    if (self.finished || self.started || !self.webView) return;
+    if (self.finished || self.finishing || self.started || !self.webView) return;
     self.started = YES;
+    self.lastProgressAt = CFAbsoluteTimeGetCurrent();
+    uint64_t gen = self.captureGeneration;
+    double resumeTime = (double)self.currentFrame / (double)MAX(1, self.fps);
+    if (resumeTime > self.durationSec) resumeTime = self.durationSec;
 
-    NSString *readyJs =
+    NSString *readyJs = [NSString stringWithFormat:
         @"(async function(){"
         @"  try { if (document.fonts && document.fonts.ready) { await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 2200))]); } } catch(e) {}"
         @"  try { const imgs = Array.from(document.images || []);"
         @"    await Promise.race([Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(r => { img.onload = r; img.onerror = r; }))), new Promise(r => setTimeout(r, 2500))]);"
         @"  } catch(e) {}"
-        @"  try { if (typeof window.__sipVideoSeek === 'function') window.__sipVideoSeek(0); } catch(e) {}"
+        @"  try { if (typeof window.__sipVideoSeek === 'function') window.__sipVideoSeek(%.6f); } catch(e) {}"
         @"  return 1;"
-        @"})()";
+        @"})()",
+        resumeTime];
 
     __weak typeof(self) weakSelf = self;
     [self.webView evaluateJavaScript:readyJs completionHandler:^(id _Nullable _res, NSError * _Nullable _err) {
         __strong typeof(self) s = weakSelf;
-        if (!s || s.finished) return;
+        if (!s || s.finished || s.finishing || s.captureGeneration != gen) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)),
                        dispatch_get_main_queue(), ^{
-            [s captureNextFrame];
+            __strong typeof(self) s2 = weakSelf;
+            if (!s2 || s2.finished || s2.finishing || s2.captureGeneration != gen) return;
+            [s2 captureNextFrame];
         });
     }];
 }
@@ -291,11 +384,18 @@ typedef int (*SipVideoFrameCallback)(
     [self waitForAssetsAndStartCapture];
 }
 
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    (void)webView;
+    if (self.finishing || self.finished) return;
+    [self recoverWebViewWithReason:@"视频渲染内核进程异常终止"];
+}
+
 - (void)webView:(WKWebView *)webView
 didFailNavigation:(WKNavigation *)navigation
       withError:(NSError *)error {
     (void)webView;
     (void)navigation;
+    if (self.recovering) return;
     [self finishWithError:error.localizedDescription ?: @"视频舞台加载失败"];
 }
 
@@ -304,6 +404,7 @@ didFailProvisionalNavigation:(WKNavigation *)navigation
                    withError:(NSError *)error {
     (void)webView;
     (void)navigation;
+    if (self.recovering) return;
     [self finishWithError:error.localizedDescription ?: @"视频舞台初始化失败"];
 }
 
@@ -330,7 +431,7 @@ char *sip_render_html_video_frames(
 
     int totalFrames = (int)ceil(duration_sec * (double)fps);
     if (totalFrames < 1) totalFrames = 1;
-    if (totalFrames > 3600) totalFrames = 3600; // hard safety cap (150s @ 24fps)
+    if (totalFrames > 5400) totalFrames = 5400; // hard safety cap (180s @ 30fps)
 
     size_t rgbaLen = (size_t)width * (size_t)height * 4;
     unsigned char *rgbaBuf = (unsigned char *)malloc(rgbaLen);
@@ -359,6 +460,7 @@ char *sip_render_html_video_frames(
         renderer.userData = user_data;
         renderer.rgbaBuf = rgbaBuf;
         renderer.rgbaBufLen = rgbaLen;
+        renderer.lastProgressAt = CFAbsoluteTimeGetCurrent();
 
         WKSnapshotConfiguration *snapCfg = [[WKSnapshotConfiguration alloc] init];
         snapCfg.rect = CGRectMake(0, 0, (CGFloat)width, (CGFloat)height);
@@ -378,11 +480,23 @@ char *sip_render_html_video_frames(
             [renderer start];
         });
 
-        // Allow up to 180s for long 90s videos.
-        dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_SEC));
-        if (dispatch_semaphore_wait(sem, timeout) != 0) {
-            [renderer abortWithError:@"视频离屏渲染超时"];
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
+        // Dynamic total timeout scaled by frame count (240s..600s) + 45s stall watchdog.
+        double maxTotalSec = fmin(600.0, fmax(240.0, (double)totalFrames * 0.25 + 90.0));
+        CFAbsoluteTime startedAt = CFAbsoluteTimeGetCurrent();
+        while (YES) {
+            dispatch_time_t slice = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC));
+            if (dispatch_semaphore_wait(sem, slice) == 0) {
+                break;
+            }
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (now - startedAt > maxTotalSec) {
+                [renderer abortWithError:@"视频离屏渲染超时"];
+                dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)));
+                break;
+            }
+            if (now - renderer.lastProgressAt > 45.0) {
+                [renderer triggerStallRecovery];
+            }
         }
 
         return renderer.errorOut;

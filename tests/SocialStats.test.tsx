@@ -32,9 +32,12 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.press("id:stream-modality-social");
   await app.waitFor("id:article-social-masthead");
   await app.waitFor("id:social-add-btn");
+  await app.waitFor("id:stream-filter-btn");
+  await app.press("id:stream-filter-btn");
   await app.waitFor("id:social-original-only-btn");
   await app.press("id:social-original-only-btn");
   await app.press("id:social-original-only-btn");
+  await app.keyboard.press("escape");
   await app.waitFor("text:熟悉加意外等于惊喜，把短想法沉淀进自己的知识库。");
   await app.waitFor("text:朗读");
   await app.waitFor("text:Aa");
@@ -130,7 +133,8 @@ test("动态三栏精读、长引用折叠、卡片流切换、人物搜索订�
   await app.press("text:即刻 >> nth=0");
   await app.waitFor("text:瓦恁");
   await app.press("text:全部平台");
-  await app.type("id:social-person-search-input", "雷军");
+  await app.waitFor("id:discover-scope-bar");
+  await app.type("id:discover-search-input", "雷军");
   await app.keyboard.press("enter");
   await app.waitFor("text:uid:1749127163");
 

@@ -286,10 +286,10 @@ export function VocabView(props: { embedded?: boolean } = {}) {
       <If when={!props.embedded}>
         <View
           desktop={{ windowDrag: true }}
-          class="flex-row items-center justify-between pr-5 border-b border-border bg-sidebar/65"
+          class="flex-row items-center justify-between pr-4 border-b border-border bg-background"
           style={{
-            height: 46,
-            paddingLeft: sidebarVisible() ? 20 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
+            height: SIP_LAYOUT.TOP_BAR_H,
+            paddingLeft: sidebarVisible() ? 16 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
           }}
         >
           <View class="flex-row items-center gap-2.5">
@@ -308,7 +308,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
               />
             </View>
             <Ico icon={GraduationCap} size={15} class={SIP_ACCENT.icon} />
-            <Text class="text-[14px] font-semibold text-foreground">生词与闪卡</Text>
+            <Text class="text-[14.5px] font-semibold text-foreground">生词与闪卡</Text>
           </View>
         </View>
       </If>
@@ -317,23 +317,23 @@ export function VocabView(props: { embedded?: boolean } = {}) {
       <View class="border-b border-border/60 bg-background px-8 py-2.5 items-center">
         <View class="w-full flex-row flex-wrap items-center justify-between gap-2.5" style={{ maxWidth: 880 }}>
           {/* Segmented Mode Switch */}
-          <View class="flex-row items-center gap-0.5 rounded-lg bg-muted/70 p-0.5 border border-border/50">
+          <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
             <View
               testID="vocab-mode-review"
               onPress={() => mode.set("review")}
               role="button"
-              style={{ cursor: "pointer" }}
+              style={{ cursor: "pointer", height: 24 }}
               class={
                 mode() === "review"
-                  ? "rounded-md bg-card border border-border/75 px-3 py-1 shadow-xs"
-                  : "rounded-md border border-transparent px-3 py-1 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] active:opacity-75"
+                  ? "justify-center rounded-md bg-background px-3 shadow-xs"
+                  : "justify-center rounded-md px-3 hover:bg-background/50 active:opacity-75"
               }
             >
               <Text
                 class={
                   mode() === "review"
                     ? "text-[12px] font-medium text-foreground"
-                    : "text-[12px] text-muted-foreground"
+                    : "text-[12px] font-medium text-muted-foreground"
                 }
               >
                 闪卡复习 ({stats().dueCount})

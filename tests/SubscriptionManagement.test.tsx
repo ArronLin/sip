@@ -16,7 +16,7 @@ test("目录与侧栏订阅分离，探索发现和设置页支持统一管理�
   await app.waitFor("text:微信公众号");
   expect(app.shows("text:36氪")).toBe(false);
   await app.press("text:探索发现");
-  await app.waitFor("text:乔木精选推荐栏目");
+  await app.waitFor("text:乔木精选 · 栏目");
   // 验证 Readwise X 高被引榜卡片展示与预览
   await app.waitFor("text:X 高被引创作者（Readwise 热藏榜）");
   await app.waitFor("text:Sahil Bloom");
@@ -34,7 +34,7 @@ test("目录与侧栏订阅分离，探索发现和设置页支持统一管理�
   await app.press("id:discover-qiaomu-sub-wechat-36kr");
   await app.waitFor("text:已订阅「36氪」");
   await app.press("id:discover-back-overview-btn");
-  await app.waitFor("text:乔木精选推荐栏目");
+  await app.waitFor("text:乔木精选 · 栏目");
 
   // 2. 验证 Cmd+K 形态 2：输入关键词进入宽屏发现式搜索画布，回车原地搜不误跳，点击卡片打开文章
   await app.press("id:sidebar-cmd-btn");

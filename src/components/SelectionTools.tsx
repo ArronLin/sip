@@ -7,7 +7,7 @@
 import {Clipboard,cleanup,computed,effect,Scroll,signal,Text,View} from "nsh";
 import {Input} from "nsh/base";
 import {sipApi} from "../api/client";
-import {highlights,notify,openPosterForQuote,saveHighlight,unifiedSettings,vocabBook} from "../store/appStore";
+import {hasAiReady,highlights,notify,openPosterForQuote,saveHighlight,unifiedSettings,vocabBook} from "../store/appStore";
 import {configuringTools,names,prefs,resetTools,tools,wordSource,type Passage,type Place,type Tool} from "../store/selection";
 import {englishTerm,openWordCard} from "./WordCard";
 import {isAnalyzableEnglishSentence,openSentenceAnalysis} from "./SentenceAnalysisDialog";
@@ -60,7 +60,7 @@ export function SelectionSettings(props:{embedded?:boolean}={}){
 type Panel="more"|"color"|"note"|null;
 type Actions={passage:()=>Passage;close:()=>void;ask?:()=>void;read?:()=>void;afterNote?:()=>void;onTranslate?:()=>void;onLookup?:()=>void};
 const current=signal<Passage|null>(null);
-const translation=signal(""),pending=signal(false),engine=signal<"auto"|"microsoft"|"google"|"google2"|"yandex"|"deepl"|"ai">("auto"),target=signal("zh-CN");
+const translation=signal(""),pending=signal(false),engine=signal<"auto"|"bilibili"|"microsoft"|"google"|"google2"|"yandex"|"deepl"|"ai">("auto"),target=signal("zh-CN");
 let version=0;
 export const translatingSelection=()=>!!current();
 export function closeTranslation(){
@@ -105,7 +105,8 @@ async function collect(p:Passage,kind:"quote"|"note"|"color",color="amber",note=
   }finally{saving.delete(key);}
 }
 
-function defaultSelectionEngine():"auto"|"microsoft"|"google"|"google2"|"yandex"|"deepl"|"ai"{
+function defaultSelectionEngine():"auto"|"bilibili"|"microsoft"|"google"|"google2"|"yandex"|"deepl"|"ai"{
+  if(!hasAiReady())return "auto";
   const sub=(unifiedSettings()?.subcast??{}) as Record<string,unknown>;
   const bm=typeof sub.bilingualTranslateMode==="string"?sub.bilingualTranslateMode.trim():"";
   if(bm==="google")return "auto";
@@ -299,7 +300,7 @@ export function SelectionTranslation(){
           <>
             <HeaderSegment
               prefix="translation-engine"
-              options={[{id:"auto",label:"智能"},{id:"microsoft",label:"微软"},{id:"google",label:"Google"},{id:"google2",label:"G2"},{id:"ai",label:"AI"}]}
+              options={[{id:"auto",label:"智能"},{id:"bilibili",label:"B站"},{id:"microsoft",label:"微软"},{id:"google",label:"Google"},{id:"google2",label:"G2"},{id:"ai",label:"AI"}]}
               value={engine}
               onSelect={v=>{resetCopied();engine.set(v);void translate(snapshot());}}
             />

@@ -29,9 +29,11 @@ import {
   escapeDismissTick,
   feedFolders,
   groupIndex,
+  importLocalMediaViaPicker,
   loadCurrentStream,
   markShowAllWatched,
   markSourceAllRead,
+  mediaCollections,
   moveSubscriptionToFolder,
   notify,
   obsidianSources,
@@ -84,6 +86,7 @@ import {
   ChevronDown,
   ChevronRight,
   Ellipsis,
+  FileAudio,
   Folder,
   FolderOpen,
   FolderSync,
@@ -91,6 +94,7 @@ import {
   Headphones,
   Ico,
   Layers,
+  Link2,
   Mail,
   MessageCircle,
   Plus,
@@ -962,14 +966,18 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       target.kind === "show"
         ? {
             label:
-              member.rawShow?.kind === "youtube" || member.rawShow?.kind === "bilibili"
+              member.rawShow?.kind === "youtube" ||
+              member.rawShow?.kind === "bilibili" ||
+              member.rawShow?.kind === "ted"
                 ? "全部标为已看"
                 : "全部标为已听",
             onSelect: () =>
               void markShowAllWatched(
                 target.id,
                 target.title,
-                member.rawShow?.kind === "youtube" || member.rawShow?.kind === "bilibili"
+                member.rawShow?.kind === "youtube" ||
+                  member.rawShow?.kind === "bilibili" ||
+                  member.rawShow?.kind === "ted"
               ),
           }
         : {
@@ -1125,7 +1133,13 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
     if (m.kind === "qiaomu" && m.rawQiaomu) return dividerIcon(m.rawQiaomu.divider);
     if (m.kind === "rss") return Rss;
     if (m.kind === "social") return MessageCircle;
-    if (m.kind === "show") return m.rawShow?.kind === "youtube" ? Tv : Headphones;
+    if (m.kind === "show") {
+      return m.rawShow?.kind === "youtube" ||
+        m.rawShow?.kind === "bilibili" ||
+        m.rawShow?.kind === "ted"
+        ? Tv
+        : Headphones;
+    }
     return FolderSync;
   }
 
@@ -1420,6 +1434,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
               void Menu.popup(
                 [
                   { label: "发现与订阅 RSS / 动态 / 播客…", onSelect: () => openDiscoverPage() },
+                  { label: "导入本地音视频文件…", onSelect: () => void importLocalMediaViaPicker("managed") },
                   { label: "添加本地 / Obsidian 文件夹…", onSelect: () => showFolderDialog() },
                   { label: "新建或管理分组…", onSelect: () => openSubscriptionManager({ tab: "groups" }) },
                 ],
@@ -1506,6 +1521,139 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
           </View>
         </If>
       </View>
+
+      {/* Standalone Media Virtual Collections: 链接导入 + 本地文件 */}
+      {(() => {
+        const isLinkActive = () => {
+          const ch = activeChannel();
+          return ch.mode === "media" && ch.collection === "link";
+        };
+        const isLocalActive = () => {
+          const ch = activeChannel();
+          return ch.mode === "media" && ch.collection === "local";
+        };
+        return (
+          <View class="gap-[1px] pt-0.5">
+            <View
+              testID="sidebar-media-link-imports"
+              onPress={() => void selectChannel({ mode: "media", collection: "link", label: "链接导入" })}
+              onContextMenu={(e) =>
+                void Menu.popup(
+                  [
+                    {
+                      label: "粘贴视频 / 播客链接导入…",
+                      onSelect: () => openDiscoverPage("media"),
+                    },
+                    {
+                      label: "刷新列表",
+                      onSelect: () => {
+                        if (isLinkActive()) {
+                          void loadCurrentStream(false);
+                        }
+                      },
+                    },
+                  ],
+                  e.pagePosition
+                )
+              }
+              role="button"
+              style={{ minHeight: 28, paddingLeft: 10, cursor: "pointer" }}
+              class={
+                isLinkActive()
+                  ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2 py-[3px]"
+                  : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
+              }
+            >
+              <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                <View style={{ flexShrink: 0, width: 15, height: 15 }} class="items-center justify-center">
+                  <Ico
+                    icon={Link2}
+                    size={13.5}
+                    class={isLinkActive() ? SIP_ACCENT.text : "text-muted-foreground"}
+                  />
+                </View>
+                <Text
+                  class={
+                    isLinkActive()
+                      ? "line-clamp-1 text-[12.5px] leading-[18px] font-semibold text-foreground flex-1 min-w-0"
+                      : "line-clamp-1 text-[12.5px] leading-[18px] font-medium text-foreground/85 flex-1 min-w-0"
+                  }
+                >
+                  链接导入
+                </Text>
+              </View>
+              <If when={mediaCollections().linkCount > 0}>
+                <View
+                  tooltip={<SipTooltip label={`已导入 ${mediaCollections().linkCount} 条单集链接`} />}
+                  class="rounded-full bg-black/[0.055] dark:bg-white/[0.09] px-1.5 py-[0.5px]"
+                  style={{ flexShrink: 0 }}
+                >
+                  <Text class="text-[10px] font-semibold text-foreground/75">
+                    {String(mediaCollections().linkCount)}
+                  </Text>
+                </View>
+              </If>
+            </View>
+
+            <View
+              testID="sidebar-media-local-files"
+              onPress={() => void selectChannel({ mode: "media", collection: "local", label: "本地文件" })}
+              onContextMenu={(e) =>
+                void Menu.popup(
+                  [
+                    {
+                      label: "导入本地音视频（托管副本）…",
+                      onSelect: () => void importLocalMediaViaPicker("managed"),
+                    },
+                    {
+                      label: "仅引用本地文件（不占空间）…",
+                      onSelect: () => void importLocalMediaViaPicker("reference"),
+                    },
+                  ],
+                  e.pagePosition
+                )
+              }
+              role="button"
+              style={{ minHeight: 28, paddingLeft: 10, cursor: "pointer" }}
+              class={
+                isLocalActive()
+                  ? "flex-row items-center justify-between gap-1.5 rounded-lg bg-muted border border-transparent pr-2 py-[3px]"
+                  : "flex-row items-center justify-between gap-1.5 rounded-lg border border-transparent pr-2 py-[3px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] dark:active:bg-white/[0.12]"
+              }
+            >
+              <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                <View style={{ flexShrink: 0, width: 15, height: 15 }} class="items-center justify-center">
+                  <Ico
+                    icon={FileAudio}
+                    size={13.5}
+                    class={isLocalActive() ? SIP_ACCENT.text : "text-muted-foreground"}
+                  />
+                </View>
+                <Text
+                  class={
+                    isLocalActive()
+                      ? "line-clamp-1 text-[12.5px] leading-[18px] font-semibold text-foreground flex-1 min-w-0"
+                      : "line-clamp-1 text-[12.5px] leading-[18px] font-medium text-foreground/85 flex-1 min-w-0"
+                  }
+                >
+                  本地文件
+                </Text>
+              </View>
+              <If when={mediaCollections().localCount > 0}>
+                <View
+                  tooltip={<SipTooltip label={`已导入 ${mediaCollections().localCount} 个本地音视频`} />}
+                  class="rounded-full bg-black/[0.055] dark:bg-white/[0.09] px-1.5 py-[0.5px]"
+                  style={{ flexShrink: 0 }}
+                >
+                  <Text class="text-[10px] font-semibold text-foreground/75">
+                    {String(mediaCollections().localCount)}
+                  </Text>
+                </View>
+              </If>
+            </View>
+          </View>
+        );
+      })()}
 
       {/* Pinned Level-1 Items (Any source, Qiaomu curated column, or HN) */}
       <If when={resolvedPinnedItems().length > 0}>

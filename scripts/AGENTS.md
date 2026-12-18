@@ -1,7 +1,8 @@
 # scripts/
 > L2 | Parent: ../AGENTS.md
 
-prepare.sh: 核验相邻 SubCast 的提交和压缩词典资产。缺少书目时才生成示例。
+prepare.sh: 核验内嵌 SubCast 与压缩词典资产，缺少书目时生成示例，并校验核心资产 SHA-256 清单。
+assets-manifest.py: 生成与校验 `ext/sip-native/assets/assets-manifest.json` 核心打包资产 SHA-256 与字节大小清单。
 sample-books.json: 仅提供六条书目与统计值。不含书评与封面。
 dev.sh: 使用指定 Rust 工具链运行本地应用。
 test-sync-release.py: 离线测试完整包、热更新和缺失文件。
@@ -9,7 +10,7 @@ sync-release.py: 校验 GitHub 产物，更新相邻官网并核对线上内容�
 release.sh: 生成剥离本地符号 (`strip -x`)、Developer ID 签名并经 Apple notarization 公证装订的应用、DMG 安装包（含 Sip-macos-arm64.dmg）、zstd 差分更新、latest.json(.sig) 并附 SHA-256 发布到 GitHub Releases。仅发布时执行。
 pack-hackerbooks.py: 将站点数据转换为内置快照（支持 `--slim` / `--slim-existing` 仅保留全量目录与榜单，封面与单本详情首次浏览按需缓存）。更新时运行 python3 scripts/pack-hackerbooks.py ../hackerbook/site。
 pack-dict.py: 将 `en.json` 编译为 `WITHOUT ROWID` 只读 SQLite 索引并 gzip 压缩为 `en.sqlite.gz`。
-check-sip-guards.mjs: 自动化工程与设计守卫脚本（校验设置搜索索引全覆盖、禁用 AI 星星图标、禁用左竖线装饰、禁用原生弹窗、最小字号下限与 `font-mono`/`tabular-nums` 分离）。
+check-sip-guards.mjs: 自动化工程与设计守卫脚本（校验设置搜索索引全覆盖、禁用 AI 星星图标、禁用左竖线装饰、禁用原生弹窗、最小字号下限、`font-mono`/`tabular-nums` 分离，以及 Rust/TS `SipSettings` 字段漂移守卫）。
 
 公开构建使用 --sample。完整快照留在本机。完整快照来源为 Hacker Books 站点 2026-11-02 数据。包括 15,362 本书与 13,591 张封面。更新后校验源数据总数，并更新 hackerbooks.rs 的快照测试。
 

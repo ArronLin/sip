@@ -21,7 +21,10 @@ test("本地文件夹共用订阅入口，支持建议、浏览、改名和取�
   await app.clear("id:folder-name");
   await app.type("id:folder-name","我的剪藏");
   await app.press("id:folder-confirm");
+  await app.waitFor("id:stream-filter-btn");
+  await app.press("id:stream-filter-btn");
   await app.waitFor("text:有划线");
+  await app.keyboard.press("escape");
   await app.waitFor("text:风中的书页");
   expect(app.shows("text:[读书笔记](https://example.org)")).toBe(false);
   await app.keyboard.press("mod+,");

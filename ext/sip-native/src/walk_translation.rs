@@ -546,7 +546,7 @@ pub(crate) async fn translate_lines_batch(
                 let Ok(Some(translated)) = result else {
                     continue;
                 };
-                used_engine = if engine == Model { "model" } else { "google" }.to_string();
+                used_engine = if engine == Model { "model" } else { "free" }.to_string();
                 let conn = ctx.db.lock();
                 for ((idx, original), zh) in chunk.iter().zip(translated) {
                     let clean_zh = zh.trim();

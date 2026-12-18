@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on nsh primitives (cleanup, computed, Scroll, signal, Text, View), Input from "nsh/base", sipApi, appStore, ttsCatalog, ttsController, Icons, SipSpinner, SipTooltip
- * [OUTPUT]: exports TtsVoicePopover searchable voice picker with engine tabs, recent 8 voice combinations (credential-free, clearable), macOS native voice loading, lossless audition, and global settings persistence
- * [POS]: Reusable voice picker popup anchored to TtsTransportBar across BookReaderWorkspace, ArticleReader, and DeepReader
+ * [OUTPUT]: exports TtsVoicePopover searchable all-in-one voice & model picker with readiness-sorted engine chips, inline model switcher, recent 8 voice combinations (credential-free, clearable), macOS native voice loading, API-key setup banner, lossless audition, and global settings persistence
+ * [POS]: Reusable voice & model picker popup anchored to TtsTransportBar across BookReaderWorkspace, ArticleReader, and DeepReader
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
@@ -11,20 +11,24 @@ import { notify, openSettingsPage, unifiedSettings } from "../store/appStore";
 import type { MacOsVoiceItem } from "../types";
 import {
   engineDisplayName,
+  findTtsPreset,
   formatTtsVoiceLabel,
   getRecentTtsChoices,
+  getTtsModelOptions,
+  isTtsEngineReady,
   persistRecentTtsChoices,
   persistTtsProfile,
   resolveActiveTtsProfile,
   TTS_VOICE_CATALOG,
   ttsChoiceKey,
+  type TtsModelOption,
   type TtsProfile,
   type TtsRecentChoice,
   type TtsVoiceOption,
 } from "../utils/ttsCatalog";
 import { sipTts } from "../utils/ttsController";
 import { SIP_ACCENT } from "../utils/tokens";
-import { Check, History, Ico, Search, Settings, Square, Trash2, Volume2, X } from "./Icons";
+import { Check, Cpu, History, Ico, Search, Settings, Square, Trash2, Volume2, X } from "./Icons";
 import { SipSpinner } from "./SipArt";
 import { SipTooltip } from "./SipTooltip";
 
@@ -60,19 +64,55 @@ export function ensureMacVoicesLoaded(): void {
     });
 }
 
+function savedModelForEngine(engine: string): string {
+  const u = unifiedSettings();
+  const sub = (u?.subcast ?? {}) as Record<string, unknown>;
+  const services = (sub.ttsServices as Record<string, Record<string, unknown>> | undefined) ?? {};
+  const svc = services[engine] ?? (engine === "macos" ? services.system : undefined) ?? {};
+  const preset = findTtsPreset(engine);
+  const fromSvc = typeof svc.model === "string" ? svc.model.trim() : "";
+  if (fromSvc) return fromSvc;
+  if (preset?.model) return preset.model;
+  return TTS_VOICE_CATALOG[engine]?.models?.[0]?.id ?? "";
+}
+
+function defaultVoiceForEngine(engine: string): string {
+  const u = unifiedSettings();
+  const sub = (u?.subcast ?? {}) as Record<string, unknown>;
+  const services = (sub.ttsServices as Record<string, Record<string, unknown>> | undefined) ?? {};
+  const svc = services[engine] ?? (engine === "macos" ? services.system : undefined) ?? {};
+  const fromSvc = typeof svc.voice === "string" ? svc.voice.trim() : "";
+  if (fromSvc) return fromSvc;
+  const preset = findTtsPreset(engine);
+  if (preset?.voice) return preset.voice;
+  if (engine === "macos") return sharedMacVoices()[0]?.id || "Tingting";
+  return TTS_VOICE_CATALOG[engine]?.voices[0]?.id || "";
+}
+
 function buildProfileFor(engine: string, voice: string, extra?: Partial<TtsRecentChoice>): TtsProfile {
   const u = unifiedSettings();
   const sub = (u?.subcast ?? {}) as Record<string, unknown>;
   const services = (sub.ttsServices as Record<string, Record<string, unknown>> | undefined) ?? {};
-  const svc = services[engine] ?? {};
-  const preset = u?.ttsPresets?.find((p) => p.id === engine);
+  const svc = services[engine] ?? (engine === "macos" ? services.system : undefined) ?? {};
+  const preset = findTtsPreset(engine);
+  const resolvedModel =
+    extra?.model?.trim() ||
+    (typeof svc.model === "string" && svc.model.trim()) ||
+    preset?.model ||
+    undefined;
+  const resolvedResource =
+    extra?.resource?.trim() ||
+    (engine === "doubao" && resolvedModel ? resolvedModel : undefined) ||
+    (typeof svc.resource === "string" && svc.resource.trim()) ||
+    preset?.resource ||
+    undefined;
   return {
     engine,
     voice,
     protocol: (typeof svc.protocol === "string" && svc.protocol) || preset?.protocol,
-    model: extra?.model || (typeof svc.model === "string" && svc.model) || preset?.model,
+    model: resolvedModel,
     baseUrl: extra?.baseUrl || (typeof svc.baseUrl === "string" && svc.baseUrl) || preset?.baseUrl,
-    resource: extra?.resource || (typeof svc.resource === "string" && svc.resource) || preset?.resource || undefined,
+    resource: resolvedResource,
   };
 }
 
@@ -81,9 +121,13 @@ export function TtsVoicePopover(props: {
   onSelectProfile?: (profile: TtsProfile) => void;
 }) {
   const activeProfile = computed(() => sipTts.profile() || resolveActiveTtsProfile());
-  const browseEngine = signal<string>(activeProfile().engine || "edge");
+  const initialEngine = activeProfile().engine || "edge";
+  const browseEngine = signal<string>(initialEngine);
+  const selectedModel = signal<string>(activeProfile().model || savedModelForEngine(initialEngine));
   const query = signal("");
   const loadingMac = signal(false);
+  const modelFeedback = signal<string | null>(null);
+  let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   if (browseEngine() === "macos" && sharedMacVoices().length === 0) {
     loadingMac.set(true);
@@ -96,23 +140,46 @@ export function TtsVoicePopover(props: {
 
   cleanup(() => {
     sipTts.stopPreview();
+    if (feedbackTimer) {
+      clearTimeout(feedbackTimer);
+      feedbackTimer = null;
+    }
   });
+
+  function flashModelFeedback(msg: string) {
+    modelFeedback.set(msg);
+    if (feedbackTimer) clearTimeout(feedbackTimer);
+    feedbackTimer = setTimeout(() => {
+      modelFeedback.set(null);
+      feedbackTimer = null;
+    }, 1800);
+  }
 
   const recentList = computed<TtsRecentChoice[]>(() => getRecentTtsChoices());
 
   const engineOptions = computed(() => {
-    const presets = unifiedSettings()?.ttsPresets ?? [];
-    const presetMap = new Map(presets.map((p) => [p.id, p]));
-    return ENGINE_ORDER.map((id) => {
-      const preset = presetMap.get(id);
+    const items = ENGINE_ORDER.map((id) => {
+      const preset = findTtsPreset(id);
+      const ready = isTtsEngineReady(id);
       return {
         id,
         label: engineDisplayName(id),
         needsKey: preset?.needsKey ?? false,
         hasKey: preset?.hasKey ?? true,
+        ready,
       };
     });
+    // Ready engines first so usable options are immediately reachable
+    const readyItems = items.filter((item) => item.ready);
+    const unconfiguredItems = items.filter((item) => !item.ready);
+    return [...readyItems, ...unconfiguredItems];
   });
+
+  const browseEngineReady = computed(() => isTtsEngineReady(browseEngine()));
+
+  const modelOptions = computed<TtsModelOption[]>(() =>
+    getTtsModelOptions(browseEngine(), selectedModel())
+  );
 
   const voicesForEngine = computed<TtsVoiceOption[]>(() => {
     const eng = browseEngine();
@@ -124,7 +191,7 @@ export function TtsVoicePopover(props: {
     }
     const cat = TTS_VOICE_CATALOG[eng];
     const base = cat ? [...cat.voices] : [];
-    const preset = unifiedSettings()?.ttsPresets?.find((p) => p.id === eng);
+    const preset = findTtsPreset(eng);
     if (preset?.voice && !base.some((v) => v.id === preset.voice)) {
       base.unshift({ id: preset.voice, label: `默认音色（${preset.voice}）` });
     }
@@ -146,6 +213,11 @@ export function TtsVoicePopover(props: {
 
   function switchEngine(eng: string) {
     browseEngine.set(eng);
+    const active = activeProfile();
+    selectedModel.set(
+      active.engine === eng && active.model ? active.model : savedModelForEngine(eng)
+    );
+    modelFeedback.set(null);
     if (eng === "macos" && sharedMacVoices().length === 0) {
       loadingMac.set(true);
       void sipApi
@@ -156,8 +228,31 @@ export function TtsVoicePopover(props: {
     }
   }
 
+  async function selectModel(modelId: string) {
+    const eng = browseEngine();
+    selectedModel.set(modelId);
+    const active = activeProfile();
+    // Hot-apply immediately if editing the currently active ready engine
+    if (active.engine === eng && isTtsEngineReady(eng)) {
+      const nextProf = buildProfileFor(eng, active.voice || defaultVoiceForEngine(eng), {
+        model: modelId,
+      });
+      sipTts.applyProfile(nextProf);
+      props.onSelectProfile?.(nextProf);
+      flashModelFeedback("已切换");
+      try {
+        await persistTtsProfile(nextProf);
+      } catch (e) {
+        notify(`保存模型失败：${String(e)}`, "error");
+      }
+    }
+  }
+
   async function selectVoice(profile: TtsProfile) {
-    sipTts.stopPreview();
+    if (!isTtsEngineReady(profile.engine)) {
+      notify(`请先在「语音设置」中为 ${engineDisplayName(profile.engine)} 配置 API Key`, "error");
+      return;
+    }
     sipTts.applyProfile(profile);
     props.onSelectProfile?.(profile);
     try {
@@ -168,7 +263,20 @@ export function TtsVoicePopover(props: {
     props.close();
   }
 
+  function quickApplyBrowseEngine() {
+    const eng = browseEngine();
+    const voice = defaultVoiceForEngine(eng);
+    const prof = buildProfileFor(eng, voice, {
+      model: selectedModel() || undefined,
+    });
+    void selectVoice(prof);
+  }
+
   function audition(profile: TtsProfile) {
+    if (!isTtsEngineReady(profile.engine)) {
+      notify(`请先为 ${engineDisplayName(profile.engine)} 配置 API Key 后再试听`, "error");
+      return;
+    }
     sipTts.startPreview(profile);
   }
 
@@ -180,12 +288,18 @@ export function TtsVoicePopover(props: {
     }
   }
 
+  function openVoiceSettings() {
+    sipTts.stopPreview();
+    props.close();
+    openSettingsPage("tts");
+  }
+
   return (
-    <View class="w-[348px] max-h-[480px] rounded-2xl border border-border bg-card shadow-2xl overflow-hidden flex-col">
+    <View class="w-[376px] rounded-2xl border border-border bg-card shadow-2xl overflow-hidden flex-col">
       {/* Header */}
-      <View class="px-3.5 pt-3 pb-2 border-b border-border gap-2">
+      <View class="px-3.5 pt-3 pb-2.5 border-b border-border gap-2">
         <View class="flex-row items-center justify-between">
-          <Text class="text-[13px] font-semibold text-foreground">朗读音色（试听不中断原进度）</Text>
+          <Text class="text-[13px] font-semibold text-foreground">朗读引擎、模型与音色</Text>
           <View
             onPress={() => {
               sipTts.stopPreview();
@@ -220,22 +334,31 @@ export function TtsVoicePopover(props: {
           </If>
         </View>
 
-        {/* Engine Switcher Chips */}
+        {/* Engine Switcher Chips (Ready engines first; dot marks active playback engine) */}
         <View class="flex-row flex-wrap gap-1">
           <Each of={engineOptions()}>
             {(eng) => {
               const selected = () => browseEngine() === eng().id;
+              const isCurrent = () => activeProfile().engine === eng().id;
               return (
                 <View
                   onPress={() => switchEngine(eng().id)}
                   role="button"
-                  style={{ cursor: "pointer" }}
+                  tooltip={
+                    eng().ready
+                      ? undefined
+                      : <SipTooltip label={`${eng().label} 尚未配置 API Key`} />
+                  }
+                  style={{ cursor: "pointer", opacity: eng().ready || selected() ? 1 : 0.55 }}
                   class={
                     selected()
-                      ? "rounded-md px-2 py-1 bg-sip-dot/15"
-                      : "rounded-md px-2 py-1 hover:bg-accent active:opacity-75"
+                      ? "flex-row items-center gap-1 rounded-md px-2 py-1 bg-sip-dot/15"
+                      : "flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-accent active:opacity-75"
                   }
                 >
+                  <If when={isCurrent()}>
+                    <View class="w-1.5 h-1.5 rounded-full bg-sip-dot" />
+                  </If>
                   <Text
                     class={
                       selected()
@@ -252,11 +375,178 @@ export function TtsVoicePopover(props: {
         </View>
       </View>
 
-      {/* Scrollable Body: Recent + Filtered Voices */}
-      <Scroll class="flex-1" contentStyle={{ padding: 12, gap: 10 }}>
+      {/* Scrollable Body (explicit height prevents NSH/Yoga flex-1 collapse inside auto-height Popup) */}
+      <Scroll style={{ height: 292 }} contentStyle={{ padding: 12, gap: 10 }}>
+        {/* Unconfigured API Key Notice */}
+        <If when={!browseEngineReady()}>
+          <View class="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-muted/50 px-3 py-2">
+            <Text class="flex-1 text-[11.5px] text-muted-foreground leading-4">
+              {engineDisplayName(browseEngine())} 尚未配置 API Key，配置后即可切换和试听。
+            </Text>
+            <View
+              onPress={openVoiceSettings}
+              role="button"
+              style={{ cursor: "pointer" }}
+              class="rounded-md bg-card border border-border px-2.5 py-1 hover:bg-accent active:opacity-75"
+            >
+              <Text class={`text-[11px] font-medium ${SIP_ACCENT.text}`}>去配置</Text>
+            </View>
+          </View>
+        </If>
+
+        {/* Inline Model Selector (when engine exposes models) */}
+        <If when={modelOptions().length > 0}>
+          <View class="gap-1.5">
+            <View class="flex-row items-center justify-between px-0.5">
+              <View class="flex-row items-center gap-1">
+                <Ico icon={Cpu} size={11.5} class="text-muted-foreground" />
+                <Text class="text-[11px] font-medium text-muted-foreground">模型</Text>
+              </View>
+              <If when={Boolean(modelFeedback())}>
+                <Text class={`text-[10.5px] font-medium ${SIP_ACCENT.text}`}>
+                  ✓ {modelFeedback()}
+                </Text>
+              </If>
+            </View>
+            <View class="flex-row flex-wrap gap-1.5">
+              <Each of={modelOptions()}>
+                {(m) => {
+                  const isPicked = () => selectedModel() === m().id;
+                  const canSwitch = () => modelOptions().length > 1;
+                  return (
+                    <View
+                      onPress={() => {
+                        if (canSwitch()) void selectModel(m().id);
+                      }}
+                      role={canSwitch() ? "button" : undefined}
+                      style={{ cursor: canSwitch() ? "pointer" : "default" }}
+                      class={
+                        isPicked()
+                          ? "flex-row items-center gap-1 rounded-md border border-sip-dot/40 bg-sip-dot/12 px-2 py-1"
+                          : "flex-row items-center gap-1 rounded-md border border-border bg-background px-2 py-1 hover:bg-accent active:opacity-75"
+                      }
+                    >
+                      <If when={isPicked()}>
+                        <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
+                      </If>
+                      <Text
+                        class={
+                          isPicked()
+                            ? `text-[11px] font-medium ${SIP_ACCENT.text}`
+                            : "text-[11px] text-foreground"
+                        }
+                      >
+                        {m().label}
+                      </Text>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+        </If>
+
+        {/* Engine Voice Catalog */}
+        <View class="gap-1.5">
+          <View class="flex-row items-center justify-between px-0.5">
+            <Text class="text-[11px] font-medium text-muted-foreground">
+              {engineDisplayName(browseEngine())} 音色（{filteredVoices().length}）
+            </Text>
+            <If when={browseEngineReady() && activeProfile().engine !== browseEngine()}>
+              <View
+                onPress={quickApplyBrowseEngine}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class="rounded-md bg-sip-dot/12 px-2 py-0.5 hover:bg-sip-dot/20 active:opacity-75"
+              >
+                <Text class={`text-[10.5px] font-medium ${SIP_ACCENT.text}`}>直接切换到此引擎</Text>
+              </View>
+            </If>
+          </View>
+
+          <If when={loadingMac()}>
+            <View class="py-4 items-center justify-center flex-row gap-2">
+              <SipSpinner size={13} />
+              <Text class="text-[12px] text-muted-foreground">正在加载 macOS 本机音色…</Text>
+            </View>
+          </If>
+          <If when={!loadingMac() && filteredVoices().length === 0}>
+            <Text class="text-[12px] text-muted-foreground py-3 px-1">
+              未找到匹配的音色，请尝试其他关键词或切换引擎。
+            </Text>
+          </If>
+          <View class="gap-1">
+            <Each of={filteredVoices()}>
+              {(item) => {
+                const eng = () => browseEngine();
+                const prof = () =>
+                  buildProfileFor(eng(), item().id, {
+                    model: selectedModel() || undefined,
+                  });
+                const isActive = () =>
+                  activeProfile().engine === eng() &&
+                  activeProfile().voice === item().id &&
+                  (!selectedModel() || !activeProfile().model || activeProfile().model === selectedModel());
+                const previewKey = () => `${eng()}:${item().id}`;
+                const isPreviewing = () => sipTts.previewingVoice() === previewKey();
+                return (
+                  <View
+                    style={{ opacity: browseEngineReady() ? 1 : 0.6 }}
+                    class={
+                      isActive()
+                        ? "flex-row items-center justify-between gap-2 rounded-lg bg-sip-dot/12 px-2.5 h-9"
+                        : "flex-row items-center justify-between gap-2 rounded-lg border border-border/60 hover:bg-accent px-2.5 h-9"
+                    }
+                  >
+                    <View
+                      onPress={() => void selectVoice(prof())}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="flex-1 min-w-0 flex-row items-center gap-1.5 h-full"
+                    >
+                      <If when={isActive()}>
+                        <Ico icon={Check} size={12.5} class={SIP_ACCENT.icon} />
+                      </If>
+                      <Text
+                        class={
+                          isActive()
+                            ? `text-[12px] font-medium ${SIP_ACCENT.text} line-clamp-1`
+                            : "text-[12px] text-foreground line-clamp-1"
+                        }
+                      >
+                        {item().label}
+                      </Text>
+                    </View>
+                    <View
+                      onPress={() => audition(prof())}
+                      role="button"
+                      tooltip={<SipTooltip label={() => (isPreviewing() ? "停止试听" : "试听（不中断进度）")} />}
+                      style={{ cursor: "pointer" }}
+                      class="w-7 h-7 rounded-md items-center justify-center hover:bg-background/70 active:opacity-75"
+                    >
+                      <If
+                        when={isPreviewing() && sipTts.state() === "loading"}
+                        else={
+                          <Ico
+                            icon={isPreviewing() ? Square : Volume2}
+                            size={12.5}
+                            class={isPreviewing() ? SIP_ACCENT.icon : "text-muted-foreground"}
+                          />
+                        }
+                      >
+                        <SipSpinner size={12} />
+                      </If>
+                    </View>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+
         {/* Recent Used Section (hidden while searching) */}
         <If when={recentList().length > 0 && !query().trim()}>
-          <View class="gap-1.5">
+          <View class="gap-1.5 pt-1 border-t border-border/60">
             <View class="flex-row items-center justify-between px-0.5">
               <View class="flex-row items-center gap-1">
                 <Ico icon={History} size={11.5} class="text-muted-foreground" />
@@ -276,10 +566,8 @@ export function TtsVoicePopover(props: {
             <View class="gap-1">
               <Each of={recentList()}>
                 {(entry) => {
-                  const prof = () =>
-                    buildProfileFor(entry().engine, entry().voice, entry());
-                  const isActive = () =>
-                    ttsChoiceKey(activeProfile()) === ttsChoiceKey(entry());
+                  const prof = () => buildProfileFor(entry().engine, entry().voice, entry());
+                  const isActive = () => ttsChoiceKey(activeProfile()) === ttsChoiceKey(entry());
                   const previewKey = () => `${entry().engine}:${entry().voice}`;
                   const isPreviewing = () => sipTts.previewingVoice() === previewKey();
                   return (
@@ -307,6 +595,7 @@ export function TtsVoicePopover(props: {
                           }
                         >
                           {formatTtsVoiceLabel(entry().engine, entry().voice, sharedMacVoices())}
+                          {entry().model ? ` · ${entry().model}` : ""}
                         </Text>
                       </View>
                       <View
@@ -336,96 +625,13 @@ export function TtsVoicePopover(props: {
             </View>
           </View>
         </If>
-
-        {/* Engine Voice Catalog */}
-        <View class="gap-1.5">
-          <Text class="text-[11px] font-medium text-muted-foreground px-0.5">
-            {engineDisplayName(browseEngine())} 音色（{filteredVoices().length}）
-          </Text>
-          <If when={loadingMac()}>
-            <View class="py-4 items-center justify-center flex-row gap-2">
-              <SipSpinner size={13} />
-              <Text class="text-[12px] text-muted-foreground">正在加载 macOS 本机音色…</Text>
-            </View>
-          </If>
-          <If when={!loadingMac() && filteredVoices().length === 0}>
-            <Text class="text-[12px] text-muted-foreground py-3 px-1">
-              未找到匹配的音色，请尝试其他关键词或切换引擎。
-            </Text>
-          </If>
-          <View class="gap-1">
-            <Each of={filteredVoices()}>
-              {(item) => {
-                const eng = () => browseEngine();
-                const prof = () => buildProfileFor(eng(), item().id);
-                const isActive = () =>
-                  activeProfile().engine === eng() && activeProfile().voice === item().id;
-                const previewKey = () => `${eng()}:${item().id}`;
-                const isPreviewing = () => sipTts.previewingVoice() === previewKey();
-                return (
-                  <View
-                    class={
-                      isActive()
-                        ? "flex-row items-center justify-between gap-2 rounded-lg bg-sip-dot/12 px-2.5 h-9"
-                        : "flex-row items-center justify-between gap-2 rounded-lg border border-border/60 hover:bg-accent px-2.5 h-9"
-                    }
-                  >
-                    <View
-                      onPress={() => void selectVoice(prof())}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class="flex-1 min-w-0 flex-row items-center gap-1.5 h-full"
-                    >
-                      <If when={isActive()}>
-                        <Ico icon={Check} size={12.5} class={SIP_ACCENT.icon} />
-                      </If>
-                      <Text
-                        class={
-                          isActive()
-                            ? `text-[12px] font-medium ${SIP_ACCENT.text} line-clamp-1`
-                            : "text-[12px] text-foreground line-clamp-1"
-                        }
-                      >
-                        {item().label}
-                      </Text>
-                    </View>
-                    <View
-                      onPress={() => audition(prof())}
-                      role="button"
-                      tooltip={<SipTooltip label={() => (isPreviewing() ? "停止试听" : "试听音色")} />}
-                      style={{ cursor: "pointer" }}
-                      class="w-7 h-7 rounded-md items-center justify-center hover:bg-background/70 active:opacity-75"
-                    >
-                      <If
-                        when={isPreviewing() && sipTts.state() === "loading"}
-                        else={
-                          <Ico
-                            icon={isPreviewing() ? Square : Volume2}
-                            size={12.5}
-                            class={isPreviewing() ? SIP_ACCENT.icon : "text-muted-foreground"}
-                          />
-                        }
-                      >
-                        <SipSpinner size={12} />
-                      </If>
-                    </View>
-                  </View>
-                );
-              }}
-            </Each>
-          </View>
-        </View>
       </Scroll>
 
       {/* Footer: Open Full Voice Settings */}
       <View class="px-3 py-2 border-t border-border bg-muted/20 flex-row items-center justify-between">
-        <Text class="text-[11px] text-muted-foreground">需配置 API Key 或下载本机模型？</Text>
+        <Text class="text-[11px] text-muted-foreground">试听不中断原进度 · 密钥管理</Text>
         <View
-          onPress={() => {
-            sipTts.stopPreview();
-            props.close();
-            openSettingsPage("tts");
-          }}
+          onPress={openVoiceSettings}
           role="button"
           style={{ cursor: "pointer" }}
           class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-accent active:opacity-75"

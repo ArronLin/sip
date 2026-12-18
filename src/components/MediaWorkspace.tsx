@@ -58,6 +58,7 @@ import {
   unifiedSettings,
   notify,
   openEpisode,
+  pendingChatFocus,
   previewSession,
   returnFromPreview,
   sidebarVisible,
@@ -68,6 +69,7 @@ import {
   translatedTitles,
   updateSipTypography,
 } from "../store/appStore";
+import { pendingMediaCompanionTab } from "../store/firstTouch";
 import { isNonChineseText } from "../utils/bilingual";
 import {
   resolveEnglishFontFamily,
@@ -80,13 +82,19 @@ import { isLiveGap, pieceAt, segmentProgress, wrapCjkLines } from "../utils/subt
 import { isCjk } from "../utils/subtitleText";
 import { SubtitleStyleEditor } from "./SubtitleStyleEditor";
 import { openBilibiliLogin } from "./BilibiliLoginDialog";
+import { openTedLogin } from "./TedLoginDialog";
 import { openYouTubeLogin } from "./YouTubeLoginDialog";
 
 const isBiliVideoId = (vid?: string | null): boolean => Boolean(vid && vid.startsWith("bili:"));
+const isTedVideoId = (vid?: string | null): boolean => Boolean(vid && vid.startsWith("ted:"));
 const videoWatchUrl = (vid: string, startSec = 0): string => {
   if (vid.startsWith("bili:")) {
     const bvid = vid.slice(5);
     return `https://www.bilibili.com/video/${bvid}${startSec > 5 ? `?t=${Math.floor(startSec)}` : ""}`;
+  }
+  if (vid.startsWith("ted:")) {
+    const slug = vid.slice(4);
+    return `https://www.ted.com/talks/${slug}`;
   }
   return `https://www.youtube.com/watch?v=${vid}${startSec > 5 ? `&t=${Math.floor(startSec)}s` : ""}`;
 };
@@ -145,6 +153,27 @@ function isEmbedUnreachable(): boolean {
 export function MediaWorkspace() {
   const activeTab = signal<CompanionTab>("transcript");
   const panelOpen = signal(true);
+
+  effect(() => {
+    const epId = activeEpisodeDetail()?.episode.id;
+    const focus = pendingChatFocus();
+    if (!epId || !focus) return;
+    if (focus === `media:${epId}`) {
+      panelOpen.set(true);
+      activeTab.set("chat");
+      pendingChatFocus.set(null);
+    }
+  });
+  effect(() => {
+    const epId = activeEpisodeDetail()?.episode.id;
+    const req = pendingMediaCompanionTab();
+    if (!epId || !req) return;
+    if (req.episodeId === epId) {
+      panelOpen.set(true);
+      activeTab.set(req.tab);
+      pendingMediaCompanionTab.set(null);
+    }
+  });
   const paused = signal(true);
   const currentTime = signal(0);
   const duration = signal(0);
@@ -266,7 +295,7 @@ export function MediaWorkspace() {
         break;
       }
       case "larger":case "smaller":
-        void updateSipTypography({subtitleFontSize:Math.max(12,Math.min(28,subFontSize()+(action==="larger"?1:-1)))});
+        void updateSipTypography({subtitleFontSize:Math.max(12,Math.min(24,subFontSize()+(action==="larger"?1:-1)))});
         break;
       case "captions":
         void updateSipTypography({subtitleMode:subMode()==="bilingual"?"zh":subMode()==="zh"?"en":"bilingual",videoSubtitleOverlay:true});
@@ -574,11 +603,12 @@ export function MediaWorkspace() {
       styleMenuOpen.set(false);
     }
 
+    const needsCuratedHydration = Boolean(det?.episode.deep && (!det.deepArticle || !det.guide));
     if (
       det &&
       !episodeLoading() &&
-      !det.transcript &&
-      sipSettings().autoFetchSubtitles !== false &&
+      (!det.transcript || needsCuratedHydration) &&
+      (sipSettings().autoFetchSubtitles !== false || needsCuratedHydration) &&
       !autoFetchedIds.has(det.episode.id)
     ) {
       const targetId = det.episode.id;
@@ -802,7 +832,11 @@ export function MediaWorkspace() {
 
   async function failoverNativeVideo(videoId:string,failedMode?:YoutubeStreamMode|null){
     const curMode=failedMode!==undefined?failedMode:nativeStreamMode();
-    const next = isBiliVideoId(videoId) ? null : nextNativeStreamMode(curMode);
+    const next = isBiliVideoId(videoId)
+      ? null
+      : isTedVideoId(videoId)
+        ? (curMode === "mp4" ? null : "mp4")
+        : nextNativeStreamMode(curMode);
     if(next){
       await loadNativeVideoStream(videoId,next,true);
       return;
@@ -1601,23 +1635,24 @@ export function MediaWorkspace() {
                   void updateSipTypography({ videoSubtitleOverlay: !videoOverlayOn() })
                 }
                 role="button"
+                style={{ cursor: "pointer", height: 26 }}
                 class={
                   videoOverlayOn()
-                    ? "rounded-md bg-[#E96F1A]/12 border border-[#E96F1A]/30 px-2 py-0.5 active:opacity-75"
+                    ? "flex-row items-center justify-center rounded-md bg-sip-dot/12 border border-sip-dot/30 px-2 active:opacity-75"
                     : tProps.cinema
-                      ? "rounded-md border border-white/20 px-2 py-0.5 active:opacity-75"
-                      : "rounded-md border border-border px-2 py-0.5 active:opacity-75"
+                      ? "flex-row items-center justify-center rounded-md border border-white/20 px-2 hover:bg-white/10 active:opacity-75"
+                      : "flex-row items-center justify-center rounded-md border border-border bg-card px-2 hover:bg-accent active:opacity-75"
                 }
               >
                 <Text
                   class={
                     videoOverlayOn()
                       ? tProps.cinema
-                        ? "text-[11px] font-semibold text-[#FFA45C]"
-                        : "text-[11px] font-semibold text-sip-accent"
+                        ? "text-[11px] font-medium text-[#FFA45C]"
+                        : "text-[11px] font-medium text-sip-accent"
                       : tProps.cinema
-                        ? "text-[11px] text-white/75"
-                        : "text-[11px] text-muted-foreground"
+                        ? "text-[11px] font-medium text-white/80"
+                        : "text-[11px] font-medium text-muted-foreground"
                   }
                 >
                   {narrow()?"字幕":subMode()==="zh"?"中文字幕":subMode()==="en"?"原文字幕":"双语字幕"}
@@ -1634,15 +1669,15 @@ export function MediaWorkspace() {
                 }}
                 role="button"
                 tooltip={<SipTooltip label="字幕颜色与样式" placement="top" disabled={styleMenuOpen} />}
-                style={{ cursor: "pointer" }}
+                style={{ cursor: "pointer", width: 26, height: 26 }}
                 class={
                   styleMenuOpen()
                     ? tProps.cinema
-                      ? "rounded-md bg-white/20 px-1.5 py-0.5 active:opacity-75"
-                      : "rounded-md bg-muted border border-border px-1.5 py-0.5 active:opacity-75"
+                      ? "items-center justify-center rounded-md bg-white/20 active:opacity-75"
+                      : "items-center justify-center rounded-md bg-muted border border-border active:opacity-75"
                     : tProps.cinema
-                      ? "rounded-md border border-white/20 px-1.5 py-0.5 hover:bg-white/10 active:opacity-75"
-                      : "rounded-md border border-border px-1.5 py-0.5 hover:bg-accent active:opacity-75"
+                      ? "items-center justify-center rounded-md border border-white/20 hover:bg-white/10 active:opacity-75"
+                      : "items-center justify-center rounded-md border border-border bg-card hover:bg-accent active:opacity-75"
                 }
               >
                 <Ico
@@ -1655,10 +1690,11 @@ export function MediaWorkspace() {
               <View
                 onPress={() => setFullscreen(!mediaFullscreen())}
                 role="button"
+                style={{ cursor: "pointer", height: 26 }}
                 class={
                   tProps.cinema
-                    ? "flex-row items-center gap-1 rounded-md bg-white/15 px-2.5 py-1"
-                    : "flex-row items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5"
+                    ? "flex-row items-center justify-center gap-1 rounded-md bg-white/15 hover:bg-white/25 px-2 active:opacity-75"
+                    : "flex-row items-center justify-center gap-1 rounded-md border border-border bg-card hover:bg-accent px-2 active:opacity-75"
                 }
               >
                 <Ico
@@ -1959,6 +1995,13 @@ export function MediaWorkspace() {
                               openBilibiliLogin(() => {
                                 nativeAuthRequired.set(false);
                                 if (vid) void loadNativeVideoStream(vid, "mp4", true);
+                              });
+                              return;
+                            }
+                            if (isTedVideoId(vid)) {
+                              openTedLogin(() => {
+                                nativeAuthRequired.set(false);
+                                if (vid) void loadNativeVideoStream(vid, "native-hls", true);
                               });
                               return;
                             }
@@ -2457,7 +2500,7 @@ export function MediaWorkspace() {
                     <TransportBar />
                   </View>
                 </If>
-                <View class="flex-1 px-4 py-2 gap-2 overflow-hidden">
+                <View class="flex-1 px-5 py-2 gap-2 overflow-hidden">
                   {/* SubCast "below" mode: full synced transcript renders directly beneath the player */}
                   <If when={!isSideLayout()}>
                     <View class="flex-1 border-t border-border">

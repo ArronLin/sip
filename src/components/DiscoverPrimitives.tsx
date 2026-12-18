@@ -53,7 +53,6 @@ export function formatCleanHost(url: string): string {
   const raw = (url ?? "").trim();
   if (!raw) return "";
   if (raw.startsWith("wechat-mp://")) return "微信公众号直连";
-  if (raw.startsWith("rsshub://")) return raw.replace(/^rsshub:\/\//, "RSSHub · ");
   try {
     const u = new URL(raw.startsWith("http") ? raw : `https://${raw}`);
     const host = u.hostname.replace(/^www\./, "");
@@ -66,12 +65,9 @@ export function formatCleanHost(url: string): string {
 }
 
 const MONOGRAM_TONES = [
-  { bg: "bg-amber-500/10 dark:bg-amber-400/12", text: "text-amber-700 dark:text-amber-300" },
-  { bg: "bg-emerald-500/10 dark:bg-emerald-400/12", text: "text-emerald-700 dark:text-emerald-300" },
-  { bg: "bg-sky-500/10 dark:bg-sky-400/12", text: "text-sky-700 dark:text-sky-300" },
-  { bg: "bg-violet-500/10 dark:bg-violet-400/12", text: "text-violet-700 dark:text-violet-300" },
-  { bg: "bg-rose-500/10 dark:bg-rose-400/12", text: "text-rose-700 dark:text-rose-300" },
-  { bg: "bg-slate-500/10 dark:bg-slate-400/12", text: "text-slate-700 dark:text-slate-300" },
+  { bg: "bg-muted", text: "text-foreground" },
+  { bg: "bg-sip-dot/12", text: "text-sip-accent" },
+  { bg: "bg-muted/80", text: "text-muted-foreground" },
 ] as const;
 
 function pickTone(seed: string) {
@@ -329,7 +325,7 @@ export function DiscoverSourceCard(props: {
           </If>
 
           <If when={Boolean(props.summary)}>
-            <Text class="line-clamp-1 text-[12px] text-muted-foreground">
+            <Text class="line-clamp-2 text-[12px] leading-[17px] text-muted-foreground">
               {props.summary}
             </Text>
           </If>

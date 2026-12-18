@@ -162,6 +162,7 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
     highlights: true,
     vocab: true,
     memory: true,
+    settings: true,
   });
 
   const hydrated = signal(false);
@@ -213,6 +214,7 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
       highlights: sc?.highlights !== false,
       vocab: sc?.vocab !== false,
       memory: sc?.memory !== false,
+      settings: sc?.settings !== false,
     });
   }
 
@@ -924,6 +926,7 @@ export function WebDavSettings(props: { inDialog?: boolean }) {
               ["highlights", "跨模态金句"],
               ["vocab", "生词本与已认识词"],
               ["memory", "AI 阅读记忆"],
+              ["settings", "阅读与界面设置"],
             ] as const
           ).map(([key, label]) => {
             const active = () => scopes()[key];

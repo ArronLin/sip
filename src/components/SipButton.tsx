@@ -75,14 +75,14 @@ const SIZE_CLASS: Record<SipButtonSize, { box: string; text: string; ico: number
   md: { box: "rounded-xl px-3.5 py-2 gap-1.5", text: "text-[12px]", ico: 13 },
 };
 
-function variantClasses(v: SipButtonVariant, inactive: boolean): {
+function variantClasses(v: SipButtonVariant, inactive: boolean, isHardDisabled: boolean): {
   box: string;
   text: string;
   ico: string;
   spinnerColor: string;
   spinnerTrack: string;
 } {
-  const interactive = inactive ? "opacity-75" : "active:opacity-70";
+  const interactive = isHardDisabled ? "opacity-45" : inactive ? "opacity-80" : "active:opacity-70";
   const pal = activeThemePalette(colorScheme());
   switch (v) {
     case "primary":
@@ -223,7 +223,8 @@ export function SipButton(props: SipButtonProps) {
     }
     return resolvedLabel();
   };
-  const styleSet = () => variantClasses(resolvedVariant(), isDisabled());
+  const isHardDisabled = () => !isLoading() && Boolean(props.disabled?.());
+  const styleSet = () => variantClasses(resolvedVariant(), isDisabled(), isHardDisabled());
 
   return (
     <View

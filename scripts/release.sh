@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# [INPUT]: depends on nsh 0.9+, gh CLI (logged in as joeseesun), python3, signing keys in ~/.config/sip-release-keys/, and macOS codesign / notarytool profile
+# [INPUT]: depends on nsh 0.10+, gh CLI (logged in as joeseesun), python3, signing keys in ~/.config/sip-release-keys/, and macOS codesign / notarytool profile
 # [OUTPUT]: builds signed NSH OTA hot-update packages (.nshpkg) or full notarized macOS releases (.tar.gz + zstd binary diff patches + notarized DMG installer), writes signed latest.json + latest.json.sig, and publishes to GitHub Releases (joeseesun/sip)
 # [POS]: 发布完整包或热更新。签名清单上传后同步官网与 README。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -50,6 +50,19 @@ for f in "$KEY_DIR/release.secret" "$KEY_DIR/release.cert" "$KEY_DIR/update.secr
     exit 1
   fi
 done
+
+# 校验本机 nsh 与 ext/sip-native/Cargo.toml 中 nsh-core 的主次版本一致，防止本机与 CI 漂移
+NSH_CLI_VER="$(nsh --version 2>/dev/null | awk '{print $2}' || true)"
+NSH_CORE_VER="$(sed -nE 's/^nsh-core[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' ext/sip-native/Cargo.toml | head -n 1)"
+NSH_CLI_MM="$(echo "$NSH_CLI_VER" | awk -F. '{print $1"."$2}')"
+NSH_CORE_MM="$(echo "$NSH_CORE_VER" | awk -F. '{print $1"."$2}')"
+if [[ -z "$NSH_CLI_VER" || -z "$NSH_CORE_VER" ]]; then
+  echo "⚠️ 无法解析 nsh($NSH_CLI_VER) 或 nsh-core($NSH_CORE_VER) 版本，跳过版本一致性检查。" >&2
+elif [[ "$NSH_CLI_MM" != "$NSH_CORE_MM" ]]; then
+  echo "❌ NSH 版本不一致：本机 nsh=$NSH_CLI_VER，ext/sip-native/Cargo.toml nsh-core=$NSH_CORE_VER" >&2
+  echo "   请先执行 nsh upgrade，同步更新 ext/sip-native/Cargo.toml 中的 nsh-core，清理 .nsh/**/Cargo.lock 后运行 nsh update。" >&2
+  exit 1
+fi
 
 mkdir -p "$ARCHIVE_DIR"
 rm -rf "$OUT_DIR"

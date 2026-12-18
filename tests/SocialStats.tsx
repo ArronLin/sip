@@ -21,7 +21,6 @@ let sipCfg: SipSettings = {
   showVocab: true,
   showSocial: true,
   showStats: true,
-  rsshubBaseUrl: "https://rsshub.app",
   listDensity: "comfortable",
   showThumbnails: true,
   showSummary: true,
@@ -467,7 +466,6 @@ sipApi.subscribeSocial = async (input, title, group) => {
 };
 let socialCfgState = {
   showSocial: true,
-  rsshubBaseUrl: "https://rsshub.app",
   weiboCookieConfigured: false,
   weiboCookieMask: "",
   twitterApiConfigured: false,
@@ -479,12 +477,6 @@ let socialCfgState = {
   xCircuitOpen: true,
   xCircuitRemainingSecs: 2400,
   xCircuitReason: "X 触发限流（HTTP 429），已自动熔断暂停 60 分钟保护小号",
-  rsshubKeyConfigured: false,
-  rsshubKeyMask: "",
-  presets: [
-    { label: "RSSHub 官方", url: "https://rsshub.app" },
-    { label: "本地 Docker", url: "http://127.0.0.1:1200" },
-  ],
 };
 sipApi.getSocialConfig = async () => ({ ...socialCfgState });
 sipApi.saveSocialConfig = async (patch) => {

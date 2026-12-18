@@ -75,6 +75,17 @@ pub fn upsert_in_db(db: &RssDb, record: &ActivityHistoryRecord) -> Result<()> {
     } else {
         chrono::Utc::now().timestamp_millis()
     };
+    let clean_target = clean_opt(record.target_key.as_deref());
+    let clean_kind = record.kind.trim();
+    if status == "done" {
+        if let Some(ref tk) = clean_target {
+            let _ = conn.execute(
+                "DELETE FROM activity_history
+                 WHERE status = 'error' AND kind = ?1 AND target_key = ?2 AND id != ?3",
+                params![clean_kind, tk, id],
+            );
+        }
+    }
     conn.execute(
         "INSERT INTO activity_history(
             id, kind, title, message, status, target_key, open_label, artifact_path, reveal_label, updated_at
@@ -91,11 +102,11 @@ pub fn upsert_in_db(db: &RssDb, record: &ActivityHistoryRecord) -> Result<()> {
             updated_at = excluded.updated_at",
         params![
             id,
-            record.kind.trim(),
+            clean_kind,
             record.title.trim(),
             record.message.trim(),
             status,
-            clean_opt(record.target_key.as_deref()),
+            clean_target,
             clean_opt(record.open_label.as_deref()),
             clean_opt(record.artifact_path.as_deref()),
             clean_opt(record.reveal_label.as_deref()),
@@ -115,6 +126,21 @@ pub fn upsert_in_db(db: &RssDb, record: &ActivityHistoryRecord) -> Result<()> {
 pub fn query_in_db(db: &RssDb, limit: usize) -> Result<Vec<ActivityHistoryRecord>> {
     let conn = db.conn();
     ensure_schema(conn)?;
+    // Auto-heal legacy error rows already superseded by a newer completed run for the same target.
+    let _ = conn.execute(
+        "DELETE FROM activity_history
+         WHERE status = 'error'
+           AND target_key IS NOT NULL
+           AND target_key != ''
+           AND EXISTS (
+               SELECT 1 FROM activity_history AS newer
+               WHERE newer.status = 'done'
+                 AND newer.kind = activity_history.kind
+                 AND newer.target_key = activity_history.target_key
+                 AND newer.updated_at >= activity_history.updated_at
+           )",
+        [],
+    );
     let cap = limit.clamp(1, MAX_HISTORY_ROWS) as i64;
     let mut stmt = conn.prepare(
         "SELECT id, kind, title, message, status, target_key, open_label, artifact_path, reveal_label, updated_at

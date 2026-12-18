@@ -464,6 +464,7 @@ async fn google_translate_direct_once(
 
 fn free_engine_label(engine: &str) -> &'static str {
     match engine.trim().to_ascii_lowercase().as_str() {
+        "bilibili" | "bili" | "index-translate" => "B 站翻译",
         "microsoft" | "bing" | "edge" => "微软翻译",
         "google" => "Google 翻译",
         "google2" => "Google2 翻译",

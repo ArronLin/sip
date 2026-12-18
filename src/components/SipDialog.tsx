@@ -35,9 +35,9 @@ const SIZE_WIDTH: Record<SipDialogSize, number> = {
 };
 
 const BACKDROP_TONE = {
-  light: "rgba(20,19,17,0.24)",
-  default: "rgba(20,19,17,0.30)",
-  dark: "rgba(18,17,15,0.42)",
+  light: "rgba(0,0,0,0.24)",
+  default: "rgba(0,0,0,0.32)",
+  dark: "rgba(0,0,0,0.46)",
 } as const;
 
 export interface SipDialogCloseButtonProps {
@@ -204,7 +204,7 @@ export function SipDialog(props: SipDialogProps) {
           maxHeight: props.maxHeight ?? "90%",
           ...(props.height ? { height: props.height } : {}),
         }}
-        class="bg-card border border-border rounded-2xl shadow-2xl overflow-hidden"
+        class="bg-popover border border-border rounded-2xl shadow-2xl overflow-hidden"
       >
         <If when={hasHeader()}>
           <View
@@ -239,7 +239,7 @@ export function SipDialog(props: SipDialogProps) {
             </If>
             <If when={props.showClose !== false}>
               <If when={Boolean(props.headerExtra)}>
-                <View class="w-px h-3.5 bg-black/[0.09] dark:bg-white/[0.12]" />
+                <View class="w-px h-3.5 bg-border" />
               </If>
               <SipDialogCloseButton
                 testID={props.closeTestID}

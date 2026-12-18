@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on assets/independent-blogs.json.gz, assets/bestblogs-wechat.json, subcast_core::picks, serde
- * [OUTPUT]: exports unified discovery search over Featured RSS, BestBlogs-backed WeChat RSS (including legacy t5t6→BestBlogs resolver), 1,342 Independent Blogs, and SubCast Video/Podcast Picks
+ * [INPUT]: depends on assets/independent-blogs.json.gz, assets/bestblogs-wechat.json, assets/qiaomu-source-descriptions.json, subcast_core::picks, serde
+ * [OUTPUT]: exports unified discovery search over Featured RSS, BestBlogs-backed WeChat RSS (including legacy t5t6→BestBlogs resolver), 894 Independent Blogs, Qiaomu curated source descriptions, and SubCast Video/Podcast Picks
  * [POS]: Discovery catalog module serving Sip's unified Subscribe & Discover dialog and legacy WeChat RSS migration
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
@@ -41,6 +41,8 @@ struct BlogRaw {
     site: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    description: String,
 }
 
 const BLOGS_JSON_GZ: &[u8] = include_bytes!("../assets/independent-blogs.json.gz");
@@ -56,23 +58,29 @@ static INDEPENDENT_BLOGS: Lazy<Vec<DiscoveryItem>> = Lazy::new(|| {
         .items
         .into_iter()
         .filter(|b| b.url != "https://blog.qiaomu.ai/feed.xml")
-        .map(|b| DiscoveryItem {
-            id: b.id,
-            name: b.name,
-            subtitle: "独立博客".to_string(),
-            description: if b.tags.is_empty() {
+        .map(|b| {
+            let desc = b.description.trim();
+            let description = if !desc.is_empty() {
+                desc.to_string()
+            } else if b.tags.is_empty() {
                 "中文独立博客 RSS 订阅".to_string()
             } else {
                 b.tags.join(" · ")
-            },
-            collection: "blogs".to_string(),
-            kind: "rss".to_string(),
-            url: b.url,
-            site: b.site,
-            tags: b.tags,
-            cover: None,
-            is_video: false,
-            has_deep: false,
+            };
+            DiscoveryItem {
+                id: b.id,
+                name: b.name,
+                subtitle: "独立博客".to_string(),
+                description,
+                collection: "blogs".to_string(),
+                kind: "rss".to_string(),
+                url: b.url,
+                site: b.site,
+                tags: b.tags,
+                cover: None,
+                is_video: false,
+                has_deep: false,
+            }
         })
         .collect()
 });
@@ -117,10 +125,39 @@ static BESTBLOGS_WECHAT: Lazy<Vec<BestBlogsWechatRow>> = Lazy::new(|| {
     serde_json::from_str::<Vec<BestBlogsWechatRow>>(raw).unwrap_or_default()
 });
 
+static QIAOMU_SOURCE_DESCRIPTIONS: Lazy<std::collections::HashMap<String, String>> = Lazy::new(|| {
+    let raw = include_str!("../assets/qiaomu-source-descriptions.json");
+    serde_json::from_str::<std::collections::HashMap<String, String>>(raw).unwrap_or_default()
+});
+
 #[derive(Clone, Debug, Deserialize)]
 struct BestBlogsWechatRow {
     name: String,
     url: String,
+    #[serde(default)]
+    description: String,
+}
+
+pub fn lookup_qiaomu_source_description(id: &str, name: &str) -> String {
+    if let Some(desc) = QIAOMU_SOURCE_DESCRIPTIONS.get(id) {
+        let trimmed = desc.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let target = norm_wechat_name(name);
+    if !target.is_empty() {
+        if let Some(row) = BESTBLOGS_WECHAT
+            .iter()
+            .find(|r| norm_wechat_name(&r.name) == target)
+        {
+            let trimmed = row.description.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    String::new()
 }
 
 fn norm_wechat_name(s: &str) -> String {
@@ -202,11 +239,17 @@ pub fn wechat_rss() -> Vec<DiscoveryItem> {
         if key.is_empty() || !seen.insert(key) {
             continue;
         }
+        let desc = row.description.trim();
+        let description = if !desc.is_empty() {
+            desc.to_string()
+        } else {
+            "BestBlogs 公开维护的免费微信公众号 RSS 源，免登录直订。".to_string()
+        };
         items.push(DiscoveryItem {
             id: format!("wechat-bb-{idx}"),
             name: row.name.clone(),
             subtitle: "BestBlogs 精选公众号".to_string(),
-            description: "BestBlogs 公开维护的免费微信公众号 RSS 源，免登录直订。".to_string(),
+            description,
             collection: "wechat".to_string(),
             kind: "rss".to_string(),
             url: row.url.clone(),
@@ -332,5 +375,37 @@ mod tests {
         )
         .expect("should match 笔记侠 by title");
         assert!(url_by_title.starts_with("https://wechat2rss.bestblogs.dev/feed/"));
+    }
+
+    #[test]
+    fn catalogs_have_curated_descriptions() {
+        assert!(
+            QIAOMU_SOURCE_DESCRIPTIONS.len() >= 200,
+            "expected >= 200 curated Qiaomu source descriptions, got {}",
+            QIAOMU_SOURCE_DESCRIPTIONS.len()
+        );
+        assert!(
+            !lookup_qiaomu_source_description("lex-zh", "Lex Fridman · 中文精读").is_empty()
+        );
+        assert!(
+            !lookup_qiaomu_source_description("paulgraham", "Paul Graham Essays").is_empty()
+        );
+        let wechat = wechat_rss();
+        assert!(
+            wechat.iter().all(|it| !it.description.trim().is_empty()
+                && !it.description.contains("BestBlogs 公开维护的免费微信公众号")),
+            "every WeChat feed should have a curated non-boilerplate description"
+        );
+        let blogs = independent_blogs();
+        assert!(
+            blogs.len() >= 800,
+            "expected >= 800 curated independent blogs, got {}",
+            blogs.len()
+        );
+        assert!(
+            blogs.iter().all(|it| !it.description.trim().is_empty()
+                && it.description != "中文独立博客 RSS 订阅"),
+            "every independent blog should have a curated description"
+        );
     }
 }

@@ -68,9 +68,9 @@ test("Sip (细品) E2E 1: Icon-Only Sidebar Chrome, WeChat Channel & Full-Page D
   await app.press("text:探索发现");
   await app.waitFor("id:discover-view");
   await app.waitFor("id:discover-folder");
-  await app.waitFor("text:乔木精选推荐栏目");
+  await app.waitFor("text:乔木精选 · 栏目");
   await app.waitFor("text:视频与播客精选");
-  await app.waitFor("text:潮流周刊 · Tw93");
+  await app.waitFor("text:潮流周刊 · Tw93 >> nth=0");
 
   // 4. Search "lex" -> MUST run SubCast live+curated search (NEVER fail with tls handshake eof!)
   await app.type("id:discover-search-input", "lex");
@@ -86,8 +86,8 @@ test("Sip (细品) E2E 1: Icon-Only Sidebar Chrome, WeChat Channel & Full-Page D
 
   // 6. Preview Tw93 RSS feed directly before subscribing
   await app.press("id:discover-tab-overview");
-  await app.waitFor("text:潮流周刊 · Tw93");
-  await app.press("text:潮流周刊 · Tw93");
+  await app.waitFor("text:潮流周刊 · Tw93 >> nth=0");
+  await app.press("text:潮流周刊 · Tw93 >> nth=0");
   await app.waitFor("id:discover-preview-panel");
   await app.waitFor("text:返回探索发现");
   await app.press("id:preview-back-btn");
@@ -460,7 +460,7 @@ test("四季指南在小窗口直达博客、节目、书目和探索首页", as
   await app.waitFor("id:sidebar-add-btn");
   for (const [tab, chapter, target] of [
     ["blogs", "1", "id:discover-blogs-tab"], ["media", "0", "id:discover-media-tab"],
-    ["books", "2", "text:Hacker Books 榜单"], ["overview", "3", "text:乔木精选推荐栏目"],
+    ["books", "2", "text:Hacker Books 榜单"], ["overview", "3", "text:乔木精选 · 栏目"],
   ]) {
     await app.keyboard.press("mod+,");
     await app.waitFor("id:settings-nav-about");

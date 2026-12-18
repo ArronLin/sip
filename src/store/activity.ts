@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on nsh (computed, signal), sipApi, ActivityHistoryRecord from ../types, activeTasks / notify / openArticleFromCommand / openEpisodeFromCommand from ./appStore, openBookReader from ./bookStore
- * [OUTPUT]: exports ActivityEntry, mergedActivities, runningActivityCount, failedActivityCount, activityCenterOpen, activityHistoryLoading, hasOutputFiles, openActivityCenter, closeActivityCenter, refreshActivityHistory, rescanActivityHistory, openActivityOutputs, upsertClientActivity, trackClientActivity, dismissCompletedActivities
+ * [INPUT]: depends on nsh (computed, signal), sipApi, ActivityHistoryRecord from ../types, activeTasks / notify / openArticleFromCommand / openEpisodeFromCommand / requestChatFocus from ./appStore, openBookReader from ./bookStore
+ * [OUTPUT]: exports ActivityEntry, mergedActivities, runningActivityCount, failedActivityCount, activityCenterOpen, activityHistoryLoading, hasOutputFiles, openActivityCenter, closeActivityCenter, refreshActivityHistory, rescanActivityHistory, openActivityOutputs, upsertClientActivity, trackClientActivity, dismissCompletedActivities (auto-focusing AI chat tab on chat-originated opens and clearing superseded error rows on retry/success)
  * [POS]: Unified background task and "Needs You" inbox store aggregating live Rust backend tasks, frontend async jobs, and SQLite-persisted cross-restart task/artifact history
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -12,6 +12,7 @@ import {
   notify,
   openArticleFromCommand,
   openEpisodeFromCommand,
+  requestChatFocus,
 } from "./appStore";
 import { openBookReader } from "./bookStore";
 
@@ -43,7 +44,10 @@ const clientTasks = signal<ActivityEntry[]>([]);
 const persistedHistory = signal<ActivityHistoryRecord[]>([]);
 const dismissedBackendIds = signal<Record<string, number>>({});
 
-function resolveTargetOpen(targetKey?: string | null): (() => void) | undefined {
+function resolveTargetOpen(
+  targetKey?: string | null,
+  focusChat = false,
+): (() => void) | undefined {
   const raw = targetKey?.trim();
   if (!raw) return undefined;
   const colon = raw.indexOf(":");
@@ -54,22 +58,31 @@ function resolveTargetOpen(targetKey?: string | null): (() => void) | undefined 
   if (scope === "article") {
     return () => {
       closeActivityCenter();
+      if (focusChat) requestChatFocus(raw);
       void openArticleFromCommand(id);
     };
   }
   if (scope === "media") {
     return () => {
       closeActivityCenter();
+      if (focusChat) requestChatFocus(raw);
       void openEpisodeFromCommand(id);
     };
   }
   if (scope === "book") {
     return () => {
       closeActivityCenter();
+      if (focusChat) requestChatFocus(raw);
       void openBookReader(id);
     };
   }
   return undefined;
+}
+
+function shouldFocusChat(kind?: string, openLabel?: string | null): boolean {
+  if (kind === "video" || kind === "ai") return true;
+  if (openLabel && openLabel.includes("对话")) return true;
+  return false;
 }
 
 function resolveArtifactReveal(artifactPath?: string | null): (() => void) | undefined {
@@ -97,7 +110,19 @@ function persistClientRecord(entry: ActivityEntry) {
     updatedAt: entry.updatedAt,
   };
   persistedHistory.update((list) => {
-    const rest = list.filter((it) => it.id !== record.id);
+    const rest = list.filter((it) => {
+      if (it.id === record.id) return false;
+      if (
+        record.status === "done" &&
+        record.targetKey &&
+        it.status === "error" &&
+        it.kind === record.kind &&
+        it.targetKey === record.targetKey
+      ) {
+        return false;
+      }
+      return true;
+    });
     return [record, ...rest].slice(0, 200);
   });
   if (record.artifactPath) {
@@ -170,14 +195,28 @@ export function closeActivityCenter() {
 export function upsertClientActivity(
   entry: Omit<ActivityEntry, "source" | "updatedAt"> & { updatedAt?: number },
 ) {
+  const focusChat = shouldFocusChat(entry.kind, entry.openLabel);
   const next: ActivityEntry = {
     ...entry,
     source: "client",
     updatedAt: entry.updatedAt ?? Date.now(),
-    onOpen: entry.onOpen ?? resolveTargetOpen(entry.targetKey),
+    onOpen: entry.onOpen ?? resolveTargetOpen(entry.targetKey, focusChat),
     onReveal: entry.onReveal ?? resolveArtifactReveal(entry.artifactPath),
   };
-  const list = clientTasks().filter((it) => it.id !== next.id);
+  const list = clientTasks().filter((it) => {
+    if (it.id === next.id) return false;
+    // When a retry starts or succeeds for the same (kind, targetKey), clear stale error cards.
+    if (
+      (next.status === "running" || next.status === "done") &&
+      next.targetKey &&
+      it.status === "error" &&
+      it.kind === next.kind &&
+      it.targetKey === next.targetKey
+    ) {
+      return false;
+    }
+    return true;
+  });
   clientTasks.set([next, ...list].slice(0, 50));
   if (next.status === "done" || next.status === "error") {
     persistClientRecord(next);
@@ -365,7 +404,7 @@ export const mergedActivities = computed<ActivityEntry[]>(() => {
       artifactPath: rec.artifactPath ?? undefined,
       openLabel: rec.openLabel ?? undefined,
       revealLabel: rec.revealLabel ?? undefined,
-      onOpen: resolveTargetOpen(rec.targetKey),
+      onOpen: resolveTargetOpen(rec.targetKey, shouldFocusChat(rec.kind, rec.openLabel)),
       onReveal: resolveArtifactReveal(rec.artifactPath),
     });
   }

@@ -36,6 +36,7 @@ import {
   INSPECTOR_MIN_WIDTH,
   inspectorWidth,
   notify,
+  pendingChatFocus,
   saveHighlight,
   sidebarVisible,
   sipSettings,
@@ -226,6 +227,17 @@ export function BookReaderWorkspace() {
   const hudVisible = signal(true);
   const focusMode = signal(false);
   const inspectorTab = signal<"ai" | "toc" | "notes" | "cards">("ai");
+
+  effect(() => {
+    const bookId = book()?.id;
+    const focus = pendingChatFocus();
+    if (!bookId || !focus) return;
+    if (focus === `book:${bookId}`) {
+      inspectorVisible.set(true);
+      inspectorTab.set("ai");
+      pendingChatFocus.set(null);
+    }
+  });
   const isPdf = signal(false);
   const pdfZoom = signal(1.0);
   const toc = signal<BookTocItem[]>([]);
@@ -1302,8 +1314,8 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class={
                   readAlongOpen() || smilAvailable() || bookAudioState()?.attached
-                    ? "h-7 px-2 rounded-lg bg-[#E96F1A]/10 flex-row items-center gap-1 hover:bg-sip-dot/20 active:opacity-75"
-                    : "h-7 w-7 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+                    ? "h-7 px-2 rounded-lg bg-sip-dot/12 flex-row items-center gap-1 hover:bg-sip-dot/20 active:opacity-75"
+                    : "h-7 w-7 rounded-lg items-center justify-center hover:bg-accent active:opacity-75"
                 }
               >
                 <Ico
@@ -1332,8 +1344,8 @@ export function BookReaderWorkspace() {
                   style={{ cursor: "pointer" }}
                   class={
                     bilingualOn()
-                      ? "h-7 px-2 rounded-lg bg-[#E96F1A]/12 flex-row items-center gap-1 hover:bg-sip-dot/20 active:opacity-75"
-                      : "h-7 px-2 rounded-lg flex-row items-center gap-1 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+                      ? "h-7 px-2 rounded-lg bg-sip-dot/12 flex-row items-center gap-1 hover:bg-sip-dot/20 active:opacity-75"
+                      : "h-7 px-2 rounded-lg flex-row items-center gap-1 hover:bg-accent active:opacity-75"
                   }
                 >
                   <If
@@ -1362,8 +1374,8 @@ export function BookReaderWorkspace() {
                 style={{ cursor: "pointer" }}
                 class={
                   ttsOpen()
-                    ? "h-7 px-2 rounded-lg bg-[#E96F1A]/12 flex-row items-center gap-1"
-                    : "h-7 w-7 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+                    ? "h-7 px-2 rounded-lg bg-sip-dot/12 flex-row items-center gap-1"
+                    : "h-7 w-7 rounded-lg items-center justify-center hover:bg-accent active:opacity-75"
                 }
               >
                 <Ico

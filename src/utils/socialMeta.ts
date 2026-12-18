@@ -193,13 +193,73 @@ export const SOCIAL_PLATFORM_REGISTRY: Record<string, PlatformBadgeSpec> = {
     pillClass: "bg-[#FFEDF3] dark:bg-[#351824]",
     textClass: "text-[#D44470] dark:text-[#FF8EB0]",
   },
-  rsshub: {
-    id: "rsshub",
-    label: "RSSHub",
-    glyph: "R",
+  wechat: {
+    id: "wechat",
+    label: "公众号",
+    glyph: "公",
+    badgeBg: "#07C160",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#07C160]",
+    badgeGlyphClass: "text-white",
+    displayHint: "longform",
+    pillClass: "bg-[#E9F9F0] dark:bg-[#132E1F]",
+    textClass: "text-[#06994D] dark:text-[#4CE093]",
+  },
+  youtube: {
+    id: "youtube",
+    label: "YouTube",
+    glyph: "▶",
+    badgeBg: "#FF0000",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#FF0000]",
+    badgeGlyphClass: "text-white",
+    displayHint: "visual",
+    pillClass: "bg-[#FFEAEA] dark:bg-[#361616]",
+    textClass: "text-[#CC0000] dark:text-[#FF7A7A]",
+  },
+  ted: {
+    id: "ted",
+    label: "TED",
+    glyph: "T",
+    badgeBg: "#E62B1E",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#E62B1E]",
+    badgeGlyphClass: "text-white",
+    displayHint: "visual",
+    pillClass: "bg-[#FFEBEB] dark:bg-[#361616]",
+    textClass: "text-[#C82317] dark:text-[#FF7B72]",
+  },
+  blogs: {
+    id: "blogs",
+    label: "独立博客",
+    glyph: "博",
     badgeBg: "#E96F1A",
     badgeFg: "#FFFFFF",
     badgeContainerClass: "bg-[#E96F1A]",
+    badgeGlyphClass: "text-white",
+    displayHint: "longform",
+    pillClass: "bg-[#FFF3E6] dark:bg-[#332110]",
+    textClass: "text-[#C94A00] dark:text-[#FF954D]",
+  },
+  podcast: {
+    id: "podcast",
+    label: "播客",
+    glyph: "播",
+    badgeBg: "#7C3AED",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#7C3AED]",
+    badgeGlyphClass: "text-white",
+    displayHint: "visual",
+    pillClass: "bg-[#F3EEFF] dark:bg-[#261A3B]",
+    textClass: "text-[#6D28D9] dark:text-[#C4B5FD]",
+  },
+  web: {
+    id: "web",
+    label: "网页",
+    glyph: "网",
+    badgeBg: "#6B675E",
+    badgeFg: "#FFFFFF",
+    badgeContainerClass: "bg-[#6B675E]",
     badgeGlyphClass: "text-white",
     displayHint: "longform",
     pillClass: "bg-[#EFECE6] dark:bg-[#252420]",
@@ -222,12 +282,11 @@ export const PLATFORM_ORDER = [
   "xiaohongshu",
   "threads",
   "bilibili",
-  "rsshub",
 ] as const;
 
 export function platformBadgeMeta(platform?: string | null): PlatformBadgeSpec {
   const key = (platform ?? "").trim().toLowerCase();
-  return SOCIAL_PLATFORM_REGISTRY[key] ?? SOCIAL_PLATFORM_REGISTRY.rsshub;
+  return SOCIAL_PLATFORM_REGISTRY[key] ?? SOCIAL_PLATFORM_REGISTRY.web;
 }
 
 export interface SocialThumbInfo {
@@ -706,7 +765,11 @@ export function prepareSocialArticleView(
     art.contentHtml || art.summary || "",
     Boolean(meta?.quoted)
   );
-  if ((meta && (meta.images.length > 0 || Boolean(meta.video))) || art.origin === "x_bookmark") {
+  const isXArticleBody = rawSource.includes("x-article-body");
+  if (
+    !isXArticleBody &&
+    ((meta && (meta.images.length > 0 || Boolean(meta.video))) || art.origin === "x_bookmark")
+  ) {
     rawSource = stripHtmlImages(rawSource);
   }
   if (art.origin === "x_bookmark" && meta) {
@@ -733,6 +796,14 @@ export function prepareSocialArticleView(
     .map((l) => l.trim())
     .filter(Boolean);
   const firstLine = lines[0] ?? "";
+  if (isXArticleBody) {
+    return {
+      hasDistinctHeadline: Boolean(resolvedHeadline && resolvedHeadline.trim()),
+      headline: resolvedHeadline || firstLine,
+      bodyForTextView: rawSource,
+      plainBody: plain || art.summary || "",
+    };
+  }
   const isForumPost = meta ? platformBadgeMeta(meta.platform).displayHint === "forum" : false;
   const isLongPost = isForumPost || (plain.length > 180 && lines.length >= 2 && firstLine.length <= 72);
 
@@ -773,7 +844,7 @@ export function prepareSocialArticleView(
 export function inferSocialAuthPlatform(
   err: unknown,
   hintUrl?: string | null,
-): "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | null {
+): "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit" | null {
   const msg = String(err ?? "").toLowerCase();
   if (
     msg.includes("账号本身不可用") ||
@@ -819,6 +890,15 @@ export function inferSocialAuthPlatform(
     hint.includes("xhslink.com")
   ) {
     return "xiaohongshu";
+  }
+
+  if (
+    msg.includes("reddit") ||
+    hint.includes("reddit.com") ||
+    hint.startsWith("reddit:") ||
+    hint.startsWith("r/")
+  ) {
+    return "reddit";
   }
 
   if (

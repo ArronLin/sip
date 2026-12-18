@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (cleanup, effect, signal, Text, View, WebView, WebViewRef), SipDialog, SipButton, sipApi, appStore (notify), Icons
- * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account), Weibo, Zhihu, Xiaohongshu, and Jike (640px desktop viewport + automatic cookie / localStorage token capture)
+ * [OUTPUT]: exports SocialLoginDialog in-app WKWebView login modal for X (sub-account), Weibo, Zhihu, Xiaohongshu, Jike, WeChat MP, and Reddit (640px desktop viewport + automatic cookie / localStorage token capture)
  * [POS]: Shared one-click social login modal invoked by SettingsSocialPanel and PreviewDrawer
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -14,7 +14,7 @@ import { SipButton } from "./SipButton";
 import { SipSpinner } from "./SipArt";
 import { SipDialog } from "./SipDialog";
 
-const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat", string> = {
+const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit", string> = {
   x: "https://x.com/i/flow/login",
   weibo:
     "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2F",
@@ -22,20 +22,51 @@ const LOGIN_URL: Record<"x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wech
   zhihu: "https://www.zhihu.com/signin",
   xiaohongshu: "https://www.xiaohongshu.com/explore",
   wechat: "https://mp.weixin.qq.com/",
+  reddit: "https://www.reddit.com/login/",
 };
 
 export function SocialLoginDialog(props: {
-  platform: () => "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | null;
+  platform: () => "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit" | null;
   reason?: () => string | null;
   onClose: () => void;
   onSuccess: (config: SocialConfigStatus) => void;
 }) {
   const checking = signal(false);
   const webviewReady = signal(false);
+  const nativeWindowActive = signal(false);
   const statusText = signal("等待登录完成，成功后将自动读取并关闭");
   const loadError = signal<string | null>(null);
   let webViewRef: WebViewRef | null = null;
   let capturedOnce = false;
+
+  async function launchNativeLogin(p: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit") {
+    const title =
+      p === "reddit"
+        ? "登录 Reddit 账号（支持 Google / Apple 登录）"
+        : p === "x"
+          ? "登录 X 账号"
+          : "登录账号";
+    try {
+      const res = await sipApi.openNativeSocialLogin(LOGIN_URL[p], title);
+      if (res.ok) {
+        nativeWindowActive.set(true);
+        statusText.set("已在独立窗口打开登录页，完成登录后将自动捕获并关闭");
+        return true;
+      }
+    } catch {
+      // Fall back to embedded WebView on non-macOS or unsupported runtimes.
+    }
+    nativeWindowActive.set(false);
+    return false;
+  }
+
+  function closeDialogAndNative() {
+    if (nativeWindowActive()) {
+      nativeWindowActive.set(false);
+      void sipApi.closeNativeSocialLogin().catch(() => {});
+    }
+    props.onClose();
+  }
 
   async function tryCapture(manual: boolean) {
     const p = props.platform();
@@ -144,6 +175,24 @@ export function SocialLoginDialog(props: {
           return;
         }
       }
+      if (p === "reddit" && !manual && webViewRef && !nativeWindowActive()) {
+        try {
+          const loc = await webViewRef.evaluate(
+            `(() => ({ host: location.hostname || "", path: location.pathname || "" }))()`,
+            { timeout: 2000 }
+          );
+          const v = loc?.value;
+          if (v && typeof v === "object" && !Array.isArray(v)) {
+            const rec = v as Record<string, unknown>;
+            const path = typeof rec.path === "string" ? rec.path.toLowerCase() : "";
+            if (path.startsWith("/login") || path.startsWith("/register") || path.startsWith("/account/login")) {
+              return;
+            }
+          }
+        } catch {
+          return;
+        }
+      }
       let extraToken: string | undefined;
       if (p === "wechat" && webViewRef) {
         try {
@@ -185,8 +234,14 @@ export function SocialLoginDialog(props: {
                   ? "已登录小红书，笔记直连已就绪"
                   : p === "wechat"
                     ? "已登录微信公众平台，全网公众号直连已就绪"
-                    : "已登录微博，实时直连已就绪"
+                    : p === "reddit"
+                      ? "已登录 Reddit，社区与用户动态直连已就绪"
+                      : "已登录微博，实时直连已就绪"
         );
+        if (nativeWindowActive()) {
+          nativeWindowActive.set(false);
+          void sipApi.closeNativeSocialLogin().catch(() => {});
+        }
         props.onSuccess(res.config);
         props.onClose();
         return;
@@ -208,16 +263,24 @@ export function SocialLoginDialog(props: {
     capturedOnce = false;
     loadError.set(null);
     webviewReady.set(false);
+    nativeWindowActive.set(false);
     statusText.set(
       p === "x"
         ? "等待登录完成，成功后将自动读取并关闭（建议用账号密码登录小号）"
         : "等待登录完成，成功后将自动读取并关闭"
     );
-    if (!p) return;
+    if (!p) {
+      void sipApi.closeNativeSocialLogin().catch(() => {});
+      return;
+    }
     void sipApi
       .clearSocialWebview(p)
       .catch(() => {})
-      .finally(() => {
+      .finally(async () => {
+        if (props.platform() !== p) return;
+        if (p === "reddit") {
+          await launchNativeLogin(p);
+        }
         if (props.platform() === p) {
           webviewReady.set(true);
         }
@@ -225,7 +288,13 @@ export function SocialLoginDialog(props: {
     const timer = setInterval(() => {
       void tryCapture(false);
     }, 1800);
-    cleanup(() => clearInterval(timer));
+    cleanup(() => {
+      clearInterval(timer);
+      if (nativeWindowActive()) {
+        nativeWindowActive.set(false);
+        void sipApi.closeNativeSocialLogin().catch(() => {});
+      }
+    });
   });
 
   return (
@@ -236,7 +305,7 @@ export function SocialLoginDialog(props: {
           testID="social-login-dialog"
           width={640}
           height={660}
-          onClose={props.onClose}
+          onClose={closeDialogAndNative}
           title={() =>
             plat() === "x"
               ? "登录 X（建议使用只读小号）"
@@ -248,7 +317,9 @@ export function SocialLoginDialog(props: {
                     ? "登录小红书账号"
                     : plat() === "wechat"
                       ? "登录微信公众平台（个人订阅号）"
-                      : "登录微博"
+                      : plat() === "reddit"
+                        ? "登录 Reddit 账号"
+                        : "登录微博"
           }
           subtitle={() => {
             const custom = props.reason?.();
@@ -263,7 +334,9 @@ export function SocialLoginDialog(props: {
                     ? "使用小红书 App 扫码登录，凭证仅保存在本机，成功后自动读取关闭。"
                     : plat() === "wechat"
                       ? "使用微信扫码登录你的免费个人订阅号，凭证仅保存在本机，成功后自动读取关闭。"
-                      : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
+                      : plat() === "reddit"
+                        ? "支持账号密码或 Google/Apple 登录 Reddit，凭证仅保存在本机，成功后自动读取关闭。"
+                        : "支持微博 App 扫码或密码登录，凭证仅保存在本机。";
           }}
           bodyClass="flex-1 flex-col overflow-hidden bg-white dark:bg-[#141311]"
           footerLeft={
@@ -272,10 +345,14 @@ export function SocialLoginDialog(props: {
                 size="xs"
                 variant="secondary"
                 icon={RefreshCw}
-                label="刷新"
+                label={nativeWindowActive() ? "重新打开窗口" : "刷新"}
                 onPress={() => {
                   loadError.set(null);
-                  webViewRef?.reload();
+                  if (nativeWindowActive()) {
+                    void launchNativeLogin(plat());
+                  } else {
+                    webViewRef?.reload();
+                  }
                 }}
               />
               <Text class="text-[11.5px] text-muted-foreground line-clamp-1">
@@ -289,7 +366,7 @@ export function SocialLoginDialog(props: {
                 size="sm"
                 variant="secondary"
                 label="取消"
-                onPress={props.onClose}
+                onPress={closeDialogAndNative}
               />
               <SipButton
                 testID="social-login-capture-btn"
@@ -312,12 +389,40 @@ export function SocialLoginDialog(props: {
           </If>
           <View class="flex-1 w-full bg-white dark:bg-[#141311]">
             <If
-              when={webviewReady()}
+              when={webviewReady() && !nativeWindowActive()}
               else={
-                <View class="flex-1 items-center justify-center gap-2">
-                  <SipSpinner size={20} />
-                  <Text class="text-[12px] text-muted-foreground">正在准备干净的登录环境…</Text>
-                </View>
+                nativeWindowActive() ? (
+                  <View class="flex-1 items-center justify-center px-10 gap-4">
+                    <SipSpinner size={22} />
+                    <Text class="text-[15px] font-semibold text-foreground text-center">
+                      已在独立窗口打开 Reddit 登录页
+                    </Text>
+                    <Text class="text-[12.5px] text-muted-foreground text-center leading-relaxed">
+                      独立窗口完整支持 Google / Apple 弹窗授权与账号密码登录。完成登录后，Sip 会自动读取本机登录态并关闭窗口。
+                    </Text>
+                    <View class="flex-row items-center gap-2.5 pt-1">
+                      <SipButton
+                        size="sm"
+                        variant="secondary"
+                        label="重新唤起登录窗口"
+                        onPress={() => void launchNativeLogin(plat())}
+                      />
+                      <SipButton
+                        size="sm"
+                        variant="primary"
+                        label="我已登录，立即读取"
+                        loadingLabel="读取中…"
+                        loading={checking}
+                        onPress={() => void tryCapture(true)}
+                      />
+                    </View>
+                  </View>
+                ) : (
+                  <View class="flex-1 items-center justify-center gap-2">
+                    <SipSpinner size={20} />
+                    <Text class="text-[12px] text-muted-foreground">正在准备干净的登录环境…</Text>
+                  </View>
+                )
               }
             >
               <WebView

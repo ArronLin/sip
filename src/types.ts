@@ -80,6 +80,7 @@ export interface QiaomuSource {
   customName?: string;
   groupName?: string;
   category: string;
+  description?: string;
   siteUrl?: string | null;
   enabled: boolean;
   subscribed?: boolean;
@@ -138,7 +139,7 @@ export interface SocialPlatformSpec {
   id: string;
   name: string;
   shortLabel: string;
-  authKind: "webkit_login" | "public" | "rsshub" | string;
+  authKind: "webkit_login" | "public" | string;
   loginUrl?: string | null;
   placeholder: string;
   connected: boolean;
@@ -252,7 +253,7 @@ export interface HnDiscussionBundle {
 }
 
 export interface SocialPostMeta {
-  platform: "x" | "weibo" | "bluesky" | "jike" | "mastodon" | "rsshub" | "hn" | string;
+  platform: "x" | "weibo" | "bluesky" | "jike" | "mastodon" | "hn" | "web" | string;
   author: string;
   handle: string;
   avatar?: string | null;
@@ -273,7 +274,7 @@ export interface SocialPostMeta {
 
 export interface SocialSearchPerson {
   id: string;
-  platform: "x" | "weibo" | "bluesky" | "jike" | "rsshub" | string;
+  platform: "x" | "weibo" | "bluesky" | "jike" | "web" | string;
   name: string;
   handle: string;
   bio: string;
@@ -283,6 +284,29 @@ export interface SocialSearchPerson {
   category: string;
   curated: boolean;
   subscribed: boolean;
+}
+
+export interface StarterPack {
+  id: string;
+  title: string;
+  subtitle: string;
+  tag: string;
+  requiredPlatforms?: string[];
+  items: SocialSearchPerson[];
+}
+
+export interface SocialContentItem {
+  id: string;
+  platform: string;
+  title: string;
+  snippet: string;
+  url: string;
+  author: string;
+  authorUrl?: string | null;
+  publishedText?: string | null;
+  metricsText?: string | null;
+  cover?: string | null;
+  mediaKind: "article" | "video" | "repo" | "post" | string;
 }
 
 export interface SocialFollowingResult {
@@ -308,9 +332,11 @@ export interface WechatSearchAccount {
   ghid: string;
   wxid: string;
   ownerName: string;
+  intro?: string;
   avatar?: string | null;
   weekArticles: number;
   fans: number;
+  source?: "mp" | "dajiala" | string;
 }
 
 export interface WechatSearchArticle {
@@ -327,7 +353,6 @@ export interface WechatSearchArticle {
 
 export interface SocialConfigStatus {
   showSocial: boolean;
-  rsshubBaseUrl: string;
   weiboCookieConfigured: boolean;
   weiboCookieMask: string;
   twitterApiConfigured: boolean;
@@ -343,6 +368,8 @@ export interface SocialConfigStatus {
   zhihuCookieMask?: string;
   xhsCookieConfigured?: boolean;
   xhsCookieMask?: string;
+  redditCookieConfigured?: boolean;
+  redditCookieMask?: string;
   xhsCircuitOpen?: boolean;
   xhsCircuitReason?: string | null;
   wechatMpCookieConfigured?: boolean;
@@ -359,10 +386,7 @@ export interface SocialConfigStatus {
   xCircuitOpen?: boolean;
   xCircuitRemainingSecs?: number;
   xCircuitReason?: string;
-  rsshubKeyConfigured: boolean;
-  rsshubKeyMask: string;
   platforms?: SocialPlatformSpec[];
-  presets: { label: string; url: string }[];
 }
 
 export interface SocialPreviewResult {
@@ -388,7 +412,7 @@ export interface RssArticle {
   id: string;
   sourceId: string;
   sourceName: string;
-  origin: "qiaomu" | "personal" | "obsidian" | "x_bookmark" | "social";
+  origin: "qiaomu" | "personal" | "newsletter_pool" | "obsidian" | "x_bookmark" | "social";
   title: string;
   titleZh?: string | null;
   summary: string;
@@ -450,6 +474,23 @@ export interface MediaEpisode {
   showTitle?: string | null;
   deep: boolean;
   watchedOverride?: string | null;
+  origin?: "" | "link" | "local" | string;
+  platform?: string | null;
+  contentHash?: string | null;
+}
+
+export interface LocalMediaMeta {
+  managed: boolean;
+  missing: boolean;
+  sourcePath?: string | null;
+  resolvedPath?: string | null;
+  mediaKind: "video" | "audio" | string;
+  sizeBytes?: number | null;
+}
+
+export interface MediaCollectionsCount {
+  linkCount: number;
+  localCount: number;
 }
 
 export interface WordTiming {
@@ -500,6 +541,7 @@ export interface EpisodeDetail {
   deepArticle?: string | null;
   chat: ChatTurn[];
   isFavorite: boolean;
+  localMeta?: LocalMediaMeta | null;
 }
 
 export interface HighlightItem {
@@ -638,18 +680,48 @@ export interface BrainSearchHit {
   matchedTerms: string[];
 }
 
+export interface McpToolItem {
+  name: string;
+  description: string;
+  annotations?: {
+    readOnlyHint?: boolean;
+  };
+}
+
 export interface McpStatusPayload {
   running: boolean;
   port: number;
   endpointUrl: string;
   token: string;
+  readOnlyToken?: string;
   configFile: string;
-  tools: { name: string; description: string }[];
+  capabilitiesCount?: number;
+  tools: McpToolItem[];
   brainStats: {
     highlights: number;
     articles: number;
     books: number;
   };
+}
+
+export interface DiagnosticCheck {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "error";
+  code?: string | null;
+  summary: string;
+  detail: string;
+}
+
+export interface DiagnosticsReport {
+  ok: boolean;
+  generatedAt: string;
+  appVersion: string;
+  platform: string;
+  arch: string;
+  assetCount: number;
+  checks: DiagnosticCheck[];
+  markdown: string;
 }
 
 export interface PosterDraft {
@@ -786,7 +858,7 @@ export interface MediaSearchResult {
   feedUrl: string;
   genre?: string | null;
   episodes?: number | null;
-  source: "youtube" | "podcast" | "bilibili";
+  source: "youtube" | "podcast" | "bilibili" | "ted";
   isVideo: boolean;
   hasDeep: boolean;
   curated: boolean;
@@ -841,6 +913,7 @@ export type DiscoverPreviewTarget =
       title: string;
       divider: string;
       siteUrl?: string | null;
+      description?: string;
     };
 
 export interface TaskStatus {
@@ -884,7 +957,6 @@ export interface SipSettings {
   showStats?: boolean;
   showXBookmarks?: boolean;
   socialViewMode?: "split" | "cards";
-  rsshubBaseUrl?: string;
   wechatBridgeBaseUrl?: string;
   listDensity: "comfortable" | "compact";
   showThumbnails: boolean;
@@ -934,6 +1006,9 @@ export interface SipSettings {
   cardBrandText?: string;
   aiMemoryMarkdown?: string;
   dismissedTips?: string[];
+  prefetchEnabled?: boolean;
+  globalClipEnabled?: boolean;
+  globalClipShortcut?: string;
 }
 
 export interface ProviderPreset {
@@ -1120,6 +1195,7 @@ export interface AppSyncScopes {
   highlights: boolean;
   vocab: boolean;
   memory: boolean;
+  settings: boolean;
 }
 
 export interface AppSyncReport {
@@ -1129,12 +1205,14 @@ export interface AppSyncReport {
   highlightsSynced: number;
   vocabSynced: number;
   memorySynced: boolean;
+  settingsSynced?: boolean;
   subscriptionsChangedLocal: boolean;
   mediaShowsChangedLocal: boolean;
   readingStateChangedLocal: boolean;
   highlightsChangedLocal: boolean;
   vocabChangedLocal: boolean;
   memoryChangedLocal: boolean;
+  settingsChangedLocal?: boolean;
 }
 
 export interface WebDavConfig {
@@ -1285,7 +1363,7 @@ export interface BookAppearance {
   eink: boolean;
   showImages: boolean;
   translateTo: string;
-  translateEngine: "auto" | "microsoft" | "google" | "google2" | "yandex" | "deepl" | "ai";
+  translateEngine: "auto" | "bilibili" | "microsoft" | "google" | "google2" | "yandex" | "deepl" | "ai";
   importMode: "copy" | "link";
   customLibraryDir: string;
   customFonts: CustomFontEntry[];
@@ -1699,7 +1777,7 @@ export type ChannelSelection =
   | { mode: "bookmarks"; label: string }
   | { mode: "books"; filter?: "all" | "reading" | "unread" | "finished" | "highlighted"; label: string }
   | { mode: "book-reader"; bookId: string; targetCfi?: string; targetPage?: number; label: string }
-  | { mode: "media"; fromWalk?: boolean; showId?: string; label: string }
+  | { mode: "media"; fromWalk?: boolean; showId?: string; collection?: "link" | "local"; label: string }
   | { mode: "highlights"; label: string }
   | { mode: "vocab"; label: string }
   | { mode: "settings"; section?: SettingsSectionId; subTab?: string; label: string };

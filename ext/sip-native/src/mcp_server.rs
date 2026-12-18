@@ -1,13 +1,18 @@
 /**
- * [INPUT]: depends on tokio::net::TcpListener, tokio::io, serde_json, state::SipState, ambient_brain, knowledge, x_bookmarks, x_sync_sources
- * [OUTPUT]: exports embedded local MCP (Model Context Protocol 2025-03-26 JSON-RPC 2.0 Streamable HTTP) server on 127.0.0.1:41937 exposing 5 knowledge tools plus Bearer-authenticated local X Bookmarks sync endpoints (`/api/x-bookmarks/`) for Qiaomu Clipper
+ * [INPUT]: depends on tokio::net::TcpListener, tokio::io, serde_json, state::SipState, capabilities, book_db::sha256_bytes, diagnostics::SipErrorCode, x_bookmarks, x_sync_sources
+ * [OUTPUT]: exports embedded local MCP (Model Context Protocol 2025-03-26 JSON-RPC 2.0 Streamable HTTP) server on 127.0.0.1:41937 backed by the unified capability registry, persistent read/write token separation, plus Bearer-authenticated local X Bookmarks sync endpoints (`/api/x-bookmarks/`) for Qiaomu Clipper
  * [POS]: Local AI Agent brain gateway and Clipper/CLI ingestion HTTP server turning Sip's SQLite library into a zero-latency hub
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+use crate::book_db::sha256_bytes;
+use crate::capabilities;
+use crate::diagnostics::SipErrorCode;
 use crate::state::SipState;
 use anyhow::Result;
 use once_cell::sync::OnceCell;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -19,7 +24,21 @@ pub struct McpServerInfo {
     pub port: u16,
     pub endpoint_url: String,
     pub token: String,
+    pub read_only_token: String,
     pub running: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedMcpTokens {
+    write_token: String,
+    read_token: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum McpAuthScope {
+    ReadOnly,
+    ReadWrite,
 }
 
 static MCP_INFO: OnceCell<McpServerInfo> = OnceCell::new();
@@ -28,13 +47,63 @@ pub fn get_mcp_info() -> Option<McpServerInfo> {
     MCP_INFO.get().cloned()
 }
 
+fn generate_persistent_token(prefix: &str, salt: &str) -> String {
+    let mut seed = Vec::with_capacity(96);
+    seed.extend_from_slice(prefix.as_bytes());
+    seed.extend_from_slice(salt.as_bytes());
+    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1);
+    seed.extend_from_slice(&nanos.to_le_bytes());
+    seed.extend_from_slice(&std::process::id().to_le_bytes());
+    let stack_addr = (&seed as *const Vec<u8>) as usize;
+    seed.extend_from_slice(&stack_addr.to_le_bytes());
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            use std::io::Read;
+            let mut rnd = [0u8; 24];
+            if f.read_exact(&mut rnd).is_ok() {
+                seed.extend_from_slice(&rnd);
+            }
+        }
+    }
+    let hex = sha256_bytes(&seed);
+    format!("{prefix}_{}", &hex[..40])
+}
+
+fn load_or_create_mcp_tokens(data_dir: &Path) -> PersistedMcpTokens {
+    let path = data_dir.join("mcp-tokens.json");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(parsed) = serde_json::from_str::<PersistedMcpTokens>(&raw) {
+            if !parsed.write_token.trim().is_empty() && !parsed.read_token.trim().is_empty() {
+                return parsed;
+            }
+        }
+    }
+    let tokens = PersistedMcpTokens {
+        write_token: generate_persistent_token("sip_rw", "write"),
+        read_token: generate_persistent_token("sip_ro", "read"),
+    };
+    if let Ok(raw) = serde_json::to_string_pretty(&tokens) {
+        let _ = std::fs::write(&path, raw);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    tokens
+}
+
 pub fn start_mcp_server(state: Arc<SipState>) {
     if MCP_INFO.get().is_some() {
         return;
     }
-    let token = state.book_server.token.clone();
+    let tokens = load_or_create_mcp_tokens(&state.data_dir);
+    let legacy_token = state.book_server.token.clone();
     let state_clone = Arc::clone(&state);
-    let tok_clone = token.clone();
+    let write_tok_clone = tokens.write_token.clone();
+    let read_tok_clone = tokens.read_token.clone();
+    let legacy_tok_clone = legacy_token.clone();
 
     let port_res = state.rt.block_on(async move {
         let listener = match TcpListener::bind(("127.0.0.1", PREFERRED_MCP_PORT)).await {
@@ -48,9 +117,11 @@ pub fn start_mcp_server(state: Arc<SipState>) {
                     continue;
                 };
                 let st = Arc::clone(&state_clone);
-                let tok = tok_clone.clone();
+                let rw_tok = write_tok_clone.clone();
+                let ro_tok = read_tok_clone.clone();
+                let leg_tok = legacy_tok_clone.clone();
                 tokio::spawn(async move {
-                    let _ = handle_mcp_conn(stream, st, &tok).await;
+                    let _ = handle_mcp_conn(stream, st, &rw_tok, &ro_tok, &leg_tok).await;
                 });
             }
         });
@@ -62,18 +133,21 @@ pub fn start_mcp_server(state: Arc<SipState>) {
         let info = McpServerInfo {
             port,
             endpoint_url: endpoint_url.clone(),
-            token: token.clone(),
+            token: tokens.write_token.clone(),
+            read_only_token: tokens.read_token.clone(),
             running: true,
         };
         let _ = MCP_INFO.set(info);
 
-        // Write 0600 discovery file so local CLI scripts can also discover active endpoint
+        // Write 0600 discovery file so local CLI scripts & Agents can discover active endpoint
         let cfg_path = state.data_dir.join("mcp-server.json");
         let cfg = json!({
             "name": "sip",
             "transport": "streamable-http",
             "url": endpoint_url,
-            "authorization": format!("Bearer {token}"),
+            "authorization": format!("Bearer {}", tokens.write_token),
+            "readOnlyAuthorization": format!("Bearer {}", tokens.read_token),
+            "capabilitiesCount": capabilities::all_capabilities().len(),
             "protocolVersion": "2025-03-26",
         });
         if let Ok(raw) = serde_json::to_string_pretty(&cfg) {
@@ -88,74 +162,14 @@ pub fn start_mcp_server(state: Arc<SipState>) {
 }
 
 pub fn mcp_tools_schema() -> Value {
-    json!([
-        {
-            "name": "sip_search_knowledge",
-            "description": "Hybrid cross-modal search across all Sip knowledge: highlights (RSS, WeRead, Obsidian, Podcasts, Books), articles, Obsidian notes, and ebooks.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Search query in Chinese or English" },
-                    "source_types": { "type": "array", "items": { "type": "string" }, "description": "Optional filter: highlight, article, obsidian, weread, media, book" },
-                    "limit": { "type": "integer", "default": 12 }
-                },
-                "required": ["query"]
-            }
-        },
-        {
-            "name": "sip_list_highlights",
-            "description": "List saved highlights and margin notes across RSS articles, Obsidian notes, WeRead books, Podcasts/Videos, and local EPUB/PDF books.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "kind": { "type": "string", "description": "all | article | obsidian | weread | media | book" },
-                    "query": { "type": "string", "description": "Optional keyword or Omnivore Query DSL" },
-                    "limit": { "type": "integer", "default": 20 }
-                }
-            }
-        },
-        {
-            "name": "sip_get_document",
-            "description": "Fetch the full content, labels, doc note, and associated highlights of a specific RSS article or Obsidian note by id.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "Article or Obsidian document ID" }
-                },
-                "required": ["id"]
-            }
-        },
-        {
-            "name": "sip_get_ambient_connections",
-            "description": "Find semantically related past highlights across all media sources for a given topic, draft paragraph, or article ID.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "text": { "type": "string", "description": "Topic, draft excerpt, or question" },
-                    "article_id": { "type": "string", "description": "Optional Sip article ID" },
-                    "limit": { "type": "integer", "default": 8 }
-                }
-            }
-        },
-        {
-            "name": "sip_add_highlight",
-            "description": "Save a new quote, insight, or note directly into Sip's unified knowledge studio.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "quote": { "type": "string", "description": "Highlight or insight text" },
-                    "note": { "type": "string", "description": "Optional personal commentary" },
-                    "source_title": { "type": "string", "description": "Source title" },
-                    "source_url": { "type": "string", "description": "Optional URL" },
-                    "tags": { "type": "array", "items": { "type": "string" } }
-                },
-                "required": ["quote"]
-            }
-        }
-    ])
+    capabilities::mcp_tools_schema(true)
 }
 
 pub fn handle_mcp_jsonrpc(state: &SipState, req: &Value) -> Value {
+    handle_mcp_jsonrpc_with_scope(state, req, true)
+}
+
+pub fn handle_mcp_jsonrpc_with_scope(state: &SipState, req: &Value, allow_write: bool) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -167,7 +181,7 @@ pub fn handle_mcp_jsonrpc(state: &SipState, req: &Value) -> Value {
             "result": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "sip-mcp", "version": "0.1.0" }
+                "serverInfo": { "name": "sip-mcp", "version": "0.2.0" }
             }
         }),
         "notifications/initialized" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
@@ -175,12 +189,12 @@ pub fn handle_mcp_jsonrpc(state: &SipState, req: &Value) -> Value {
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": { "tools": mcp_tools_schema() }
+            "result": { "tools": capabilities::mcp_tools_schema(allow_write) }
         }),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match execute_mcp_tool(state, name, &args) {
+            match capabilities::execute_capability(state, name, &args, allow_write) {
                 Ok(data) => {
                     let text = serde_json::to_string_pretty(&data).unwrap_or_else(|_| "{}".into());
                     json!({
@@ -210,64 +224,6 @@ pub fn handle_mcp_jsonrpc(state: &SipState, req: &Value) -> Value {
     }
 }
 
-fn execute_mcp_tool(state: &SipState, name: &str, args: &Value) -> Result<Value> {
-    match name {
-        "sip_search_knowledge" => {
-            let query = args.get("query").and_then(Value::as_str).unwrap_or("");
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(12) as usize;
-            let types: Option<Vec<String>> = args.get("source_types").and_then(Value::as_array).map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            });
-            crate::ambient_brain::hybrid_search_knowledge(state, query, types.as_deref(), limit)
-        }
-        "sip_list_highlights" => {
-            let kind = args.get("kind").and_then(Value::as_str);
-            let query = args.get("query").and_then(Value::as_str);
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-            let mut items = state.rss_db.lock().list_highlights(kind, query)?;
-            items.truncate(limit.clamp(1, 100));
-            Ok(json!({ "highlights": items, "count": items.len() }))
-        }
-        "sip_get_document" => {
-            let id = args.get("id").and_then(Value::as_str).unwrap_or("");
-            let art = state.rss_db.lock().get_article(id)?;
-            let hls = state.rss_db.lock().list_highlights_for_source(id)?;
-            Ok(json!({ "document": art, "highlights": hls }))
-        }
-        "sip_get_ambient_connections" => {
-            let text = args.get("text").and_then(Value::as_str);
-            let aid = args.get("article_id").and_then(Value::as_str);
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8) as usize;
-            crate::ambient_brain::find_ambient_connections(state, aid, text, limit)
-        }
-        "sip_add_highlight" => {
-            let quote = args.get("quote").and_then(Value::as_str).unwrap_or("");
-            let note = args.get("note").and_then(Value::as_str).unwrap_or("");
-            let title = args
-                .get("source_title")
-                .and_then(Value::as_str)
-                .unwrap_or("AI Agent 摘录");
-            let url = args.get("source_url").and_then(Value::as_str).unwrap_or("");
-            let tags = args.get("tags").cloned().unwrap_or_else(|| json!(["MCP"]));
-            let payload = json!({
-                "sourceKind": "article",
-                "sourceId": "",
-                "sourceTitle": title,
-                "sourceAuthor": "MCP Agent",
-                "sourceUrl": url,
-                "quoteOrig": quote,
-                "note": note,
-                "tags": tags,
-            });
-            crate::knowledge::add_highlight(state, &payload)
-        }
-        _ => anyhow::bail!("Unknown MCP tool: {name}"),
-    }
-}
-
 pub fn get_mcp_status_payload(state: &SipState) -> Value {
     let info = get_mcp_info();
     let hl_count = state
@@ -288,9 +244,9 @@ pub fn get_mcp_status_payload(state: &SipState) -> Value {
         .list_books()
         .map(|v| v.len())
         .unwrap_or(0);
-    let (running, port, url, token) = match info {
-        Some(i) => (i.running, i.port, i.endpoint_url, i.token),
-        None => (false, 0, String::new(), String::new()),
+    let (running, port, url, token, read_only_token) = match info {
+        Some(i) => (i.running, i.port, i.endpoint_url, i.token, i.read_only_token),
+        None => (false, 0, String::new(), String::new(), String::new()),
     };
 
     json!({
@@ -298,7 +254,9 @@ pub fn get_mcp_status_payload(state: &SipState) -> Value {
         "port": port,
         "endpointUrl": url,
         "token": token,
+        "readOnlyToken": read_only_token,
         "configFile": state.data_dir.join("mcp-server.json").to_string_lossy(),
+        "capabilitiesCount": capabilities::all_capabilities().len(),
         "tools": mcp_tools_schema(),
         "brainStats": {
             "highlights": hl_count,
@@ -353,7 +311,34 @@ async fn write_json_response(
     Ok(())
 }
 
-async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_token: &str) -> Result<()> {
+fn resolve_auth_scope(
+    auth_header: &str,
+    query_tok: &str,
+    write_token: &str,
+    read_token: &str,
+    legacy_token: &str,
+) -> Option<McpAuthScope> {
+    let bearer = auth_header.strip_prefix("Bearer ").map(str::trim).unwrap_or("");
+    let candidate = if !bearer.is_empty() { bearer } else { query_tok };
+    if candidate.is_empty() {
+        return None;
+    }
+    if candidate == write_token || (!legacy_token.is_empty() && candidate == legacy_token) {
+        Some(McpAuthScope::ReadWrite)
+    } else if candidate == read_token {
+        Some(McpAuthScope::ReadOnly)
+    } else {
+        None
+    }
+}
+
+async fn handle_mcp_conn(
+    mut stream: TcpStream,
+    state: Arc<SipState>,
+    write_token: &str,
+    read_token: &str,
+    legacy_token: &str,
+) -> Result<()> {
     let mut buf = Vec::with_capacity(8192);
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
@@ -417,7 +402,6 @@ async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_t
         return Ok(());
     }
 
-    let expected_auth = format!("Bearer {expected_token}");
     let query_tok = query_param(target, "token").unwrap_or_default();
 
     if path_only == "/health" {
@@ -431,21 +415,24 @@ async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_t
         return Ok(());
     }
 
-    if auth_header != expected_auth && query_tok != expected_token {
+    let Some(scope) = resolve_auth_scope(auth_header, &query_tok, write_token, read_token, legacy_token) else {
         write_json_response(
             &mut stream,
             "401 Unauthorized",
             cors_origin,
-            &json!({ "error": "Unauthorized: missing or invalid Bearer token" }),
+            &json!({
+                "code": SipErrorCode::McpUnauthorized.as_str(),
+                "error": "Unauthorized: missing or invalid Bearer token"
+            }),
         )
         .await?;
         return Ok(());
-    }
+    };
 
     if method == "POST" && path_only == "/mcp" {
         let body_bytes = &buf[he..buf.len().min(he + content_len)];
         let reply = match serde_json::from_slice::<Value>(body_bytes) {
-            Ok(req_val) => handle_mcp_jsonrpc(&state, &req_val),
+            Ok(req_val) => handle_mcp_jsonrpc_with_scope(&state, &req_val, scope == McpAuthScope::ReadWrite),
             Err(e) => json!({
                 "jsonrpc": "2.0",
                 "id": null,
@@ -453,6 +440,20 @@ async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_t
             }),
         };
         write_json_response(&mut stream, "200 OK", cors_origin, &reply).await?;
+        return Ok(());
+    }
+
+    if path_only.starts_with("/api/x-bookmarks/") && scope != McpAuthScope::ReadWrite {
+        write_json_response(
+            &mut stream,
+            "403 Forbidden",
+            cors_origin,
+            &json!({
+                "code": SipErrorCode::McpWriteForbidden.as_str(),
+                "error": "Forbidden: write-enabled MCP token required"
+            }),
+        )
+        .await?;
         return Ok(());
     }
 
@@ -557,6 +558,35 @@ async fn handle_mcp_conn(mut stream: TcpStream, state: Arc<SipState>, expected_t
 fn published_tools_match_available_features() {
     let tools = mcp_tools_schema();
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["sip_search_knowledge", "sip_list_highlights", "sip_get_document",
-                       "sip_get_ambient_connections", "sip_add_highlight"]);
+    assert_eq!(names, [
+        "sip_search_knowledge",
+        "sip_list_highlights",
+        "sip_get_document",
+        "sip_get_ambient_connections",
+        "sip_add_highlight",
+        "sip_add_rss_subscription",
+        "sip_add_vocab",
+        "sip_trigger_sync",
+        "sip_run_diagnostics",
+    ]);
+}
+
+#[test]
+fn auth_scope_separates_read_and_write_tokens() {
+    assert_eq!(
+        resolve_auth_scope("Bearer rw_tok", "", "rw_tok", "ro_tok", "leg_tok"),
+        Some(McpAuthScope::ReadWrite)
+    );
+    assert_eq!(
+        resolve_auth_scope("Bearer ro_tok", "", "rw_tok", "ro_tok", "leg_tok"),
+        Some(McpAuthScope::ReadOnly)
+    );
+    assert_eq!(
+        resolve_auth_scope("", "leg_tok", "rw_tok", "ro_tok", "leg_tok"),
+        Some(McpAuthScope::ReadWrite)
+    );
+    assert_eq!(
+        resolve_auth_scope("Bearer wrong", "", "rw_tok", "ro_tok", "leg_tok"),
+        None
+    );
 }

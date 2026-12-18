@@ -41,9 +41,13 @@ pub struct WechatSearchAccount {
     pub ghid: String,
     pub wxid: String,
     pub owner_name: String,
+    #[serde(default)]
+    pub intro: String,
     pub avatar: Option<String>,
     pub week_articles: i64,
     pub fans: i64,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -630,9 +634,9 @@ async fn fetch_mp_articles_dajiala(
     if !clean_url.is_empty() {
         body["url"] = json!(clean_url);
     } else if !clean_ghid.is_empty() {
-        body["name"] = json!(clean_ghid);
+        body["ghid"] = json!(clean_ghid);
     } else if !clean_name.is_empty() {
-        body["name"] = json!(clean_name);
+        body["nickname"] = json!(clean_name);
     } else {
         return Err(anyhow!("缺少可用于极致了查询的公众号链接或名称"));
     }
@@ -716,6 +720,15 @@ pub fn parse_dajiala_search_accounts(v: &Value) -> Vec<WechatSearchAccount> {
             .and_then(Value::as_str)
             .map(html_unescape_basic)
             .unwrap_or_default();
+        let intro = item
+            .get("intro")
+            .or_else(|| item.get("signature"))
+            .or_else(|| item.get("desc"))
+            .or_else(|| item.get("function_info"))
+            .or_else(|| item.get("brief"))
+            .and_then(Value::as_str)
+            .map(html_unescape_basic)
+            .unwrap_or_default();
         let avatar = item
             .get("avatar")
             .and_then(Value::as_str)
@@ -729,35 +742,164 @@ pub fn parse_dajiala_search_accounts(v: &Value) -> Vec<WechatSearchAccount> {
             ghid,
             wxid,
             owner_name,
+            intro,
             avatar,
             week_articles,
             fans,
+            source: "dajiala".to_string(),
         });
     }
     out
 }
 
+pub fn parse_mp_search_accounts(v: &Value) -> Vec<WechatSearchAccount> {
+    let mut out = Vec::new();
+    let Some(list) = v.get("list").and_then(Value::as_array) else {
+        return out;
+    };
+    for item in list {
+        let name = item
+            .get("nickname")
+            .and_then(Value::as_str)
+            .map(html_unescape_basic)
+            .unwrap_or_default();
+        let biz = item
+            .get("fakeid")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if name.is_empty() || biz.is_empty() {
+            continue;
+        }
+        let wxid = item
+            .get("alias")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let intro = item
+            .get("signature")
+            .and_then(Value::as_str)
+            .map(html_unescape_basic)
+            .unwrap_or_default();
+        let avatar = item
+            .get("round_head_img")
+            .and_then(Value::as_str)
+            .map(upgrade_https)
+            .filter(|s| !s.is_empty());
+        let service_type = item.get("service_type").and_then(Value::as_i64).unwrap_or(0);
+        let owner_name = if service_type == 2 {
+            "服务号".to_string()
+        } else {
+            String::new()
+        };
+        out.push(WechatSearchAccount {
+            name,
+            biz,
+            ghid: String::new(),
+            wxid,
+            owner_name,
+            intro,
+            avatar,
+            week_articles: 0,
+            fans: 0,
+            source: "mp".to_string(),
+        });
+    }
+    out
+}
+
+async fn search_wechat_accounts_mp(
+    state: &SipState,
+    kw: &str,
+    limit: usize,
+) -> Result<Vec<WechatSearchAccount>> {
+    let Some((cookie, token)) = get_wechat_mp_credentials(state) else {
+        return Err(anyhow!("未登录微信公众平台"));
+    };
+    enforce_wechat_pacing().await?;
+    let safe_limit = limit.clamp(1, 10);
+    let referer = format!(
+        "https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit&isNew=1&type=77&token={}&lang=zh_CN",
+        urlencoding::encode(&token)
+    );
+    let url = format!(
+        "https://mp.weixin.qq.com/cgi-bin/searchbiz?action=search_biz&begin=0&count={}&query={}&token={}&lang=zh_CN&f=json&ajax=1",
+        safe_limit,
+        urlencoding::encode(kw),
+        urlencoding::encode(&token)
+    );
+    let resp = state
+        .http()
+        .get(&url)
+        .header("User-Agent", DESKTOP_UA)
+        .header("Referer", &referer)
+        .header("Origin", "https://mp.weixin.qq.com")
+        .header("Accept", "application/json, text/javascript, */*; q=0.01")
+        .header("Cookie", &cookie)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| anyhow!("微信公众平台搜索失败：{e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(anyhow!("微信公众平台搜索返回 HTTP {}", status.as_u16()));
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|_| anyhow!("微信公众平台搜索返回非 JSON 响应"))?;
+    let (ret, err_msg) = parse_wechat_mp_ret(&val);
+    check_wechat_ret_error(ret, &err_msg)?;
+    Ok(parse_mp_search_accounts(&val))
+}
+
 pub async fn search_wechat_accounts(
     state: &SipState,
     keyword: &str,
-) -> Result<(Vec<WechatSearchAccount>, bool, Option<f64>)> {
+    limit: usize,
+) -> Result<(Vec<WechatSearchAccount>, bool, Option<f64>, String)> {
     let kw = keyword.trim();
     if kw.is_empty() {
-        return Ok((Vec::new(), true, None));
+        return Ok((Vec::new(), true, None, String::new()));
     }
-    let cache_key = kw.to_lowercase();
+    let safe_limit = limit.clamp(1, 10);
+    let cache_key = format!("{}|{safe_limit}", kw.to_lowercase());
     {
         let cache = WECHAT_SEARCH_CACHE.lock();
         if let Some((ts, cached)) = cache.get(&cache_key) {
             if ts.elapsed() < Duration::from_secs(SEARCH_CACHE_TTL_SECS) {
-                return Ok((cached.clone(), true, None));
+                let src = cached
+                    .first()
+                    .map(|a| a.source.clone())
+                    .unwrap_or_default();
+                return Ok((cached.clone(), true, None, src));
             }
         }
     }
 
+    // Track 1: Free official WeChat MP searchbiz (¥0, returns avatar + intro + fakeid)
+    let mut mp_err: Option<anyhow::Error> = None;
+    if get_wechat_mp_credentials(state).is_some() {
+        match search_wechat_accounts_mp(state, kw, safe_limit).await {
+            Ok(accounts) => {
+                let mut cache = WECHAT_SEARCH_CACHE.lock();
+                cache.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(SEARCH_CACHE_TTL_SECS));
+                cache.insert(cache_key, (Instant::now(), accounts.clone()));
+                return Ok((accounts, false, None, "mp".to_string()));
+            }
+            Err(e) => {
+                mp_err = Some(e);
+            }
+        }
+    }
+
+    // Track 2: Dajiala wx_account/search capped to `size = safe_limit` (default 5 -> max ¥1.00 instead of ¥4.00)
     let Some((key, verifycode)) = get_dajiala_credentials(state) else {
+        if let Some(e) = mp_err {
+            return Err(e);
+        }
         return Err(anyhow!(
-            "尚未配置极致了 API Key，请前往「设置 › 社交平台 › 公众号」配置后再搜索全网公众号"
+            "尚未登录微信公众平台或配置极致了 API Key，请前往「设置 › 社交平台 › 公众号」配置后再搜索"
         ));
     };
 
@@ -768,6 +910,8 @@ pub async fn search_wechat_accounts(
         .json(&json!({
             "keyword": kw,
             "page": 1,
+            "size": safe_limit,
+            "mode": 1,
             "key": key,
             "verifycode": verifycode,
         }))
@@ -789,13 +933,16 @@ pub async fn search_wechat_accounts(
         return Err(anyhow!("极致了搜索失败（code={code}）：{msg}"));
     }
     let remain = val.get("remain_money").and_then(Value::as_f64);
-    let accounts = parse_dajiala_search_accounts(&val);
+    let mut accounts = parse_dajiala_search_accounts(&val);
+    if accounts.len() > safe_limit {
+        accounts.truncate(safe_limit);
+    }
     {
         let mut cache = WECHAT_SEARCH_CACHE.lock();
         cache.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(SEARCH_CACHE_TTL_SECS));
         cache.insert(cache_key, (Instant::now(), accounts.clone()));
     }
-    Ok((accounts, false, remain))
+    Ok((accounts, false, remain, "dajiala".to_string()))
 }
 
 pub fn parse_dajiala_search_articles(v: &Value) -> Vec<WechatSearchArticle> {
@@ -1021,21 +1168,37 @@ pub async fn subscribe_wechat_by_name(
         return Ok(res);
     }
 
-    if get_dajiala_credentials(state).is_none() {
-        return Err(anyhow!(
-            "该公众号未收录在 BestBlogs 免费精选库中，按名称直订需前往「设置 › 社交平台 › 公众号」配置极致了 API Key"
-        ));
+    let provisional_id = format!("feed:wechat-tmp:{}", sha256_short(clean_name));
+    let clean_biz_hint = biz_hint.map(str::trim).filter(|s| !s.is_empty());
+
+    // Track 2: Free native mp.weixin.qq.com direct fetch when biz_hint + MP credentials exist
+    let mut articles: Option<Vec<RssArticle>> = None;
+    let mut native_err: Option<anyhow::Error> = None;
+    if let Some(biz) = clean_biz_hint {
+        if get_wechat_mp_credentials(state).is_some() {
+            match fetch_mp_articles_native(state, &provisional_id, clean_name, biz, 5).await {
+                Ok(list) if !list.is_empty() => articles = Some(list),
+                Ok(_) => {}
+                Err(e) => native_err = Some(e),
+            }
+        }
     }
 
-    let provisional_id = format!("feed:wechat-tmp:{}", sha256_short(clean_name));
-    let mut articles = fetch_mp_articles_dajiala(
-        state,
-        &provisional_id,
-        clean_name,
-        None,
-        ghid_hint,
-    )
-    .await?;
+    // Track 3: Dajiala post_history (~¥0.14) using ghid or nickname
+    let mut articles = match articles {
+        Some(list) => list,
+        None => {
+            if get_dajiala_credentials(state).is_none() {
+                if let Some(e) = native_err {
+                    return Err(e);
+                }
+                return Err(anyhow!(
+                    "该公众号未收录在免费精选库中，请前往「设置 › 社交平台 › 公众号」扫码登录微信公众平台或配置极致了 API Key"
+                ));
+            }
+            fetch_mp_articles_dajiala(state, &provisional_id, clean_name, None, ghid_hint).await?
+        }
+    };
 
     let resolved_biz = biz_hint
         .map(str::trim)
@@ -1711,5 +1874,45 @@ mod tests {
             items[0].cover.as_deref(),
             Some("https://mmbiz.qpic.cn/mmbiz_jpg/abc/640")
         );
+    }
+
+    #[test]
+    fn parses_mp_and_dajiala_search_accounts_with_intro() {
+        let mp_resp = json!({
+            "base_resp": { "ret": 0, "err_msg": "ok" },
+            "list": [{
+                "nickname": "杨攀同学",
+                "fakeid": "MzA5OTAzMjg0MA==",
+                "alias": "yangpan_ai",
+                "round_head_img": "http://mmbiz.qpic.cn/head.jpg",
+                "signature": "记录 AI 产品与独立开发思考",
+                "service_type": 1
+            }]
+        });
+        let mp_list = parse_mp_search_accounts(&mp_resp);
+        assert_eq!(mp_list.len(), 1);
+        assert_eq!(mp_list[0].name, "杨攀同学");
+        assert_eq!(mp_list[0].intro, "记录 AI 产品与独立开发思考");
+        assert_eq!(mp_list[0].source, "mp");
+        assert_eq!(mp_list[0].avatar.as_deref(), Some("https://mmbiz.qpic.cn/head.jpg"));
+
+        let dj_resp = json!({
+            "code": 0,
+            "data": [{
+                "name": "杨攀同学",
+                "biz": "MzA5OTAzMjg0MA==",
+                "ghid": "gh_abc123",
+                "wxid": "yangpan_ai",
+                "owner_name": "个人",
+                "intro": "分享 AI 工具实测",
+                "avatar": "http://mmbiz.qpic.cn/dj.jpg",
+                "week_articles": 4,
+                "fans": 12000
+            }]
+        });
+        let dj_list = parse_dajiala_search_accounts(&dj_resp);
+        assert_eq!(dj_list.len(), 1);
+        assert_eq!(dj_list[0].intro, "分享 AI 工具实测");
+        assert_eq!(dj_list[0].source, "dajiala");
     }
 }
