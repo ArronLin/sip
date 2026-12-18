@@ -375,6 +375,24 @@ fn is_reasoning_exhausted_error(msg: &str) -> bool {
         || (l.contains("empty reply") && l.contains("reasoning"))
 }
 
+fn initial_token_budget(p: &Provider, mode: &str, max_tokens: u32) -> u32 {
+    let budget = match mode {
+        "high" | "xhigh" | "max" | "on" | "enabled" => max_tokens.max(65_536),
+        "off" | "none" => max_tokens,
+        _ => max_tokens.max(32_768),
+    };
+    if matches!(
+        p.model.trim(),
+        "Index-Translate-2B" | "Index-Translate-9B" | "Index-Translate-35B-A3B"
+    ) && reqwest::Url::parse(&p.base_url)
+        .is_ok_and(|url| url.host_str() == Some("index-translate.bilibili.com"))
+    {
+        budget.min(4_096)
+    } else {
+        budget
+    }
+}
+
 fn step_down_budget(budget: &mut u32, omit_max_tokens: &mut bool, anthropic: bool) -> bool {
     if *budget > 32_768 { *budget = 32_768; return true; }
     if *budget > 16_384 { *budget = 16_384; return true; }
@@ -574,11 +592,7 @@ pub async fn chat_with_thinking(
     } else {
         None
     };
-    let mut budget = match norm_mode.as_str() {
-        "high" | "xhigh" | "max" | "on" | "enabled" => max_tokens.max(65_536),
-        "off" | "none" => max_tokens,
-        _ => max_tokens.max(32_768),
-    };
+    let mut budget = initial_token_budget(p, &norm_mode, max_tokens);
     let mut omit_max_tokens = false;
     let mut stream_usage = !anthropic && wants_stream_usage(&p.base_url);
 
@@ -1016,6 +1030,29 @@ mod cache_tests {
 #[cfg(test)]
 mod think_off_tests {
     use super::*;
+    #[test]
+    fn hosted_index_translate_uses_its_output_limit() {
+        let mut provider = Provider {
+            id: "fixture".into(),
+            protocol: "openai".into(),
+            base_url: "https://index-translate.bilibili.com/v1".into(),
+            model: " Index-Translate-35B-A3B ".into(),
+            effort: None,
+        };
+        assert_eq!(initial_token_budget(&provider, "auto", 1024), 4096);
+        assert_eq!(initial_token_budget(&provider, "off", 1024), 1024);
+        for model in ["Index-Translate-2B", "Index-Translate-9B"] {
+            provider.model = model.into();
+            assert_eq!(initial_token_budget(&provider, "high", 1024), 4096);
+        }
+
+        provider.model = "Index-Nailong-9B".into();
+        assert_eq!(initial_token_budget(&provider, "auto", 1024), 32_768);
+        provider.model = "Index-Translate-35B-A3B".into();
+        provider.base_url = "https://example.test/v1".into();
+        assert_eq!(initial_token_budget(&provider, "auto", 1024), 32_768);
+    }
+
     #[test]
     fn thinking_ctrl_and_budget_step_down() {
         assert_eq!(initial_thinking_ctrl("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-1-6", "off"), ThinkingCtrl::ThinkingDisabled);
