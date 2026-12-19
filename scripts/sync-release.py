@@ -2,7 +2,7 @@
 """
 [INPUT]: Sip 公开 Release、本地签名产物、sip-website 和 SIP_WAIT_FOR_DESKTOP。
 [OUTPUT]: 按已上传的桌面安装包发布官网版本数据与分享图，再更新 README 的版本区。
-[POS]: release.sh 的最后一步。全平台发布可等齐 CI 文件再切换官网。
+[POS]: release.sh 的最后一步。只重试 GitHub 读取。全平台发布可等齐 CI 文件再切换官网。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 import argparse
@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -34,7 +35,23 @@ def require(condition, message):
 
 
 def github(path):
-    return json.loads(run("gh", "api", "repos/" + REPO + "/" + path))
+    # 只重试幂等查询。提交、推送和构建失败时保留原始错误。
+    command = ("gh", "api", "repos/" + REPO + "/" + path)
+    for delay in (1, 2, 4, None):
+        try:
+            return json.loads(subprocess.check_output(
+                command, cwd=ROOT, stderr=subprocess.PIPE, timeout=30))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            message = (exc.stderr or b"").decode(errors="replace").strip()
+            transient = isinstance(exc, subprocess.TimeoutExpired) or re.search(
+                r"\bEOF\b|timed out|timeout|connection (?:reset|refused)|temporary failure|"
+                r"HTTP (?:408|429|50[0234])\b", message, re.I)
+            if delay is None or not transient:
+                if message:
+                    print(message, file=sys.stderr)
+                raise
+            print(f"读取 GitHub 失败，{delay} 秒后重试。", file=sys.stderr, flush=True)
+            time.sleep(delay)
 
 
 def assets(release):

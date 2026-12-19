@@ -1,13 +1,15 @@
 """
 [INPUT]: 本地 README 和模拟的 GitHub Release。
-[OUTPUT]: 校验版本、下载链接、构建号、分批上传和等待超时。
+[OUTPUT]: 校验版本、下载链接、构建号、查询重试、分批上传和等待超时。
 [POS]: 发版后同步脚本的离线回归测试。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
+import json
 import runpy
+import subprocess
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sync = runpy.run_path(str(Path(__file__).with_name("sync-release.py")))
 metadata = sync["metadata"]
@@ -28,6 +30,33 @@ def fixture(ota=False):
 
 
 class SyncTests(unittest.TestCase):
+    def test_github_transient_read_recovers(self):
+        errors = [subprocess.CalledProcessError(1, "gh", stderr=msg)
+                  for msg in (b'Get "https://api.github.com/repos/joeseesun/sip/releases/latest": EOF',
+                              b"gh: Bad Gateway (HTTP 502)")]
+        with patch("subprocess.check_output", side_effect=errors + [b'{"tag_name":"v1.2.3"}']) as get, \
+                patch("time.sleep") as wait:
+            self.assertEqual(sync["github"]("releases/latest")["tag_name"], "v1.2.3")
+        self.assertEqual(wait.call_args_list, [call(1), call(2)])
+        self.assertEqual(get.call_count, 3)
+        self.assertEqual(get.call_args.args[0], ("gh", "api", "repos/joeseesun/sip/releases/latest"))
+
+    def test_github_timeout_has_a_limit(self):
+        with patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired("gh", 30)) as get, \
+                patch("time.sleep") as wait, self.assertRaises(subprocess.TimeoutExpired):
+            sync["github"]("readme")
+        self.assertEqual(wait.call_args_list, [call(1), call(2), call(4)])
+        self.assertEqual(get.call_count, 4)
+        self.assertEqual(get.call_args.kwargs["timeout"], 30)
+
+    def test_github_rejects_forbidden_and_invalid_response_without_retry(self):
+        forbidden = subprocess.CalledProcessError(1, "gh", stderr=b"gh: Forbidden (HTTP 403)")
+        for result, error in [(forbidden, subprocess.CalledProcessError), (b"{", json.JSONDecodeError)]:
+            with self.subTest(error=error), patch("subprocess.check_output", side_effect=[result]), \
+                    patch("time.sleep") as wait, self.assertRaises(error):
+                sync["github"]("readme")
+            wait.assert_not_called()
+
     def test_wait_for_uploaded_archives_and_checksums(self):
         partial, full = fixture(), fixture()
         for suffix in ("linux-x86_64.tar.gz", "windows-x86_64.zip"):
