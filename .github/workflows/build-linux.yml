@@ -1,11 +1,16 @@
-# [INPUT]: 正式版标签或手动指定的提交。使用 NSH 0.10.1。
+# [INPUT]: 正式标签、指定提交或 release.sh 的版本与构建号。使用 NSH 0.10.1。
 # [OUTPUT]: 已启动验证的 Linux x64 压缩包和校验文件。
-# [POS]: main 无标签演练预热缓存。仅正式版上传任务可写 Release。
+# [POS]: 候选包只传到 Actions。已带桌面包的发布不重复编译。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 name: Build Linux Release
 on:
   workflow_dispatch:
     inputs:
+      candidate:
+        description: "Version and build for release.sh, for example 0.4.3+23. Never publishes."
+        required: false
+        default: ""
+        type: string
       release_tag:
         description: Existing stable tag. Leave blank to test the selected commit without publishing.
         required: false
@@ -18,9 +23,13 @@ permissions:
 env:
   TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
   NSH_VERSION: v0.10.1
+  SIP_CANDIDATE: ${{ inputs.candidate }}
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && !contains(github.event.release.tag_name, '-'))
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.release.prerelease && !contains(github.event.release.tag_name, '-')
+      && !contains(github.event.release.body, '<!-- sip:desktop-bundled -->'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -30,6 +39,11 @@ jobs:
         with:
           ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.sha }}
           persist-credentials: false
+      - name: Set candidate version
+        if: github.event_name == 'workflow_dispatch' && inputs.candidate != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python3 -B scripts/desktop_release.py stage
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         id: rust
@@ -103,11 +117,11 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-x64
+          name: ${{ inputs.candidate && format('Sip-linux-{0}', inputs.candidate) || 'linux-x64' }}
           path: dist/*
   publish:
     needs: build
-    if: github.event_name == 'release' || inputs.release_tag != ''
+    if: github.event_name == 'release' || (inputs.release_tag != '' && inputs.candidate == '')
     runs-on: ubuntu-24.04
     permissions:
       contents: write

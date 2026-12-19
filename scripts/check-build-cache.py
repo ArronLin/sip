@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-[INPUT]: 桌面构建任务、Rust 缓存状态、NSH 在 target 生成的依赖。
+[INPUT]: 桌面构建任务、SIP_CANDIDATE、Rust 缓存状态和 NSH 在 target 生成的依赖。
 [OUTPUT]: 将恢复和保留的库数、字节数及用时写入 Actions 摘要。
 [POS]: 为空缓存或全部重编报警。只在无标签演练中阻止写入无效缓存。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -53,7 +53,7 @@ def main(phase, task):
     else:
         raise ValueError(phase)
     print(f"::warning::{problem}")
-    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not os.getenv("SIP_CANDIDATE"):
         raise SystemExit(problem)
 
 

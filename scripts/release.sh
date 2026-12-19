@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# [INPUT]: depends on nsh 0.10+, gh CLI (logged in as joeseesun), python3, signing keys in ~/.config/sip-release-keys/, and macOS codesign / notarytool profile
+# [INPUT]: NSH、gh、desktop_release.py、本机签名密钥与 Apple 公证凭证。
 # [OUTPUT]: builds signed NSH OTA hot-update packages (.nshpkg) or full notarized macOS releases (.tar.gz + zstd binary diff patches + notarized DMG installer), writes signed latest.json + latest.json.sig, and publishes to GitHub Releases (joeseesun/sip)
-# [POS]: 演练隔离版本。逐架构构建，并行公证与制镜。并发验真通过后同步官网与 README。
+# [POS]: 演练隔离版本。全平台并行编译、验包后统一发布。验真通过后同步官网和 README。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -euo pipefail
 
@@ -20,6 +20,8 @@ MODE="${1:-}"
 DRY_RUN="0"
 BETA_CHANNEL="0"
 FORCE_OTA="0"
+DESKTOP_SOURCE=""
+TARGET_ARGS=()
 NOTES_EN="${SIP_NOTES_EN:-}"
 NOTES_ZHTW="${SIP_NOTES_ZH_TW:-}"
 POSITIONAL=()
@@ -72,6 +74,8 @@ Sip · 细品 双轨增量发布脚本 (GitHub Releases: joeseesun/sip)
   --force-ota          强制跳过 OTA 原生改动护栏检查（仅在确认改动不影响已发布原生壳时使用）
   --dry-run            本地演练打包与生成清单，不修改 nsh.json 也不上传 GitHub
 
+SIP_WAIT_FOR_DESKTOP=1  正式完整发布时并行构建三端。SIP_PARALLEL_DESKTOP=0 保留先发 Mac 的流程。
+
 密钥目录: ~/.config/sip-release-keys/ (root.secret / release.secret / release.cert / update.secret)
 EOF
 }
@@ -100,10 +104,6 @@ elif [[ "$NSH_CLI_MM" != "$NSH_CORE_MM" ]]; then
   echo "   请先执行 nsh upgrade，同步更新 ext/sip-native/Cargo.toml 中的 nsh-core，清理 .nsh/**/Cargo.lock 后运行 nsh update。" >&2
   exit 1
 fi
-
-mkdir -p "$ARCHIVE_DIR"
-rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR"
 
 read_json_field() {
   python3 -c "import json; d=json.load(open('nsh.json')); print(d.get('$1',''))"
@@ -172,6 +172,29 @@ PY
   fi
 fi
 
+# 同一版本的中断续跑保留构建号。
+if [[ "$MODE" == "app" && "$CUR_VER" == "$NEW_VER" && -n "$CUR_BUILD" ]]; then
+  NEW_BUILD="$CUR_BUILD"
+fi
+
+if [[ "$MODE" == app && "$DRY_RUN" == 0 && "$BETA_CHANNEL" == 0 &&
+      "$REPO" == joeseesun/sip && "${SIP_WAIT_FOR_DESKTOP:-0}" == 1 &&
+      "${SIP_PARALLEL_DESKTOP:-1}" == 1 ]]; then
+  DESKTOP_SOURCE="$(git rev-parse HEAD)"
+  if git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+    echo "版本标签 $TAG 已存在。请核对现有发行版，不要重复打包。" >&2
+    exit 1
+  fi
+  if [[ "$(git branch --show-current)" != main ]] || ! git diff --quiet --cached; then
+    echo "请在 main 上完成暂存区提交，再开始全平台发布。" >&2
+    exit 1
+  fi
+  python3 -B scripts/desktop_release.py prepare "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD"
+fi
+
+mkdir -p "$ARCHIVE_DIR"
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
 echo "==> 准备发布 [$MODE]：version=$NEW_VER build=$NEW_BUILD tag=$TAG beta=$BETA_CHANNEL (dry_run=$DRY_RUN)"
 
 MANIFEST_ENTRY="$ROOT_DIR"
@@ -180,22 +203,8 @@ if [[ "$DRY_RUN" == "1" ]]; then
   trap 'rm -f "$MANIFEST_ENTRY/nsh.json" "$MANIFEST_ENTRY/App.tsx"; rmdir "$MANIFEST_ENTRY"' EXIT
   cp "$ROOT_DIR/App.tsx" "$MANIFEST_ENTRY/App.tsx"
 fi
-if [[ "$MODE" == "app" && "$CUR_VER" == "$NEW_VER" && -n "$CUR_BUILD" ]]; then
-    # Allow pre-bumped nsh.json when releasing exact version from a tagged commit
-    NEW_BUILD="$CUR_BUILD"
-fi
-# 演练时让清单工具读取目标版本，保留工作区版本。
-python3 - "$NEW_VER" "$NEW_BUILD" "$MANIFEST_ENTRY/nsh.json" <<'PY'
-import json, sys
-ver, build = sys.argv[1], int(sys.argv[2])
-with open("nsh.json", "r", encoding="utf-8") as f:
-    data = json.load(f)
-data["version"] = ver
-data["build"] = build
-with open(sys.argv[3], "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-PY
+# 与 Windows、Linux 共用版本写入逻辑。演练只写临时目录。
+python3 -B scripts/desktop_release.py stamp "$NEW_VER" "$NEW_BUILD" "$MANIFEST_ENTRY/nsh.json"
 
 write_notes_arg() {
   local val="$1"
@@ -209,6 +218,10 @@ write_notes_arg() {
 
 NOTES_FILE="$OUT_DIR/CHANGES.md"
 write_notes_arg "$NOTES" "$NOTES_FILE"
+if grep -Fq '<!-- sip:desktop-bundled -->' "$NOTES_FILE"; then
+  echo "更新说明不能包含脚本保留的桌面包标记。" >&2
+  exit 1
+fi
 
 NOTES_EN_FILE=""
 if [[ -n "$NOTES_EN" ]]; then
@@ -366,6 +379,9 @@ if [[ "$MODE" == "app" ]]; then
       exit 1
     fi
   fi
+  if [[ -n "$DESKTOP_SOURCE" ]]; then
+    python3 -B scripts/desktop_release.py start "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD"
+  fi
   MAC_ARCHES=()
   for arch in $SIP_MACOS_ARCHES; do
     if [[ " ${MAC_ARCHES[*]-} " == *" $arch "* ]]; then
@@ -446,17 +462,25 @@ fi
 echo "==> 3/3 生成签名更新清单 (latest.json + latest.json.sig)..."
 nsh update-manifest ${ARCHIVES[@]+"${ARCHIVES[@]}"} "${MANIFEST_ARGS[@]}"
 
+if [[ -n "$DESKTOP_SOURCE" ]]; then
+  echo "==> 等待并验证本次提交的 Windows、Linux 安装包..."
+  python3 -B scripts/desktop_release.py collect "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD"
+fi
+
 RELEASE_BODY_FILE="$OUT_DIR/RELEASE_NOTES.md"
 cp "$NOTES_FILE" "$RELEASE_BODY_FILE"
 {
   printf "\n### SHA-256\n\n\`\`\`text\n"
-  for asset in "$OUT_DIR"/Sip-*-macos-*.dmg "$OUT_DIR"/Sip-*-macos-*.tar.gz "$OUT_DIR"/Sip-*-macos-*.patch "$OUT_DIR"/*.nshpkg; do
+  for asset in "$OUT_DIR"/Sip-*-macos-*.dmg "$OUT_DIR"/Sip-*-macos-*.tar.gz "$OUT_DIR"/Sip-*-macos-*.patch "$OUT_DIR"/*.nshpkg "$OUT_DIR"/Sip-*-windows-*.zip "$OUT_DIR"/Sip-*-linux-*.tar.gz; do
     if [[ -f "$asset" ]]; then
       shasum -a 256 "$asset" | awk -v name="$(basename "$asset")" '{print $1 "  " name}'
     fi
   done
   printf "\`\`\`\n"
 } >> "$RELEASE_BODY_FILE"
+if [[ -n "$DESKTOP_SOURCE" ]]; then
+  printf '\n<!-- sip:desktop-bundled -->\n' >> "$RELEASE_BODY_FILE"
+fi
 
 echo "==> 发布产物列表："
 ls -lh "$OUT_DIR"
@@ -491,7 +515,7 @@ if [[ "$MODE" == "app" && ${#ARCHIVES[@]} -gt 0 ]]; then
   done
 fi
 
-if ! gh repo view "$REPO" >/dev/null 2>&1; then
+if [[ -z "$DESKTOP_SOURCE" ]] && ! gh repo view "$REPO" >/dev/null 2>&1; then
   echo "==> 仓库 $REPO 尚不存在，自动创建公开仓库用于承载 Releases 更新源..."
   gh repo create "$REPO" --public --description "Sip · 细品 — Native AI Information Learning Client (Releases & OTA Updates)"
 fi
@@ -508,11 +532,24 @@ for f in "$OUT_DIR"/*; do
   fi
 done
 
+if [[ -n "$DESKTOP_SOURCE" ]]; then
+  python3 -B scripts/desktop_release.py confirm "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD"
+fi
 if [[ "$BETA_CHANNEL" == "0" && -n "$(git status --porcelain nsh.json 2>/dev/null || true)" ]]; then
   echo "==> 提交 nsh.json 版本号更新到 Git 并推送..."
-  git add nsh.json
-  git commit -m "chore(release): bump version to ${NEW_VER} (build ${NEW_BUILD})"
-  git push
+  git commit --only -m "chore(release): bump version to ${NEW_VER} (build ${NEW_BUILD})" -- nsh.json
+  if [[ -z "$DESKTOP_SOURCE" ]]; then
+    git push
+  fi
+fi
+if [[ -n "$DESKTOP_SOURCE" ]]; then
+  RELEASE_COMMIT="$(git rev-parse HEAD)"
+  if [[ "$RELEASE_COMMIT" != "$DESKTOP_SOURCE" ]]; then
+    [[ "$(git rev-parse "$RELEASE_COMMIT^")" == "$DESKTOP_SOURCE" ]]
+    [[ "$(git diff --name-only "$DESKTOP_SOURCE" "$RELEASE_COMMIT")" == nsh.json ]]
+    git push origin "$RELEASE_COMMIT:refs/heads/main"
+  fi
+  TARGET_ARGS=(--target "$RELEASE_COMMIT")
 fi
 
 if [[ "$BETA_CHANNEL" == "1" ]]; then
@@ -534,7 +571,7 @@ if [[ "$BETA_CHANNEL" == "1" ]]; then
   fi
 else
   echo "==> 上传到 GitHub Release: $REPO ($TAG)..."
-  gh release create "$TAG" --latest "${UPLOAD_ASSETS[@]}" \
+  gh release create "$TAG" --latest ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} "${UPLOAD_ASSETS[@]}" \
     --repo "$REPO" \
     --title "Sip · 细品 ${TAG}" \
     --notes-file "$RELEASE_BODY_FILE"
@@ -554,11 +591,12 @@ else
   LIVE_MANIFEST_URL="https://github.com/${REPO}/releases/latest/download/latest.json"
   LIVE_SIG_URL="https://github.com/${REPO}/releases/latest/download/latest.json.sig"
 fi
-python3 - "$LIVE_MANIFEST_URL" "$LIVE_SIG_URL" "$MODE" "$BETA_CHANNEL" "$REPO" <<'PY'
+python3 - "$LIVE_MANIFEST_URL" "$LIVE_SIG_URL" "$MODE" "$BETA_CHANNEL" "$REPO" "$DESKTOP_SOURCE" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import json, sys, urllib.request
 
-manifest_url, sig_url, mode, beta, repo = sys.argv[1:6]
+manifest_url, sig_url, mode, beta, repo, desktop = sys.argv[1:7]
 
 def head_check(url, expected_size=None):
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "sip-release-verify/1.0"})
@@ -601,6 +639,13 @@ if isinstance(notes_map, dict):
 if mode == "app" and beta == "0":
     for dmg in ("Sip-macos-arm64.dmg", "Sip-macos-x86_64.dmg"):
         checks.append((f"https://github.com/{repo}/releases/latest/download/{dmg}", None))
+if desktop:
+    for suffix in ("windows-x86_64.zip", "linux-x86_64.tar.gz"):
+        for extension in ("", ".sha256"):
+            name = f"Sip-{manifest['version']}-{suffix}{extension}"
+            path = Path(".nsh/release-out") / name
+            checks.append((f"https://github.com/{repo}/releases/download/v{manifest['version']}/{name}",
+                           path.stat().st_size))
 
 with ThreadPoolExecutor(max_workers=6) as pool:
     futures = [pool.submit(head_check, url, size) for url, size in checks]

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-[INPUT]: Sip 公开 Release、本地签名产物、sip-website 和 SIP_WAIT_FOR_DESKTOP。
+[INPUT]: release_api 查询的 Sip 公开 Release、本地签名产物、sip-website 和 SIP_WAIT_FOR_DESKTOP。
 [OUTPUT]: 按已上传的桌面安装包发布官网版本数据与分享图，再更新 README 的版本区。
 [POS]: release.sh 的最后一步。只重试 GitHub 读取。全平台发布可等齐 CI 文件再切换官网。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -11,47 +11,20 @@ import json
 import os
 import re
 import subprocess
-import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from release_api import DESKTOP_ARCHIVES, REPO, ROOT, github, require
+
 SITE = ROOT.parent / "sip-website"
 OUT = ROOT / ".nsh/release-out"
-REPO = "joeseesun/sip"
 BASE = "https://github.com/" + REPO + "/releases"
 WEB = "https://sip.qiaomu.ai"
 META = "src/release.json"
-DESKTOP_ARCHIVES = {"win": "windows-x86_64.zip", "linux": "linux-x86_64.tar.gz"}
 
 
 def run(*args, cwd=ROOT):
     return subprocess.check_output(args, cwd=cwd).decode().strip()
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def github(path):
-    # 只重试幂等查询。提交、推送和构建失败时保留原始错误。
-    command = ("gh", "api", "repos/" + REPO + "/" + path)
-    for delay in (1, 2, 4, None):
-        try:
-            return json.loads(subprocess.check_output(
-                command, cwd=ROOT, stderr=subprocess.PIPE, timeout=30))
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            message = (exc.stderr or b"").decode(errors="replace").strip()
-            transient = isinstance(exc, subprocess.TimeoutExpired) or re.search(
-                r"\bEOF\b|timed out|timeout|connection (?:reset|refused)|temporary failure|"
-                r"HTTP (?:408|429|50[0234])\b", message, re.I)
-            if delay is None or not transient:
-                if message:
-                    print(message, file=sys.stderr)
-                raise
-            print(f"读取 GitHub 失败，{delay} 秒后重试。", file=sys.stderr, flush=True)
-            time.sleep(delay)
 
 
 def assets(release):
@@ -60,7 +33,7 @@ def assets(release):
 
 
 def current_release(tag, wait_for_desktop=False):
-    # GitHub 发布后才触发两端构建。等待期间保留官网上一版可下载的链接。
+    # 兼容旧版先发 Mac 再构建桌面包的流程。等待时保留官网旧版链接。
     deadline = time.monotonic() + 75 * 60
     expected = {f"Sip-{tag.removeprefix('v')}-{name}{ext}"
                 for name in DESKTOP_ARCHIVES.values() for ext in ("", ".sha256")}

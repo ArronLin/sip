@@ -107,10 +107,10 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test tests/Updat
 1. （仅 `ota` 模式）执行 `git diff` 护栏检查，拦截包含原生层变更的误发。
 2. 更新 `nsh.json` 的 `version` 与 `build`（`--dry-run` 不修改）。
 3. 运行 `nsh publish` 构建并签名 `.nshpkg` 增量热更新包。
-4. 依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名。随后并行处理两个架构。每个架构先做 **Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
+4. 全平台正式版先启动 Windows 和 Linux 候选任务。同时依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名。随后并行处理两个架构。每个架构先做 **Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
 5. 基于已装订 `Sip.app` 制作、签名、公证并装订双架构 `.dmg`（同时输出稳定直链 `Sip-macos-arm64.dmg` / `Sip-macos-x86_64.dmg`）。
 6. 等待所有架构通过。任一失败立即停止发布。结合 `~/.config/sip-release-keys/archives/` 生成 `zstd` 差分补丁、多语言 `notes.*.md`、签名 `latest.json` 与 `latest.json.sig`。
-7. 先提交推送 `nsh.json`（仅正式版），再按 **「先大文件/差分包/多语言说明 → 最后 `latest.json` 与 `latest.json.sig`」** 顺序上传至 GitHub Releases。
+7. 全平台发布先核验两端候选包。仅提交推送 `nsh.json`（正式版），再按 **「先安装包/差分包/多语言说明 → 最后 `latest.json` 与 `latest.json.sig`」** 顺序上传至 GitHub Releases。
 8. **内建线上端到端自动验真**：脚本自动对线上 `latest.json`、`latest.json.sig`、所有 `.tar.gz` / `.patch` / `.nshpkg` / `notes.*.md` 及稳定版 `.dmg` 并发执行 `HTTP HEAD` 校验，确认全部返回 `HTTP 200` 且 `content-length` 与清单 `size` 逐字节一致；任一不通过即报错退出。
 9. 正式版自动运行 `scripts/sync-release.py` 同步官网与 README。
 
@@ -159,9 +159,18 @@ gh workflow run build-linux.yml --ref main
 - 同级目录存在 `sip-website`，两仓均在 `main` 分支且工作区干净；
 - 本机具备 Python 3.9+、Node.js 20+、npm、Chrome 与两仓推送权限。
 
-全平台发布时，在原发版命令前设置 `SIP_WAIT_FOR_DESKTOP=1`。
-GitHub 公开正式版后触发 Windows 和 Linux 构建。Mac 更新清单立即可用。
-Windows 在同一提交上并行检查与打包。两项都通过后，上传任务复核 ZIP 和 SHA-256。
+全平台正式发布时，在原 `app` 命令前设置 `SIP_WAIT_FOR_DESKTOP=1`。
+使用与远端 main 一致的干净提交。先验证 `gh workflow run` 支持返回任务地址。
+通过现有两条工作流传入 `candidate`，格式为 `版本+构建号`。候选构建不得填写 `release_tag`。
+三端共用版本写入逻辑。Windows 同时运行检查和打包。Linux 还会启动应用并验证两个剪藏接口。
+脚本核对任务仓库、分支、提交、工作流和结果。并行下载两端产物，验证 SHA-256、包内应用标识、版本及可执行文件。
+两端通过后统一发布。版本标签指向验过的源码加版本提交。发布说明末尾的隐藏标记让两条工作流跳过重复构建。
+
+构建记录保存在 `.nsh/desktop-runs/<提交>/<版本+构建号>/`。不要把它与上传目录一起清空。
+发布前中断后，在同一提交和工作区重跑原命令。保留运行中的任务，复用已完成且未过期的产物。
+若未拿到派发结果，先核对 Actions。若版本已公开，只恢复未完成的同步。
+若要先发布 Mac，设置 `SIP_PARALLEL_DESKTOP=0`。该模式在公开后触发两端构建。
+
 同步脚本每 30 秒核对两端安装包与各自的 `.sha256`。
 读取 GitHub 数据时，单次请求限时 30 秒。遇到断连、超时或临时服务错误，依次等待 1、2、4 秒重试。
 权限、版本与校验错误立即中止。脚本不会自动重试提交或推送。

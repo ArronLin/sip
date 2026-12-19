@@ -2,7 +2,7 @@
 Native Shell (nsh 0.10) + TSX (Solid Signals) + Embedded WKWebView Book Engine (`foliate-js` + `pdfjs-dist` + `marked`) + Rust (`ext/sip-native` + `subcast-core`) + SQLite + Lucide (`nsh-icon-lucide`)
 
 <directory>
-.github/ - 协作模板与 Windows、Linux 发布工作流。
+.github/ - 协作模板与 Windows、Linux 构建工作流。候选任务只生成 CI 产物。release.sh 验包后统一发布。
 docs/ - 发布与 Apple 公证手册（RELEASING.md）及 README 使用的界面截图和海报样张。
 licenses/ - 随源码分发的第三方许可。NOTICE.md 说明来源。
 tests/ - 覆盖长文双语、缺段重试、检索过期响应、批量操作失败与文章已读范围。本地订阅、播放器、大书架、随机漫步、选文工具与核心数据可靠性（退出刷盘串行、短文零阻塞、分页与短词召回）回归测试。使用独立合成数据。
@@ -18,7 +18,8 @@ scripts/ - prepare.sh 核验内嵌 subcast-core 与压缩词典并补齐示例�
 <config>
 .gitattributes - 保留离线阅读脚本内嵌数据的原始字节。
 README.md - 双语使用指南与首次构建入口。
-scripts/sync-release.py - 正式发布后同步官网与 README。全平台发布可等待 CI 上传安装包与校验文件。
+scripts/desktop_release.py - 复用同一提交、版本和构建号的桌面候选任务。检查两端产物后交给 release.sh。
+scripts/sync-release.py - 正式发布后同步官网与 README。兼容先发 Mac 再补齐桌面包的版本。
 LICENSE - Sip 自有代码使用 AGPL-3.0-only。
 NOTICE.md - 外部组件、字体、书籍和数据来源。
 CONTRIBUTING.md - 复现开发环境和离线引擎构建。
