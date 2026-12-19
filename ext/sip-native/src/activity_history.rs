@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on rusqlite (Connection, params), serde, serde_json, state::{SipState, TaskStatus}, rss_db::RssDb, subcast_core::db::get_episode_resolved
  * [OUTPUT]: exports ActivityHistoryRecord and CRUD/backfill/output-folder helpers (ensure_schema, list_history, upsert_record, record_backend_task, clear_completed, rescan_disk_artifacts, open_outputs_dir)
- * [POS]: Durable SQLite-backed background task & artifact history store in ext/sip-native, bridging live backend/client jobs with persistent cross-restart history and legacy generated-videos/generated-images discovery
+ * [POS]: 跳过带 .pending 的未验收视频。Durable SQLite-backed background task & artifact history store in ext/sip-native, bridging live backend/client jobs with persistent cross-restart history and legacy generated-videos/generated-images discovery
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::rss_db::RssDb;
@@ -215,7 +215,7 @@ pub fn sync_disk_artifacts_in_db(
                 continue;
             }
             let mp4_path = dir_path.join("video.mp4");
-            if !mp4_path.is_file() {
+            if dir_path.join(".pending").exists() || !mp4_path.is_file() {
                 continue;
             }
             let mp4_str = mp4_path.to_string_lossy().into_owned();

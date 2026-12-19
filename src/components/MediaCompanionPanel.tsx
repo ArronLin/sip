@@ -1,5 +1,5 @@
 /**
- * [INPUT]: FontChipStrip 提供字幕/精读/问答本机与内置字体切换。SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。articleImages 提供 Markdown 图片点击直达全局灯箱。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
+ * [INPUT]: videoSource 提供原文。useChatVideoGen 隔离单次联网与视频编辑。FontChipStrip 提供字幕/精读/问答本机与内置字体切换。SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。articleImages 提供 Markdown 图片点击直达全局灯箱。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
  * [OUTPUT]: 精读正文与朗读模式互切，Markdown 正文图片支持点击灯箱放大。exports MediaCompanionPanel SubCast-style right panel (.ep-right) with clean underline tabs (字幕/导读/问答), Aa popover, and collapse toggle
  * [POS]: Resizable right companion column of MediaWorkspace paired with MediaWorkspace's left player stage via Splitter
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -89,9 +89,10 @@ import { AiUserMessageBubble } from "./AiUserMessageBubble";
 import { AsrQuickPickerPill } from "./AsrQuickPickerPill";
 import { expandSlashQuickPrompt } from "../utils/quickPrompts";
 import { useChatImageGen } from "../utils/useChatImageGen";
+import { mediaVideoSource } from "../utils/videoSource";
 import { useChatVideoGen } from "../utils/useChatVideoGen";
 import type { AiImageArtifactData } from "../utils/imageArtifacts";
-import { detectVideoIntent, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
+import { type VideoAction, detectVideoIntent, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
 import { ImageGenErrorCard, ImageGenProgressBar } from "./AiImageArtifactCard";
 import { VideoGenErrorCard, VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
 import { FontChipStrip } from "./FontPicker";
@@ -186,7 +187,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   async function runMediaVideoGen(
     promptText: string,
     displayUserLabel?: string,
-    extra?: { mode?: "create" | "restyle" | "refine"; sourceJobId?: string; refineInstruction?: string }
+    action?: VideoAction
   ) {
     const ep = props.detail().episode;
     const cleanPrompt =
@@ -199,22 +200,14 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     const images: Array<{ url: string; caption?: string }> = [];
     const cover = ep.cover || props.detail().show?.cover;
     if (cover) images.push({ url: cover, caption: ep.title });
-    const guideText =
-      props.detail().guide ||
-      props.detail().deepArticle ||
-      props.detail().transcript?.segments?.slice(0, 80).map((c) => c.text).join(" ") ||
-      ep.notes ||
-      "";
     await mediaVideoGen.start({
       targetKey: `media:${ep.id}`,
       prompt: cleanPrompt,
       title: ep.title,
-      sourceText: guideText.slice(0, 12000),
+      source: mediaVideoSource(props.detail()),
       contentKind: "media",
       images,
-      mode: extra?.mode,
-      sourceJobId: extra?.sourceJobId,
-      refineInstruction: extra?.refineInstruction,
+      action,
       onOpen: () => {
         requestChatFocus(`media:${ep.id}`);
         void openEpisode(ep.id);
@@ -1863,23 +1856,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           }
                           onLinkPress={jumpToCue}
                           onSeekSeconds={props.onSeek}
-                          onRegenerateVideo={(p) =>
-                            void runMediaVideoGen(p, "换一种全新创意重做讲解视频")
-                          }
-                          onRestyleVideo={(v) =>
-                            void runMediaVideoGen(
-                              v.prompt || v.title,
-                              "换一套视觉风格重绘讲解视频（复用原配音）",
-                              { mode: "restyle", sourceJobId: v.id }
-                            )
-                          }
-                          onRefineVideo={(v, instr) =>
-                            void runMediaVideoGen(
-                              v.prompt || v.title,
-                              `精修讲解视频：${instr}`,
-                              { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
-                            )
-                          }
+                          onEditVideo={runMediaVideoGen}
                           onRedrawImage={handleRedrawMediaImage}
                           onImageToVideo={handleMediaImageToVideo}
                           onImagePress={({ image }) =>
@@ -2035,7 +2012,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             <If when={mediaVideoGen.busy()}>
               <VideoGenProgressBar
                 message={() => mediaVideoGen.stageMessage()}
-                progress={() => mediaVideoGen.progress()}
+                progress={mediaVideoGen.progress}
+                previewPath={mediaVideoGen.previewPath}
                 onCancel={() => void mediaVideoGen.cancel()}
               />
             </If>
@@ -2062,12 +2040,16 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
               onChange={(patch) => mediaVideoGen.updateOptions(patch)}
               busy={() => mediaVideoGen.busy()}
               onClose={() => mediaVideoGen.popoverOpen.set(false)}
-              onGenerate={() =>
+              sourceLabel={() => hasTranscript() ? "节目字幕" : "现有节目资料（暂无字幕）"}
+              registerSubmit={mediaVideoGen.registerSubmit}
+              onGenerate={(action) => {
                 void runMediaVideoGen(
                   questionInput().trim() ||
-                    `请将这期节目《${props.detail().episode.title}》做成一条有洞见的讲解短视频`
-                )
-              }
+                    `请将这期节目《${props.detail().episode.title}》做成一条有洞见的讲解短视频`,
+                  undefined, action
+                );
+                questionInput.set("");
+              }}
             />
           </If>
 
@@ -2076,11 +2058,11 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             scope="media"
             value={() => questionInput()}
             onChange={(v) => questionInput.set(v)}
-            onSubmit={() => submitMediaQuestion()}
+            onSubmit={() => mediaVideoGen.submitComposer(() => submitMediaQuestion())}
             placeholder={() => "向这期节目提问，或直接说「画一张 16:9 / 小红书图解」…"}
             busy={() => Boolean(liveChatStream() || liveChatPrep())}
             mode={() => aiChatMode()}
-            onModeChange={(m) => aiChatMode.set(m)}
+            onModeChange={(m) => { aiChatMode.set(m); if (m !== "video") mediaVideoGen.popoverOpen.set(false); }}
             ratio={() => mediaImageGen.ratio()}
             onRatioChange={(r) => mediaImageGen.setRatio(r)}
             imageStyle={() => mediaImageGen.style()}

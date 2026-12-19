@@ -3,7 +3,7 @@
 
 Member list
 Cargo.toml: libloading 加载本机引擎。tempfile 隔离临时目录。链接仓库内嵌的 `ext/subcast-core` 核心库，彻底摆脱外部兄弟目录依赖。 Native nshm crate manifest linking nsh-core 0.9.0, bundled subcast-core, SQLite, HTTP, XML, notify FSEvents watcher, and Tokio runtime.
-build.rs: 在 macOS 编译链接 src/macos_cookies.m 与 src/macos_pdf.m 并链接系统 WebKit/AppKit/Foundation 框架，支持原生读取 WKHTTPCookieStore 与离屏 A4 PDF 渲染。
+build.rs: 仅在 macOS 编译 Cookie、PDF、WebKit 视频和原生分镜桥。跟踪画布与角色头文件变化。链接 WebKit、AVFoundation、CoreText 等系统框架。
 assets/hackerbooks.bin: 由打包脚本生成，不提交。默认保留全量 15,362 本书目、榜单与话题索引；单本详情与封面首次浏览按需缓存。
 assets/starter-books/covers/catalog.json: 记录六张封面的来源、许可与哈希。
 src/hackerbooks.rs: 离线读取精简目录与榜单；单本详情（`fetch_detail`）与封面（`fetch_cover`）首次浏览按需拉取并永久缓存本地磁盘。
@@ -12,7 +12,7 @@ assets/bestblogs-wechat.json: 375 BestBlogs free WeChat Official Account RSS fee
 assets/qiaomu-source-descriptions.json: 201 Qiaomu Featured source descriptions (132 WeChat, 35 Podcasts, 19 Newsletters, 15 Blogs & News) embedded for instant offline lookup.
 src/font_assets.rs: 内嵌压缩默认霞鹜文楷（`wenkai.ttf.gz`），并提供四套可选内置字体的按需镜像下载、SHA-256 校验与本地缓存，供原生界面与阅读器共用单副本。
 src/lib.rs: 声明 activity_history、card_ai、system_fonts、study、http_client、shadow_rpc、pdf_export 与 hn/hn_discussion/weibo/xiaohongshu/zhihu 模块。 转写子进程在窗口启动前分流至各自引擎。 NSH #[native_module("sip-native")] entry exporting SipEngine.request(route, body).
-src/activity_history.rs: 基于 SQLite `activity_history` 表的跨重启后台任务与 AI 产出持久化历史 store（`/activity/{history,upsert,clear-completed,rescan,open-outputs}`），自动记录完成的转写/翻译/模型任务，并扫描 `generated-videos/` 与 `generated-images/` 回填本地历史产出（支持清理水位与手动找回）。
+src/activity_history.rs: SQLite 持久化后台任务和 AI 产出。`/activity/*` 提供历史、清理、回填和目录定位。按清理水位扫描 `generated-videos/` 与 `generated-images/`。跳过带 `.pending` 的视频目录。
 src/ai_memory.rs: 引导式 AI 阅读记忆生成器（`/ai/memory-generate`），采样本机订阅源、书架藏书、视听节目与近期金句足迹，结合用户勾选的话题/降权/风格偏好与旧版 `MEMORY.md`，由已配置模型生成兼容推荐引擎的规范中文 `MEMORY.md`。
 src/bilibili.rs: 原生 B 站视听引擎（WBI 签名与纯 Rust MD5、WebKit `SESSDATA` 登录态校验、我的关注列表分页导入、UP 主与单视频 WBI 搜索、UP 主投稿 Feed 订阅/刷新、单视频导入、本地代理 MP4 播放流、B 站官方/AI 字幕拉取与 DASH 音频下载供 ASR 转写）。
 src/local_media.rs: 本地音视频受管资产引擎（APFS clone/原子复制托管与仅引用模式、SHA-256 快速内容指纹去重、后台 ffmpeg 时长与缩略图探测、`hlsproxy::local_file` Range 回环播放、原生系统多选文件选择器、重新定位与 Finder 定位、托管磁盘统计）。
@@ -25,11 +25,28 @@ src/system_fonts.rs: 使用 `cosmic_text::fontdb` 扫描本机已安装字体，
 src/http_client.rs: 5 秒 TTL 动态系统代理感知 HTTP 客户端中心（对接 `subcast_core::net::effective_proxy`，`socks5`→`socks5h` 远端 DNS、`NoProxy` 与失效缓存刷新），供 RSS、社交、WebDAV、书籍刮削与卡片绘制共用。
 src/shadow_rpc.rs: 暴露 `/media/shadow/{status,start,level,clear,hear,stop,open-mic-settings}` 接口，桥接 `subcast_core::shadow` 本地与云端（DeepSeek/豆包/OpenAI）跟读打分。
 src/macos_pdf.m: macOS Objective-C 离屏 `WKWebView` + `NSPrintOperation` A4 PDF 渲染桥接（禁用脚本、44pt 页边距、主队列安全释放与 30s 超时保护）。
-src/macos_video_render.m: macOS Objective-C 离屏 `WKWebView` 确定性逐帧抓图与体检桥接（`sip_render_html_video_frames` 单 IPC 步进 + 后台串行异步光栅化双缓冲推 FFmpeg + Hero Frame 精准截封面；`sip_audit_html_video_stage` 亚秒级离屏 DOM/JS/安全区自检）。
-src/video_prompt.rs: Astra 6.3 + HyperFrames 范式 AI 讲解视频创意导演提示词引擎（6 套出版级大师色板画册 + 倒冰山叙事 + 原文可溯源视觉 + 视频级标尺/反 AI 懒惰清单 + 编舞多样性 + Vox 原文真迹微距镜头 + 定向热修补提示词）。
-src/video_stage_runtime.rs: 视频舞台离线运行时注入器，提供 6 套大师色板 CSS 变量、`SipStage` 电影动效原语与 3 大开箱可视化组件（`mountBarChart`/`mountSplitCompare`/`mountFlowNodes`）、Vox 原文真迹组件、胶片纸纹层、逐词高亮呼吸双语字幕与兜底舞台。
-src/video_audio.rs: 零依赖纯 Rust 程序化转场音效（`whoosh`/`pop`/`highlight`/`chime`/`impact`/`page-turn`）与氛围铺底（`warm-ambient`/`editorial-pulse`/`cinematic-deep`/`crisp-tech`）立体声 WAV 合成器，及 FFmpeg `sidechaincompress` 自动 Ducking 人声主音轨混音器。
-src/video_gen.rs: 纯客户端 AI 讲解视频生成编排器（`/ai/video-{start,status,cancel,export,reveal}`），集成原图与 FFmpeg 并行准备、Astra 6.3 / Agent CLI 统一调度、4 路并发 Sip TTS + 程序化 SFX/氛围自动 Ducking 混音、亚秒级离屏体检与自动热修补闭环、Hero Frame 封面帧精准截取与 FFmpeg `h264_videotoolbox` 硬件封装。
+src/video_gen.rs: `/ai/video-{start,status,cancel,export,reveal}` 的任务入口。按编号返回进度、预览和成片路径。
+src/video_pipeline.rs: `run_video_pipeline` 编排新建与复用任务。记录各阶段耗时。原生镜头抽检失败时重绘并复检。
+src/video_director.md: 逐步指导导演选题、取证、试戏、艺术定调、分镜和复核。由 video_editor 编译进提示词。
+src/macos_video_figure.h: 用关节姿态和步态绘制原生线描人物。macos_video_studio.m 传入脚底坐标与动作。
+src/video_editor.rs: `context` 提取可见正文。`brief` 规定叙事、语言和逐镜设计。`normalize` 校验引用、数值和素材。
+src/video_prompt.rs: 定义分镜、素材、时序和封面时刻。`build_director_guidance` 按画幅、创意要求和近期风格补充导演指引。
+src/video_inference.rs: `run_video_llm` 调用流式模型，响应取消与超时。可选视觉模型审阅镜头拼图。
+src/video_research.rs: 仅用获准公开的关键词检索维基百科、Crossref 和 Europe PMC。返回编号摘录。`research.md` 记录来源与素材许可。
+src/video_commons.rs: 按域名和许可筛选 Wikimedia Commons 素材。仅收录符合条件的公有领域或 CC0 文件。FFmpeg 离线截取无声短片。
+src/video_assets.rs: 将原文图片、可选生成图和本地字体写入任务目录。
+src/video_review.rs: 录音前检查主副语言，纠正明显的跨文字体系混用。`reconcile` 在配音前对照原文和检索资料校正论断。保留原镜顺序与构图。
+src/video_speech_track.rs: 同一音色最多并发合成四镜。按实测音长和停顿排镜。无声模式单独估时。
+src/video_audio.rs: 合成立体声转场音效与氛围声。FFmpeg 混音时随旁白压低背景音乐并归一化响度。
+src/video_reuse.rs: 在新任务中复用旧分镜、素材和音轨。支持换画幅、重拍、改稿、换风格和精修。补录预览缺失的配音。
+src/video_studio.rs: macOS 原生渲染最多并行编码三镜。按绘制代码、镜头内容与帧数复用缓存。先输出首镜预览，再合并全片与音轨。
+src/macos_video_canvas.h: 原生分镜共用 sRGB 绘图、底片光照和字色校正。按焦点、缩放和运镜方向计算取景区域。
+src/macos_video_studio.m: `sip_studio_clip` 将图文、视频和矢量图层绘入像素缓冲。AVAssetWriter 编码 H.264。封面单独绘制。
+src/video_custom.rs: `design_stage` 根据已定时的分镜生成或修订自由舞台 HTML。检查舞台并尝试修复。
+src/video_stage_runtime.rs: 提供共用色板。向离线舞台注入 `SipStage` 动效、图表和字幕。提供备用 HTML。
+src/video_webkit.rs: 串行调用 WebKit 离屏检查和逐帧渲染。将帧交给 FFmpeg 编码。
+src/macos_video_render.m: 离屏 WKWebView 检查脚本、布局和安全区。按指定时刻回传 RGBA 帧并截取封面。
+src/video_delivery.rs: `inspect` 解码成片，抽查镜头中点和音轨峰值。`deliver` 将单片 DESIGN.md、script.md、封面、字幕、旁白、分镜、来源、文案和检查结果写入 `kit/`。
 src/pdf_export.rs: 暴露 `/export/pdf` 串行化生成 A4 PDF 与 `/export/annotated-pdf` 保存无损增量带批注 PDF 至下载文件夹。
 src/pdf_layout_model.rs: 按需下载与 SHA-256 校验 67MB `PP-DocLayoutV3-FP16-ONNX` 本地深度版面模型（`/pdf/layout-model/{status,ensure}`）。
 src/router.rs: `/rss/article` 移除短摘要个人 RSS 的同步整源重拉阻塞以保障本地亚毫秒直出；`/rss/articles` 支持 `offset`+`hasMore` 分页；`/rss/personal/refresh` 与 `/social/refresh` 直接返回 `personalFeeds`。暴露 `/fonts/system`、`/fonts/builtin/{status,ensure}` 与 `/books/font/{import,delete}` 字体端点；将高并发只读查询切至 `state.rss_read()` 只读池。将 /media/study 交给 study 模块。注册 `/media/shadow/*` 跟读打分与 `/export/pdf` 原生 A4 PDF 导出端点。 恢复字幕时排除同一集的转写和翻译。分派缓存读写与转写控制。接收分组排序（含 `/rss/folders/reorder` 与 `/rss/subscriptions/order`）与分页参数。注册 `/article/bilingual-translate` 段落批量双语翻译端点、`/rss/personal/restore` 订阅撤销恢复与 `/rss/sources/batch-read` 批量标已读、`/social/jike-following`、`/social/jike-video`、`/social/weibo-following`、`/social/weibo-video`、`/social/weibo-hydrate`（及 `/rss/article` 微博截断长文自动按需水合）、`/social/zhihu-following`、`/social/xhs-hydrate`（及 `/rss/article` 小红书存根按需水合）与 `/hn/*`（榜单、讨论缓存、AI 总结、评论翻译）端点。提供 `/ai/stream`（支持 `offset` 增量 delta）队列状态、`/ai/cancel` 任务取消与 `/agents/models`、`/agents/pool/{status,reset}` 路由。 JSON-RPC route dispatcher connecting TSX UI calls to RSS, HN, Discovery, and Media/AI handlers. 微信读书按 bookId 取简介与目录，按 chapterUid 取热门榜。
@@ -108,5 +125,12 @@ src/stats.rs: 聚合播客视频、电子书、微信读书、文章、动态、
 src/x_bookmarks.rs: X 书签 SQLite 持久化（元数据、墓碑防复活、待取消队列、多账号状态）、多格式 JSON 标准化解析、推文/X Article 富文本渲染与结构化 SocialPostMeta（含旧书签图片兜底补全）。
 
 src/x_sync_sources.rs: 零外部 CLI 依赖的 X 书签同步引擎（Sip 原生 X GraphQL 书签拉取与取消收藏、官方 X API v2 OAuth 2.0 PKCE 本机回调、JSON 文件导入、外链正文抓取离线归档）。
+
+## 讲解视频
+
+- 新建任务时，`video_editor::brief` 与 `build_director_guidance` 共同指导分镜。配音时长决定镜头边界。
+- macOS 默认采用原生分镜。`colorScript` 设定全片色彩和字体。单镜 `design` 可覆盖这些属性并指定构图与运镜。
+- 自由舞台按分镜时序生成离线 HTML。换风格和精修走 WebKit 渲染路径。
+- 两条路径共用成片验收。任务交付后移除 `.pending`，历史扫描才收录 `video.mp4`。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

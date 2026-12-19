@@ -26,8 +26,9 @@ utils/youtubePlayer.ts: YouTube 内嵌播放器 URL/HTML 生成器（`strict-ori
 utils/streamingMarkdown.ts: 流式 Markdown 实时自愈纯函数（自动闭合未完成代码块、行内代码、粗体/斜体/删除线、残缺链接/图片与块级公式），供 `AiArtifactMessage` 全端流式问答复用。
 utils/scrollFollowIntent.ts: 程序滚动保护窗与垂直滚轮/拖拽意图判定工具，防止字幕跟随与流式问答抢占用户手动滚动。
 utils/auxiliaryModelHealth.ts: 后台轻量 AI 任务健康监控与熔断冷却器（区分配置错误立即熔断与运行时滑窗 3 次提醒/5 次 60s 冷却/单次成功清零，并提供 `resolveLightestEffort` 轻量思考档降级）。
-utils/videoArtifacts.ts: AI 讲解视频围栏代码块（`sip-video`）序列化/解析、画幅/时长/创意风格预设、`/视频` 意图识别与回答主动推荐芯片判定纯函数。
-utils/useChatVideoGen.ts: 文章、音视频与电子书三端共用的 AI 讲解视频任务调度、650ms 进度轮询、取消与前台轻配置响应式 Hook。
+utils/videoSource.ts: 提取文章正文、节目字幕、书籍选文和当前章。超长文跨段采样。剔除来源链接的查询令牌。
+utils/videoArtifacts.ts: 统一制作模式、导演提示、创作自由度和主副语言。隐藏字幕时关闭翻译。按次传入联网词与配图授权。解析历史作品和发布素材。
+utils/useChatVideoGen.ts: 按内容隔离后台视频与首镜预览。取消后忽略迟到响应。重试使用原任务配置。
 utils/imageArtifacts.ts: AI 问答生图围栏代码块（`sip-image`）序列化/解析、5 档画幅比例（`1:1`/`3:4`/`4:3`/`16:9`/`9:16` 含平台语义与微缩框尺寸）、自然语言比例与风格自动识别（`extractImageRatioFromText`/`extractImageStyleFromText`）、视觉风格预设及跨三端持久化偏好。
 utils/useChatImageGen.ts: 文章、音视频与电子书三端共用的后台非阻塞 AI 生图调度 Hook（按 `targetKey` 隔离任务、同步 Activity Center、自动应用自然语言识别出的比例/风格、失败内联重试且不锁对话输入）。
 utils/updater.ts: 统一更新决策与进度格式化工具（原生内核更新优先于 TSX 增量热更、不吞网络/签名异常、实时字节与百分比进度、AbortError 识别与 GitHub Releases 兜底链接）。

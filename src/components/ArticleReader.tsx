@@ -1,5 +1,5 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，articleImages 提供文档内联图片归一化与全屏灯箱入口，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, socialMeta (incl. formatDisplaySocialHandle), textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [INPUT]: videoSource 提供原文。useChatVideoGen 隔离单次联网与视频编辑。Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，articleImages 提供文档内联图片归一化与全屏灯箱入口，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, socialMeta (incl. formatDisplaySocialHandle), textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
  * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照（失败或空返回时就近展示行内重试/AI 设置/仅看原文恢复条，零静默吞错），支持微博截断长文与引用按需展开（`/social/weibo-hydrate`）、行内视频播放、外链抓全文与 Hacker News 双核精读，正文/外链/问答图片点击直达全局 MediaLightbox。 exports ArticleReader with Readwise-style header, custom toolbar tooltips, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -112,6 +112,7 @@ import {
   visibleArticleTextLength,
 } from "../utils/articleFulltext";
 import {
+  getPrefetchedArticle,
   getPrefetchedBilingual,
   mergePrefetchedBilingual,
 } from "../utils/articlePrefetch";
@@ -174,9 +175,10 @@ import {
 import { AiUserMessageBubble } from "./AiUserMessageBubble";
 import { expandSlashQuickPrompt } from "../utils/quickPrompts";
 import { useChatImageGen } from "../utils/useChatImageGen";
+import { articleVideoSource } from "../utils/videoSource";
 import { useChatVideoGen } from "../utils/useChatVideoGen";
 import type { AiImageArtifactData } from "../utils/imageArtifacts";
-import { detectVideoIntent, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
+import { type VideoAction, detectVideoIntent, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
 import { ImageGenErrorCard, ImageGenProgressBar } from "./AiImageArtifactCard";
 import { VideoGenErrorCard, VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
 import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
@@ -969,30 +971,38 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   async function runArticleVideoGen(
     promptText: string,
     displayUserLabel?: string,
-    extra?: { mode?: "create" | "restyle" | "refine"; sourceJobId?: string; refineInstruction?: string }
+    action?: VideoAction
   ) {
     const cleanPrompt = promptText.trim() || `请将《${displayTitle()}》做成一条通俗有洞见的知识讲解短视频`;
     if (articleVideoGen.busy()) return;
     const art = activeArticle();
-    const originArticleId = art?.id ?? "";
+    if (!art) return;
+    const originArticleId = art.id;
     const targetKey = `article:${originArticleId}`;
     appendPersistedArticleTurn(originArticleId, {
       role: "user",
       content: displayUserLabel || `/视频 ${cleanPrompt}`,
     });
     const images: Array<{ url: string; caption?: string }> = [];
-    if (art?.image) images.push({ url: art.image, caption: displayTitle() });
+    if (art.image) images.push({ url: art.image, caption: displayTitle() });
+    const socialBody = isSocialArticle() ? socialPrepared()?.plainBody : undefined;
     await articleVideoGen.start({
       targetKey,
       prompt: cleanPrompt,
       title: displayTitle(),
-      sourceText: (art?.rewriteBody || art?.summary || "").slice(0, 12000),
-      sourceHtml: art?.contentHtml || "",
+      source: async () => {
+        // 复用阅读页已经发出的全文请求，避免把刚打开时的占位摘要当作正文。
+        const until = Date.now() + 5000;
+        while (fulltextLoadingArticleId() === originArticleId && Date.now() < until) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const current = activeArticle();
+        const latest = current?.id === originArticleId ? current : getPrefetchedArticle(originArticleId)?.article;
+        return articleVideoSource(latest ?? art, socialBody);
+      },
       contentKind: "article",
       images,
-      mode: extra?.mode,
-      sourceJobId: extra?.sourceJobId,
-      refineInstruction: extra?.refineInstruction,
+      action,
       onOpen: () => {
         if (originArticleId) requestChatFocus(`article:${originArticleId}`);
         inspectorVisible.set(true);
@@ -3334,23 +3344,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                               <View class="gap-1.5">
                                 <AiArtifactMessage
                                   markdown={() => turn().content}
-                                  onRegenerateVideo={(p) =>
-                                    void runArticleVideoGen(p, "换一种全新创意重做讲解视频")
-                                  }
-                                  onRestyleVideo={(v) =>
-                                    void runArticleVideoGen(
-                                      v.prompt || v.title,
-                                      "换一套视觉风格重绘讲解视频（复用原配音）",
-                                      { mode: "restyle", sourceJobId: v.id }
-                                    )
-                                  }
-                                  onRefineVideo={(v, instr) =>
-                                    void runArticleVideoGen(
-                                      v.prompt || v.title,
-                                      `精修讲解视频：${instr}`,
-                                      { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
-                                    )
-                                  }
+                                  onEditVideo={runArticleVideoGen}
                                   onRedrawImage={handleRedrawArticleImage}
                                   onImageToVideo={handleArticleImageToVideo}
                                   onImagePress={({ image }) =>
@@ -3510,7 +3504,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   <If when={articleVideoGen.busy()}>
                     <VideoGenProgressBar
                       message={() => articleVideoGen.stageMessage()}
-                      progress={() => articleVideoGen.progress()}
+                      progress={articleVideoGen.progress}
+                      previewPath={articleVideoGen.previewPath}
                       onCancel={() => void articleVideoGen.cancel()}
                     />
                   </If>
@@ -3538,11 +3533,15 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                     onChange={(patch) => articleVideoGen.updateOptions(patch)}
                     busy={() => articleVideoGen.busy()}
                     onClose={() => articleVideoGen.popoverOpen.set(false)}
-                    onGenerate={() =>
+                    sourceLabel={() => activeArticle()?.contentHtml ? "当前正文" : "摘要或改写稿"}
+                    registerSubmit={articleVideoGen.registerSubmit}
+                    onGenerate={(action) => {
                       void runArticleVideoGen(
-                        aiQuestion().trim() || `请将《${displayTitle()}》提炼为一条有创意的知识讲解短视频`
-                      )
-                    }
+                        aiQuestion().trim() || `请将《${displayTitle()}》提炼为一条有创意的知识讲解短视频`,
+                        undefined, action
+                      );
+                      aiQuestion.set("");
+                    }}
                   />
                 </If>
 
@@ -3551,11 +3550,11 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   scope="article"
                   value={() => aiQuestion()}
                   onChange={(v) => aiQuestion.set(v)}
-                  onSubmit={() => void submitAiQuestion()}
+                  onSubmit={() => articleVideoGen.submitComposer(() => void submitAiQuestion())}
                   placeholder={() => "就这篇文章提问，或直接说「画一张 16:9 / 小红书图解」…"}
                   busy={() => articleChatBusy()}
                   mode={() => aiChatMode()}
-                  onModeChange={(m) => aiChatMode.set(m)}
+                  onModeChange={(m) => { aiChatMode.set(m); if (m !== "video") articleVideoGen.popoverOpen.set(false); }}
                   ratio={() => articleImageGen.ratio()}
                   onRatioChange={(r) => articleImageGen.setRatio(r)}
                   imageStyle={() => articleImageGen.style()}

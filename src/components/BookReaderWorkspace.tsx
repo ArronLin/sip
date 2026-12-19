@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。FontPicker 提供内置、已导入与本机字体选择并通过 resolveBookWebFont 注入 WKWebView。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, lifecycle, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
- * [OUTPUT]: 仅在前台激活态累计阅读秒数，顶栏阅读计时器默认隐藏（可通过 `bookAppearance.showReadingTimer` 在更多菜单或阅读设置中开关，关闭后后台仍静默累计），并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
+ * [OUTPUT]: 视频单独按书籍 ID、请求 ID 读取 EPUB 当前章，不覆盖问答与选文。仅在前台激活态累计阅读秒数，顶栏阅读计时器默认隐藏（可通过 `bookAppearance.showReadingTimer` 在更多菜单或阅读设置中开关，关闭后后台仍静默累计），并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
  * [POS]: Dedicated reading workspace mounted inside SipShell when activeChannel().mode === "book-reader"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -166,6 +166,8 @@ export function BookReaderWorkspace() {
   } | null = null;
   let dirtyProgress = false;
   let unflushedSeconds = 0;
+  let videoChapterId = 0;
+  const pendingVideoChapters = new Map<number, { bookId: string; resolve: (text: string) => void }>();
   let pendingChapterResolver: ((text: string) => void) | null = null;
   const pdfViewMode = signal<"original" | "split" | "reflow" | "translation">("original");
   const layoutModelBusy = signal(false);
@@ -993,6 +995,15 @@ export function BookReaderWorkspace() {
       if (Number(msg.requestId) === activeSearchId) {
         searchHits.set(Array.isArray(msg.hits) ? (msg.hits as BookSearchHit[]) : []);
         searchBusy.set(false);
+      }
+      return;
+    }
+    if (type === "videoChapterReady") {
+      const id = Number(msg.requestId);
+      const request = pendingVideoChapters.get(id);
+      if (request && request.bookId === msg.bookId) {
+        pendingVideoChapters.delete(id);
+        request.resolve(String(msg.text || ""));
       }
       return;
     }
@@ -2002,6 +2013,18 @@ export function BookReaderWorkspace() {
           onJumpTo={jumpTo}
           onBookmarksChanged={(list) => bookmarks.set(list)}
           onChatsChanged={(list) => chats.set(list)}
+          onRequestVideoChapter={() =>
+            new Promise<string>((resolve) => {
+              const requestId = ++videoChapterId;
+              const bookId = book()?.id;
+              if (!bookId || isPdf()) return resolve("");
+              pendingVideoChapters.set(requestId, { bookId, resolve });
+              postToCanvas({ type: "extractAiContext", mode: "videoChapter", requestId });
+              setTimeout(() => {
+                if (pendingVideoChapters.delete(requestId)) resolve("");
+              }, 2500);
+            })
+          }
           onRequestChapterText={() =>
             new Promise<string>((resolve) => {
               pendingChapterResolver = resolve;

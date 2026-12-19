@@ -36,4 +36,7 @@ AiMemory.test.ts: 验证双模式 AI 阅读记忆的 Markdown 反向解析、本
 ArticleFulltext.test.ts: 验证纯图 RSS 载荷的可见文本长度判定、跨 `personal`/`newsletter_pool`/`qiaomu` 来源的自动全文补抓策略、截断摘要识别以及防正文降级保护。
 Ted.test.ts: 验证 TED 演讲/主题 URL 识别、剪贴板分类标签及官方 `auth.ted.com/session/new` 登录入口契约。
 
+VideoStudio.tsx: 以合成作品和窄栏挂载视频配置与编辑卡。隔离外部请求。
+VideoStudio.test.tsx: 验证原文、语言、隐藏字幕时跳过翻译、单次联网和配图授权、发布素材、单镜重做与画幅复用。
+
 [PROTOCOL]: Update this header on change, then check AGENTS.md

@@ -1,9 +1,11 @@
 /**
- * [INPUT]: depends on SipEngine from "sip-native" and domain interfaces from ../types
+ * [INPUT]: 用 videoArtifacts 的任务和作品类型约束视频接口。depends on SipEngine from "sip-native" and domain interfaces from ../types
  * [OUTPUT]: `generateXhsSlides`/`generateArticleXhsSlides`/`generateBookXhsSlides` 支持 `streamKey` 流式进度/取消与 `aiWarning` 诊断回传；新增 getSettingsWriteEpoch/bumpSettingsWriteEpoch 拦截 saveSettings 写入代次以防止慢返回读取覆盖最新设置；新增 listSystemFonts 与 deleteBookFont 字体接口（importBookFont 支持 applyToBook）。study 按单集连接原生精听操作。按快照标识恢复上一版单集。缓存分类清理与单集识别控制。文章列表（`listArticles`）与节目接口均提供 `offset` 偏移量与 `hasMore` 后续页标识，个人源与动态源刷新直接返回 `personalFeeds`。 独立保存 Cohere 选择。分组移动/拖拽排序与订阅桶排序（`reorderFolders`/`saveSubscriptionOrder`）返回保存后的顺序。新增 translateBilingualParagraphs 批量双语对照翻译、hydrateWeiboArticle 微博长文按需水合、restorePersonalFeeds 与 batchMarkSourcesRead 订阅批量整理接口。exports typed async sipApi methods covering local folders, Bootstrap, walk preview translation, RSS, Discovery, Media/ASR, Knowledge Highlights, WeRead book modes and chapters, poster preview and save, 选文翻译、查词、生词出处与复习、设置
  * [POS]: Single IPC gateway between TSX store/components and the Rust ext/sip-native engine
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+import type { AiVideoArtifactData, VideoAction, VideoGenOptions, ResearchMode } from "../utils/videoArtifacts";
+import type { VideoSource } from "../utils/videoSource";
 import { SipEngine } from "sip-native";
 import type {
   ActivityHistoryRecord,
@@ -966,29 +968,18 @@ export const sipApi = {
       count?: number;
     }>("/ai/image-models", payload),
 
-  startChatVideo: (payload: {
+  startChatVideo: (payload: Partial<VideoGenOptions & VideoSource> & {
     prompt: string;
     title?: string;
-    sourceText?: string;
-    sourceHtml?: string;
     contentKind?: "article" | "media" | "book";
     images?: Array<{ url: string; caption?: string }>;
-    aspectRatio?: string;
-    quality?: string;
-    fps?: number;
-    durationSec?: number;
-    enableTts?: boolean;
-    showSubtitles?: boolean;
-    bilingualSubtitles?: boolean;
-    secondaryLang?: string;
-    creativeHint?: string;
-    enableKeyArt?: boolean;
-    enableVlmCritique?: boolean;
-    mode?: "create" | "restyle" | "refine";
+    useSourceImages?: boolean;
+    researchMode?: ResearchMode;
+    researchQuery?: string;
+    mode?: VideoAction["mode"];
     sourceJobId?: string;
+    sceneIndex?: number;
     refineInstruction?: string;
-    providerId?: string;
-    model?: string;
     ttsVoice?: string;
   }) => rpc<{ jobId: string }>("/ai/video-start", payload),
 
@@ -999,29 +990,8 @@ export const sipApi = {
       stage: string;
       message: string;
       progress: number;
-      result?: {
-        id: string;
-        title: string;
-        archetype: string;
-        colorMood: string;
-        layoutMetaphor: string;
-        mp4Path: string;
-        mp4Url: string;
-        posterPath: string;
-        posterUrl: string;
-        stageHtmlPath: string;
-        aspectRatio: string;
-        width: number;
-        height: number;
-        fps: number;
-        durationSec: number;
-        hasAudio: boolean;
-        bilingual: boolean;
-        provider: string;
-        model: string;
-        elapsedMs: number;
-        warning?: string | null;
-      } | null;
+      previewPath?: string | null;
+      result?: AiVideoArtifactData | null;
       error?: string | null;
     }>("/ai/video-status", { jobId }),
 
@@ -1031,8 +1001,8 @@ export const sipApi = {
   exportChatVideo: (payload: { path: string; title?: string }) =>
     rpc<{ path: string }>("/ai/video-export", payload),
 
-  revealChatVideo: (path: string) =>
-    rpc<{ ok: boolean; path: string }>("/ai/video-reveal", { path }),
+  revealChatVideo: (path: string, showKit = false) =>
+    rpc<{ ok: boolean; path: string }>("/ai/video-reveal", { path, showKit }),
 
   setEpisodeFavorite: (id: string, favorite: boolean) =>
     rpc<{ ok: boolean; isFavorite: boolean }>("/media/favorite", { id, favorite }),

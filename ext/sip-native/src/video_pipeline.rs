@@ -1,0 +1,797 @@
+/**
+ * [INPUT]: video_gen 提供任务和设置，分镜及素材模块提供内容。
+ * [OUTPUT]: run_video_pipeline 返回已验收成片、配套文件及分阶段耗时。
+ * [POS]: 编排创作、复用、渲染和验收。隐藏字幕时跳过翻译。记录预览待补录状态。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+use super::*;
+pub(super) async fn run_video_pipeline(
+    state: &SipState,
+    job_id: &str,
+    payload: Value,
+    cancel: Arc<AtomicBool>,
+) -> Result<VideoJobResult> {
+    let started = Instant::now();
+    let mut timings = std::collections::BTreeMap::new();
+    let mut cursor = started;
+    let mut mark = |name: &str| {
+        timings.insert(name.to_owned(), cursor.elapsed().as_millis() as u64);
+        cursor = Instant::now();
+    };
+    let mut notes = Vec::<String>::new();
+    let preview = payload["productionMode"] == "preview";
+
+    let sub =
+        settings::load_effective(&state.subcast).unwrap_or_else(|_| settings::defaults_json());
+
+    let primary = crate::video_editor::language(
+        payload["primaryLang"]
+            .as_str()
+            .or(sub["videoPrimaryLang"].as_str())
+            .unwrap_or("zh"),
+    );
+    let prompt = payload["prompt"].as_str().unwrap_or("").trim().to_string();
+    let title = payload["title"].as_str().unwrap_or("").trim().to_string();
+    let source_text = payload["sourceText"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let source_html = payload["sourceHtml"].as_str().unwrap_or("").to_string();
+    let content_kind = payload["contentKind"].as_str().unwrap_or("article");
+    let option = |field: &str, key: &str| {
+        payload[field]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .or_else(|| sub[key].as_str().filter(|v| !v.is_empty()))
+    };
+    let aspect_ratio_raw = option("aspectRatio", "videoAspectRatio").unwrap_or("9:16");
+    let quality = option("quality", "videoQuality").unwrap_or("1080p");
+    let (width, height, aspect_ratio) = map_video_dimensions(aspect_ratio_raw, quality);
+
+    let fps = payload["fps"]
+        .as_u64()
+        .or_else(|| sub["videoFps"].as_u64())
+        .unwrap_or(24)
+        .clamp(15, 30) as u32;
+    let (width, height, fps) = if preview {
+        let (w, h, _) = map_video_dimensions(aspect_ratio, "1080p");
+        (w / 2, h / 2, 15)
+    } else {
+        (width, height, fps)
+    };
+    let raw_target_secs = payload["durationSec"]
+        .as_u64()
+        .or_else(|| sub["videoDurationSec"].as_u64())
+        .unwrap_or(0);
+    let target_secs = if raw_target_secs == 0 {
+        0
+    } else {
+        raw_target_secs.clamp(20, 120) as u32
+    };
+    let enable_tts = payload["enableTts"]
+        .as_bool()
+        .or_else(|| sub["videoEnableTts"].as_bool())
+        .unwrap_or(true);
+    let show_subtitles = payload["showSubtitles"]
+        .as_bool()
+        .or_else(|| sub["videoShowSubtitles"].as_bool())
+        .unwrap_or(true);
+    let bilingual = show_subtitles
+        && payload["bilingualSubtitles"]
+            .as_bool()
+            .or_else(|| sub["videoBilingualSubtitles"].as_bool())
+            .unwrap_or(true);
+    let secondary_lang = option("secondaryLang", "videoSecondaryLang").unwrap_or("English");
+    let secondary_lang = crate::video_editor::language(secondary_lang);
+    let secondary_lang = if secondary_lang == primary {
+        if primary == "简体中文" {
+            "English"
+        } else {
+            "简体中文"
+        }
+    } else {
+        secondary_lang
+    };
+    let creative_hint = option("creativeHint", "videoCreativeStyle").unwrap_or("auto");
+    let enable_key_art = !preview
+        && payload["enableKeyArt"]
+            .as_bool()
+            .or_else(|| sub["videoEnableKeyArt"].as_bool())
+            .unwrap_or(true);
+    let enable_vlm_critique = !preview
+        && payload["enableVlmCritique"]
+            .as_bool()
+            .or_else(|| sub["videoEnableVlmCritique"].as_bool())
+            .unwrap_or(true);
+    let mode = payload["mode"]
+        .as_str()
+        .unwrap_or("create")
+        .trim()
+        .to_ascii_lowercase();
+    let source_job_id = payload["sourceJobId"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let refine_instruction = payload["refineInstruction"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let provider_override = payload["providerId"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty());
+    let model_override = payload["model"].as_str().filter(|s| !s.trim().is_empty());
+    let tts_voice_override = option("ttsVoice", "videoTtsVoice");
+    let resolved = crate::media::resolve_scenario_provider(
+        &state.subcast,
+        "videoProvider",
+        "videoModel",
+        provider_override,
+        model_override,
+    )
+    .map_err(|e| anyhow!("未找到可用的视频生成大模型，请先在「设置 → AI 模型」配置：{e}"))?;
+    if !matches!(mode.as_str(), "manuscript" | "reframe") && !settings::provider_ready(&resolved) {
+        return Err(anyhow!(
+            "当前视频生成模型尚未就绪，请检查 API Key 或本机 Agent CLI 配置"
+        ));
+    }
+
+    let root = generated_videos_root(state)?;
+    let work_dir = root.join(job_id);
+    std::fs::create_dir(&work_dir).context("创建视频工作目录失败")?;
+    std::fs::write(work_dir.join(".pending"), b"")?;
+
+    let mut warning: Option<String> = None;
+    let is_reuse_mode = matches!(
+        mode.as_str(),
+        "restyle" | "refine" | "reshoot" | "reframe" | "manuscript"
+    );
+    if is_reuse_mode
+        && (!source_job_id.starts_with("vid-")
+            || !source_job_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    {
+        return Err(anyhow!("原视频任务编号无效"));
+    }
+    let studio = cfg!(target_os = "macos")
+        && (matches!(mode.as_str(), "reshoot" | "reframe" | "manuscript")
+            || (mode == "create" && payload["productionMode"] != "custom"));
+    let has_wenkai = !studio && prepare_local_font(&work_dir);
+    let mut source_url = payload["sourceUrl"].as_str().unwrap_or("").to_owned();
+    let mut languages = (primary.to_string(), secondary_lang.to_string());
+
+    let (
+        mut plan,
+        assets,
+        audio_path,
+        total_duration,
+        width,
+        height,
+        aspect_ratio,
+        fps,
+        show_subtitles,
+        bilingual,
+        ffmpeg_bin,
+        prior_raw_html,
+    ) = if is_reuse_mode {
+        reuse(
+            state,
+            &resolved,
+            job_id,
+            &payload,
+            &root,
+            &work_dir,
+            &mode,
+            &source_job_id,
+            &refine_instruction,
+            &mut source_url,
+            &mut languages,
+            primary,
+            secondary_lang,
+            &sub,
+            tts_voice_override,
+            width,
+            height,
+            aspect_ratio,
+            fps,
+            show_subtitles,
+            bilingual,
+            has_wenkai,
+            &cancel,
+        )
+        .await?
+    } else {
+        let assets_dir = work_dir.join("assets");
+        let explicit_images = source_images(&payload);
+        update_job(job_id, "ffmpeg", "正在准备画面与渲染引擎…", 0.08);
+        let research_mode = payload["researchMode"].as_str().unwrap_or("off");
+        let query = payload["researchQuery"].as_str().unwrap_or("").trim();
+        let online = matches!(research_mode, "auto" | "deep") && !query.is_empty();
+        let (mut assets, prepared) = tokio::join!(
+            async {
+                if payload["useSourceImages"] == true {
+                    localize_source_images(&assets_dir, &explicit_images, &source_html).await
+                } else {
+                    Vec::new()
+                }
+            },
+            async {
+                let bin = videoclip::ensure_ffmpeg(&state.subcast.data, &cancel, |_, _| {})
+                    .await
+                    .context("无法准备 FFmpeg")?;
+                let extra = if online {
+                    update_job(job_id, "research", "正在核对补充资料与素材授权…", 0.1);
+                    crate::video_research::research(query, research_mode, &work_dir, &bin)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                Ok::<_, anyhow::Error>((bin, extra))
+            }
+        );
+        let (ffmpeg_bin, (research, mut web_assets)) = prepared?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("已取消视频生成"));
+        }
+        if online && research.is_empty() {
+            notes.push("未取得可引用的联网资料，已使用原文".into())
+        }
+        assets.append(&mut web_assets);
+        if !studio {
+            assets.retain(|a| !a.rel_path.ends_with(".mp4"));
+        }
+        std::fs::write(work_dir.join("source.txt"), &source_url)?;
+        mark("prepare");
+        // 3. Pass 1: Creative Director Plan
+        update_job(job_id, "director", "正在构思专属创意结构与分镜脚本…", 0.14);
+        let recent_styles = load_style_history(&root);
+        let dir_guidance =
+            build_director_guidance(content_kind, aspect_ratio, creative_hint, &recent_styles);
+
+        let dir_system = crate::video_editor::brief(
+            primary,
+            secondary_lang,
+            payload["exploration"].as_str().unwrap_or("auto"),
+            bilingual,
+            studio,
+            target_secs,
+            enable_key_art,
+        );
+        let clipped_source =
+            crate::video_editor::context(&source_text, &source_html, &format!("{title} {prompt}"));
+        let assets_summary = if assets.is_empty() {
+            "无实拍素材，自主设计动效或图解".to_string()
+        } else {
+            serde_json::to_string_pretty(&assets).unwrap_or_default()
+        };
+
+        let dir_user = format!(
+            "{dir_guidance}\n\n【用户指令/学习焦点】\n{}\n\n【原文标题】\n{}\n\n【原文核心素材】\n{}\n\n【研究资料】\n{research}\n【可用素材】\n{}\n\n请直接输出纯 JSON 导演方案。",
+            if prompt.is_empty() {
+                "请将这份内容提炼为一条极具感染力与洞见的知识讲解短视频"
+            } else {
+                &prompt
+            },
+            if title.is_empty() {
+                "知识精讲"
+            } else {
+                &title
+            },
+            if clipped_source.is_empty() {
+                &prompt
+            } else {
+                &clipped_source
+            },
+            assets_summary
+        );
+
+        let dir_raw = run_video_llm(
+            state,
+            &resolved,
+            job_id,
+            "director",
+            "正在构思视频分镜与解说脚本",
+            (0.10, 0.27),
+            &format!("video-director:{job_id}"),
+            &dir_system,
+            &dir_user,
+            if target_secs > 65 { 10000 } else { 6600 },
+            true,
+            &cancel,
+        )
+        .await?;
+
+        let dir_val = extract_json_object(&dir_raw)
+            .ok_or_else(|| anyhow!("导演分镜 JSON 解析失败，请重试"))?;
+        let mut plan: VideoDirectorPlan =
+            serde_json::from_value(dir_val).context("导演方案缺少必要字段")?;
+        if plan.scenes.is_empty() {
+            return Err(anyhow!("导演方案未生成有效分镜"));
+        }
+        if plan.title.trim().is_empty() {
+            plan.title = if !title.is_empty() {
+                title.clone()
+            } else {
+                "AI 知识讲解".to_string()
+            };
+        }
+
+        if !preview {
+            update_job(job_id, "director", "正在复核数字、因果和图文对应…", 0.27);
+            if review::reconcile(
+                state,
+                &resolved,
+                job_id,
+                &mut plan,
+                &clipped_source,
+                &research,
+                &assets,
+                primary,
+                bilingual.then_some(secondary_lang),
+                &work_dir,
+                &cancel,
+            )
+            .await
+            .is_err()
+            {
+                notes.push("未完成逐句事实复核，发布前请对照原文".into());
+            }
+        }
+        notes.extend(crate::video_editor::normalize(
+            &mut plan,
+            &assets,
+            &clipped_source,
+            &research,
+        )?);
+        review::align_language(
+            state,
+            &resolved,
+            job_id,
+            &mut plan,
+            primary,
+            bilingual.then_some(secondary_lang),
+            &cancel,
+        )
+        .await?;
+        mark("director");
+        let mut art_plan = plan.clone();
+        let captions_plan = plan.clone();
+        let translation_future = async {
+            if !bilingual
+                || captions_plan
+                    .scenes
+                    .iter()
+                    .all(|s| !s.subtitle_secondary.trim().is_empty())
+            {
+                return Ok(None);
+            }
+            let lines = captions_plan
+                .scenes
+                .iter()
+                .map(|s| s.narration.as_str())
+                .collect::<Vec<_>>();
+            let req = format!(
+                "将每句旁白按顺序转为精炼自然的{secondary_lang}字幕，保留数字和关键限定。只输出 JSON，字段 lines 为等长字符串数组。"
+            );
+            let result = run_video_llm(
+                state,
+                &resolved,
+                job_id,
+                "director",
+                "正在补全第二语言字幕",
+                (0.28, 0.33),
+                &format!("video-director:{job_id}"),
+                &req,
+                &json!(lines).to_string(),
+                2600,
+                true,
+                &cancel,
+            )
+            .await?;
+            let parsed = extract_json_object(&result).context("字幕格式无效")?;
+            let translations: Vec<String> = serde_json::from_value(parsed["lines"].clone())?;
+            anyhow::ensure!(
+                translations.len() == lines.len()
+                    && translations.iter().all(|t| !t.trim().is_empty()),
+                "翻译字幕不完整，请重试"
+            );
+            Ok::<_, anyhow::Error>(Some(translations))
+        };
+        let art_future = async {
+            // 4. Optional AI Key-Art generation + TTS voiceover + broadcast audio mastering
+            if enable_key_art && !cancel.load(Ordering::Relaxed) {
+                let has_visual_prompt = art_plan
+                    .scenes
+                    .iter()
+                    .any(|s| !s.visual_prompt.trim().is_empty());
+                if has_visual_prompt {
+                    update_job(job_id, "keyart", "正在生成核心镜原创主视觉插画…", 0.27);
+                    generate_key_art_assets(
+                        state,
+                        &mut art_plan,
+                        &mut assets,
+                        &assets_dir,
+                        aspect_ratio,
+                        job_id,
+                        &cancel,
+                    )
+                    .await;
+                }
+            }
+        };
+        let sound_future = async {
+            if !enable_tts {
+                return Ok::<_, anyhow::Error>((
+                    None,
+                    assign_silent_timings(&mut plan.scenes),
+                    None,
+                ));
+            }
+            update_job(job_id, "tts", "正在并行合成配音和准备画面…", 0.30);
+            narrate(
+                state,
+                &work_dir,
+                &ffmpeg_bin,
+                &mut plan.scenes,
+                &sub,
+                primary,
+                tts_voice_override,
+                &cancel,
+            )
+            .await
+        };
+        let (_, sound, translations) = tokio::join!(art_future, sound_future, translation_future);
+        if let Some(translated) = translations? {
+            for (s, t) in plan.scenes.iter_mut().zip(translated) {
+                s.subtitle_secondary = t;
+                s.subtitle_primary = s.narration.clone();
+            }
+        }
+        for (s, art) in plan.scenes.iter_mut().zip(art_plan.scenes) {
+            s.image_refs = art.image_refs;
+        }
+        let (ap, dur, warn) = sound?;
+        if enable_tts && ap.is_none() && !preview {
+            anyhow::bail!(
+                "未能完成所选配音，请检查音色或重试。{}",
+                warn.as_deref()
+                    .unwrap_or("")
+                    .split('，')
+                    .next()
+                    .unwrap_or("")
+            );
+        }
+        let (audio_path, total_duration) = {
+            warning = warn;
+            compute_scene_sub_beats(&mut plan.scenes);
+            let mastered = if let Some(ref narration_file) = ap {
+                update_job(
+                    job_id,
+                    "audio",
+                    "正在混音氛围配乐并执行 -14 LUFS 响度母带…",
+                    0.34,
+                );
+                match crate::video_audio::mix_narration_with_soundbed(
+                    &ffmpeg_bin,
+                    narration_file,
+                    &plan,
+                    dur,
+                    &work_dir,
+                    Some(&state.subcast.data),
+                ) {
+                    Ok(mixed) => Some(mixed),
+                    Err(_) => ap,
+                }
+            } else {
+                ap
+            };
+            (mastered, dur)
+        };
+
+        (
+            plan,
+            assets,
+            audio_path,
+            total_duration,
+            width,
+            height,
+            aspect_ratio,
+            fps,
+            show_subtitles,
+            bilingual,
+            ffmpeg_bin,
+            None,
+        )
+    };
+
+    mark(if is_reuse_mode {
+        "prepare"
+    } else {
+        "production"
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("已取消视频生成"));
+    }
+    let stage_html_path = work_dir.join("stage.html");
+    if !studio {
+        warning = design_stage(
+            state,
+            &resolved,
+            job_id,
+            &mut plan,
+            &assets,
+            &work_dir,
+            &stage_html_path,
+            width,
+            height,
+            total_duration,
+            aspect_ratio,
+            audio_path.is_some(),
+            show_subtitles,
+            bilingual,
+            has_wenkai,
+            &mode,
+            prior_raw_html,
+            &refine_instruction,
+            &prompt,
+            creative_hint,
+            enable_vlm_critique,
+            &cancel,
+            warning,
+        )
+        .await?;
+    }
+    mark("stage");
+    if let Ok(plan_bytes) = serde_json::to_vec_pretty(&plan) {
+        let _ = std::fs::write(work_dir.join("director_plan.json"), plan_bytes);
+    }
+    if let Ok(assets_bytes) = serde_json::to_vec_pretty(&assets) {
+        let _ = std::fs::write(work_dir.join("assets.json"), assets_bytes);
+    }
+    let spec_out = PersistedVideoSpec {
+        aspect_ratio: aspect_ratio.to_string(),
+        width,
+        height,
+        fps,
+        total_duration,
+        has_audio: audio_path.is_some(),
+        audio_file_name: audio_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(String::from),
+        show_subtitles,
+        bilingual,
+        has_wenkai,
+    };
+    // 区分主动静音与配音失败的预览。后者转高清时必须补录。
+    let mut saved_spec = serde_json::to_value(&spec_out)?;
+    saved_spec["narrationPending"] = json!(preview && enable_tts && audio_path.is_none());
+    std::fs::write(
+        work_dir.join("job_spec.json"),
+        serde_json::to_vec_pretty(&saved_spec)?,
+    )
+    .context("无法保存视频参数，请检查磁盘空间")?;
+
+    // 6. Offscreen WKWebView frame capture -> FFmpeg VideoToolbox hardware MP4
+    update_job(job_id, "rendering", "正在启动原生离屏渲染与硬件编码…", 0.50);
+    let mp4_path = work_dir.join("video.mp4");
+    let poster_path = work_dir.join("poster.jpg");
+    if studio {
+        #[cfg(target_os = "macos")]
+        {
+            let id = job_id.to_owned();
+            crate::video_studio::render(
+                &work_dir,
+                &ffmpeg_bin,
+                &plan,
+                &assets,
+                audio_path.as_deref(),
+                width,
+                height,
+                fps,
+                show_subtitles,
+                bilingual,
+                cancel.clone(),
+                move |p| update_job(&id, "rendering", "正在合成原生镜头…", 0.50 + 0.42 * p),
+            )
+            .await?;
+        }
+    } else {
+        let poster_time_sec = compute_hero_poster_time_sec(&plan, total_duration);
+        render_stage_to_mp4(
+            ffmpeg_bin.clone(),
+            stage_html_path.clone(),
+            work_dir.clone(),
+            poster_path.clone(),
+            audio_path.clone(),
+            mp4_path.clone(),
+            width,
+            height,
+            fps,
+            total_duration,
+            poster_time_sec,
+            job_id.to_string(),
+            Arc::clone(&cancel),
+        )
+        .await?;
+    }
+    mark("render");
+    update_job(
+        job_id,
+        "review",
+        "正在验收成片并整理字幕、来源和发布文案…",
+        0.94,
+    );
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("已取消视频生成"));
+    }
+    if let Some(msg) = warning.take() {
+        notes.push(msg);
+    }
+    let mut defects =
+        crate::video_delivery::inspect(&work_dir, &ffmpeg_bin, &plan, audio_path.is_some())?;
+    let sheet_path = work_dir.join("contact_sheet.jpg");
+    if studio
+        && enable_vlm_critique
+        && resolved.provider.id != "deepseek"
+        && mode != "manuscript"
+        && mode != "reframe"
+    {
+        let concerns = critique_contact_sheet_with_vlm(
+            &resolved,
+            &sheet_path,
+            &plan,
+            width,
+            height,
+            height / 5,
+        )
+        .await;
+        for issue in concerns {
+            if let Some(idx) = issue
+                .split('#')
+                .nth(1)
+                .and_then(|v| {
+                    v.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                        .parse::<usize>()
+                        .ok()
+                })
+                .filter(|&i| i > 0 && i <= plan.scenes.len())
+            {
+                defects.push(idx - 1);
+            } else {
+                notes.push(issue);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if studio && !defects.is_empty() {
+        defects.sort_unstable();
+        defects.dedup();
+        update_job(job_id, "review", "正在修复有问题的镜头…", 0.96);
+        for &idx in &defects {
+            let s = &mut plan.scenes[idx];
+            s.art = Value::Null;
+            s.design = Value::Null;
+            s.shot = if s.image_refs.is_empty() {
+                "orbit"
+            } else {
+                "photo"
+            }
+            .into();
+        }
+        crate::video_studio::render(
+            &work_dir,
+            &ffmpeg_bin,
+            &plan,
+            &assets,
+            audio_path.as_deref(),
+            width,
+            height,
+            fps,
+            show_subtitles,
+            bilingual,
+            cancel.clone(),
+            |_| {},
+        )
+        .await?;
+        std::fs::write(
+            work_dir.join("director_plan.json"),
+            serde_json::to_vec_pretty(&plan)?,
+        )?;
+        notes.push(format!("已重新构图 {} 个镜头，请复核抽帧", defects.len()));
+        defects =
+            crate::video_delivery::inspect(&work_dir, &ffmpeg_bin, &plan, audio_path.is_some())?;
+    }
+    anyhow::ensure!(
+        defects.is_empty(),
+        "检测到空白画面，请重做对应分镜：{:?}",
+        defects.iter().map(|i| i + 1).collect::<Vec<_>>()
+    );
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("已取消视频生成"));
+    }
+    crate::video_delivery::deliver(
+        &work_dir,
+        &ffmpeg_bin,
+        &plan,
+        &assets,
+        &source_url,
+        audio_path.is_some(),
+        bilingual,
+        &mut notes,
+    )?;
+    mark("review");
+    if !notes.is_empty() {
+        warning = Some(notes.join("；"));
+    }
+    // Record style diversity history so next video picks a fresh structure
+    append_style_history(
+        &root,
+        VideoStyleRecord {
+            id: job_id.to_string(),
+            title: plan.title.clone(),
+            archetype: plan.archetype.clone(),
+            color_mood: plan.color_mood.clone(),
+            layout_metaphor: plan.layout_metaphor.clone(),
+            created_at: chrono::Utc::now().timestamp(),
+        },
+    );
+
+    let mp4_str = mp4_path.to_string_lossy().into_owned();
+    let poster_str = poster_path.to_string_lossy().into_owned();
+    let result = VideoJobResult {
+        id: job_id.to_string(),
+        title: plan.title.clone(),
+        archetype: plan.archetype.clone(),
+        color_mood: plan.color_mood.clone(),
+        layout_metaphor: plan.layout_metaphor.clone(),
+        mp4_path: mp4_str.clone(),
+        mp4_url: format!("file://{mp4_str}"),
+        poster_path: poster_str.clone(),
+        poster_url: format!("file://{poster_str}"),
+        stage_html_path: if studio {
+            String::new()
+        } else {
+            stage_html_path.to_string_lossy().into_owned()
+        },
+        timings_ms: timings,
+        kit_path: work_dir.join("kit").to_string_lossy().into_owned(),
+        scenes: plan.scenes.iter().map(|s| s.headline.clone()).collect(),
+        production_mode: if preview {
+            "preview"
+        } else if studio {
+            "studio"
+        } else {
+            "custom"
+        }
+        .into(),
+        primary_lang: languages.0,
+        secondary_lang: languages.1,
+        aspect_ratio: aspect_ratio.to_string(),
+        width,
+        height,
+        fps,
+        duration_sec: (total_duration * 10.0).round() / 10.0,
+        has_audio: audio_path.is_some(),
+        bilingual,
+        provider: resolved.provider.id.clone(),
+        model: resolved.provider.model.clone(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        warning,
+    };
+
+    std::fs::write(
+        work_dir.join("meta.json"),
+        serde_json::to_vec_pretty(&result)?,
+    )?;
+    std::fs::remove_file(work_dir.join(".pending"))?;
+
+    Ok(result)
+}

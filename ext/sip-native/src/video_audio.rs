@@ -5,7 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::video_prompt::{VideoDirectorPlan, VideoScene};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use std::f64::consts::PI;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -78,52 +78,53 @@ fn render_ambient_bed(buf_l: &mut [f32], buf_r: &mut [f32], total_sec: f64, mood
     }
 
     // 4-bar chord progressions (root, fifth, ninth/third) for podcast/documentary warmth
-    let (chords, bar_sec, base_gain, pulse_bpm): ([[f64; 3]; 4], f64, f64, f64) = match mood_norm.as_str() {
-        "cinematic-deep" => (
-            [
-                [65.41, 98.00, 146.83],  // Csus2
-                [55.00, 82.41, 130.81],  // Am7
-                [58.27, 87.31, 130.81],  // Bbmaj7
-                [65.41, 98.00, 123.47],  // Cmaj7
-            ],
-            4.2,
-            0.030,
-            0.0,
-        ),
-        "crisp-tech" => (
-            [
-                [110.00, 164.81, 246.94], // Asus2
-                [98.00, 146.83, 220.00],  // Gsus2
-                [87.31, 130.81, 196.00],  // Fmaj9
-                [98.00, 146.83, 246.94],  // G6
-            ],
-            3.2,
-            0.022,
-            92.0,
-        ),
-        "editorial-pulse" => (
-            [
-                [98.00, 146.83, 220.00],  // Gsus2
-                [82.41, 123.47, 196.00],  // Em7
-                [130.81, 196.00, 293.66], // Csus2
-                [110.00, 164.81, 246.94], // Asus2
-            ],
-            3.6,
-            0.024,
-            84.0,
-        ),
-        _ => (
-            [
-                [87.31, 130.81, 196.00],  // Fmaj9
-                [98.00, 146.83, 220.00],  // Gsus2
-                [110.00, 164.81, 261.63], // Am7
-                [130.81, 196.00, 246.94], // Cmaj7
-            ],
-            4.0,
-            0.026,
-            0.0,
-        ),
-    };
+    let (chords, bar_sec, base_gain, pulse_bpm): ([[f64; 3]; 4], f64, f64, f64) =
+        match mood_norm.as_str() {
+            "cinematic-deep" => (
+                [
+                    [65.41, 98.00, 146.83], // Csus2
+                    [55.00, 82.41, 130.81], // Am7
+                    [58.27, 87.31, 130.81], // Bbmaj7
+                    [65.41, 98.00, 123.47], // Cmaj7
+                ],
+                4.2,
+                0.030,
+                0.0,
+            ),
+            "crisp-tech" => (
+                [
+                    [110.00, 164.81, 246.94], // Asus2
+                    [98.00, 146.83, 220.00],  // Gsus2
+                    [87.31, 130.81, 196.00],  // Fmaj9
+                    [98.00, 146.83, 246.94],  // G6
+                ],
+                3.2,
+                0.022,
+                92.0,
+            ),
+            "editorial-pulse" => (
+                [
+                    [98.00, 146.83, 220.00],  // Gsus2
+                    [82.41, 123.47, 196.00],  // Em7
+                    [130.81, 196.00, 293.66], // Csus2
+                    [110.00, 164.81, 246.94], // Asus2
+                ],
+                3.6,
+                0.024,
+                84.0,
+            ),
+            _ => (
+                [
+                    [87.31, 130.81, 196.00],  // Fmaj9
+                    [98.00, 146.83, 220.00],  // Gsus2
+                    [110.00, 164.81, 261.63], // Am7
+                    [130.81, 196.00, 246.94], // Cmaj7
+                ],
+                4.0,
+                0.026,
+                0.0,
+            ),
+        };
 
     let n = buf_l.len();
     let sr = SAMPLE_RATE as f64;
@@ -134,7 +135,11 @@ fn render_ambient_bed(buf_l: &mut [f32], buf_r: &mut [f32], total_sec: f64, mood
 
     for i in 0..n {
         let t = i as f64 / sr;
-        let env_in = if fade_in > 0.0 { (t / fade_in).clamp(0.0, 1.0) } else { 1.0 };
+        let env_in = if fade_in > 0.0 {
+            (t / fade_in).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let env_out = if fade_out > 0.0 {
             ((total_sec - t) / fade_out).clamp(0.0, 1.0)
         } else {
@@ -167,8 +172,10 @@ fn render_ambient_bed(buf_l: &mut [f32], buf_r: &mut [f32], total_sec: f64, mood
         let env = env_in * env_out * lfo * pulse_env * base_gain;
 
         let s0 = (2.0 * PI * f0 * t).sin() * 0.48 + (2.0 * PI * f0 * 2.0 * t).sin() * 0.10;
-        let s1_l = (2.0 * PI * (f1 - 0.16) * t).sin() * 0.30 + (2.0 * PI * f1 * 2.0 * t).sin() * 0.06;
-        let s1_r = (2.0 * PI * (f1 + 0.16) * t).sin() * 0.30 + (2.0 * PI * f1 * 2.0 * t).sin() * 0.06;
+        let s1_l =
+            (2.0 * PI * (f1 - 0.16) * t).sin() * 0.30 + (2.0 * PI * f1 * 2.0 * t).sin() * 0.06;
+        let s1_r =
+            (2.0 * PI * (f1 + 0.16) * t).sin() * 0.30 + (2.0 * PI * f1 * 2.0 * t).sin() * 0.06;
         let s2_l = (2.0 * PI * (f2 + 0.22) * t).sin() * 0.18;
         let s2_r = (2.0 * PI * (f2 - 0.22) * t).sin() * 0.18;
 
@@ -503,10 +510,14 @@ mod tests {
     #[test]
     fn synthesizes_non_empty_soundbed_wav() {
         let plan = VideoDirectorPlan {
+            insight: String::new(),
+            concepts: vec![],
+            social: Default::default(),
             title: "测试视频".into(),
             archetype: "动态机制图解型".into(),
             palette_preset: "warm-editorial".into(),
             color_mood: "暖纸墨黑".into(),
+            color_script: Default::default(),
             layout_metaphor: "三层视差".into(),
             visual_direction: "清晰灵动".into(),
             hero_scene_id: "s2".into(),
@@ -530,6 +541,7 @@ mod tests {
                     est_sec: 3.0,
                     start_sec: 0.0,
                     end_sec: 3.0,
+                    ..Default::default()
                 },
                 VideoScene {
                     id: "s2".into(),
@@ -549,6 +561,7 @@ mod tests {
                     est_sec: 3.0,
                     start_sec: 3.0,
                     end_sec: 6.0,
+                    ..Default::default()
                 },
             ],
         };
@@ -562,7 +575,12 @@ mod tests {
 
     #[test]
     fn bundles_four_real_bgm_tracks() {
-        for mood in ["warm-ambient", "editorial-pulse", "cinematic-deep", "crisp-tech"] {
+        for mood in [
+            "warm-ambient",
+            "editorial-pulse",
+            "cinematic-deep",
+            "crisp-tech",
+        ] {
             let (k, bytes) = bundled_bgm_for_mood(mood).expect("bundled bgm should exist");
             assert_eq!(k, mood);
             assert!(bytes.len() > 100_000, "{mood} bgm should be real audio");
