@@ -23,11 +23,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - name: Install GTK and Native Shell
         run: |
           sudo apt-get update
@@ -40,6 +45,9 @@ jobs:
           test "v$(jq -r .version nsh.json)" = "$TAG"
           python3 scripts/pack-hackerbooks.py --sample
           nsh --version
+          # 老标签的 **/*.ts 也会匹配 CMake 生成的 compiler_depend.ts。
+          jq '.exclude = ((.exclude // []) + ["**/target/**", "**/node_modules/**"] | unique)' tsconfig.json > tsconfig.tmp
+          mv tsconfig.tmp tsconfig.json
           nsh check
           nsh package --target linux
           mkdir dist
