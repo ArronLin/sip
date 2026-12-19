@@ -62,14 +62,14 @@ jobs:
           python-version: "3.12"
 
       - name: Identify native inputs
-        if: matrix.task == 'package' && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == ''
+        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == ''
         id: identity
         run: python -B scripts/check-build-cache.py key package
       - name: Restore verified NSH executables
         id: native
-        if: steps.identity.outputs.key != ''
+        if: matrix.task == 'package' && steps.identity.outputs.key != ''
         uses: actions/cache@v4
-        with:
+        with: &programs
           key: sip-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_VERSION }}-${{ steps.identity.outputs.key }}
           path: |
             .nsh/rust-describe/Cargo.lock
@@ -92,6 +92,13 @@ jobs:
             ext/sip-native -> target
             ext/subcast-core -> target
 
+      # 检查任务要保留 cargo test 的库。先恢复依赖，再恢复带有 NSH 指纹的程序。
+      - name: Restore NSH executables for type-check
+        id: checkedNative
+        if: matrix.task == 'check' && steps.identity.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with: *programs
+
       - name: Install LLVM 18 for bindgen
         uses: KyleMayes/install-llvm-action@v2
         with:
@@ -108,7 +115,7 @@ jobs:
         if: inputs.release_tag == ''
         env:
           CACHE_HIT: ${{ steps.rust.outputs.cache-hit }}
-          NATIVE_CACHE_HIT: ${{ steps.native.outputs.cache-hit }}
+          NATIVE_CACHE_HIT: ${{ steps.native.outputs.cache-hit == 'true' || steps.checkedNative.outputs.cache-hit == 'true' }}
         run: python scripts/check-build-cache.py before ${{ matrix.task }}
 
       - name: Install Native Shell (nsh)
@@ -144,6 +151,8 @@ jobs:
             'test', '--locked', '--manifest-path', 'ext/subcast-core/Cargo.toml', '--', 'translate', 'llm::', 'ai::tests::'
           )
           try {
+            $env:CARGO_PROFILE_RUNNER_LTO = 'off'
+            $env:CARGO_PROFILE_RUNNER_CODEGEN_UNITS = '16'
             nsh check
             $check = $LASTEXITCODE
           } finally {
@@ -188,8 +197,8 @@ jobs:
       - name: Measure Rust libraries after build
         if: inputs.release_tag == ''
         env:
-          NATIVE_CACHE_HIT: ${{ steps.native.outputs.cache-hit }}
-          NATIVE_CHECK: ${{ steps.identity.outputs.key }}
+          NATIVE_CACHE_HIT: ${{ steps.native.outputs.cache-hit == 'true' || steps.checkedNative.outputs.cache-hit == 'true' }}
+          NATIVE_CHECK: ${{ matrix.task == 'package' && steps.identity.outputs.key || '' }}
         run: python scripts/check-build-cache.py after ${{ matrix.task }}
 
       - name: Upload Windows build artifact
