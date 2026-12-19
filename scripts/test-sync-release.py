@@ -1,10 +1,14 @@
 """
 [INPUT]: 本地 README 和模拟的 GitHub Release。
-[OUTPUT]: 校验版本、下载链接、构建号、查询重试、分批上传和等待超时。
+[OUTPUT]: 校验版本、清单原文、文件大小、下载链接、查询重试和等待超时。
 [POS]: 发版后同步脚本的离线回归测试。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
+import io
 import json
+import tempfile
+
+from release_api import verify_live
 import runpy
 import subprocess
 import unittest
@@ -129,6 +133,33 @@ class SyncTests(unittest.TestCase):
     def test_missing_marker(self):
         with self.assertRaises(ValueError):
             readme(source.replace("sip:version","other"),metadata(fixture(),fixture(),False))
+
+
+class LiveChecks(unittest.TestCase):
+    def test_manifest_bytes_and_content_length_required(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            url = "https://github.com/joeseesun/sip/releases/download/beta/demo.nshpkg"
+            raw = json.dumps(dict(version="1.2.3", package=dict(url=url, size=3))).encode()
+            (root/"latest.json").write_bytes(raw)
+            (root/"latest.json.sig").write_bytes(b"sig")
+            (root/"demo.nshpkg").write_bytes(b"pkg")
+
+            def response(request, timeout):
+                body = {"latest.json": raw, "latest.json.sig": sig}.get(request.full_url.split("/")[-1], b"")
+                stream = io.BytesIO(body)
+                stream.status = 200
+                stream.getheader = lambda key: length
+                return stream
+
+            for sig, length, error in ((b"sig", "3", None), (b"bad", "3", "线上内容"),
+                                       (b"sig", None, "线上大小"), (b"sig", "2", "线上大小")):
+                with self.subTest(sig=sig, length=length), patch("urllib.request.urlopen", side_effect=response):
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            verify_live("ota", "1", "joeseesun/sip", "", root)
+                    else:
+                        verify_live("ota", "1", "joeseesun/sip", "", root)
 
 
 if __name__ == "__main__":

@@ -223,7 +223,7 @@ class CandidateTests(unittest.TestCase):
                 raise ValueError("Linux failed")
             return desktop.verify(dest/key, key, "1.2.4")
         output = self.root/".nsh/release-out"
-        with patch.object(desktop, "wait_for_builds", return_value={"win":("51",1), "linux":("52",1)}), \
+        with patch.object(desktop, "wait_for_builds", return_value=[("win", ("51", 1)), ("linux", ("52", 1))]), \
                 patch.object(desktop, "preflight"), patch.object(desktop, "collect", side_effect=receive):
             broken = True
             with self.assertRaises(ValueError):
@@ -253,6 +253,9 @@ class CandidateTests(unittest.TestCase):
             saved, _ = get(1)
             self.assertEqual(download.call_count, 1)
             saved.write_bytes(b"truncated")
+            (saved.parent/".partial").touch()
+            get(1)
+            self.assertEqual(download.call_count, 2)
             get(1)
             self.assertEqual(download.call_count, 2)
             get(2)

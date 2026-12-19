@@ -114,7 +114,7 @@ SIP_WAIT_FOR_DESKTOP=1 ./scripts/release.sh app "$VERSION" "$NOTES" --notes-en "
 ```
 
 - 从准备开始计时。单独记录公开上传、线上验真和官网同步耗时。缓存重试耗时不能代表首次发版。
-- 原生 runner 保留优化级别，使用 16 个代码生成单元并关闭全量 LTO。包体会增加。Mac 可设置 `SIP_NATIVE_PROFILE=nsh` 恢复 NSH 原配置。
+- Mac 优先使用 rustup 所选工具链的 Cargo。原生 runner 保留优化级别，使用 16 个代码生成单元并关闭全量 LTO。包体会增加。Mac 可设置 `SIP_NATIVE_PROFILE=nsh` 恢复 NSH 原配置。
 - `.nsh/notarized/` 每个架构保留一组应用归档和镜像。重新签名后比对完整 CodeDirectory 摘要。复核两份文件摘要、系统签名、公证票据和镜像中的应用。
 - `.nsh/signed-manifest/` 保留上次签名清单和差分包。Node 验证清单，NSH 验证新旧热更新包。仅忽略热更新包的签名时间和签名字节。包内容、版本、说明、归档、旧版基准或公钥不符时重新生成。
 - 无 Node 时仍由 NSH 生成差分和清单。`SIP_REUSE_NOTARIZED=0` 关闭公证和清单复用。
@@ -126,15 +126,44 @@ SIP_WAIT_FOR_DESKTOP=1 ./scripts/release.sh app "$VERSION" "$NOTES" --notes-en "
 
 1. （仅 `ota` 模式）执行 `git diff` 护栏检查，拦截包含原生层变更的误发。
 2. 更新 `nsh.json` 的 `version` 与 `build`（`--dry-run` 和 `--prepare` 仅写临时目录）。
-3. 运行 `nsh publish` 构建并签名 `.nshpkg` 增量热更新包。
-4. 全平台正式版先启动 Windows 和 Linux 候选任务。同时依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名。每个架构签名后立即独立公证。每个架构先做 **Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
+3. 全平台模式先派发桌面构建。运行 `nsh publish` 构建并签名 `.nshpkg` 增量热更新包。
+4. 依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名。每个架构签名后立即独立公证。每个架构先做 **Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
 5. 基于已装订 `Sip.app` 制作、签名、公证并装订双架构 `.dmg`（同时输出稳定直链 `Sip-macos-arm64.dmg` / `Sip-macos-x86_64.dmg`）。
 6. 两份应用归档落盘后，在临时目录生成差分、多语言说明和签名清单。与镜像公证和桌面验包并行。任一失败即丢弃临时清单。全部通过后才移入发布目录。
 7. 全平台发布先核验两端候选包。仅提交推送 `nsh.json`（正式版），再按 **「先安装包/差分包/多语言说明 → 最后 `latest.json` 与 `latest.json.sig`」** 顺序上传至 GitHub Releases。
-8. **内建线上端到端自动验真**：脚本自动对线上 `latest.json`、`latest.json.sig`、所有 `.tar.gz` / `.patch` / `.nshpkg` / `notes.*.md` 及稳定版 `.dmg` 并发执行 `HTTP HEAD` 校验，确认全部返回 `HTTP 200` 且 `content-length` 与清单 `size` 逐字节一致；任一不通过即报错退出。
+8. 并发检查下载链接。清单和签名必须 HTTP 200 且与本机逐字节相同。安装包、说明、补丁和校验文件必须 HTTP 200 且大小相同。验真后再轮换上版归档。
 9. 正式版自动运行 `scripts/sync-release.py` 同步官网与 README。
 
 > 临时本地调试如需跳过耗时数分钟的 Apple 联网公证，可设置 `SIP_SKIP_NOTARIZE=1`（仅配合 `--dry-run` 调试，正式发版严禁跳过）。
+
+---
+
+### 4. 可选的 GitHub 草稿复制与续传
+
+网络上传慢时，在全平台正式发布命令前加 `SIP_GITHUB_COPIES=1`。默认仍从本机上传。
+此模式只在 `SIP_WAIT_FOR_DESKTOP=1` 的完整正式版生效。
+仓库所有者须能手动触发 `copy-release-assets.yml` 和写入草稿。
+只读 `audit` 不上传文件。签名密钥始终留在本机。
+
+```sh
+SIP_WAIT_FOR_DESKTOP=1 SIP_GITHUB_COPIES=1 ./scripts/release.sh app "$VERSION" "$NOTES" --notes-en "$NOTES_EN"
+```
+
+1. 本机核对版本提交、两个候选任务和全部文件。创建未公开草稿。
+2. 本机先传带版本号的镜像和其他唯一文件。云端同时读取候选任务和已上传的镜像。
+3. 云端核对任务来源、提交、运行次数和六份摘要。只向指定草稿补齐两个镜像别名、Windows 和 Linux 安装包及对应校验文件。
+4. 本机核对草稿内容、文件名、字节数和 SHA-256。最后上传签名清单，再核对整套文件并公开。
+
+若上传中断，先确认草稿编号和复制任务终态。保留 `.nsh/release-out/` 和 `.nsh/release-drafts/`。
+不要启动另一轮打包。新打包会重建输出目录。
+在相同的干净 main 运行下列命令。该命令会在验证通过后正式公开。
+
+```sh
+./scripts/release.sh app "$VERSION" --resume-draft "$DRAFT_ID"
+```
+
+续传只补齐缺失文件。已上传的内容、草稿说明、目标提交或本地文件改变时立即停止。
+若版本已公开，不再续传。先复核线上下载，再单独恢复未完成的同步。
 
 ---
 
@@ -192,7 +221,7 @@ gh workflow run build-linux.yml --ref main
 使用与远端 main 一致的干净提交。先验证 `gh workflow run` 支持返回任务地址。
 通过现有两条工作流传入 `candidate`，格式为 `版本+构建号`。候选构建不得填写 `release_tag`。
 三端共用版本写入逻辑。Windows 同时运行检查和打包。Linux 还会启动应用并验证两个剪藏接口。
-脚本核对任务仓库、分支、提交、工作流和结果。并行下载两端产物，验证 SHA-256、包内应用标识、版本及可执行文件。
+脚本核对任务仓库、分支、提交、工作流和结果。每端通过后立即下载，验证 SHA-256、包内应用标识、版本及可执行文件。
 两端通过后统一发布。版本标签指向验过的源码加版本提交。发布说明末尾的隐藏标记让两条工作流跳过重复构建。
 
 构建记录保存在 `.nsh/desktop-runs/<提交>/<版本+构建号>/`。不要把它与上传目录一起清空。

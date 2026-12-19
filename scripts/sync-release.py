@@ -2,9 +2,10 @@
 """
 [INPUT]: release_api 查询的 Sip 公开 Release、本地签名产物、sip-website 和 SIP_WAIT_FOR_DESKTOP。
 [OUTPUT]: 按已上传的桌面安装包发布官网版本数据与分享图，再更新 README 的版本区。
-[POS]: release.sh 的最后一步。只重试 GitHub 读取。全平台发布可等齐 CI 文件再切换官网。
+[POS]: release.sh 的最后一步。并发核对官网五个入口。只重试 GitHub 读取。全平台发布可等齐 CI 文件再切换官网。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
+from concurrent.futures import ThreadPoolExecutor
 import argparse
 import hashlib
 import json
@@ -147,20 +148,19 @@ def publish(path, files, tag):
 def live(data):
     def get(path):
         return run("curl","-fsSL","--max-time","15",WEB+path)
-    def matches(prefix):
-        page = get(prefix + "download/")
-        return (BASE+"/tag/"+data["tag"]+'"' in get(prefix)
-                and data["dmgSha256"] in page and data["intelSha"] in page
-                and all(data[k] in page for k in ("winSha","linuxSha") if k in data))
-
-    for _ in range(36):
-        try:
-            if all(matches(p) for p in ["/","/en/"]):
-                if BASE+"/tag/"+data["tag"] in get("/llms.txt"):
+    url = BASE + "/tag/" + data["tag"]
+    paths = ["/", "/en/", "/download/", "/en/download/", "/llms.txt"]
+    hashes = [data[k] for k in ("dmgSha256", "intelSha", "winSha", "linuxSha") if k in data]
+    with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+        for _ in range(36):
+            try:
+                zh, en, zh_download, en_download, llms = pool.map(get, paths)
+                if (all(url + '"' in home for home in (zh, en)) and url in llms and
+                        all(h in page for h in hashes for page in (zh_download, en_download))):
                     return
-        except subprocess.CalledProcessError:
-            pass
-        time.sleep(5)
+            except subprocess.CalledProcessError:
+                pass
+            time.sleep(5)
     raise RuntimeError("官网尚未同步，请检查 sip-website 的部署任务")
 
 
@@ -174,8 +174,11 @@ def main():
     full = github("releases/tags/"+args.tag.split("-")[0]) if "-ota." in args.tag else current
     data = metadata(current, full)
     if not args.check:
-        prepare(ROOT, REPO, "README.md")
-        prepare(SITE, "joeseesun/sip-website", ".")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reader = pool.submit(prepare, ROOT, REPO, "README.md")
+            website = pool.submit(prepare, SITE, "joeseesun/sip-website", ".")
+            reader.result()
+            website.result()
     meta = SITE/META
     old = json.loads(meta.read_text())
     require(data["build"] >= old["build"], "禁止构建号回退")

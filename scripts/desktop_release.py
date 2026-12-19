@@ -2,7 +2,7 @@
 """
 [INPUT]: main 上的已验证提交、候选版本与构建号、两条只读 CI 构建任务。
 [OUTPUT]: 在 .nsh 下保存任务编号和校验通过的候选包。按任务的运行次数隔离重跑结果。
-[POS]: 在 Mac 打包期间派发、下载并验证 Windows 与 Linux。此模块不创建标签、不发布 Release。
+[POS]: 在 Mac 构建期间分别下载和验证先完成的平台。此模块不创建标签、不发布 Release。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 import hashlib
@@ -120,18 +120,16 @@ def verify(folder, platform, version):
 
 def wait_for_builds(source, candidate):
     pending = {p: receipt(source, candidate, p).read_text().strip() for p in WORKFLOWS}
-    ready = {}
     deadline = time.monotonic() + 75 * 60
     while pending:
         for platform, run_id in list(pending.items()):
             row = check_run(platform, source, run_id)
             if row["status"] == "completed":
                 require(row["conclusion"] == "success", f"桌面构建失败 {row['html_url']}")
-                ready[platform] = (pending.pop(platform), int(row["run_attempt"]))
+                yield platform, (pending.pop(platform), int(row["run_attempt"]))
         if pending:
             require(time.monotonic() < deadline, f"等待构建超时 {pending}")
             time.sleep(8)
-    return ready
 
 
 def collect(platform, run_id, candidate, dest):
@@ -156,7 +154,7 @@ def checked_candidate(platform, source, candidate, task, dest):
     cache = folder / f"{platform}-{run_id}-{attempt}"
     fingerprint = cache.with_suffix(".sha256")
     version = candidate.split("+")[0]
-    if cache.is_dir() and fingerprint.is_file():
+    if cache.is_dir() and not cache.is_symlink() and fingerprint.is_file() and not fingerprint.is_symlink():
         try:
             paths = verify(cache, platform, version)
             require(paths[1].read_text().split()[0] == fingerprint.read_text(), "下载记录不符")
@@ -165,10 +163,19 @@ def checked_candidate(platform, source, candidate, task, dest):
         except (OSError, ValueError, KeyError, zipfile.BadZipFile, tarfile.TarError):
             print(f"{platform} 本地文件失效，从本次任务重新下载", flush=True)
     paths = collect(platform, run_id, candidate, dest)
-    cache.mkdir(parents=True, exist_ok=True)
-    for file in paths:
-        shutil.copy2(file, cache/file.name)
-    fingerprint.write_text(paths[1].read_text().split()[0])
+    # 整组替换，防止残留文件使后续重试一直重新下载。记录最后写入。
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder) as working:
+        staged = Path(working)/"new"
+        staged.mkdir()
+        for file in paths:
+            shutil.copy2(file, staged/file.name)
+        proof = Path(working)/"checksum"
+        proof.write_text(paths[1].read_text().split()[0])
+        if cache.exists() or cache.is_symlink():
+            cache.rename(Path(working)/"rejected")
+        staged.rename(cache)
+        proof.replace(fingerprint)
     return paths
 
 
@@ -186,12 +193,13 @@ def run(mode, source, candidate, option=None):
             list(pool.map(lambda key: start(key, source, candidate), WORKFLOWS))
         return
     require(mode == "collect", "未知操作")
-    runs = wait_for_builds(source, candidate)
     out = ROOT / ".nsh/release-out"
     with tempfile.TemporaryDirectory(dir=ROOT / ".nsh") as tmp:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            pairs = list(pool.map(lambda key: checked_candidate(
-                key, source, candidate, runs[key], Path(tmp)), WORKFLOWS))
+            # 先完成的平台立即下载。只在两个任务都通过后，才将文件交给发布目录。
+            jobs = [pool.submit(checked_candidate, key, source, candidate, task, Path(tmp))
+                    for key, task in wait_for_builds(source, candidate)]
+            pairs = [job.result() for job in jobs]
         preflight(source, candidate, preparing=preparing)
         # 两端均通过后才把安装包放进上传目录。
         out.mkdir(exist_ok=True)
