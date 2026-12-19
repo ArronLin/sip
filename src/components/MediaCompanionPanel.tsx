@@ -95,7 +95,8 @@ import { useChatVideoGen } from "../utils/useChatVideoGen";
 import type { AiImageArtifactData } from "../utils/imageArtifacts";
 import { type VideoAction, detectVideoIntent, extractPublicTopicHint, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
 import { ImageGenErrorCard, ImageGenProgressBar } from "./AiImageArtifactCard";
-import { VideoGenErrorCard, VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
+import { VideoGenErrorCard, VideoGenProgressBar } from "./VideoGenPopover";
+import { VideoGenSetupDialog } from "./VideoGenSetupDialog";
 import { FontChipStrip } from "./FontPicker";
 import { MediaCardDeckPanel } from "./MediaCardDeckPanel";
 import { SipTooltip } from "./SipTooltip";
@@ -1837,12 +1838,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                       resetNextChat.set(false);
                       void askActiveEpisode(props.detail().episode.id, prompt, shouldReset);
                     }}
-                    onGenerateVideo={() =>
-                      void runMediaVideoGen(
-                        `请直接基于《${props.detail().episode.title}》这期节目的原文与导读核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦节目核心观点与案例，不要只复述简短对话回复）。`,
-                        "根据节目原文生成讲解视频"
-                      )
-                    }
+                    onGenerateVideo={() => mediaVideoGen.popoverOpen.set(true)}
                   />
                 </If>
               }
@@ -1920,12 +1916,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                         }
                         videoGenerating={() => mediaVideoGen.busy()}
                         suggestVideo={() => shouldSuggestVideoForAnswer(turn().content)}
-                        onGenerateVideo={() =>
-                          void runMediaVideoGen(
-                            `请直接基于《${props.detail().episode.title}》这期节目的原文与导读核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦节目核心观点与案例，不要只复述简短对话回复）。`,
-                            "根据节目原文生成讲解视频"
-                          )
-                        }
+                        onGenerateVideo={() => mediaVideoGen.popoverOpen.set(true)}
                       />
                     </If>
                   </View>
@@ -2047,32 +2038,38 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             </If>
           </Scroll>
 
-          <If when={mediaVideoGen.popoverOpen()}>
-            <VideoGenPopover
-              options={() => mediaVideoGen.options()}
-              onChange={(patch) => mediaVideoGen.updateOptions(patch)}
-              busy={() => mediaVideoGen.busy()}
-              onClose={() => mediaVideoGen.popoverOpen.set(false)}
-              sourceLabel={() => hasTranscript() ? "节目字幕" : "现有节目资料（暂无字幕）"}
-              suggestedQuery={() => extractPublicTopicHint(props.detail().episode.title)}
-              registerSubmit={mediaVideoGen.registerSubmit}
-              onGenerate={(action) => {
-                void runMediaVideoGen(
-                  questionInput().trim() ||
-                    `请将这期节目《${props.detail().episode.title}》做成一条有洞见的讲解短视频`,
-                  undefined, action
-                );
-                questionInput.set("");
-              }}
-            />
-          </If>
+          <VideoGenSetupDialog
+            open={() => mediaVideoGen.popoverOpen()}
+            onClose={() => mediaVideoGen.popoverOpen.set(false)}
+            contentTitle={() => props.detail().episode.title}
+            contentKindLabel={() => "音视频"}
+            sourceLabel={() => hasTranscript() ? "节目字幕" : "现有节目资料（暂无字幕）"}
+            suggestedQuery={() => extractPublicTopicHint(props.detail().episode.title)}
+            initialTopicPrompt={() => questionInput()}
+            options={() => mediaVideoGen.options()}
+            onChange={(patch, o) => mediaVideoGen.updateOptions(patch, o)}
+            liveJob={() => mediaVideoGen.currentJob()}
+            onCancelJob={() => void mediaVideoGen.cancel()}
+            busy={() => mediaVideoGen.busy()}
+            onGenerate={({ action, topicPrompt }) => {
+              const title = props.detail().episode.title;
+              const defaultPrompt = `请直接基于《${title}》这期节目的原文与导读核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦节目核心观点与案例，不要只复述简短对话回复）。`;
+              const finalPrompt = topicPrompt
+                ? `请基于这期节目《${title}》制作讲解短视频。额外要求：${topicPrompt}`
+                : defaultPrompt;
+              const label = topicPrompt ? `/视频 ${topicPrompt}` : "根据节目原文生成讲解视频";
+              void runMediaVideoGen(finalPrompt, label, action);
+              if (questionInput().trim()) questionInput.set("");
+              if (aiChatMode() === "video") aiChatMode.set("ask");
+            }}
+          />
 
           {/* Unified ChatGPT / Qiaomu-agent Style Composer */}
           <AiUnifiedComposer
             scope="media"
             value={() => questionInput()}
             onChange={(v) => questionInput.set(v)}
-            onSubmit={() => mediaVideoGen.submitComposer(() => submitMediaQuestion())}
+            onSubmit={() => submitMediaQuestion()}
             placeholder={() => "就这期节目提问，或让 AI 画图解…"}
             busy={() => Boolean(liveChatStream() || liveChatPrep())}
             mode={() => aiChatMode()}

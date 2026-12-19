@@ -139,6 +139,12 @@ const SETTINGS_SEARCH_INDEX: SearchEntry[] = [
     keywords: "feeds rss opml group subscription batch bulk clean mute 订阅 分组 退订 导入 批量 清理 整理 静默 误导入",
   },
   {
+    section: "feeds",
+    title: "稍后阅读迁移与全库主权导出",
+    desc: "自动识别 Pocket / Instapaper / Readwise / Omnivore / Matter / Raindrop / GoodLinks / Wallabag / Texthyper 导入，以及全库 ZIP 备份",
+    keywords: "pocket instapaper readwise omnivore matter raindrop goodlinks wallabag texthyper kindle zip epub import export backup 迁移 备份 导入 导出 书签",
+  },
+  {
     section: "social",
     subTab: "x",
     title: "X 账号、书签与官方 API",

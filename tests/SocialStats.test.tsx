@@ -14,7 +14,9 @@ import {
   extractArticleThumbnail,
   extractSocialThumbnail,
   formatDisplaySocialHandle,
+  formatLoginLoadError,
   inferSocialAuthPlatform,
+  isBenignWebViewError,
   parseSocialMeta,
   prepareSocialArticleView,
   SHOW_XHS_UI_ENTRY,
@@ -583,4 +585,47 @@ test("prepareDocumentImages 拆分图文混排段落并移除固定宽高，避�
     "https://cdn.example.com/b.jpg",
     "https://cdn.example.com/wx.png",
   ]);
+});
+
+test("isBenignWebViewError 与 formatLoginLoadError 过滤重定向取消并说明系统代理要求", () => {
+  expect(isBenignWebViewError("NSURLErrorDomain error -999", "-999")).toBe(true);
+  expect(isBenignWebViewError("Frame load interrupted")).toBe(true);
+  expect(isBenignWebViewError("The operation was cancelled.")).toBe(true);
+  expect(isBenignWebViewError("ERR_ABORTED")).toBe(true);
+  expect(isBenignWebViewError("The connection was aborted.")).toBe(false);
+  expect(isBenignWebViewError("The request timed out.")).toBe(false);
+
+  const abortedMsg = formatLoginLoadError("The connection was aborted.", "X");
+  expect(abortedMsg).toContain("X");
+  expect(abortedMsg).toContain("系统代理");
+  expect(abortedMsg).toContain("TUN");
+  expect(abortedMsg).toContain("改用浏览器凭证");
+
+  const timeoutMsg = formatLoginLoadError("The request timed out.", "YouTube");
+  expect(timeoutMsg).toContain("YouTube");
+  expect(timeoutMsg).toContain("超时");
+});
+
+test("X 登录弹窗支持独立窗口提示并可切换至浏览器凭证模式保存", async () => {
+  using app = await open("./SocialStats.tsx", { locale: "zh-CN" });
+  await app.setViewport(1380, 860);
+
+  await app.waitFor("text:探索发现");
+  await app.press("text:探索发现");
+  await app.waitFor("id:discover-tab-social");
+  await app.press("id:discover-tab-social");
+  await app.waitFor("id:discover-view >> text:向阳乔木");
+  await app.press("id:discover-view >> text:向阳乔木");
+  await app.waitFor("id:discover-preview-panel");
+  await app.waitFor("id:preview-social-login-btn");
+  await app.press("id:preview-social-login-btn");
+  await app.waitFor("id:social-login-dialog");
+  await app.waitFor("text:已在独立窗口打开 X 登录页");
+  await app.waitFor("id:social-login-native-manual-btn");
+
+  await app.press("id:social-login-native-manual-btn");
+  await app.waitFor("id:social-login-manual-view");
+  await app.type("id:social-login-manual-cookie", "auth_token=manual_test_token_123456");
+  await app.press("id:social-login-manual-save");
+  await app.waitFor("text:已保存 X 登录凭证，实时时间线与书签已就绪");
 });

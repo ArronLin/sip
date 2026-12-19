@@ -96,6 +96,58 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
         "/media/shadow/open-mic-settings" => crate::shadow_rpc::open_mic_settings(),
         "/export/pdf" => state.rt.block_on(crate::pdf_export::export_pdf_to_downloads(&payload))?,
         "/export/annotated-pdf" => crate::pdf_export::save_annotated_pdf_to_downloads(&payload)?,
+        "/export/articles-epub" => crate::epub_digest::export_articles_epub(&state, &payload)?,
+        "/kindle/send-articles-epub" => {
+            crate::epub_digest::send_articles_epub_to_kindle(&state, &payload)?
+        }
+        "/library/import/preview" => crate::library_transfer::preview_import_payload(&payload)?,
+        "/library/import/run" => crate::library_transfer::import_library_payload(&state, &payload)?,
+        "/library/export/zip" => {
+            crate::library_transfer::export_full_library_zip(&state, &payload)?
+        }
+        "/system/reveal-path" => {
+            let raw = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("缺少路径 path"))?;
+            let path = std::path::Path::new(raw);
+            #[cfg(target_os = "macos")]
+            {
+                let mut cmd = std::process::Command::new("open");
+                if path.is_file() {
+                    cmd.arg("-R").arg(path);
+                } else if path.is_dir() {
+                    cmd.arg(path);
+                } else if let Some(parent) = path.parent() {
+                    cmd.arg(parent);
+                }
+                let _ = cmd.spawn();
+            }
+            #[cfg(target_os = "windows")]
+            {
+                if path.is_file() {
+                    let _ = std::process::Command::new("explorer")
+                        .arg(format!("/select,{}", raw))
+                        .spawn();
+                } else {
+                    let _ = std::process::Command::new("explorer").arg(raw).spawn();
+                }
+            }
+            #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+            {
+                let target = if path.is_dir() {
+                    raw.to_string()
+                } else {
+                    path.parent()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| raw.to_string())
+                };
+                let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+            }
+            json!({ "ok": true, "path": raw })
+        }
         "/pdf/layout-model/status" => crate::pdf_layout_model::model_status()?,
         "/pdf/layout-model/ensure" => state.rt.block_on(crate::pdf_layout_model::ensure_model())?,
         "/tasks" => json!({ "tasks": crate::transcription::tasks(&state) }),
@@ -653,6 +705,28 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let query_text = payload.get("text").and_then(Value::as_str);
             let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(6) as usize;
             ambient_brain::find_ambient_connections(&state, article_id, query_text, limit)?
+        }
+        "/knowledge/ambient/refine" => {
+            let article_id = payload
+                .get("articleId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 articleId"))?;
+            let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(4) as usize;
+            let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .rt
+                .block_on(ambient_brain::refine_ambient_connections_ai(&state, article_id, limit, force))?
+        }
+        "/knowledge/ambient/dismiss" => {
+            let article_id = payload
+                .get("articleId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少文章 articleId"))?;
+            let target_key = payload
+                .get("targetKey")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("缺少 targetKey"))?;
+            ambient_brain::dismiss_ambient_connection(&state, article_id, target_key)?
         }
         "/knowledge/search" => {
             let query = payload.get("query").and_then(Value::as_str).unwrap_or("");
@@ -1522,6 +1596,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let provider_id = payload.get("providerId").and_then(Value::as_str);
             let model = payload.get("model").and_then(Value::as_str);
             let stream_key = payload.get("streamKey").and_then(Value::as_str);
+            let target_count = payload
+                .get("targetCount")
+                .map(|v| v.as_u64().map(|n| n.min(u32::MAX as u64) as u32));
             state.rt.block_on(cards::generate_xhs_slides(
                 &state,
                 id,
@@ -1531,6 +1608,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 provider_id,
                 model,
                 stream_key,
+                target_count,
             ))?
         }
         "/rss/xhs-generate" => {
@@ -1553,6 +1631,9 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let provider_id = payload.get("providerId").and_then(Value::as_str);
             let model = payload.get("model").and_then(Value::as_str);
             let stream_key = payload.get("streamKey").and_then(Value::as_str);
+            let target_count = payload
+                .get("targetCount")
+                .map(|v| v.as_u64().map(|n| n.min(u32::MAX as u64) as u32));
             let article_fallback: Option<crate::rss_db::RssArticle> = payload
                 .get("article")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -1566,6 +1647,7 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 model,
                 article_fallback,
                 stream_key,
+                target_count,
             ))?
         }
         "/media/xhs-render" => state.rt.block_on(cards::render_xhs_slides(&payload))?,

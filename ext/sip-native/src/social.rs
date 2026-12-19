@@ -1021,6 +1021,9 @@ pub fn capture_webview_cookie(
     let Some(extracted) = crate::wk_cookies::extract_platform_cookie(platform, &cookies) else {
         return Ok(json!({
             "captured": false,
+            "supported": crate::wk_cookies::supports_native_cookie_capture(),
+            "nativeWindowOpen": crate::wk_cookies::is_native_login_window_open(),
+            "nativeError": crate::wk_cookies::native_login_last_error(),
             "config": get_social_config(state),
         }));
     };
@@ -1049,15 +1052,26 @@ pub fn capture_webview_cookie(
             invalidate_reddit_following_cache();
         }
         "wechat" => {
-            let tok = extra_token.map(str::trim).unwrap_or("");
-            if tok.is_empty() {
+            let tok_owned = extra_token
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    crate::wk_cookies::native_login_current_url()
+                        .and_then(|u| crate::wk_cookies::extract_wechat_token_from_url(&u))
+                })
+                .unwrap_or_default();
+            if tok_owned.is_empty() {
                 return Ok(json!({
                     "captured": false,
+                    "supported": crate::wk_cookies::supports_native_cookie_capture(),
+                    "nativeWindowOpen": crate::wk_cookies::is_native_login_window_open(),
+                    "nativeError": crate::wk_cookies::native_login_last_error(),
                     "config": get_social_config(state),
                 }));
             }
             state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_COOKIE, &extracted)?;
-            state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_TOKEN, tok)?;
+            state.set_local_api_key(crate::wechat_mp::KEY_WECHAT_MP_TOKEN, &tok_owned)?;
             crate::wechat_mp::reset_wechat_circuit();
         }
         _ => return Err(anyhow!("不支持一键登录捕获的平台：{platform}")),
@@ -1157,6 +1171,11 @@ pub fn save_social_config(state: &SipState, payload: &Value) -> Result<Value> {
                         "请输入有效的 TwitterAPI.io Key（不要粘贴本地文件路径或包含空格的文本）"
                     ));
                 }
+            }
+            if slot == KEY_X_COOKIE && !clean.is_empty() && crate::x_client::parse_x_cookie(clean).is_none() {
+                return Err(anyhow!(
+                    "未识别到有效的 X 登录凭证，请粘贴 auth_token 值或包含 auth_token= 的完整 Cookie"
+                ));
             }
             state.set_local_api_key(slot, clean)?;
             if slot == KEY_X_COOKIE {

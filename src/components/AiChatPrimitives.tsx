@@ -1308,7 +1308,7 @@ export function AiUnifiedComposer(props: {
                       : "text-[10px] text-muted-foreground"
                   }
                 >
-                  语言 / 联网 / 画面
+                  制片配置
                 </Text>
               </View>
             </If>

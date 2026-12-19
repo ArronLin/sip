@@ -1,7 +1,7 @@
 /**
  * [INPUT]: none (pure TypeScript video artifact serialization, intent detection, and config defaults)
- * [OUTPUT]: 提供自由定制、可编辑的风格提示和单次授权。重绘可单独选择风格，保留原始配置。
- * [POS]: Shared frontend contract for conversational AI explainer videos across ArticleReader, MediaCompanionPanel, BookReaderInspector, AiArtifactCard, SettingsVideoGenCard, and VideoGenPopover
+ * [OUTPUT]: 提供自由定制、可编辑的风格提示、偏好持久化补丁与单次授权。重绘可单独选择风格，保留原始配置。
+ * [POS]: Shared frontend contract for conversational AI explainer videos across ArticleReader, MediaCompanionPanel, BookReaderInspector, AiArtifactCard, SettingsVideoGenCard, VideoGenPopover, and VideoGenSetupDialog
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 
@@ -266,6 +266,37 @@ export function extractPublicTopicHint(rawTitle?: string): string {
   const words = cleaned.split(" ").filter((w) => w.length >= 2);
   if (words.length <= 1) return cleaned.slice(0, 24).trim();
   return words.slice(0, 5).join(" ").slice(0, 40).trim();
+}
+
+export function isPresetVideoStyle(hint: string): boolean {
+  const clean = hint.trim();
+  return !clean || clean === "auto" || VIDEO_CREATIVE_STYLES.some((s) => s.id === clean);
+}
+
+export function videoStyleLabel(hint: string): string {
+  const clean = hint.trim();
+  if (!clean || clean === "auto") return "自动匹配";
+  const matched = VIDEO_CREATIVE_STYLES.find((s) => s.id === clean);
+  return matched ? matched.label : "自定义风格";
+}
+
+export function videoOptionsToSubcastPatch(options: VideoGenOptions): Record<string, unknown> {
+  return {
+    videoAspectRatio: options.aspectRatio,
+    videoQuality: options.quality,
+    videoProductionMode: options.productionMode,
+    videoExploration: options.exploration,
+    videoPrimaryLang: options.primaryLang,
+    videoSecondaryLang: options.secondaryLang,
+    videoFps: options.fps,
+    videoDurationSec: options.durationSec,
+    videoEnableTts: options.enableTts,
+    videoShowSubtitles: options.showSubtitles,
+    videoBilingualSubtitles: options.bilingualSubtitles,
+    videoCreativeStyle: options.creativeHint.trim() || "auto",
+    videoEnableKeyArt: options.enableKeyArt ?? true,
+    videoEnableVlmCritique: options.enableVlmCritique ?? true,
+  };
 }
 
 export function readVideoDefaultsFromSettings(

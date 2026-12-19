@@ -1,17 +1,36 @@
 /**
- * [INPUT]: depends on serde, serde_json, state::SipState, rss_db::{HighlightItem, RssArticle}, subcast_core::{db, model::{Segment, short_hash}}
- * [OUTPUT]: exports cross-modal bilingual hybrid search across highlights, full-history articles, books, Obsidian notes, and ALL SubCast media episodes (including `tr_cache`/`title-zh` translated Chinese titles and transcript/guide/deep-read content, with exact + multi-token + CJK/EN bigram IDF cosine + RRF fusion) and precision-gated Ambient Connections recommender (markup/URL stripping, CJK bigrams+trigrams & particle/generic filtering, field-weighted query building, full-library recall excluding book-title hijack, overlap-collapsing phrase merging, strict multi-path admission gate)
- * [POS]: Local privacy-first personal knowledge brain powering Ambient Connections while reading, Cmd+K Spotlight, and sip-mcp retrieval
+ * [INPUT]: depends on serde, serde_json, state::SipState, rss_db::{HighlightItem, RssArticle, AmbientArticleCandidate}, stream_ranker::tokenize_with_concepts, media::resolve_scenario_provider, subcast_core::{ctx::NoopSink, db, llm, model::{Segment, short_hash}, ops, settings}
+ * [OUTPUT]: exports cross-modal bilingual hybrid search across highlights, full-history articles, books, Obsidian notes, and ALL SubCast media episodes (including `tr_cache`/`title-zh` translated Chinese titles and transcript/guide/deep-read content, with exact + multi-token + CJK/EN bigram IDF cosine + RRF fusion) and multi-source precision-gated Ambient Recall ("记忆闪电") recommender (L1 highlights/doc_notes/clippings/bookmarks + L2 genuinely read articles/episodes/books + L3 extension fallback, persistent cache & dismiss, async Chat-LLM bilingual concept expansion & strict editor reranker with one-sentence connection reasons)
+ * [POS]: Local privacy-first personal knowledge brain powering Ambient Recall ("记忆闪电") while reading, Cmd+K Spotlight, and sip-mcp retrieval
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
 use crate::state::SipState;
 use anyhow::Result;
 use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use subcast_core::ctx::NoopSink;
+use subcast_core::llm;
 use subcast_core::model::{short_hash, Segment};
+
+const AMBIENT_CACHE_TTL_MS: i64 = 7 * 24 * 3_600_000;
+const ALLOWED_RELATIONS: &[&str] = &["呼应", "补充", "反差", "演进", "背景", "延伸"];
+
+static AMBIENT_INFLIGHT: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+
+struct AmbientInflightGuard(String);
+impl Drop for AmbientInflightGuard {
+    fn drop(&mut self) {
+        AMBIENT_INFLIGHT.lock().remove(&self.0);
+    }
+}
+
+fn default_memory_tier() -> String {
+    "memory".to_string()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +48,16 @@ pub struct AmbientConnection {
     pub score: f64,
     pub matched_terms: Vec<String>,
     pub created_at: i64,
+    #[serde(default = "default_memory_tier")]
+    pub memory_tier: String,
+    #[serde(default)]
+    pub memory_kind: String,
+    #[serde(default)]
+    pub connection_reason: String,
+    #[serde(default)]
+    pub relation_type: String,
+    #[serde(default)]
+    pub target_key: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -449,6 +478,9 @@ fn is_all_cjk(s: &str) -> bool {
 }
 
 fn is_specific_ambient_term(term: &str) -> bool {
+    if term.starts_with("concept:") {
+        return false;
+    }
     if is_all_cjk(term) {
         term.chars().count() >= 3
     } else if term.is_ascii() {
@@ -675,20 +707,148 @@ fn collapse_overlapping_matches(
     final_matches
 }
 
-/// Surfaces semantically related past highlights from OTHER sources while reading an article/note.
-/// Uses strict precision gating ("宁缺毋滥"): strips HTML/URLs, weights title > summary > body,
-/// recalls Chinese and English terms without hijacking via book titles, collapses overlapping
-/// n-grams, and requires genuine topical overlap before admitting a card.
-pub fn find_ambient_connections(
+fn normalize_url_key(raw: &str) -> String {
+    let trimmed = raw.trim().to_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let no_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(&trimmed);
+    let no_www = no_scheme.strip_prefix("www.").unwrap_or(no_scheme);
+    let no_frag = no_www.split('#').next().unwrap_or(no_www);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+    no_query.trim_end_matches('/').to_string()
+}
+
+fn normalize_title_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric() || is_cjk(*c))
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn extract_concept_tokens(text: &str) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    crate::stream_ranker::tokenize_with_concepts(text)
+        .into_keys()
+        .filter(|k| k.starts_with("concept:"))
+        .collect()
+}
+
+fn snippet_from_text(raw: &str, max_chars: usize) -> String {
+    let clean = strip_markup_and_urls(raw, max_chars + 120);
+    if clean.is_empty() {
+        return String::new();
+    }
+    let count = clean.chars().count();
+    if count <= max_chars {
+        clean
+    } else {
+        let mut s: String = clean.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    }
+}
+
+fn resolve_ambient_provider(state: &SipState) -> Option<subcast_core::settings::ResolvedProvider> {
+    let mut resolved = crate::media::resolve_scenario_provider(
+        &state.subcast,
+        "chatProvider",
+        "chatModel",
+        None,
+        None,
+    )
+    .ok()?;
+    if !subcast_core::settings::provider_ready(&resolved) {
+        return None;
+    }
+    if resolved.provider.effort.is_some() {
+        resolved.provider.effort = Some("low".to_string());
+    }
+    Some(resolved)
+}
+
+fn is_extension_kind(memory_kind: &str) -> bool {
+    memory_kind == "extension_article" || memory_kind == "extension_episode"
+}
+
+fn enforce_extension_fallback(
+    items: Vec<AmbientConnection>,
+    limit: usize,
+) -> Vec<AmbientConnection> {
+    let cap = limit.clamp(1, 20);
+    let mut mem: Vec<AmbientConnection> = Vec::new();
+    let mut ext: Vec<AmbientConnection> = Vec::new();
+    for item in items {
+        if item.memory_tier == "extension" || is_extension_kind(&item.memory_kind) {
+            ext.push(item);
+        } else {
+            mem.push(item);
+        }
+    }
+    let mut out: Vec<AmbientConnection> = mem.into_iter().take(cap).collect();
+    if out.len() < 2 {
+        let target_total = cap.min(3);
+        let needed = target_total.saturating_sub(out.len()).min(2);
+        out.extend(ext.into_iter().take(needed));
+    }
+    out
+}
+
+fn format_episode_time_label(duration_sec: f64, show_name: &str) -> String {
+    let mins = duration_sec.floor() as i64 / 60;
+    let dur = if mins >= 60 {
+        format!("{}h{}m", mins / 60, mins % 60)
+    } else if mins >= 1 {
+        format!("{}m", mins)
+    } else {
+        String::new()
+    };
+    match (!show_name.is_empty(), !dur.is_empty()) {
+        (true, true) => format!("{show_name} · {dur}"),
+        (true, false) => show_name.to_string(),
+        (false, true) => dur,
+        (false, false) => String::new(),
+    }
+}
+
+struct QueryContext {
+    article_title: String,
+    article_summary: String,
+    article_body_snippet: String,
+    query_full_low: String,
+    exclude_source_id: Option<String>,
+    exclude_url_key: String,
+    exclude_title_keys: HashSet<String>,
+    hydrated: bool,
+    is_short_explicit_query: bool,
+    raw_clean_query: String,
+    q_tf: HashMap<String, f64>,
+    q_core_tf: HashMap<String, f64>,
+    core_terms: HashSet<String>,
+    title_terms: HashSet<String>,
+    seed_fts_terms: Vec<String>,
+    seed_short_terms: Vec<String>,
+}
+
+fn build_query_context(
     state: &SipState,
     article_id: Option<&str>,
     query_text: Option<&str>,
-    limit: usize,
-) -> Result<Value> {
+    extra_terms: &[String],
+) -> Result<Option<QueryContext>> {
     let mut title_text = String::new();
+    let mut display_title = String::new();
     let mut summary_text = String::new();
     let mut body_text = String::new();
     let mut exclude_source_id: Option<String> = None;
+    let mut exclude_url_key = String::new();
+    let mut exclude_title_keys: HashSet<String> = HashSet::new();
+    let mut hydrated = false;
     let mut is_short_explicit_query = false;
     let mut raw_clean_query = String::new();
 
@@ -696,7 +856,18 @@ pub fn find_ambient_connections(
         let art = state.resolve_article(aid)?;
         match art {
             Some(a) => {
-                exclude_source_id = Some(a.id);
+                exclude_source_id = Some(a.id.clone());
+                exclude_url_key = normalize_url_key(&a.link);
+                hydrated = a.rewrite_body.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || a.translation_md.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || a.content_html.as_deref().is_some_and(|s| s.len() > 120);
+                display_title = a
+                    .rewrite_title
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| a.title_zh.as_deref().filter(|s| !s.trim().is_empty()))
+                    .unwrap_or(&a.title)
+                    .to_string();
                 let mut title_parts: Vec<String> = Vec::new();
                 for cand in [
                     Some(a.title.as_str()),
@@ -707,8 +878,14 @@ pub fn find_ambient_connections(
                 .flatten()
                 {
                     let cleaned = strip_markup_and_urls(cand, 300);
-                    if !cleaned.is_empty() && !title_parts.iter().any(|p| p == &cleaned) {
-                        title_parts.push(cleaned);
+                    if !cleaned.is_empty() {
+                        let tk = normalize_title_key(&cleaned);
+                        if tk.chars().count() >= 6 {
+                            exclude_title_keys.insert(tk);
+                        }
+                        if !title_parts.iter().any(|p| p == &cleaned) {
+                            title_parts.push(cleaned);
+                        }
                     }
                 }
                 if !a.labels.is_empty() {
@@ -763,8 +940,29 @@ pub fn find_ambient_connections(
     let summary_terms_vec = extract_ambient_terms(&summary_text);
     let body_terms_vec = extract_ambient_terms(&body_text);
 
-    if title_terms_vec.is_empty() && summary_terms_vec.is_empty() && body_terms_vec.is_empty() {
-        return Ok(json!({ "connections": [] }));
+    let mut extra_clean_terms: Vec<String> = Vec::new();
+    for raw in extra_terms {
+        let cleaned = strip_markup_and_urls(raw, 80);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let low = cleaned.to_lowercase();
+        if low.chars().count() >= 2 && !extra_clean_terms.contains(&low) {
+            extra_clean_terms.push(low.clone());
+        }
+        for t in extract_ambient_terms(&cleaned) {
+            if !extra_clean_terms.contains(&t) {
+                extra_clean_terms.push(t);
+            }
+        }
+    }
+
+    if title_terms_vec.is_empty()
+        && summary_terms_vec.is_empty()
+        && body_terms_vec.is_empty()
+        && extra_clean_terms.is_empty()
+    {
+        return Ok(None);
     }
 
     let mut weighted_counts: HashMap<String, f64> = HashMap::new();
@@ -783,21 +981,37 @@ pub fn find_ambient_connections(
         *weighted_counts.entry(t.clone()).or_insert(0.0) += 1.0;
         *sb_raw_counts.entry(t.clone()).or_insert(0) += 1;
     }
+    for t in &extra_clean_terms {
+        *weighted_counts.entry(t.clone()).or_insert(0.0) += 2.6;
+    }
+
+    // Light cross-lingual concept bridge (never admitted alone because is_specific = false)
+    let concepts = extract_concept_tokens(&format!(
+        "{title_text} {summary_text} {}",
+        body_text.chars().take(1200).collect::<String>()
+    ));
+    for c in concepts {
+        *weighted_counts.entry(c).or_insert(0.0) += 0.7;
+    }
 
     let q_tf: HashMap<String, f64> = weighted_counts
         .into_iter()
-        .map(|(k, w)| (k, 1.0 + w.ln()))
+        .map(|(k, w)| (k, 1.0 + w.ln().max(0.0)))
         .collect();
 
     let mut core_terms: HashSet<String> = HashSet::new();
     if is_short_explicit_query {
         for k in q_tf.keys() {
-            title_terms.insert(k.clone());
-            core_terms.insert(k.clone());
+            if !k.starts_with("concept:") {
+                title_terms.insert(k.clone());
+                core_terms.insert(k.clone());
+            }
         }
     } else if exclude_source_id.is_none() && title_terms.is_empty() {
-        // Longer explicit draft paragraph without article_id
-        let mut ranked_q: Vec<(&String, &f64)> = q_tf.iter().collect();
+        let mut ranked_q: Vec<(&String, &f64)> = q_tf
+            .iter()
+            .filter(|(k, _)| !k.starts_with("concept:"))
+            .collect();
         ranked_q.sort_by(|a, b| {
             b.1.partial_cmp(a.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -813,9 +1027,16 @@ pub fn find_ambient_connections(
         for t in &title_terms {
             core_terms.insert(t.clone());
         }
+        for t in &extra_clean_terms {
+            core_terms.insert(t.clone());
+        }
         let mut body_candidates: Vec<(&String, &f64)> = q_tf
             .iter()
-            .filter(|(t, _)| !title_terms.contains(*t) && *sb_raw_counts.get(*t).unwrap_or(&0) >= 2)
+            .filter(|(t, _)| {
+                !t.starts_with("concept:")
+                    && !title_terms.contains(*t)
+                    && *sb_raw_counts.get(*t).unwrap_or(&0) >= 2
+            })
             .collect();
         body_candidates.sort_by(|a, b| {
             b.1.partial_cmp(a.1)
@@ -833,25 +1054,25 @@ pub fn find_ambient_connections(
         .map(|(k, &v)| (k.clone(), v))
         .collect();
 
-    // Build prioritized recall seeds for large highlight libraries (> 600 items).
-    let mut ranked_seed_terms: Vec<(&String, &f64)> = q_tf.iter().collect();
+    let extra_set: HashSet<&str> = extra_clean_terms.iter().map(String::as_str).collect();
+    let mut ranked_seed_terms: Vec<(&String, &f64)> = q_tf
+        .iter()
+        .filter(|(k, _)| !k.starts_with("concept:"))
+        .collect();
     ranked_seed_terms.sort_by(|a, b| {
-        let a_prio = if title_terms.contains(a.0) {
-            2u8
-        } else if core_terms.contains(a.0) {
-            1u8
-        } else {
-            0u8
+        let prio = |s: &String| -> u8 {
+            if extra_set.contains(s.as_str()) {
+                3
+            } else if title_terms.contains(s) {
+                2
+            } else if core_terms.contains(s) {
+                1
+            } else {
+                0
+            }
         };
-        let b_prio = if title_terms.contains(b.0) {
-            2u8
-        } else if core_terms.contains(b.0) {
-            1u8
-        } else {
-            0u8
-        };
-        b_prio
-            .cmp(&a_prio)
+        prio(b.0)
+            .cmp(&prio(a.0))
             .then_with(|| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal))
             .then_with(|| b.0.chars().count().cmp(&a.0.chars().count()))
     });
@@ -861,21 +1082,201 @@ pub fn find_ambient_connections(
     for (t, _) in ranked_seed_terms {
         let len = t.chars().count();
         if len >= 3 {
-            if seed_fts_terms.len() < 14 {
+            if seed_fts_terms.len() < 16 {
                 seed_fts_terms.push(t.clone());
             }
         } else if len == 2
             && (title_terms.contains(t) || core_terms.contains(t))
-            && seed_short_terms.len() < 6
+            && seed_short_terms.len() < 8
         {
             seed_short_terms.push(t.clone());
         }
-        if seed_fts_terms.len() >= 14 && seed_short_terms.len() >= 6 {
+        if seed_fts_terms.len() >= 16 && seed_short_terms.len() >= 8 {
             break;
         }
     }
 
-    let (highlights, total_highlights) = {
+    Ok(Some(QueryContext {
+        article_title: display_title,
+        article_summary: summary_text,
+        article_body_snippet: body_text.chars().take(1500).collect(),
+        query_full_low,
+        exclude_source_id,
+        exclude_url_key,
+        exclude_title_keys,
+        hydrated,
+        is_short_explicit_query,
+        raw_clean_query,
+        q_tf,
+        q_core_tf,
+        core_terms,
+        title_terms,
+        seed_fts_terms,
+        seed_short_terms,
+    }))
+}
+
+struct CandidateDoc {
+    conn: AmbientConnection,
+    tf: HashMap<String, f64>,
+    primary_low: String,
+    exact_short_hit: bool,
+    source_title_terms: Vec<String>,
+    is_book_item: bool,
+}
+
+fn recall_ambient_episode_docs(
+    state: &SipState,
+    seed_fts_terms: &[String],
+    seed_short_terms: &[String],
+) -> Vec<(String, String, String, String, String, f64, i64, bool, bool)> {
+    let custom_show_names = state.rss_read().get_media_show_names();
+    let needles: Vec<String> = seed_fts_terms
+        .iter()
+        .chain(seed_short_terms.iter())
+        .map(|s| s.to_lowercase())
+        .filter(|s| s.chars().count() >= 2)
+        .take(12)
+        .collect();
+    if needles.is_empty() {
+        return Vec::new();
+    }
+
+    let conn = state.subcast.db.lock();
+    let mut tr_map: HashMap<String, String> = HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT key, value FROM tr_cache") {
+        if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        {
+            for (k, v) in rows.flatten() {
+                tr_map.insert(k, v);
+            }
+        }
+    }
+    let mut title_zh_blobs: HashMap<String, String> = HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT episode_id, data FROM blobs WHERE kind = 'title-zh'") {
+        if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        {
+            for (eid, val) in rows.flatten() {
+                if !val.trim().is_empty() {
+                    title_zh_blobs.insert(eid, val);
+                }
+            }
+        }
+    }
+    let mut rich_ep_ids: HashSet<String> = HashSet::new();
+    let mut blob_snippets: HashMap<String, String> = HashMap::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT episode_id, SUBSTR(data, 1, 2000) FROM blobs WHERE kind IN ('guide', 'article')",
+    ) {
+        if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        {
+            for (eid, data) in rows.flatten() {
+                rich_ep_ids.insert(eid.clone());
+                let clean = strip_markup_and_urls(&data, 600);
+                if !clean.is_empty() {
+                    blob_snippets.entry(eid).or_insert(clean);
+                }
+            }
+        }
+    }
+    if let Ok(mut st) = conn.prepare("SELECT episode_id FROM transcripts") {
+        if let Ok(rows) = st.query_map([], |r| r.get::<_, String>(0)) {
+            for eid in rows.flatten() {
+                rich_ep_ids.insert(eid);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT e.id, e.show_id, e.title, COALESCE(s.title, ''), COALESCE(e.duration, 0.0),
+                (e.video_id IS NOT NULL AND e.video_id != ''), COALESCE(e.link, ''),
+                COALESCE(e.notes, ''), COALESCE(e.published, 0), COALESCE(e.progress, 0.0),
+                COALESCE(e.watched_override, '')
+         FROM episodes e
+         LEFT JOIN shows s ON s.id = e.show_id
+         ORDER BY CASE WHEN e.progress > 0.01 THEN 0 ELSE 1 END, e.published DESC
+         LIMIT 500",
+    ) {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, f64>(4)?,
+                r.get::<_, bool>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, f64>(9)?,
+                r.get::<_, String>(10)?,
+            ))
+        }) {
+            for (id, show_id, title, show_title, dur, is_video, link, notes, pub_ts, prog, watched) in
+                rows.flatten()
+            {
+                let show_name = custom_show_names
+                    .get(&show_id)
+                    .filter(|s| !s.trim().is_empty())
+                    .cloned()
+                    .unwrap_or(show_title);
+                let ai_k = short_hash(&format!("bilingual-ai-v2|zh-CN|{}", title), 24);
+                let tr_k = short_hash(&format!("zh-CN|{}", title), 24);
+                let zh_title = tr_map
+                    .get(&ai_k)
+                    .or_else(|| tr_map.get(&tr_k))
+                    .or_else(|| title_zh_blobs.get(&id))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && s != title.trim());
+                let display_title = zh_title.clone().unwrap_or_else(|| title.clone());
+                let snippet = blob_snippets
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| strip_markup_and_urls(&notes, 400));
+                let hay_low = format!(
+                    "{title} {} {snippet}",
+                    zh_title.as_deref().unwrap_or("")
+                )
+                .to_lowercase();
+                if !needles.iter().any(|n| hay_low.contains(n)) {
+                    continue;
+                }
+                let is_memory =
+                    prog > 0.01 || watched == "watched" || rich_ep_ids.contains(&id);
+                out.push((
+                    id,
+                    display_title,
+                    show_name,
+                    snippet,
+                    link,
+                    dur,
+                    pub_ts,
+                    is_video,
+                    is_memory,
+                ));
+                if out.len() >= 48 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_and_score_ambient_candidates(
+    state: &SipState,
+    ctx: &QueryContext,
+    limit: usize,
+    relaxed_for_ai: bool,
+    dismissed: &HashSet<String>,
+) -> Result<Vec<AmbientConnection>> {
+    let clean_query_low = ctx.raw_clean_query.trim().to_lowercase();
+    let mut docs: Vec<CandidateDoc> = Vec::new();
+    let mut df: HashMap<String, usize> = HashMap::new();
+
+    // 1. L1 Highlights & Doc Notes
+    let (highlights, total_hl_count) = {
         let db = state.rss_read();
         let total = db.count_highlights().unwrap_or(0);
         let mut recalled = Vec::new();
@@ -887,9 +1288,9 @@ pub fn find_ambient_connections(
                 }
             }
         } else {
-            if !seed_fts_terms.is_empty() {
+            if !ctx.seed_fts_terms.is_empty() {
                 for h in db
-                    .fts_recall_highlights_by_terms(&seed_fts_terms, 300)
+                    .fts_recall_highlights_by_terms(&ctx.seed_fts_terms, 300)
                     .unwrap_or_default()
                 {
                     if seen.insert(h.id.clone()) {
@@ -897,9 +1298,9 @@ pub fn find_ambient_connections(
                     }
                 }
             }
-            if !seed_short_terms.is_empty() {
+            if !ctx.seed_short_terms.is_empty() {
                 for h in db
-                    .recall_highlights_by_short_terms(&seed_short_terms, 150)
+                    .recall_highlights_by_short_terms(&ctx.seed_short_terms, 150)
                     .unwrap_or_default()
                 {
                     if seen.insert(h.id.clone()) {
@@ -918,24 +1319,13 @@ pub fn find_ambient_connections(
         }
         (recalled, total)
     };
-    if highlights.is_empty() {
-        return Ok(json!({ "connections": [] }));
-    }
 
-    let clean_query_low = raw_clean_query.trim().to_lowercase();
-
-    struct PreparedDoc {
-        idx: usize,
-        tf: HashMap<String, f64>,
-        primary_low: String,
-        exact_short_hit: bool,
-    }
-
-    let mut prepared_docs: Vec<PreparedDoc> = Vec::new();
-    let mut df: HashMap<String, usize> = HashMap::new();
-
-    for (idx, h) in highlights.iter().enumerate() {
-        if exclude_source_id.as_deref() == Some(h.source_id.as_str()) {
+    for h in highlights {
+        if ctx.exclude_source_id.as_deref() == Some(h.source_id.as_str()) {
+            continue;
+        }
+        let target_key = format!("hl:{}", h.id);
+        if dismissed.contains(&target_key) {
             continue;
         }
         // Score STRICTLY against primary highlight content — exclude `h.source_title` so book
@@ -950,13 +1340,17 @@ pub fn find_ambient_connections(
         let primary_clean = strip_markup_and_urls(&primary_raw, 4000);
         let non_ws_len = primary_clean.chars().filter(|c| !c.is_whitespace()).count();
         let primary_low = primary_clean.to_lowercase();
-        let exact_short_hit =
-            is_short_explicit_query && !clean_query_low.is_empty() && primary_low.contains(&clean_query_low);
+        let exact_short_hit = ctx.is_short_explicit_query
+            && !clean_query_low.is_empty()
+            && primary_low.contains(&clean_query_low);
 
         if non_ws_len < 6 && !exact_short_hit {
             continue;
         }
-        let terms = extract_ambient_terms(&primary_clean);
+        let mut terms = extract_ambient_terms(&primary_clean);
+        for c in extract_concept_tokens(&primary_clean) {
+            terms.push(c);
+        }
         if terms.is_empty() && !exact_short_hit {
             continue;
         }
@@ -964,61 +1358,356 @@ pub fn find_ambient_connections(
         for k in tf.keys() {
             *df.entry(k.clone()).or_insert(0) += 1;
         }
-        prepared_docs.push(PreparedDoc {
-            idx,
+        let memory_kind = if h.id.starts_with("docnote:") {
+            "doc_note".to_string()
+        } else {
+            "highlight".to_string()
+        };
+        let source_title_terms = extract_ambient_terms(&h.source_title);
+        docs.push(CandidateDoc {
+            conn: AmbientConnection {
+                highlight_id: h.id,
+                source_kind: h.source_kind,
+                source_id: h.source_id,
+                source_title: h.source_title,
+                source_author: h.source_author,
+                source_url: h.source_url,
+                quote_orig: h.quote_orig,
+                quote_zh: h.quote_zh,
+                note: h.note,
+                time_label: h.time_label,
+                score: 0.0,
+                matched_terms: Vec::new(),
+                created_at: h.created_at,
+                memory_tier: "memory".to_string(),
+                memory_kind,
+                connection_reason: String::new(),
+                relation_type: String::new(),
+                target_key,
+            },
             tf,
             primary_low,
             exact_short_hit,
+            source_title_terms,
+            is_book_item: false,
         });
     }
 
-    if prepared_docs.is_empty() {
-        return Ok(json!({ "connections": [] }));
+    // 2. Multi-pool Articles (L1 clip/bookmark, L2 genuinely read, L3 extension)
+    let art_candidates = state
+        .rss_read()
+        .recall_ambient_article_candidates(
+            ctx.exclude_source_id.as_deref(),
+            &ctx.seed_fts_terms,
+            &ctx.seed_short_terms,
+        )
+        .unwrap_or_default();
+
+    for cand in art_candidates {
+        let a = cand.article;
+        let target_key = format!("art:{}", a.id);
+        if dismissed.contains(&target_key) {
+            continue;
+        }
+        let ukey = normalize_url_key(&a.link);
+        if !ctx.exclude_url_key.is_empty() && !ukey.is_empty() && ukey == ctx.exclude_url_key {
+            continue;
+        }
+        let display_title = a
+            .rewrite_title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| a.title_zh.as_deref().filter(|s| !s.trim().is_empty()))
+            .unwrap_or(&a.title)
+            .to_string();
+        let tkey = normalize_title_key(&display_title);
+        let raw_tkey = normalize_title_key(&a.title);
+        if (tkey.chars().count() >= 6 && ctx.exclude_title_keys.contains(&tkey))
+            || (raw_tkey.chars().count() >= 6 && ctx.exclude_title_keys.contains(&raw_tkey))
+        {
+            continue;
+        }
+
+        let body_piece = a
+            .rewrite_body
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| a.translation_md.as_deref().filter(|s| !s.trim().is_empty()))
+            .or(a.content_html.as_deref())
+            .unwrap_or("");
+        let primary_raw = format!(
+            "{} {} {} {} {} {} {}",
+            a.title,
+            a.title_zh.as_deref().unwrap_or(""),
+            a.rewrite_title.as_deref().unwrap_or(""),
+            a.labels.join(" "),
+            a.summary,
+            a.doc_note.as_deref().unwrap_or(""),
+            snippet_from_text(body_piece, 1200)
+        );
+        let primary_clean = strip_markup_and_urls(&primary_raw, 3000);
+        let primary_low = primary_clean.to_lowercase();
+        let exact_short_hit = ctx.is_short_explicit_query
+            && !clean_query_low.is_empty()
+            && primary_low.contains(&clean_query_low);
+        if primary_clean.chars().filter(|c| !c.is_whitespace()).count() < 12 && !exact_short_hit {
+            continue;
+        }
+        let mut terms = extract_ambient_terms(&primary_clean);
+        for c in extract_concept_tokens(&primary_clean) {
+            terms.push(c);
+        }
+        if terms.is_empty() && !exact_short_hit {
+            continue;
+        }
+        let tf = term_freq(&terms);
+        for k in tf.keys() {
+            *df.entry(k.clone()).or_insert(0) += 1;
+        }
+        let quote_snippet = {
+            let sum_clean = snippet_from_text(&a.summary, 240);
+            if sum_clean.chars().count() >= 24 {
+                sum_clean
+            } else {
+                snippet_from_text(body_piece, 240)
+            }
+        };
+        let source_kind = match a.origin.as_str() {
+            "obsidian" => "obsidian".to_string(),
+            "social" => "social".to_string(),
+            _ => "article".to_string(),
+        };
+        let tier = if is_extension_kind(&cand.memory_kind) {
+            "extension".to_string()
+        } else {
+            "memory".to_string()
+        };
+        let source_title_terms = extract_ambient_terms(&display_title);
+        docs.push(CandidateDoc {
+            conn: AmbientConnection {
+                highlight_id: String::new(),
+                source_kind,
+                source_id: a.id,
+                source_title: display_title,
+                source_author: a.source_name,
+                source_url: a.link,
+                quote_orig: quote_snippet,
+                quote_zh: String::new(),
+                note: a.doc_note.unwrap_or_default(),
+                time_label: String::new(),
+                score: 0.0,
+                matched_terms: Vec::new(),
+                created_at: cand.activity_ts,
+                memory_tier: tier,
+                memory_kind: cand.memory_kind,
+                connection_reason: String::new(),
+                relation_type: String::new(),
+                target_key,
+            },
+            tf,
+            primary_low,
+            exact_short_hit,
+            source_title_terms,
+            is_book_item: false,
+        });
     }
 
-    let n_docs = (total_highlights.max(prepared_docs.len() as i64).max(1)) as f64;
+    // 3. SubCast Media Episodes (L2 listened/transcribed/guided vs L3 extension)
+    if !ctx.is_short_explicit_query || relaxed_for_ai {
+        for (ep_id, display_title, show_name, snippet, link, dur, pub_ts, is_video, is_memory) in
+            recall_ambient_episode_docs(state, &ctx.seed_fts_terms, &ctx.seed_short_terms)
+        {
+            if ctx.exclude_source_id.as_deref() == Some(ep_id.as_str()) {
+                continue;
+            }
+            let target_key = format!("ep:{ep_id}");
+            if dismissed.contains(&target_key) {
+                continue;
+            }
+            let primary_clean = strip_markup_and_urls(&format!("{display_title} {snippet}"), 2000);
+            if primary_clean.chars().filter(|c| !c.is_whitespace()).count() < 8 {
+                continue;
+            }
+            let primary_low = primary_clean.to_lowercase();
+            let mut terms = extract_ambient_terms(&primary_clean);
+            for c in extract_concept_tokens(&primary_clean) {
+                terms.push(c);
+            }
+            if terms.is_empty() {
+                continue;
+            }
+            let tf = term_freq(&terms);
+            for k in tf.keys() {
+                *df.entry(k.clone()).or_insert(0) += 1;
+            }
+            let memory_kind = if is_memory {
+                "episode".to_string()
+            } else {
+                "extension_episode".to_string()
+            };
+            let tier = if is_memory {
+                "memory".to_string()
+            } else {
+                "extension".to_string()
+            };
+            let source_title_terms = extract_ambient_terms(&display_title);
+            docs.push(CandidateDoc {
+                conn: AmbientConnection {
+                    highlight_id: String::new(),
+                    source_kind: if is_video {
+                        "video".to_string()
+                    } else {
+                        "podcast".to_string()
+                    },
+                    source_id: ep_id,
+                    source_title: display_title,
+                    source_author: show_name.clone(),
+                    source_url: link,
+                    quote_orig: snippet_from_text(&snippet, 220),
+                    quote_zh: String::new(),
+                    note: String::new(),
+                    time_label: format_episode_time_label(dur, &show_name),
+                    score: 0.0,
+                    matched_terms: Vec::new(),
+                    created_at: pub_ts,
+                    memory_tier: tier,
+                    memory_kind,
+                    connection_reason: String::new(),
+                    relation_type: String::new(),
+                    target_key,
+                },
+                tf,
+                primary_low,
+                exact_short_hit: false,
+                source_title_terms,
+                is_book_item: false,
+            });
+        }
+
+        // 4. L2 Books already started / read on shelf
+        let books = state.book_db.lock().list_books().unwrap_or_default();
+        for b in books {
+            if b.last_read_at <= 0 && b.progress_fraction <= 0.01 {
+                continue;
+            }
+            let target_key = format!("book:{}", b.id);
+            if dismissed.contains(&target_key) {
+                continue;
+            }
+            let primary_clean = strip_markup_and_urls(
+                &format!("{} {} {} {}", b.title, b.author, b.description, b.tags),
+                1500,
+            );
+            if primary_clean.chars().filter(|c| !c.is_whitespace()).count() < 10 {
+                continue;
+            }
+            let primary_low = primary_clean.to_lowercase();
+            let mut terms = extract_ambient_terms(&primary_clean);
+            for c in extract_concept_tokens(&primary_clean) {
+                terms.push(c);
+            }
+            if terms.is_empty() {
+                continue;
+            }
+            let tf = term_freq(&terms);
+            for k in tf.keys() {
+                *df.entry(k.clone()).or_insert(0) += 1;
+            }
+            let quote_snippet = snippet_from_text(&b.description, 220);
+            let source_title_terms = extract_ambient_terms(&b.title);
+            docs.push(CandidateDoc {
+                conn: AmbientConnection {
+                    highlight_id: String::new(),
+                    source_kind: "book".to_string(),
+                    source_id: b.id.clone(),
+                    source_title: b.title,
+                    source_author: b.author,
+                    source_url: format!("sip://book/{}", b.id),
+                    quote_orig: quote_snippet,
+                    quote_zh: String::new(),
+                    note: String::new(),
+                    time_label: if b.progress_fraction > 0.01 {
+                        format!("已读 {}%", (b.progress_fraction * 100.0).round() as i64)
+                    } else {
+                        String::new()
+                    },
+                    score: 0.0,
+                    matched_terms: Vec::new(),
+                    created_at: b.last_read_at.max(b.added_at),
+                    memory_tier: "memory".to_string(),
+                    memory_kind: "book".to_string(),
+                    connection_reason: String::new(),
+                    relation_type: String::new(),
+                    target_key,
+                },
+                tf,
+                primary_low,
+                exact_short_hit: false,
+                source_title_terms,
+                is_book_item: true,
+            });
+        }
+    }
+
+    if docs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let n_docs = (total_hl_count.max(docs.len() as i64).max(1)) as f64;
     let idf: HashMap<String, f64> = df
         .into_iter()
         .map(|(k, c)| (k, ((n_docs + 1.0) / (c as f64 + 1.5)).ln() + 1.0))
         .collect();
 
     let mut scored: Vec<AmbientConnection> = Vec::new();
-    for doc in prepared_docs {
+    for doc in docs {
         let (sim, raw_matched, matched_d_ratio) =
-            score_tf_idf_cosine_with_details(&q_tf, &doc.tf, &idf);
-        let (core_sim, _, _) = if q_core_tf.is_empty() {
+            score_tf_idf_cosine_with_details(&ctx.q_tf, &doc.tf, &idf);
+        let (core_sim, _, _) = if ctx.q_core_tf.is_empty() {
             (0.0, Vec::new(), 0.0)
         } else {
-            score_tf_idf_cosine_with_details(&q_core_tf, &doc.tf, &idf)
+            score_tf_idf_cosine_with_details(&ctx.q_core_tf, &doc.tf, &idf)
         };
 
+        let non_concept_matched: Vec<(String, f64)> = raw_matched
+            .into_iter()
+            .filter(|(t, _)| !t.starts_with("concept:"))
+            .collect();
+
         let collapsed = collapse_overlapping_matches(
-            &raw_matched,
-            &query_full_low,
+            &non_concept_matched,
+            &ctx.query_full_low,
             &doc.primary_low,
-            &core_terms,
-            &title_terms,
+            &ctx.core_terms,
+            &ctx.title_terms,
         );
         let distinct_matches = collapsed.len();
         let core_matches = collapsed.iter().filter(|m| m.is_core).count();
         let has_specific_title = collapsed.iter().any(|m| m.is_title && m.is_specific);
         let has_specific_core = collapsed.iter().any(|m| m.is_core && m.is_specific);
+        let is_ext = is_extension_kind(&doc.conn.memory_kind);
 
-        let admitted = if is_short_explicit_query {
+        let admitted = if ctx.is_short_explicit_query {
             doc.exact_short_hit
                 || (distinct_matches >= 1
                     && (has_specific_core || distinct_matches >= 2)
                     && sim >= 0.14)
+        } else if relaxed_for_ai {
+            (distinct_matches >= 1 && (has_specific_core || sim >= 0.08 || core_sim >= 0.09))
+                || (distinct_matches >= 2 && sim >= 0.06)
         } else if core_matches == 0 || distinct_matches == 0 {
             false
+        } else if doc.is_book_item {
+            (distinct_matches >= 2 && core_matches >= 1 && sim >= 0.14)
+                || (has_specific_title && sim >= 0.17 && matched_d_ratio >= 0.06)
+        } else if is_ext {
+            (distinct_matches >= 2 && core_matches >= 1 && (sim >= 0.14 || core_sim >= 0.16))
+                || (has_specific_title && (sim >= 0.17 || core_sim >= 0.19) && matched_d_ratio >= 0.06)
         } else {
-            // Path 1: Multi-concept topical overlap
             (distinct_matches >= 2 && core_matches >= 1 && (sim >= 0.13 || core_sim >= 0.15))
-                // Path 2: Specific entity / >=3-char concept in title
                 || (has_specific_title
                     && (sim >= 0.16 || core_sim >= 0.18)
                     && matched_d_ratio >= 0.08)
-                // Path 3: Specific entity / >=3-char concept in core + secondary match
                 || (has_specific_core && distinct_matches >= 2 && sim >= 0.11)
         };
 
@@ -1026,25 +1715,32 @@ pub fn find_ambient_connections(
             continue;
         }
 
-        let h = &highlights[doc.idx];
         let mut base_sim = sim * 0.65 + core_sim * 0.35;
         if doc.exact_short_hit {
             base_sim = base_sim.max(0.35);
         }
 
-        // Only AFTER passing the primary content gate, reward matching book/source title slightly.
-        let source_title_terms = extract_ambient_terms(&h.source_title);
-        let title_boost = if source_title_terms.iter().any(|t| core_terms.contains(t)) {
+        let title_boost = if doc
+            .source_title_terms
+            .iter()
+            .any(|t| ctx.core_terms.contains(t))
+        {
             1.08
         } else {
             1.0
         };
-        let cross_boost = match h.source_kind.as_str() {
-            "weread" | "book" | "media" | "obsidian" => 1.08,
+        let tier_boost = match doc.conn.memory_kind.as_str() {
+            "highlight" | "doc_note" => match doc.conn.source_kind.as_str() {
+                "weread" | "book" | "media" | "obsidian" => 1.12,
+                _ => 1.09,
+            },
+            "clip" | "bookmark" => 1.08,
+            "read_article" | "episode" | "book" => 1.04,
+            "extension_article" | "extension_episode" => 0.96,
             _ => 1.0,
         };
         let final_score =
-            ((base_sim * title_boost * cross_boost * 100.0).min(99.0) * 10.0).round() / 10.0;
+            ((base_sim * title_boost * tier_boost * 100.0).min(99.0) * 10.0).round() / 10.0;
 
         let mut display_terms = collapsed;
         display_terms.sort_by(|a, b| {
@@ -1058,49 +1754,511 @@ pub fn find_ambient_connections(
             .map(|m| m.term)
             .take(3)
             .collect();
-        if matched_terms.is_empty() && doc.exact_short_hit && !raw_clean_query.trim().is_empty() {
-            matched_terms.push(raw_clean_query.trim().to_string());
+        if matched_terms.is_empty() && doc.exact_short_hit && !ctx.raw_clean_query.trim().is_empty() {
+            matched_terms.push(ctx.raw_clean_query.trim().to_string());
         }
 
-        scored.push(AmbientConnection {
-            highlight_id: h.id.clone(),
-            source_kind: h.source_kind.clone(),
-            source_id: h.source_id.clone(),
-            source_title: h.source_title.clone(),
-            source_author: h.source_author.clone(),
-            source_url: h.source_url.clone(),
-            quote_orig: h.quote_orig.clone(),
-            quote_zh: h.quote_zh.clone(),
-            note: h.note.clone(),
-            time_label: h.time_label.clone(),
-            score: final_score,
-            matched_terms,
-            created_at: h.created_at,
-        });
+        let mut item = doc.conn;
+        item.score = final_score;
+        item.matched_terms = matched_terms;
+        scored.push(item);
     }
 
     scored.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        let tier_cmp = if !relaxed_for_ai {
+            let a_m = a.memory_tier == "memory";
+            let b_m = b.memory_tier == "memory";
+            b_m.cmp(&a_m)
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        tier_cmp
+            .then_with(|| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
             .then_with(|| b.created_at.cmp(&a.created_at))
     });
-    // Ensure diversity: at most 2 highlights per source
+
     let mut per_source: HashMap<String, usize> = HashMap::new();
-    let mut diverse = Vec::new();
+    let mut seen_target: HashSet<String> = HashSet::new();
+    let mut seen_non_hl_source: HashSet<String> = HashSet::new();
+    let mut deduped: Vec<AmbientConnection> = Vec::new();
     for item in scored {
-        let cnt = per_source.entry(item.source_id.clone()).or_insert(0);
-        if *cnt >= 2 {
+        if !seen_target.insert(item.target_key.clone()) {
             continue;
         }
-        *cnt += 1;
-        diverse.push(item);
-        if diverse.len() >= limit.clamp(1, 20) {
-            break;
+        let is_hl = item.memory_kind == "highlight" || item.memory_kind == "doc_note";
+        if is_hl {
+            let cnt = per_source.entry(item.source_id.clone()).or_insert(0);
+            if *cnt >= 2 {
+                continue;
+            }
+            *cnt += 1;
+        } else {
+            if !seen_non_hl_source.insert(item.source_id.clone()) {
+                continue;
+            }
+            if *per_source.get(&item.source_id).unwrap_or(&0) > 0 {
+                continue;
+            }
+            per_source.insert(item.source_id.clone(), 1);
+        }
+        deduped.push(item);
+    }
+
+    if !relaxed_for_ai {
+        Ok(enforce_extension_fallback(deduped, limit))
+    } else {
+        let mut p_hl = Vec::new();
+        let mut p_l1 = Vec::new();
+        let mut p_l2 = Vec::new();
+        let mut p_l3 = Vec::new();
+        let mut rest = Vec::new();
+        for item in deduped {
+            match item.memory_kind.as_str() {
+                "highlight" | "doc_note" if p_hl.len() < 6 => p_hl.push(item),
+                "clip" | "bookmark" if p_l1.len() < 6 => p_l1.push(item),
+                "read_article" | "episode" | "book" if p_l2.len() < 5 => p_l2.push(item),
+                "extension_article" | "extension_episode" if p_l3.len() < 4 => p_l3.push(item),
+                _ => rest.push(item),
+            }
+        }
+        let mut pool = Vec::new();
+        pool.extend(p_hl);
+        pool.extend(p_l1);
+        pool.extend(p_l2);
+        pool.extend(p_l3);
+        for item in rest {
+            if pool.len() >= 20 {
+                break;
+            }
+            pool.push(item);
+        }
+        pool.truncate(20);
+        Ok(pool)
+    }
+}
+
+fn strip_json_code_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or(rest);
+        if let Some(inner) = after_lang.strip_suffix("```") {
+            return inner.trim();
+        }
+        return after_lang.trim();
+    }
+    trimmed
+}
+
+fn parse_expansion_json(raw: &str) -> Option<(String, Vec<String>, Vec<String>)> {
+    let stripped = strip_json_code_fence(raw);
+    let start = stripped.find('{')?;
+    let end = stripped.rfind('}')?;
+    let val: Value = serde_json::from_str(&stripped[start..=end]).ok()?;
+    let thesis = val
+        .get("thesis")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let collect_arr = |key: &str| -> Vec<String> {
+        val.get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| s.chars().count() >= 2 && s.chars().count() <= 32)
+                    .take(8)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some((thesis, collect_arr("zhTerms"), collect_arr("enTerms")))
+}
+
+#[derive(Clone, Debug)]
+struct JudgePick {
+    idx: usize,
+    relation: String,
+    reason: String,
+}
+
+fn parse_judge_json(raw: &str, max_idx: usize) -> Result<Vec<JudgePick>> {
+    let stripped = strip_json_code_fence(raw);
+    let start = stripped
+        .find('[')
+        .ok_or_else(|| anyhow::anyhow!("未找到 JSON 数组"))?;
+    let end = stripped
+        .rfind(']')
+        .ok_or_else(|| anyhow::anyhow!("未找到 JSON 数组结尾"))?;
+    let arr: Vec<Value> = serde_json::from_str(&stripped[start..=end])?;
+    let mut seen_idx = HashSet::new();
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(idx_u64) = item.get("idx").and_then(Value::as_u64) else {
+            continue;
+        };
+        let idx = idx_u64 as usize;
+        if idx >= max_idx || !seen_idx.insert(idx) {
+            continue;
+        }
+        let raw_rel = item
+            .get("relation")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let relation = if ALLOWED_RELATIONS.contains(&raw_rel) {
+            raw_rel.to_string()
+        } else {
+            "呼应".to_string()
+        };
+        let reason = item
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(60)
+            .collect::<String>();
+        if reason.chars().count() < 6 {
+            continue;
+        }
+        out.push(JudgePick {
+            idx,
+            relation,
+            reason,
+        });
+    }
+    Ok(out)
+}
+
+fn memory_kind_zh_label(kind: &str) -> &'static str {
+    match kind {
+        "highlight" => "划过线",
+        "doc_note" => "整篇笔记",
+        "clip" => "曾剪藏",
+        "bookmark" => "已收藏",
+        "read_article" => "读过",
+        "episode" => "听过/已转写播客",
+        "book" => "读过的书",
+        "extension_article" => "库内未读延伸",
+        "extension_episode" => "库内未听播客延伸",
+        _ => "历史记录",
+    }
+}
+
+/// Surfaces semantically related past memories (and high-signal library extensions when personal
+/// memories < 2) while reading an article/note. Reads cached AI refinements immediately when fresh;
+/// otherwise runs the fast local multi-source hybrid pipeline without network latency.
+pub fn find_ambient_connections(
+    state: &SipState,
+    article_id: Option<&str>,
+    query_text: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    let ai_ready = resolve_ambient_provider(state).is_some();
+    let aid_clean = article_id.map(str::trim).filter(|s| !s.is_empty());
+    let dismissed = if let Some(aid) = aid_clean {
+        state
+            .rss_read()
+            .list_dismissed_ambient_keys(aid)
+            .unwrap_or_default()
+    } else {
+        HashSet::new()
+    };
+
+    let Some(ctx) = build_query_context(state, aid_clean, query_text, &[])? else {
+        return Ok(json!({
+            "connections": [],
+            "engine": "local",
+            "cached": false,
+            "aiReady": ai_ready
+        }));
+    };
+
+    if let Some(aid) = aid_clean {
+        if query_text.is_none_or(|s| s.trim().is_empty()) {
+            let now = chrono::Utc::now().timestamp_millis();
+            if let Ok(Some((cached_hydrated, _eng, payload_json, updated_at))) =
+                state.rss_read().get_ambient_cache(aid)
+            {
+                if cached_hydrated == ctx.hydrated
+                    && now.saturating_sub(updated_at) <= AMBIENT_CACHE_TTL_MS
+                {
+                    if let Ok(cached_items) =
+                        serde_json::from_str::<Vec<AmbientConnection>>(&payload_json)
+                    {
+                        let filtered: Vec<AmbientConnection> = cached_items
+                            .into_iter()
+                            .filter(|c| !dismissed.contains(&c.target_key))
+                            .collect();
+                        let final_items = enforce_extension_fallback(filtered, limit);
+                        return Ok(json!({
+                            "connections": final_items,
+                            "engine": "cache",
+                            "cached": true,
+                            "aiReady": ai_ready
+                        }));
+                    }
+                }
+            }
         }
     }
 
-    Ok(json!({ "connections": diverse }))
+    let diverse = collect_and_score_ambient_candidates(state, &ctx, limit, false, &dismissed)?;
+    Ok(json!({
+        "connections": diverse,
+        "engine": "local",
+        "cached": false,
+        "aiReady": ai_ready
+    }))
+}
+
+/// Async Chat-LLM refinement stage:
+/// 1) Optionally expands bilingual concepts/synonyms for cross-lingual recall;
+/// 2) Re-runs multi-source recall across highlights, clippings, bookmarks, genuine reads, episodes, books & extensions;
+/// 3) Uses a strict editor LLM to drop topical false positives and craft one-sentence Chinese connection reasons;
+/// 4) Persists result into `ambient_recall_cache` for 7 days.
+pub async fn refine_ambient_connections_ai(
+    state: &SipState,
+    article_id: &str,
+    limit: usize,
+    force: bool,
+) -> Result<Value> {
+    let aid = article_id.trim();
+    if aid.is_empty() {
+        return Ok(json!({ "connections": [], "engine": "local", "cached": false }));
+    }
+    let dismissed = state
+        .rss_read()
+        .list_dismissed_ambient_keys(aid)
+        .unwrap_or_default();
+    let Some(base_ctx) = build_query_context(state, Some(aid), None, &[])? else {
+        return Ok(json!({ "connections": [], "engine": "local", "cached": false }));
+    };
+
+    if !force {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Ok(Some((cached_hydrated, _eng, payload_json, updated_at))) =
+            state.rss_read().get_ambient_cache(aid)
+        {
+            if cached_hydrated == base_ctx.hydrated
+                && now.saturating_sub(updated_at) <= AMBIENT_CACHE_TTL_MS
+            {
+                if let Ok(cached_items) =
+                    serde_json::from_str::<Vec<AmbientConnection>>(&payload_json)
+                {
+                    let filtered: Vec<AmbientConnection> = cached_items
+                        .into_iter()
+                        .filter(|c| !dismissed.contains(&c.target_key))
+                        .collect();
+                    let final_items = enforce_extension_fallback(filtered, limit);
+                    return Ok(json!({
+                        "connections": final_items,
+                        "engine": "cache",
+                        "cached": true
+                    }));
+                }
+            }
+        }
+    }
+
+    let Some(resolved) = resolve_ambient_provider(state) else {
+        let local =
+            collect_and_score_ambient_candidates(state, &base_ctx, limit, false, &dismissed)?;
+        return Ok(json!({ "connections": local, "engine": "local", "cached": false }));
+    };
+
+    {
+        let mut inflight = AMBIENT_INFLIGHT.lock();
+        if !inflight.insert(aid.to_string()) {
+            let local =
+                collect_and_score_ambient_candidates(state, &base_ctx, limit, false, &dismissed)?;
+            return Ok(json!({ "connections": local, "engine": "local", "cached": false }));
+        }
+    }
+    let _guard = AmbientInflightGuard(aid.to_string());
+
+    let local_relaxed =
+        collect_and_score_ambient_candidates(state, &base_ctx, limit, true, &dismissed)?;
+    let is_cli = resolved.provider.protocol == "cli";
+    let should_expand = !is_cli || local_relaxed.len() < 8;
+
+    let mut thesis = String::new();
+    let mut expanded_terms: Vec<String> = Vec::new();
+    if should_expand {
+        let expand_prompt = format!(
+            "请阅读下面这篇文章的核心信息，提取用于检索个人知识库（中英文剪藏、笔记、播客、旧文）的高价值概念词。\n\
+只输出紧凑 JSON：{{\"thesis\":\"一句话概括核心论点（不超过35字）\",\"zhTerms\":[\"3-6个中文核心概念/实体词\"],\"enTerms\":[\"3-6个英文核心术语/实体词\"]}}\n\
+标题：{}\n摘要：{}\n正文节选：{}",
+            base_ctx.article_title,
+            base_ctx.article_summary,
+            base_ctx.article_body_snippet
+        );
+        let req_id = format!("ambient-exp-{}", short_hash(aid, 10));
+        let exp_msgs = [llm::Message {
+            role: "user".to_string(),
+            content: expand_prompt,
+        }];
+        if let Ok(raw) = subcast_core::ops::llm_chat(
+            &state.subcast,
+            &req_id,
+            &resolved.provider,
+            "你是精准的双语知识检索词提取器，只输出合法 JSON。",
+            &exp_msgs,
+            Some(280),
+            Some(true),
+            Some(true),
+            &NoopSink,
+        )
+        .await
+        {
+            if let Some((th, zh, en)) = parse_expansion_json(&raw) {
+                thesis = th;
+                expanded_terms.extend(zh);
+                expanded_terms.extend(en);
+            }
+        }
+    }
+
+    let pool = if !expanded_terms.is_empty() {
+        if let Ok(Some(exp_ctx)) = build_query_context(state, Some(aid), None, &expanded_terms) {
+            collect_and_score_ambient_candidates(state, &exp_ctx, limit, true, &dismissed)
+                .unwrap_or(local_relaxed)
+        } else {
+            local_relaxed
+        }
+    } else {
+        local_relaxed
+    };
+
+    if pool.is_empty() {
+        let _ = state
+            .rss_db
+            .lock()
+            .put_ambient_cache(aid, base_ctx.hydrated, "ai", "[]");
+        return Ok(json!({ "connections": [], "engine": "ai", "cached": false }));
+    }
+
+    let mut cand_lines = Vec::new();
+    for (i, c) in pool.iter().enumerate() {
+        let snippet = snippet_from_text(
+            if !c.quote_orig.trim().is_empty() {
+                &c.quote_orig
+            } else {
+                &c.note
+            },
+            150,
+        );
+        let note_hint = if !c.quote_orig.trim().is_empty() && !c.note.trim().is_empty() {
+            format!(" | 当时想法：{}", snippet_from_text(&c.note, 80))
+        } else {
+            String::new()
+        };
+        cand_lines.push(format!(
+            "[{}] ({}) 《{}》：{}{}",
+            i,
+            memory_kind_zh_label(&c.memory_kind),
+            snippet_from_text(&c.source_title, 48),
+            snippet,
+            note_hint
+        ));
+    }
+
+    let thesis_line = if thesis.is_empty() {
+        String::new()
+    } else {
+        format!("\n核心论点：{thesis}")
+    };
+    let judge_prompt = format!(
+        "当前正在阅读的文章：\n标题：{}\n摘要：{}\n正文节选：{}{}\n\n\
+以下是用户个人知识库与订阅库召回的候选条目：\n{}\n\n\
+请作为极其克制的知识编辑，判断哪些候选与当前文章有**实质性观点/技术/问题/脉络关联**。\n\
+严格规则：\n\
+1. **宁缺毋滥**：淘汰仅因大行业相同（如都在讲 AI）或字面碰瓷的泛相关条目；若无真正有启发的关联，直接返回空数组 `[]`。\n\
+2. **个人记忆优先**：优先选择“划过线/整篇笔记/曾剪藏/已收藏/读过/听过/读过的书”；仅当个人记忆选中不足 2 条时，才允许选最多 2 条“库内未读延伸/库内未听播客延伸”补位。\n\
+3. 最多选 {} 条，按启发价值降序排列。\n\
+4. 为每条输出具体的一句话中文连接点 `reason`（16-38字，直接说清两者呼应/补充/反差/演进在哪，不要空话套话）。\n\
+只输出 JSON 数组，每项格式：{{\"idx\":0,\"relation\":\"呼应|补充|反差|演进|背景|延伸\",\"reason\":\"一句话连接点\"}}",
+        base_ctx.article_title,
+        base_ctx.article_summary,
+        base_ctx.article_body_snippet.chars().take(900).collect::<String>(),
+        thesis_line,
+        cand_lines.join("\n"),
+        limit.clamp(1, 4)
+    );
+
+    let req_id = format!("ambient-judge-{}", short_hash(aid, 10));
+    let judge_msgs = [llm::Message {
+        role: "user".to_string(),
+        content: judge_prompt,
+    }];
+    match subcast_core::ops::llm_chat(
+        &state.subcast,
+        &req_id,
+        &resolved.provider,
+        "你是极其克制的跨模态知识连接编辑，只输出合法 JSON 数组。",
+        &judge_msgs,
+        Some(720),
+        Some(true),
+        Some(true),
+        &NoopSink,
+    )
+    .await
+    {
+        Ok(raw) => match parse_judge_json(&raw, pool.len()) {
+            Ok(picks) => {
+                let mut curated: Vec<AmbientConnection> = Vec::new();
+                for p in picks {
+                    let mut item = pool[p.idx].clone();
+                    if dismissed.contains(&item.target_key) {
+                        continue;
+                    }
+                    item.relation_type = p.relation;
+                    item.connection_reason = p.reason;
+                    curated.push(item);
+                }
+                let final_items = enforce_extension_fallback(curated, limit);
+                if let Ok(serialized) = serde_json::to_string(&final_items) {
+                    let _ = state
+                        .rss_db
+                        .lock()
+                        .put_ambient_cache(aid, base_ctx.hydrated, "ai", &serialized);
+                }
+                Ok(json!({
+                    "connections": final_items,
+                    "engine": "ai",
+                    "cached": false
+                }))
+            }
+            Err(_) => {
+                let fallback = collect_and_score_ambient_candidates(
+                    state, &base_ctx, limit, false, &dismissed,
+                )?;
+                Ok(json!({ "connections": fallback, "engine": "local", "cached": false }))
+            }
+        },
+        Err(_) => {
+            let fallback =
+                collect_and_score_ambient_candidates(state, &base_ctx, limit, false, &dismissed)?;
+            Ok(json!({ "connections": fallback, "engine": "local", "cached": false }))
+        }
+    }
+}
+
+pub fn dismiss_ambient_connection(
+    state: &SipState,
+    article_id: &str,
+    target_key: &str,
+) -> Result<Value> {
+    state
+        .rss_db
+        .lock()
+        .dismiss_ambient_target(article_id, target_key)?;
+    Ok(json!({ "ok": true }))
 }
 
 fn extract_around_keyword(raw: &str, needle_low: &str, max_chars: usize) -> String {
@@ -1945,6 +3103,246 @@ mod tests {
             conns.iter().any(|c| c["highlightId"].as_str() == Some("hl-amb-short-focus")),
             "expected short explicit query '专注力' to recall matching highlight, got: {conns:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_expansion_and_judge_json_defensively() -> Result<()> {
+        let exp_raw = "```json\n{\"thesis\":\"讨论长上下文压缩策略\",\"zhTerms\":[\"上下文压缩\",\"智能体记忆\"],\"enTerms\":[\"context compression\",\"agent memory\"]}\n```";
+        let (thesis, zh, en) = parse_expansion_json(exp_raw).expect("valid expansion json");
+        assert!(thesis.contains("上下文"));
+        assert!(zh.contains(&"上下文压缩".to_string()));
+        assert!(en.contains(&"context compression".to_string()));
+
+        let judge_empty = parse_judge_json("```json\n[]\n```", 5)?;
+        assert!(judge_empty.is_empty());
+
+        let judge_raw = "说明文字：\n[{\"idx\":1,\"relation\":\"反差\",\"reason\":\"两篇都谈上下文压缩，但本文主张结构化摘要而非滑动窗口\"},{\"idx\":99,\"relation\":\"呼应\",\"reason\":\"越界下标应被忽略\"},{\"idx\":0,\"relation\":\"未知类型\",\"reason\":\"这条给出足够长的合理中文连接原因说明\"}]";
+        let picks = parse_judge_json(judge_raw, 3)?;
+        assert_eq!(picks.len(), 2);
+        assert_eq!(picks[0].idx, 1);
+        assert_eq!(picks[0].relation, "反差");
+        assert_eq!(picks[1].idx, 0);
+        assert_eq!(picks[1].relation, "呼应");
+        Ok(())
+    }
+
+    #[test]
+    fn multi_source_recall_excludes_bulk_mark_all_read_and_applies_extension_fallback() -> Result<()> {
+        struct MultiCleanup<'a> {
+            state: &'a SipState,
+            art_ids: Vec<String>,
+            cache_ids: Vec<String>,
+        }
+        impl Drop for MultiCleanup<'_> {
+            fn drop(&mut self) {
+                let db = self.state.rss_db.lock();
+                let conn = db.conn();
+                for id in &self.art_ids {
+                    let _ = conn.execute("DELETE FROM study_pulse WHERE item_id = ?1", [id]);
+                    let _ = conn.execute("DELETE FROM behavior_events WHERE item_id = ?1", [id]);
+                    let _ = conn.execute("DELETE FROM bookmarks WHERE article_id = ?1", [id]);
+                    let _ = conn.execute("DELETE FROM read_state WHERE article_id = ?1", [id]);
+                    let _ = conn.execute("DELETE FROM articles WHERE id = ?1", [id]);
+                }
+                for cid in &self.cache_ids {
+                    let _ = conn.execute("DELETE FROM ambient_recall_cache WHERE article_id = ?1", [cid]);
+                    let _ = conn.execute("DELETE FROM ambient_dismissed WHERE article_id = ?1", [cid]);
+                }
+            }
+        }
+
+        let state = SipState::global()?;
+        let cur_id = "art-amb-ms-current";
+        let clip_id = "art-amb-ms-clip";
+        let bm_id = "art-amb-ms-bookmark";
+        let genuine_read_id = "art-amb-ms-genuine-read";
+        let bulk_ids: Vec<String> = (0..4).map(|i| format!("art-amb-ms-bulk-{i}")).collect();
+        let ext_id = "art-amb-ms-extension";
+
+        let mut all_ids = vec![
+            clip_id.to_string(),
+            bm_id.to_string(),
+            genuine_read_id.to_string(),
+            ext_id.to_string(),
+        ];
+        all_ids.extend(bulk_ids.clone());
+        let _cleanup = MultiCleanup {
+            state: &state,
+            art_ids: all_ids,
+            cache_ids: vec![cur_id.to_string()],
+        };
+
+        let bulk_ts = 1_760_111_222_i64;
+        {
+            let db = state.rss_db.lock();
+            let conn = db.conn();
+            let insert_art = |id: &str, origin: &str, title: &str, summary: &str, ts: i64| -> Result<()> {
+                conn.execute(
+                    "INSERT OR REPLACE INTO articles(id, source_id, source_name, origin, title, summary, link, content_html, published_ts, fetched_at)
+                     VALUES(?1, 'src-amb-ms', 'Tech', ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                    rusqlite::params![
+                        id,
+                        origin,
+                        title,
+                        summary,
+                        format!("https://example.com/{id}"),
+                        format!("<p>{summary}</p>"),
+                        ts
+                    ],
+                )?;
+                Ok(())
+            };
+
+            insert_art(
+                clip_id,
+                "obsidian",
+                "超长上下文压缩与稀疏注意力缓存实践",
+                "我们在长任务智能体中实测了稀疏注意力键值缓存压缩与结构化记忆摘要方案。",
+                1_760_000_100,
+            )?;
+            insert_art(
+                bm_id,
+                "personal",
+                "稀疏注意力键值缓存裁剪指南",
+                "通过动态淘汰低权重令牌实现上下文压缩并显著降低智能体长对话延迟。",
+                1_760_000_200,
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO bookmarks(article_id, saved_at) VALUES(?1, ?2)",
+                rusqlite::params![bm_id, 1_760_000_250_i64],
+            )?;
+
+            insert_art(
+                genuine_read_id,
+                "qiaomu",
+                "智能体长对话键值缓存复用实验",
+                "针对多轮智能体工具调用场景优化稀疏注意力键值缓存命中率。",
+                1_760_000_300,
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO read_state(article_id, read_at) VALUES(?1, ?2)",
+                rusqlite::params![genuine_read_id, 1_760_000_350_i64],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO study_pulse(day, hour, modality, item_id, source_id, source_title, item_title, seconds, foreign_flag, translated_flag)
+                 VALUES('2026-12-18', 10, 'article', ?1, 'src-amb-ms', 'Tech', 'KV', 45.0, 0, 0)",
+                rusqlite::params![genuine_read_id],
+            )?;
+
+            for bid in &bulk_ids {
+                insert_art(
+                    bid,
+                    "qiaomu",
+                    "稀疏注意力键值缓存批量已读干扰",
+                    "批量标已读不应进入记忆闪电的稀疏注意力键值缓存上下文压缩结果。",
+                    1_760_000_400,
+                )?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO read_state(article_id, read_at) VALUES(?1, ?2)",
+                    rusqlite::params![bid, bulk_ts],
+                )?;
+            }
+
+            insert_art(
+                ext_id,
+                "qiaomu",
+                "未读延伸：稀疏注意力键值缓存论文速递",
+                "最新论文探讨了超长上下文压缩中的稀疏注意力键值缓存量化方法。",
+                1_760_000_500,
+            )?;
+        }
+
+        state.cache_preview_article(make_test_article(
+            cur_id,
+            "稀疏注意力与超长上下文压缩新突破",
+            "智能体长对话中的键值缓存压缩与稀疏注意力淘汰策略。",
+            Some("针对智能体超长上下文压缩任务，稀疏注意力键值缓存裁剪能显著降低延迟并保持推理精度。"),
+            None,
+        ));
+
+        let res = find_ambient_connections(&state, Some(cur_id), None, 4)?;
+        let conns = res["connections"].as_array().expect("connections array");
+        let ids: Vec<&str> = conns.iter().filter_map(|c| c["sourceId"].as_str()).collect();
+        assert!(ids.contains(&clip_id), "must recall obsidian clip: {conns:?}");
+        assert!(ids.contains(&bm_id), "must recall bookmarked article: {conns:?}");
+        assert!(ids.contains(&genuine_read_id), "must recall genuinely read article: {conns:?}");
+        for bid in &bulk_ids {
+            assert!(!ids.contains(&bid.as_str()), "must exclude bulk mark_all_read item {bid}: {conns:?}");
+        }
+        // Personal memory >= 2 -> must NOT mix in extension_article
+        assert!(!ids.contains(&ext_id), "must not mix L3 extension when memory >= 2: {conns:?}");
+
+        let clip_item = conns.iter().find(|c| c["sourceId"].as_str() == Some(clip_id)).unwrap();
+        assert_eq!(clip_item["memoryKind"].as_str(), Some("clip"));
+        assert_eq!(clip_item["memoryTier"].as_str(), Some("memory"));
+
+        // Verify enforce_extension_fallback when memory < 2
+        let one_mem = vec![
+            AmbientConnection {
+                highlight_id: String::new(),
+                source_kind: "obsidian".into(),
+                source_id: "m1".into(),
+                source_title: "M1".into(),
+                source_author: String::new(),
+                source_url: String::new(),
+                quote_orig: "q".into(),
+                quote_zh: String::new(),
+                note: String::new(),
+                time_label: String::new(),
+                score: 50.0,
+                matched_terms: vec![],
+                created_at: 1,
+                memory_tier: "memory".into(),
+                memory_kind: "clip".into(),
+                connection_reason: String::new(),
+                relation_type: String::new(),
+                target_key: "art:m1".into(),
+            },
+            AmbientConnection {
+                highlight_id: String::new(),
+                source_kind: "article".into(),
+                source_id: "e1".into(),
+                source_title: "E1".into(),
+                source_author: String::new(),
+                source_url: String::new(),
+                quote_orig: "q".into(),
+                quote_zh: String::new(),
+                note: String::new(),
+                time_label: String::new(),
+                score: 48.0,
+                matched_terms: vec![],
+                created_at: 1,
+                memory_tier: "extension".into(),
+                memory_kind: "extension_article".into(),
+                connection_reason: String::new(),
+                relation_type: String::new(),
+                target_key: "art:e1".into(),
+            },
+        ];
+        let filled = enforce_extension_fallback(one_mem, 4);
+        assert_eq!(filled.len(), 2);
+        assert_eq!(filled[1].memory_tier, "extension");
+
+        // Verify cache hit and permanent dismiss filtering
+        let cached_payload = serde_json::to_string(conns)?;
+        state
+            .rss_db
+            .lock()
+            .put_ambient_cache(cur_id, true, "ai", &cached_payload)?;
+        let cache_res = find_ambient_connections(&state, Some(cur_id), None, 4)?;
+        assert_eq!(cache_res["cached"].as_bool(), Some(true));
+        assert_eq!(cache_res["engine"].as_str(), Some("cache"));
+
+        dismiss_ambient_connection(&state, cur_id, &format!("art:{clip_id}"))?;
+        let after_dismiss = find_ambient_connections(&state, Some(cur_id), None, 4)?;
+        let after_ids: Vec<&str> = after_dismiss["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["sourceId"].as_str())
+            .collect();
+        assert!(!after_ids.contains(&clip_id), "dismissed target must stay hidden: {after_ids:?}");
         Ok(())
     }
 }

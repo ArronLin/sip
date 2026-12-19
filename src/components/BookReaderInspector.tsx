@@ -1,6 +1,6 @@
 /**
  * [INPUT]: videoSource 提供原文。useChatVideoGen 隔离单次联网与视频编辑。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input/TextView from "nsh/base", sipApi, appStore, bookStore.bookNotes, fonts, ChatModelPicker, AiChatEmptyIntro, textHighlights, Icons, SipButton
- * [OUTPUT]: 区分尚未搜索与搜索无结果。exports BookReaderInspector 4-tab right reading companion (AI 伴读 with full Markdown TextView rendering + 20 custom prompts + slash menu + drafts + save-as-note | 目录与书签与书内搜索 | 本书笔记 | 遵循 `cardsProvider`/`defaultProvider` 场景路由的知识卡片)
+ * [OUTPUT]: 区分尚未搜索与搜索无结果。exports BookReaderInspector 4-tab right reading companion (AI 伴读 with full Markdown TextView rendering + 20 custom prompts + slash menu + drafts + save-as-note | 目录与书签与书内搜索 | 本书笔记 | 遵循 `cardsProvider`/`defaultProvider` 场景路由与张数设置的知识卡片)
  * [POS]: Right resizable inspector column paired with BookReaderWorkspace
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -44,7 +44,8 @@ import { AiArtifactMessage } from "./AiArtifactCard";
 import { bookVideoSource } from "../utils/videoSource";
 import { useChatVideoGen } from "../utils/useChatVideoGen";
 import { type VideoAction, detectVideoIntent, extractPublicTopicHint, shouldSuggestVideoForAnswer } from "../utils/videoArtifacts";
-import { VideoGenErrorCard, VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
+import { VideoGenErrorCard, VideoGenProgressBar } from "./VideoGenPopover";
+import { VideoGenSetupDialog } from "./VideoGenSetupDialog";
 import {
   buildMindMapPrompt,
   buildVisualArtifactPrompt,
@@ -95,6 +96,13 @@ import {
   Trash2,
   X,
 } from "./Icons";
+import {
+  CARD_COUNT_MAX,
+  CARD_COUNT_MIN,
+  CARD_COUNT_PRESETS,
+  isPresetCardCount,
+  normalizeCardTargetCount,
+} from "./ArtControls";
 import { SipButton } from "./SipButton";
 
 export interface BookAiContextState {
@@ -380,6 +388,20 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   >([]);
   const cardsSource = signal("");
   const cardIndex = signal(0);
+  const bookCountOverride = signal<number | null | undefined>(undefined);
+  const activeBookTargetCount = computed<number | null>(() =>
+    bookCountOverride() !== undefined
+      ? normalizeCardTargetCount(bookCountOverride()!)
+      : normalizeCardTargetCount(sipSettings().cardTargetCount)
+  );
+  const loadedBookTargetCount = signal<number | null>(null);
+  const bookCustomCountOpen = signal(false);
+  const bookCustomCountInput = signal("");
+  const isBookCustomCountActive = computed(
+    () =>
+      bookCustomCountOpen() ||
+      (activeBookTargetCount() !== null && !isPresetCardCount(activeBookTargetCount()))
+  );
 
   let lastBookId = "";
   let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -404,6 +426,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       activeSessionId.set(firstChat?.id ?? "");
       cardsSlides.set([]);
       cardIndex.set(0);
+      bookCountOverride.set(undefined);
+      loadedBookTargetCount.set(null);
+      bookCustomCountOpen.set(false);
     }
   });
 
@@ -732,6 +757,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   async function handleGenerateBookCards(regenerate = false) {
     if (cardsLoading()) return;
     const reqBookId = props.book().id;
+    const reqCount = activeBookTargetCount();
     cardsLoading.set(true);
     try {
       const chText = await props.onRequestChapterText();
@@ -740,10 +766,12 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
         id: reqBookId,
         chapterText: chText,
         regenerate,
+        targetCount: reqCount,
       });
       if (props.book().id !== reqBookId) return;
       cardsSlides.set(res.slides);
       cardsSource.set(res.source);
+      loadedBookTargetCount.set(reqCount);
       cardIndex.set(0);
       if (res.aiWarning) {
         notify(res.aiWarning, "error");
@@ -912,12 +940,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 title={() => `《${props.book().title}》AI 伴读`}
                 disabled={() => Boolean(sending() || bookVideoGen.busy())}
                 onSelect={(prompt) => void sendQuestion(prompt)}
-                onGenerateVideo={() =>
-                  void runBookVideoGen(
-                    `请直接基于《${props.book().title}》当前章节的原文核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦书中核心概念与论证，不要只复述简短对话回复）。`,
-                    "根据本章原文生成讲解视频"
-                  )
-                }
+                onGenerateVideo={() => bookVideoGen.popoverOpen.set(true)}
               />
             </If>
 
@@ -1028,12 +1051,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         }
                         videoGenerating={() => bookVideoGen.busy()}
                         suggestVideo={() => shouldSuggestVideoForAnswer(turn().content)}
-                        onGenerateVideo={() =>
-                          void runBookVideoGen(
-                            `请直接基于《${props.book().title}》当前章节的原文核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦书中核心概念与论证，不要只复述简短对话回复）。`,
-                            "根据本章原文生成讲解视频"
-                          )
-                        }
+                        onGenerateVideo={() => bookVideoGen.popoverOpen.set(true)}
                         onSaveNote={() =>
                           startSaveAiReply(
                             idx(),
@@ -1293,31 +1311,38 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             </View>
           </If>
 
-          <If when={bookVideoGen.popoverOpen()}>
-            <VideoGenPopover
-              options={() => bookVideoGen.options()}
-              onChange={(patch) => bookVideoGen.updateOptions(patch)}
-              busy={() => bookVideoGen.busy()}
-              onClose={() => bookVideoGen.popoverOpen.set(false)}
-              sourceLabel={() => props.aiContext()?.label || "当前章或书页"}
-              suggestedQuery={() => extractPublicTopicHint(props.book().title)}
-              registerSubmit={bookVideoGen.registerSubmit}
-              onGenerate={(action) => {
-                void runBookVideoGen(
-                  draft().trim() || `请将《${props.book().title}》核心洞见做成一条有创意的讲解短视频`,
-                  undefined, action
-                );
-                onDraftChange("");
-              }}
-            />
-          </If>
+          <VideoGenSetupDialog
+            open={() => bookVideoGen.popoverOpen()}
+            onClose={() => bookVideoGen.popoverOpen.set(false)}
+            contentTitle={() => props.book().title}
+            contentKindLabel={() => "电子书"}
+            sourceLabel={() => props.aiContext()?.label || "当前章或书页"}
+            suggestedQuery={() => extractPublicTopicHint(props.book().title)}
+            initialTopicPrompt={() => draft()}
+            options={() => bookVideoGen.options()}
+            onChange={(patch, o) => bookVideoGen.updateOptions(patch, o)}
+            liveJob={() => bookVideoGen.currentJob()}
+            onCancelJob={() => void bookVideoGen.cancel()}
+            busy={() => bookVideoGen.busy()}
+            onGenerate={({ action, topicPrompt }) => {
+              const title = props.book().title;
+              const defaultPrompt = `请直接基于《${title}》当前章节的原文核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦书中核心概念与论证，不要只复述简短对话回复）。`;
+              const finalPrompt = topicPrompt
+                ? `请基于《${title}》当前章节制作讲解短视频。额外要求：${topicPrompt}`
+                : defaultPrompt;
+              const label = topicPrompt ? `/视频 ${topicPrompt}` : "根据本章原文生成讲解视频";
+              void runBookVideoGen(finalPrompt, label, action);
+              if (draft().trim()) onDraftChange("");
+              if (aiChatMode() === "video") aiChatMode.set("ask");
+            }}
+          />
 
           {/* Unified ChatGPT / Qiaomu-agent Style Composer */}
           <AiUnifiedComposer
             scope="book"
             value={() => draft()}
             onChange={(v) => onDraftChange(v)}
-            onSubmit={() => bookVideoGen.submitComposer(() => void sendQuestion())}
+            onSubmit={() => void sendQuestion()}
             placeholder={() => "围绕本书提问，或让 AI 画图解…"}
             busy={() => sending()}
             mode={() => aiChatMode()}
@@ -1781,14 +1806,122 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
               知识卡片 {cardsSlides().length > 0 ? `· ${cardIndex() + 1} / ${cardsSlides().length}` : ""}
             </Text>
             <SipButton
-              label={cardsSlides().length > 0 ? "重绘" : "生成卡片"}
+              label={
+                cardsSlides().length > 0
+                  ? activeBookTargetCount() !== loadedBookTargetCount()
+                    ? activeBookTargetCount() !== null
+                      ? `按 ${activeBookTargetCount()} 张重绘`
+                      : "按不限重绘"
+                    : "重绘"
+                  : activeBookTargetCount() !== null
+                    ? `生成 ${activeBookTargetCount()} 张卡片`
+                    : "生成卡片"
+              }
               loadingLabel="提炼中…"
               loading={() => cardsLoading()}
               icon={RefreshCw}
               size="xs"
-              variant={cardsSlides().length > 0 ? "ghost" : "primary"}
+              variant={
+                cardsSlides().length === 0 || activeBookTargetCount() !== loadedBookTargetCount()
+                  ? "primary"
+                  : "ghost"
+              }
               onPress={() => void handleGenerateBookCards(cardsSlides().length > 0)}
             />
+          </View>
+          <View class="gap-1.5">
+            <View class="flex-row flex-wrap items-center gap-1">
+              <Text class="text-[11px] text-muted-foreground mr-1">张数</Text>
+              {CARD_COUNT_PRESETS.map((opt) => {
+                const active = () =>
+                  !bookCustomCountOpen() && activeBookTargetCount() === opt.value;
+                return (
+                  <View
+                    testID={`book-card-count-${opt.id}`}
+                    onPress={() => {
+                      bookCustomCountOpen.set(false);
+                      bookCountOverride.set(opt.value);
+                    }}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-primary border border-transparent px-2 py-0.5 active:opacity-75"
+                        : "rounded-md border border-border bg-card hover:bg-accent px-2 py-0.5 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[10.5px] font-medium text-primary-foreground"
+                          : "text-[10.5px] text-muted-foreground"
+                      }
+                    >
+                      {opt.label}
+                    </Text>
+                  </View>
+                );
+              })}
+              <View
+                testID="book-card-count-custom"
+                onPress={() => {
+                  const cur = activeBookTargetCount();
+                  if (cur !== null) bookCustomCountInput.set(String(cur));
+                  bookCustomCountOpen.set(true);
+                }}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class={
+                  isBookCustomCountActive()
+                    ? "rounded-md bg-primary border border-transparent px-2 py-0.5 active:opacity-75"
+                    : "rounded-md border border-border bg-card hover:bg-accent px-2 py-0.5 active:opacity-75"
+                }
+              >
+                <Text
+                  class={
+                    isBookCustomCountActive()
+                      ? "text-[10.5px] font-medium text-primary-foreground"
+                      : "text-[10.5px] text-muted-foreground"
+                  }
+                >
+                  {activeBookTargetCount() !== null &&
+                  !isPresetCardCount(activeBookTargetCount())
+                    ? `${activeBookTargetCount()} 张`
+                    : "自定义"}
+                </Text>
+              </View>
+            </View>
+            <If when={isBookCustomCountActive()}>
+              <View class="flex-row items-center gap-1.5">
+                <View class="flex-1 rounded-lg border border-border bg-card px-2 py-1">
+                  <Input
+                    testID="book-card-count-input"
+                    value={bookCustomCountInput()}
+                    placeholder={`输入 ${CARD_COUNT_MIN}–${CARD_COUNT_MAX} 张`}
+                    onChange={(e) => bookCustomCountInput.set(e.value)}
+                    class="text-[11px] text-foreground"
+                  />
+                </View>
+                <SipButton
+                  label="确定"
+                  size="xs"
+                  variant="secondary"
+                  onPress={() => {
+                    const parsed = parseInt(bookCustomCountInput().trim(), 10);
+                    const clamped = Number.isFinite(parsed)
+                      ? normalizeCardTargetCount(parsed)
+                      : null;
+                    if (clamped === null) {
+                      notify(`请输入 ${CARD_COUNT_MIN} 到 ${CARD_COUNT_MAX} 之间的整数`, "error");
+                      return;
+                    }
+                    bookCustomCountInput.set(String(clamped));
+                    bookCustomCountOpen.set(false);
+                    bookCountOverride.set(clamped);
+                  }}
+                />
+              </View>
+            </If>
           </View>
           <If when={cardsSlides().length === 0 && !cardsLoading()}>
             <View class="rounded-xl border border-border bg-card p-4 gap-1.5">

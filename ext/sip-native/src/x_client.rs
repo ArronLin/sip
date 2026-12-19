@@ -88,7 +88,10 @@ static SERIAL_PACE_LOCK: Lazy<tokio::sync::Mutex<Option<Instant>>> =
 /// Parses either a full browser Cookie string (`auth_token=...; ct0=...`),
 /// `auth_token=...` lines, or a raw 40-char hex `auth_token`.
 pub fn parse_x_cookie(raw: &str) -> Option<ParsedXCookie> {
-    let trimmed = raw.trim();
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("cookie:") {
+        trimmed = trimmed[7..].trim();
+    }
     if trimmed.is_empty() {
         return None;
     }
@@ -3482,6 +3485,18 @@ mod tests {
         let bare = parse_x_cookie("abc12345678901234567890").unwrap();
         assert_eq!(bare.auth_token, "abc12345678901234567890");
         assert_eq!(bare.ct0, None);
+
+        let header = parse_x_cookie("Cookie: guest_id=v1; auth_token=hdr12345678901234567890; ct0=csrf_hdr").unwrap();
+        assert_eq!(header.auth_token, "hdr12345678901234567890");
+        assert_eq!(header.ct0.as_deref(), Some("csrf_hdr"));
+
+        let header_lower = parse_x_cookie("cookie: auth_token=low12345678901234567890").unwrap();
+        assert_eq!(header_lower.auth_token, "low12345678901234567890");
+        assert_eq!(header_lower.ct0, None);
+
+        assert_eq!(parse_x_cookie(""), None);
+        assert_eq!(parse_x_cookie("not a cookie"), None);
+        assert_eq!(parse_x_cookie("guest_id=v1; lang=zh"), None);
     }
 
     #[test]

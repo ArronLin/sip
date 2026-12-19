@@ -207,6 +207,7 @@ pub fn handle_mcp_jsonrpc_with_scope(state: &SipState, req: &Value, allow_write:
                         "id": id,
                         "result": {
                             "content": [{ "type": "text", "text": text }],
+                            "structuredContent": data,
                             "isError": false
                         }
                     })
@@ -522,13 +523,55 @@ async fn handle_mcp_conn(
         return Ok(());
     }
 
-    if method == "POST" && path_only == "/api/clip/ingest" {
+    if method == "POST" && (path_only == "/api/clip/ingest" || path_only == "/api/clip/html") {
         let body_bytes = &buf[he..buf.len().min(he + content_len)];
         let (status, reply) = match serde_json::from_slice::<Value>(body_bytes) {
-            Ok(v) => match crate::web_clipper::ingest_clipped_document(&state, &v).await {
-                Ok(res) => ("200 OK", res),
-                Err(e) => ("400 Bad Request", json!({ "ok": false, "error": e.to_string() })),
-            },
+            Ok(mut v) => {
+                // If extension sent raw rendered DOM `html` without pre-extracted `markdown`,
+                // run Sip's unified extractor in one place so extraction fixes land once.
+                let has_md = v
+                    .get("markdown")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                let raw_html = v
+                    .get("html")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_default();
+                let url_str = v
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_default();
+                if !has_md && !raw_html.trim().is_empty() && !url_str.trim().is_empty() {
+                    match crate::readability::extract_from_html(&raw_html, &url_str) {
+                        Ok(ext) => {
+                            if let Some(obj) = v.as_object_mut() {
+                                obj.entry("title".to_string()).or_insert_with(|| json!(ext.title));
+                                obj.insert("markdown".to_string(), json!(ext.content_markdown));
+                                obj.entry("author".to_string()).or_insert_with(|| json!(ext.byline));
+                                obj.entry("siteName".to_string()).or_insert_with(|| json!(ext.site_name));
+                                obj.entry("excerpt".to_string()).or_insert_with(|| json!(ext.excerpt));
+                            }
+                        }
+                        Err(e) => {
+                            write_json_response(
+                                &mut stream,
+                                "400 Bad Request",
+                                cors_origin,
+                                &json!({ "ok": false, "error": e.to_string() }),
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                    }
+                }
+                match crate::web_clipper::ingest_clipped_document(&state, &v).await {
+                    Ok(res) => ("200 OK", res),
+                    Err(e) => ("400 Bad Request", json!({ "ok": false, "error": e.to_string() })),
+                }
+            }
             Err(e) => ("400 Bad Request", json!({ "ok": false, "error": format!("JSON 解析失败：{e}") })),
         };
         write_json_response(&mut stream, status, cors_origin, &reply).await?;
@@ -647,6 +690,8 @@ fn published_tools_match_available_features() {
         "sip_add_highlight",
         "sip_add_rss_subscription",
         "sip_add_vocab",
+        "sip_save_url",
+        "sip_send_feedback",
         "sip_trigger_sync",
         "sip_run_diagnostics",
     ]);

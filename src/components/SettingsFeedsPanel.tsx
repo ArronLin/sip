@@ -28,6 +28,7 @@ import {
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
 import { SubscriptionManager } from "./SubscriptionManager";
+import { SettingsLibraryTransferCard } from "./SettingsLibraryTransferCard";
 
 const panel = "gap-3 rounded-2xl p-5 border border-border bg-card";
 
@@ -266,6 +267,8 @@ export function SettingsFeedsSection() {
           </View>
         </If>
       </View>
+
+      <SettingsLibraryTransferCard />
     </View>
   );
 }

@@ -1,14 +1,21 @@
 /**
- * [INPUT]: depends on nsh primitives (cleanup, effect, signal, Text, View, WebView, type WebViewRef), sipApi, appStore (notify), MAC_SAFARI_UA, Icons, SipButton, SipDialog
- * [OUTPUT]: exports YouTubeLoginDialog (shared in-app WKWebView Google/YouTube sign-in modal), openYouTubeLogin, youtubeSignedIn, and refreshYouTubeAuthStatus
+ * [INPUT]: depends on nsh primitives (cleanup, effect, signal, Text, View, WebView, type WebViewRef), sipApi, appStore (notify), socialMeta (MAC_SAFARI_UA, isMacPlatform, isWindowsPlatform, isBenignWebViewError, formatLoginLoadError), Icons, SipSpinner, SipButton, SipDialog
+ * [OUTPUT]: exports YouTubeLoginDialog (shared in-app WKWebView on macOS / popup-capable WebView2 native window on Windows Google/YouTube sign-in modal), openYouTubeLogin, youtubeSignedIn, and refreshYouTubeAuthStatus
  * [POS]: Shared YouTube authentication dialog mounted in SipShell and invoked by SettingsGeneralSection and MediaWorkspace when YouTube bot-check requires login
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { cleanup, effect, signal, Text, View, WebView, type WebViewRef } from "nsh";
 import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
-import { MAC_SAFARI_UA } from "../utils/socialMeta";
+import {
+  formatLoginLoadError,
+  isBenignWebViewError,
+  isMacPlatform,
+  isWindowsPlatform,
+  MAC_SAFARI_UA,
+} from "../utils/socialMeta";
 import { RefreshCw } from "./Icons";
+import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
 
@@ -39,14 +46,37 @@ export function openYouTubeLogin(onSuccess?: () => void | Promise<void>) {
 export function closeYouTubeLogin() {
   loginOpen.set(false);
   onSuccessCallback = null;
+  if (isWindowsPlatform()) {
+    void sipApi.closeNativeSocialLogin().catch(() => {});
+  }
 }
 
 export function YouTubeLoginDialog() {
+  const isMac = isMacPlatform();
+  const isWindows = isWindowsPlatform();
   const checking = signal(false);
+  const nativeWindowActive = signal(false);
   const statusText = signal("登录完成后会自动检测并关闭窗口");
   const loadError = signal<string | null>(null);
+  const webViewUserAgent = isMac ? MAC_SAFARI_UA : undefined;
   let webViewRef: WebViewRef | null = null;
   let capturedOnce = false;
+
+  async function launchNativeWindow() {
+    loadError.set(null);
+    try {
+      const res = await sipApi.openNativeSocialLogin(YT_SIGN_IN_URL, "登录 YouTube / Google 账号");
+      if (res.ok) {
+        nativeWindowActive.set(true);
+        statusText.set("已在独立窗口打开 YouTube 登录页，完成后自动检测并关闭");
+        return;
+      }
+    } catch {
+      // Fallback handled below
+    }
+    nativeWindowActive.set(false);
+    loadError.set("未检测到可用的 WebView2 运行时");
+  }
 
   async function checkLogin(manual: boolean) {
     if (!loginOpen() || capturedOnce || checking()) return;
@@ -81,6 +111,7 @@ export function YouTubeLoginDialog() {
     const open = loginOpen();
     if (!open) {
       capturedOnce = false;
+      nativeWindowActive.set(false);
       loadError.set(null);
       statusText.set("登录完成后会自动检测并关闭窗口");
       return;
@@ -88,6 +119,9 @@ export function YouTubeLoginDialog() {
     capturedOnce = false;
     loadError.set(null);
     statusText.set("登录完成后会自动检测并关闭窗口");
+    if (isWindows) {
+      void launchNativeWindow();
+    }
     const timer = setInterval(() => {
       void checkLogin(false);
     }, 2000);
@@ -112,10 +146,14 @@ export function YouTubeLoginDialog() {
                 size="xs"
                 variant="secondary"
                 icon={RefreshCw}
-                label="刷新"
+                label={isWindows ? "重新打开窗口" : "刷新"}
                 onPress={() => {
                   loadError.set(null);
-                  webViewRef?.reload();
+                  if (isWindows) {
+                    void launchNativeWindow();
+                  } else {
+                    webViewRef?.reload();
+                  }
                 }}
               />
               <Text class="text-[11.5px] text-muted-foreground line-clamp-1">
@@ -146,29 +184,66 @@ export function YouTubeLoginDialog() {
           <If when={Boolean(loadError())}>
             <View class="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/30 border-b border-rose-200/70 dark:border-rose-800/50">
               <Text class="text-[12px] text-rose-700 dark:text-rose-300">
-                {`页面加载受阻（${loadError()}），请检查网络或代理后点击左下角「刷新」。`}
+                {formatLoginLoadError(loadError(), "YouTube")}
               </Text>
             </View>
           </If>
           <View class="flex-1 w-full bg-white dark:bg-[#141311]">
-            <WebView
-              ref={(el) => {
-                webViewRef = el;
-              }}
-              src={YT_SIGN_IN_URL}
-              userAgent={MAC_SAFARI_UA}
-              class="flex-1 w-full h-full"
-              onLoad={() => {
-                loadError.set(null);
-                void checkLogin(false);
-              }}
-              onNavigationStateChange={() => {
-                void checkLogin(false);
-              }}
-              onError={(e) => {
-                loadError.set(e.message || "网络错误");
-              }}
-            />
+            <If
+              when={!isWindows}
+              else={
+                <View class="flex-1 items-center justify-center px-10 gap-4">
+                  <If when={nativeWindowActive()}>
+                    <SipSpinner size={22} />
+                  </If>
+                  <Text class="text-[15px] font-semibold text-foreground text-center">
+                    已在独立窗口打开 YouTube 登录页
+                  </Text>
+                  <Text class="text-[12.5px] text-muted-foreground text-center leading-relaxed">
+                    独立窗口自动复用 Sip 生效代理，支持 Google 授权并共享 X / Reddit / TED 登录态。完成后 Sip 会自动检测并关闭窗口。
+                  </Text>
+                  <View class="flex-row items-center gap-2.5 pt-1">
+                    <SipButton
+                      size="sm"
+                      variant="secondary"
+                      label="重新唤起登录窗口"
+                      onPress={() => void launchNativeWindow()}
+                    />
+                    <SipButton
+                      size="sm"
+                      variant="primary"
+                      label="我已登录，立即检测"
+                      loadingLabel="检测中…"
+                      loading={checking}
+                      onPress={() => void checkLogin(true)}
+                    />
+                  </View>
+                </View>
+              }
+            >
+              <WebView
+                ref={(el) => {
+                  webViewRef = el;
+                }}
+                src={YT_SIGN_IN_URL}
+                userAgent={webViewUserAgent}
+                class="flex-1 w-full h-full"
+                onLoadStart={() => {
+                  loadError.set(null);
+                }}
+                onLoad={() => {
+                  loadError.set(null);
+                  void checkLogin(false);
+                }}
+                onNavigationStateChange={() => {
+                  void checkLogin(false);
+                }}
+                onError={(e) => {
+                  if (isBenignWebViewError(e.message, e.code)) return;
+                  loadError.set(e.message || "网络错误");
+                }}
+              />
+            </If>
           </View>
         </SipDialog>
       )}

@@ -1,7 +1,7 @@
 /**
- * [INPUT]: depends on src/macos_cookies.m C ABI on macOS and serde/serde_json
- * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, fetch_page_via_wkwebview, open/close/is_open native login window helpers, extract_platform_cookie (X/Weibo/Jike/Zhihu/Xiaohongshu/Bilibili/Wechat/Reddit), cookie_header_for_host & TED session helpers (extract_ted_cookie_header, ted_cookie_fingerprint), Bilibili session helpers, and YouTube WebKit session bridge
- * [POS]: Native WebKit cookie bridge in ext/sip-native powering one-click in-app X/Weibo/Jike/Zhihu/Xiaohongshu/Wechat/Reddit/YouTube/Bilibili/TED login without DevTools or Keychain prompts
+ * [INPUT]: depends on src/macos_cookies.m C ABI on macOS, src/windows_cookies.rs (WebView2) on Windows, and serde/serde_json
+ * [OUTPUT]: exports read_all_wk_cookies, clear_platform_wk_cookies, fetch_page_via_wkwebview, open/close/is_open/last_error/current_url native login window helpers, supports_native_cookie_capture, format_chromium_proxy_arg, extract_wechat_token_from_url, extract_platform_cookie (X/Weibo/Jike/Zhihu/Xiaohongshu/Bilibili/Wechat/Reddit), cookie_header_for_host & TED session helpers (extract_ted_cookie_header, ted_cookie_fingerprint), Bilibili session helpers, and YouTube WebKit session bridge
+ * [POS]: Native cross-platform WebView cookie bridge in ext/sip-native (WKWebView on macOS, WebView2 on Windows) powering one-click in-app X/Weibo/Jike/Zhihu/Xiaohongshu/Wechat/Reddit/YouTube/Bilibili/TED login without DevTools or Keychain prompts
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use serde::Deserialize;
@@ -48,6 +48,7 @@ mod ffi {
         fn sip_open_native_login_window(url_cstr: *const c_char, title_cstr: *const c_char) -> c_int;
         fn sip_close_native_login_window();
         fn sip_native_login_window_is_open() -> c_int;
+        fn sip_native_login_last_error() -> *mut c_char;
         fn sip_free_cstr(ptr: *mut c_char);
     }
 
@@ -128,9 +129,66 @@ mod ffi {
     pub fn is_native_login_window_open() -> bool {
         unsafe { sip_native_login_window_is_open() != 0 }
     }
+
+    pub fn native_login_last_error() -> Option<String> {
+        unsafe {
+            let ptr = sip_native_login_last_error();
+            if ptr.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            sip_free_cstr(ptr);
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+    }
+
+    pub fn native_login_current_url() -> Option<String> {
+        None
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod ffi {
+    pub fn read_json() -> String {
+        crate::windows_cookies::read_cookies_json()
+    }
+    pub fn clear_domains(csv: &str) -> i32 {
+        crate::windows_cookies::clear_domains(csv)
+    }
+    pub fn fetch_page_json(_url: &str, _js_expr: &str, _timeout_ms: i32) -> Option<String> {
+        None
+    }
+    pub fn fetch_page_with_script(
+        _url: &str,
+        _bootstrap_js: &str,
+        _js_expr: &str,
+        _timeout_ms: i32,
+    ) -> Option<String> {
+        None
+    }
+    pub fn open_native_login_window(url: &str, title: &str) -> bool {
+        crate::windows_cookies::open_native_login_window(url, title)
+    }
+    pub fn close_native_login_window() {
+        crate::windows_cookies::close_native_login_window();
+    }
+    pub fn is_native_login_window_open() -> bool {
+        crate::windows_cookies::is_native_login_window_open()
+    }
+    pub fn native_login_last_error() -> Option<String> {
+        crate::windows_cookies::native_login_last_error()
+    }
+    pub fn native_login_current_url() -> Option<String> {
+        crate::windows_cookies::native_login_current_url()
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod ffi {
     pub fn read_json() -> String {
         "[]".to_string()
@@ -156,6 +214,60 @@ mod ffi {
     pub fn is_native_login_window_open() -> bool {
         false
     }
+    pub fn native_login_last_error() -> Option<String> {
+        None
+    }
+    pub fn native_login_current_url() -> Option<String> {
+        None
+    }
+}
+
+pub fn supports_native_cookie_capture() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+pub fn native_login_last_error() -> Option<String> {
+    ffi::native_login_last_error()
+}
+
+pub fn native_login_current_url() -> Option<String> {
+    ffi::native_login_current_url()
+}
+
+/// Formats an active proxy URL into a safe Chromium `--proxy-server="..."` argument for WebView2.
+/// Rewrites `socks5h://`/`socks4a://` to Chromium's `socks5://`/`socks4://` and rejects flag injection chars.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn format_chromium_proxy_arg(raw_proxy: &str) -> Option<String> {
+    let trimmed = raw_proxy.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().any(|c| {
+        c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | ';')
+    }) {
+        return None;
+    }
+    let normalized = if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("socks5h://") {
+        format!("socks5://{}", &trimmed[10..])
+    } else if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("socks4a://") {
+        format!("socks4://{}", &trimmed[10..])
+    } else {
+        trimmed.to_string()
+    };
+    Some(format!("--proxy-server=\"{normalized}\""))
+}
+
+/// Extracts the numeric `token` parameter from a logged-in `mp.weixin.qq.com` URL.
+pub fn extract_wechat_token_from_url(url: &str) -> Option<String> {
+    let query = url.split_once('?')?.1.split('#').next()?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "token" && v.len() >= 5 && v.len() <= 20 && v.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
 }
 
 pub fn open_native_login_window(url: &str, title: &str) -> bool {
@@ -930,5 +1042,40 @@ mod tests {
         assert!(!hdr.contains("__Host-csrf="));
         assert!(!hdr.contains("expired_tok="));
         assert!(!hdr.contains("SID=google_sid"));
+    }
+
+    #[test]
+    fn formats_chromium_proxy_arg_and_rejects_injection() {
+        assert_eq!(format_chromium_proxy_arg(""), None);
+        assert_eq!(format_chromium_proxy_arg("   "), None);
+        assert_eq!(
+            format_chromium_proxy_arg("http://127.0.0.1:7897"),
+            Some("--proxy-server=\"http://127.0.0.1:7897\"".to_string())
+        );
+        assert_eq!(
+            format_chromium_proxy_arg("socks5h://127.0.0.1:1080"),
+            Some("--proxy-server=\"socks5://127.0.0.1:1080\"".to_string())
+        );
+        assert_eq!(
+            format_chromium_proxy_arg("SOCKS4A://127.0.0.1:1081"),
+            Some("--proxy-server=\"socks4://127.0.0.1:1081\"".to_string())
+        );
+        assert_eq!(format_chromium_proxy_arg("http://127.0.0.1:7897 --disable-gpu"), None);
+        assert_eq!(format_chromium_proxy_arg("http://127.0.0.1:7897\";evil"), None);
+    }
+
+    #[test]
+    fn extracts_wechat_token_from_url() {
+        assert_eq!(
+            extract_wechat_token_from_url("https://mp.weixin.qq.com/cgi-bin/home?t=home/index&lang=zh_CN&token=123456789"),
+            Some("123456789".to_string())
+        );
+        assert_eq!(
+            extract_wechat_token_from_url("https://mp.weixin.qq.com/cgi-bin/home?token=987654#top"),
+            Some("987654".to_string())
+        );
+        assert_eq!(extract_wechat_token_from_url("https://mp.weixin.qq.com/"), None);
+        assert_eq!(extract_wechat_token_from_url("https://mp.weixin.qq.com/?token=123"), None);
+        assert_eq!(extract_wechat_token_from_url("https://mp.weixin.qq.com/?token=abc12345"), None);
     }
 }

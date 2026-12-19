@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SelectionSettings 配置常用、更多和隐藏。ArtRatio/ArtToggle 配置金句海报。FontChipStrip/EnglishFontChipStrip/EnglishSizeOffsetControl 提供中英阅读字体与英文字号偏移切换。depends on nsh primitives (signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, Icons, SipButton
- * [OUTPUT]: exports SettingsReadingSection unifying Typography & Layout (including ebook top-bar reading timer visibility toggle), Bilingual & Selection Translation Defaults, Selection Toolbar, and Poster/Card Export Directories
+ * [OUTPUT]: exports SettingsReadingSection unifying Typography & Layout (including ebook top-bar reading timer visibility toggle), Bilingual & Selection Translation Defaults, Selection Toolbar, and Poster/Card Export Directories (including default card ratio, target count, and brand)
  * [POS]: Mounted as Settings › 阅读、双语与输出 inside SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -26,7 +26,15 @@ import {
   resolveEnglishFontSize,
   resolveFontFamily,
 } from "../utils/fonts";
-import { ArtRatio, ArtToggle } from "./ArtControls";
+import {
+  ArtRatio,
+  ArtToggle,
+  CARD_COUNT_MAX,
+  CARD_COUNT_MIN,
+  CARD_COUNT_PRESETS,
+  isPresetCardCount,
+  normalizeCardTargetCount,
+} from "./ArtControls";
 import {
   DEFAULT_GLOBAL_CLIP_SHORTCUT,
   GLOBAL_CLIP_SHORTCUT_PRESETS,
@@ -57,6 +65,19 @@ export function SettingsReadingSection() {
   const ratio = signal(cfg?.posterRatio || "3:4");
   const cardAspectRatio = computed<"3:4" | "4:5" | "1:1" | "16:9" | "9:16">(
     () => sipSettings().cardAspectRatio ?? "3:4"
+  );
+  const cardTargetCount = computed<number | null>(() =>
+    normalizeCardTargetCount(sipSettings().cardTargetCount)
+  );
+  const customCountOpen = signal(false);
+  const customCountInput = signal(
+    (() => {
+      const n = normalizeCardTargetCount(cfg?.cardTargetCount ?? sipSettings().cardTargetCount);
+      return n !== null ? String(n) : "";
+    })()
+  );
+  const isCustomCountActive = computed(
+    () => customCountOpen() || (cardTargetCount() !== null && !isPresetCardCount(cardTargetCount()))
   );
   const cardBrandMode = computed<"auto" | "custom" | "hidden">(
     () => sipSettings().cardBrandMode ?? "auto"
@@ -758,6 +779,108 @@ export function SettingsReadingSection() {
               );
             })}
           </View>
+        </View>
+
+        <View class="gap-2 pt-2 border-t border-border">
+          <View class="flex-row flex-wrap items-center justify-between gap-3">
+            <Text class="text-[12.5px] text-muted-foreground">知识卡片默认张数</Text>
+            <View class="flex-row flex-wrap items-center gap-1">
+              {CARD_COUNT_PRESETS.map((opt) => {
+                const active = () => !customCountOpen() && cardTargetCount() === opt.value;
+                return (
+                  <View
+                    testID={`settings-card-count-${opt.id}`}
+                    onPress={() => {
+                      customCountOpen.set(false);
+                      void updateSipTypography({ cardTargetCount: opt.value });
+                    }}
+                    role="button"
+                    style={{ cursor: "pointer" }}
+                    class={
+                      active()
+                        ? "rounded-md bg-primary border border-transparent px-2.5 py-1 active:opacity-75"
+                        : "rounded-md border border-border bg-sidebar hover:bg-accent px-2.5 py-1 active:opacity-75"
+                    }
+                  >
+                    <Text
+                      class={
+                        active()
+                          ? "text-[11px] font-medium text-primary-foreground"
+                          : "text-[11px] text-muted-foreground"
+                      }
+                    >
+                      {opt.label}
+                    </Text>
+                  </View>
+                );
+              })}
+              <View
+                testID="settings-card-count-custom"
+                onPress={() => {
+                  const cur = cardTargetCount();
+                  if (cur !== null) customCountInput.set(String(cur));
+                  customCountOpen.set(true);
+                }}
+                role="button"
+                style={{ cursor: "pointer" }}
+                class={
+                  isCustomCountActive()
+                    ? "rounded-md bg-primary border border-transparent px-2.5 py-1 active:opacity-75"
+                    : "rounded-md border border-border bg-sidebar hover:bg-accent px-2.5 py-1 active:opacity-75"
+                }
+              >
+                <Text
+                  class={
+                    isCustomCountActive()
+                      ? "text-[11px] font-medium text-primary-foreground"
+                      : "text-[11px] text-muted-foreground"
+                  }
+                >
+                  {cardTargetCount() !== null && !isPresetCardCount(cardTargetCount())
+                    ? `${cardTargetCount()} 张`
+                    : "自定义"}
+                </Text>
+              </View>
+            </View>
+          </View>
+          <If when={isCustomCountActive()}>
+            <View class="flex-row items-center gap-2">
+              <View class="flex-1 rounded-xl border border-border bg-sidebar px-3 py-1.5">
+                <Input
+                  testID="settings-card-count-input"
+                  value={customCountInput()}
+                  placeholder={`输入 ${CARD_COUNT_MIN}–${CARD_COUNT_MAX} 张（如 8）`}
+                  onChange={(e) => customCountInput.set(e.value)}
+                  class="text-[12px] text-foreground"
+                />
+              </View>
+              <SipButton
+                label="应用"
+                size="xs"
+                variant="secondary"
+                onPress={async () => {
+                  const parsed = parseInt(customCountInput().trim(), 10);
+                  if (!Number.isFinite(parsed)) {
+                    notify(`请输入 ${CARD_COUNT_MIN} 到 ${CARD_COUNT_MAX} 之间的整数`, "error");
+                    return;
+                  }
+                  const clamped = normalizeCardTargetCount(parsed);
+                  if (clamped === null) {
+                    notify(`请输入 ${CARD_COUNT_MIN} 到 ${CARD_COUNT_MAX} 之间的整数`, "error");
+                    return;
+                  }
+                  customCountInput.set(String(clamped));
+                  customCountOpen.set(false);
+                  try {
+                    await updateSipTypography({ cardTargetCount: clamped });
+                    notify(`已将卡片默认张数设为 ${clamped} 张`);
+                  } catch (e) {
+                    notify(`保存失败：${String(e)}`, "error");
+                  }
+                }}
+              />
+            </View>
+          </If>
         </View>
 
         <View class="gap-2">

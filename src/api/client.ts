@@ -767,7 +767,8 @@ export const sipApi = {
     model?: string,
     fast = false,
     cacheOnly = false,
-    streamKey?: string
+    streamKey?: string,
+    targetCount?: number | null
   ) =>
     rpc<{
       slides: {
@@ -785,6 +786,7 @@ export const sipApi = {
       source: string;
       aiWarning?: string | null;
       notGenerated?: boolean;
+      targetCount?: number | null;
       themes: { id: string; name: string; tag: string; bg: string; accent: string; dark: boolean }[];
     }>("/media/xhs-generate", {
       id,
@@ -794,6 +796,7 @@ export const sipApi = {
       fast,
       cacheOnly,
       ...(streamKey ? { streamKey } : {}),
+      ...(targetCount !== undefined ? { targetCount } : {}),
     }),
 
   generateArticleXhsSlides: (
@@ -804,7 +807,8 @@ export const sipApi = {
     fast = false,
     cacheOnly = false,
     article?: RssArticle,
-    streamKey?: string
+    streamKey?: string,
+    targetCount?: number | null
   ) =>
     rpc<{
       slides: {
@@ -822,6 +826,7 @@ export const sipApi = {
       source: string;
       aiWarning?: string | null;
       notGenerated?: boolean;
+      targetCount?: number | null;
       themes: { id: string; name: string; tag: string; bg: string; accent: string; dark: boolean }[];
     }>("/rss/xhs-generate", {
       id,
@@ -832,6 +837,7 @@ export const sipApi = {
       cacheOnly,
       ...(article ? { article } : {}),
       ...(streamKey ? { streamKey } : {}),
+      ...(targetCount !== undefined ? { targetCount } : {}),
     }),
 
   renderXhsSlides: (opts: {
@@ -1360,6 +1366,7 @@ export const sipApi = {
     providerId?: string;
     model?: string;
     streamKey?: string;
+    targetCount?: number | null;
   }) =>
     rpc<{
       slides: { kind: string; kicker: string; title: string; subtitle: string; body: string; bullets: string[]; quote: string; imageUrl?: string }[];
@@ -1367,6 +1374,7 @@ export const sipApi = {
       episodeTitle: string;
       source: string;
       aiWarning?: string | null;
+      targetCount?: number | null;
       themes: { id: string; name: string; accent: string }[];
     }>("/books/xhs-generate", payload),
 
@@ -1798,7 +1806,22 @@ export const sipApi = {
     rpc<ArticleArchiveStatus>("/article/archive/status", { id }),
 
   getAmbientConnections: (params: { articleId?: string; text?: string; limit?: number }) =>
-    rpc<{ connections: AmbientConnection[] }>("/knowledge/ambient", params),
+    rpc<{
+      connections: AmbientConnection[];
+      engine?: "cache" | "ai" | "local";
+      cached?: boolean;
+      aiReady?: boolean;
+    }>("/knowledge/ambient", params),
+
+  refineAmbientConnections: (params: { articleId: string; limit?: number; force?: boolean }) =>
+    rpc<{
+      connections: AmbientConnection[];
+      engine?: "cache" | "ai" | "local";
+      cached?: boolean;
+    }>("/knowledge/ambient/refine", params),
+
+  dismissAmbientConnection: (params: { articleId: string; targetKey: string }) =>
+    rpc<{ ok: boolean }>("/knowledge/ambient/dismiss", params),
 
   hybridSearchKnowledge: (params: { query: string; sourceTypes?: string[]; limit?: number }) =>
     rpc<{ hits: BrainSearchHit[]; total: number }>("/knowledge/search", params),
@@ -1928,7 +1951,13 @@ export const sipApi = {
     platform: "x" | "weibo" | "jike" | "zhihu" | "xiaohongshu" | "wechat" | "reddit",
     token?: string,
   ) =>
-    rpc<{ captured: boolean; config: SocialConfigStatus }>("/social/capture-cookie", {
+    rpc<{
+      captured: boolean;
+      config: SocialConfigStatus;
+      supported?: boolean;
+      nativeWindowOpen?: boolean;
+      nativeError?: string | null;
+    }>("/social/capture-cookie", {
       platform,
       token,
     }),
@@ -2143,4 +2172,94 @@ export const sipApi = {
     rpc<{ name: string; installed: boolean; bytes: number; sha256: string; path: string }>(
       "/pdf/layout-model/ensure"
     ),
+
+  // ── Article & Media Collection EPUB 3 Studio & Kindle Push ────────────────
+  exportArticlesEpub: (opts: {
+    items?: Array<{ kind: "article" | "episode"; id: string }>;
+    articleIds?: string[];
+    title: string;
+    author?: string;
+    coverTheme?: "paper" | "ink" | "terracotta" | "indigo";
+    contentMode?: "bilingual" | "translation" | "rewrite" | "original";
+    bilingualOrder?: "orig-first" | "zh-first";
+    fetchFulltext?: boolean;
+    includeHighlights?: boolean;
+    includeTranscript?: boolean;
+    addToBookshelf?: boolean;
+    outputDir?: string;
+  }) =>
+    rpc<{
+      ok: boolean;
+      path: string;
+      fileName: string;
+      title: string;
+      author: string;
+      articleCount: number;
+      imageCount: number;
+      bytes: number;
+      bookId?: string | null;
+    }>("/export/articles-epub", opts),
+
+  sendArticlesEpubToKindle: (opts: {
+    epubPath?: string;
+    items?: Array<{ kind: "article" | "episode"; id: string }>;
+    articleIds?: string[];
+    title?: string;
+    author?: string;
+    coverTheme?: "paper" | "ink" | "terracotta" | "indigo";
+    contentMode?: "bilingual" | "translation" | "rewrite" | "original";
+    bilingualOrder?: "orig-first" | "zh-first";
+    fetchFulltext?: boolean;
+    includeHighlights?: boolean;
+    includeTranscript?: boolean;
+  }) =>
+    rpc<{
+      ok: boolean;
+      mode: string;
+      converted: boolean;
+      fileName: string;
+      scanRequested?: boolean;
+      articleCount?: number;
+      bytes?: number;
+    }>("/kindle/send-articles-epub", opts),
+
+  // ── Universal Read-It-Later Importer & Full-Library Sovereign ZIP Export ─
+  previewLibraryImport: (payload: { path?: string; fileName?: string; base64?: string }) =>
+    rpc<{
+      ok: boolean;
+      fileName: string;
+      format: string;
+      formatLabel: string;
+      estimatedArticles: number;
+      estimatedHighlights: number;
+      sampleTitles: string[];
+    }>("/library/import/preview", payload),
+
+  runLibraryImport: (payload: { path?: string; fileName?: string; base64?: string }) =>
+    rpc<{
+      ok: boolean;
+      format: string;
+      formatLabel: string;
+      articlesAdded: number;
+      articlesSkipped: number;
+      highlightsAdded: number;
+      highlightsSkipped: number;
+      matchedBooks: string[];
+      matchedArticles: string[];
+    }>("/library/import/run", payload),
+
+  exportFullLibraryZip: (opts?: { outputDir?: string; includeOfflineHtml?: boolean }) =>
+    rpc<{
+      ok: boolean;
+      path: string;
+      fileName: string;
+      bytes: number;
+      articlesCount: number;
+      highlightsCount: number;
+      booksCount: number;
+      htmlCount: number;
+    }>("/library/export/zip", opts ?? {}),
+
+  revealPath: (path: string) =>
+    rpc<{ ok: boolean; path: string }>("/system/reveal-path", { path }),
 };

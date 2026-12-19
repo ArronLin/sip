@@ -83,8 +83,21 @@ import {
 import { PlatformIcon } from "./PlatformIcon";
 import { SocialAvatar } from "./SocialAvatar";
 import { SipTooltip } from "./SipTooltip";
+import { EpubMakerDialog } from "./EpubMakerDialog";
+import {
+  addEpubBasketItems,
+  clearEpubBasket,
+  epubBasketItems,
+  epubSelectMode,
+  exitEpubSelectMode,
+  isInEpubBasket,
+  openEpubMakerDialog,
+  startEpubSelectMode,
+  toggleEpubBasketItem,
+} from "../store/epubBasket";
 import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import {
+  BookOpen,
   Bookmark,
   Check,
   CheckCircle2,
@@ -780,6 +793,19 @@ export function StreamList() {
                 <View
                   onPress={() => {
                     menuOpen.set(false);
+                    startEpubSelectMode();
+                  }}
+                  testID="stream-make-epub"
+                  role="button"
+                  style={{ cursor: "pointer" }}
+                  class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent active:opacity-75"
+                >
+                  <Ico icon={BookOpen} size={13} class="text-muted-foreground" />
+                  <Text class="text-[12px] text-foreground">制作电子书（EPUB）…</Text>
+                </View>
+                <View
+                  onPress={() => {
+                    menuOpen.set(false);
                     openDiscoverPage(isSocial() ? "social" : undefined);
                   }}
                   role="button"
@@ -1227,6 +1253,83 @@ export function StreamList() {
         </If>
       </View>
 
+      {/* Cross-Channel & Cross-Modality EPUB Curation Basket Bar */}
+      <If when={epubSelectMode()}>
+        <View
+          testID="epub-basket-bar"
+          class="bg-muted/85 border-b border-border px-3 py-2 gap-1.5"
+        >
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+              <Ico icon={BookOpen} size={13} class={SIP_ACCENT.icon} />
+              <Text class="text-[12px] font-semibold text-foreground">
+                制书篮 · 已选 {epubBasketItems().length} 篇
+              </Text>
+              <Text class="text-[10.5px] text-muted-foreground line-clamp-1">
+                可切其他栏目继续加选
+              </Text>
+            </View>
+            <SipButton
+              size="xs"
+              variant="primary"
+              label={() => `制作电子书 (${epubBasketItems().length})`}
+              disabled={() => epubBasketItems().length === 0}
+              onPress={openEpubMakerDialog}
+            />
+          </View>
+          <View class="flex-row items-center gap-1.5 flex-wrap">
+            <SipButton
+              size="xs"
+              variant="secondary"
+              label="全选本栏"
+              onPress={() => {
+                if (isMedia()) {
+                  const eligible = filteredEpisodes().filter((e) => e.deep || e.hasTranscript);
+                  if (eligible.length === 0) {
+                    notify("当前栏目暂无已转写或已精读的音视频");
+                    return;
+                  }
+                  addEpubBasketItems(
+                    eligible.map((e) => ({
+                      kind: "episode" as const,
+                      id: e.id,
+                      title: e.title,
+                      sourceName: e.showTitle || "播客与视频",
+                      publishedTs: (e.published || 0) * 1000,
+                      badge: e.deep ? "精读" : "字幕",
+                    }))
+                  );
+                } else {
+                  addEpubBasketItems(
+                    visibleArticles().map((a) => ({
+                      kind: "article" as const,
+                      id: a.id,
+                      title: a.titleZh || a.title,
+                      sourceName: a.sourceName || "文章",
+                      publishedTs: a.publishedTs || 0,
+                      badge: "文章",
+                    }))
+                  );
+                }
+              }}
+            />
+            <SipButton
+              size="xs"
+              variant="ghost"
+              label="清空"
+              disabled={() => epubBasketItems().length === 0}
+              onPress={clearEpubBasket}
+            />
+            <SipButton
+              size="xs"
+              variant="ghost"
+              label="退出"
+              onPress={exitEpubSelectMode}
+            />
+          </View>
+        </View>
+      </If>
+
       {/* Error Strip */}
       <If when={streamError()}>
         {(err) => (
@@ -1416,14 +1519,43 @@ export function StreamList() {
                     }, 800);
                     cleanup(() => clearTimeout(timer));
                   });
+                  const inBasket = () => epubSelectMode() && isInEpubBasket("article", item().id);
                   return (
                     <View class="px-2 py-0.5">
                       <View
-                        onPress={() => void openArticle(item().id)}
+                        onPress={() => {
+                          if (epubSelectMode()) {
+                            const art = item();
+                            toggleEpubBasketItem({
+                              kind: "article",
+                              id: art.id,
+                              title: art.titleZh || art.title,
+                              sourceName: art.sourceName || "文章",
+                              publishedTs: art.publishedTs || 0,
+                              badge: "文章",
+                            });
+                            return;
+                          }
+                          void openArticle(item().id);
+                        }}
                         onContextMenu={(e) => {
                           const art = item();
+                          const epubMenuItem: MenuItem = {
+                            label: "制作电子书（EPUB）…",
+                            onSelect: () =>
+                              startEpubSelectMode({
+                                kind: "article",
+                                id: art.id,
+                                title: art.titleZh || art.title,
+                                sourceName: art.sourceName || "文章",
+                                publishedTs: art.publishedTs || 0,
+                                badge: "文章",
+                              }),
+                          };
                           if (art.origin === "x_bookmark") {
                             const items: MenuItem[] = [
+                              epubMenuItem,
+                              { type: "separator" },
                               {
                                 label: "在 X 查看原帖",
                                 onSelect: () => {
@@ -1445,6 +1577,8 @@ export function StreamList() {
                             return;
                           }
                           const items: MenuItem[] = [
+                            epubMenuItem,
+                            { type: "separator" },
                             {
                               label: "多看这类内容",
                               onSelect: () => void feedbackStreamArticle(art, "more_like"),
@@ -1478,9 +1612,11 @@ export function StreamList() {
                         }}
                         role="button"
                         class={
-                          selected()
-                            ? "rounded-xl bg-card border border-border px-3 active:opacity-85"
-                            : "rounded-xl border border-transparent hover:bg-accent active:opacity-80 px-3"
+                          inBasket()
+                            ? "rounded-xl bg-card border border-[#C2410C]/60 px-3 active:opacity-85"
+                            : selected()
+                              ? "rounded-xl bg-card border border-border px-3 active:opacity-85"
+                              : "rounded-xl border border-transparent hover:bg-accent active:opacity-80 px-3"
                         }
                         style={{
                           cursor: "pointer",
@@ -1488,7 +1624,21 @@ export function StreamList() {
                           paddingBottom: isCompact() ? 8 : 11,
                         }}
                       >
-                        <View class="gap-1">
+                        <View class="flex-row items-start gap-2.5">
+                          <If when={epubSelectMode()}>
+                            <View
+                              class={
+                                inBasket()
+                                  ? "mt-0.5 h-4 w-4 rounded items-center justify-center bg-[#C2410C] shrink-0"
+                                  : "mt-0.5 h-4 w-4 rounded border border-border bg-background shrink-0"
+                              }
+                            >
+                              <If when={inBasket()}>
+                                <Ico icon={Check} size={11} class="text-white" />
+                              </If>
+                            </View>
+                          </If>
+                          <View class="flex-1 min-w-0 gap-1">
                           {/* Quiet Meta Line: Social rows anchor cleanly on SocialAvatar; RSS rows align on unread dot + source */}
                           <View class="flex-row items-center justify-between gap-2">
                             <If
@@ -1806,6 +1956,7 @@ export function StreamList() {
                           </View>
                         </View>
                       </View>
+                      </View>
                     </View>
                   );
                 }}
@@ -1907,16 +2058,50 @@ export function StreamList() {
               </View></If>}>
               {(ep) => {
                 const selected = () => selectedEpisodeId() === ep().id;
+                const eligible = () => Boolean(ep().deep || ep().hasTranscript);
+                const inBasket = () => epubSelectMode() && isInEpubBasket("episode", ep().id);
                 return (
                   <View class="px-2 py-0.5">
                     <View
-                      onPress={() => void openEpisode(ep().id)}
+                      onPress={() => {
+                        if (epubSelectMode()) {
+                          const item = ep();
+                          if (!item.deep && !item.hasTranscript) {
+                            notify("该节目尚未转写或生成精读，请先打开转写/精读后再加入电子书");
+                            return;
+                          }
+                          toggleEpubBasketItem({
+                            kind: "episode",
+                            id: item.id,
+                            title: item.title,
+                            sourceName: item.showTitle || "播客与视频",
+                            publishedTs: (item.published || 0) * 1000,
+                            badge: item.deep ? "精读" : "字幕",
+                          });
+                          return;
+                        }
+                        void openEpisode(ep().id);
+                      }}
                       onContextMenu={(e) => {
                         const item = ep();
                         const isLocal = item.origin === "local" || item.guid.startsWith("local:");
                         const isSingle = item.showId === "single";
                         const inQueue = upNext().some((e) => e.id === item.id);
                         const menuItems: MenuItem[] = [];
+                        if (item.deep || item.hasTranscript) {
+                          menuItems.push({
+                            label: "制作电子书（EPUB）…",
+                            onSelect: () =>
+                              startEpubSelectMode({
+                                kind: "episode",
+                                id: item.id,
+                                title: item.title,
+                                sourceName: item.showTitle || "播客与视频",
+                                publishedTs: (item.published || 0) * 1000,
+                                badge: item.deep ? "精读" : "字幕",
+                              }),
+                          });
+                        }
                         if (!selected()) {
                           menuItems.push({
                             label: inQueue ? "移出待播队列" : "加入待播队列",
@@ -1984,17 +2169,42 @@ export function StreamList() {
                       }}
                       role="button"
                       class={
-                        selected()
-                          ? "rounded-xl bg-card border border-border px-3 active:opacity-85"
-                          : "rounded-xl border border-transparent hover:bg-accent active:opacity-80 px-3"
+                        inBasket()
+                          ? "rounded-xl bg-card border border-[#C2410C]/60 px-3 active:opacity-85"
+                          : epubSelectMode() && !eligible()
+                            ? "rounded-xl border border-transparent opacity-55 px-3"
+                            : selected()
+                              ? "rounded-xl bg-card border border-border px-3 active:opacity-85"
+                              : "rounded-xl border border-transparent hover:bg-accent active:opacity-80 px-3"
                       }
                       style={{
-                        cursor: "pointer",
+                        cursor: epubSelectMode() && !eligible() ? "not-allowed" : "pointer",
                         paddingTop: isCompact() ? 8 : 11,
                         paddingBottom: isCompact() ? 8 : 11,
                       }}
                     >
-                      <View class="gap-1">
+                      <View class="flex-row items-start gap-2.5">
+                        <If when={epubSelectMode()}>
+                          <View
+                            class={
+                              inBasket()
+                                ? "mt-0.5 h-4 w-4 rounded items-center justify-center bg-[#C2410C] shrink-0"
+                                : eligible()
+                                  ? "mt-0.5 h-4 w-4 rounded border border-border bg-background shrink-0"
+                                  : "mt-0.5 h-4 w-4 rounded border border-border bg-muted opacity-50 shrink-0"
+                            }
+                          >
+                            <If when={inBasket()}>
+                              <Ico icon={Check} size={11} class="text-white" />
+                            </If>
+                          </View>
+                        </If>
+                        <View class="flex-1 min-w-0 gap-1">
+                          <If when={epubSelectMode() && !eligible()}>
+                            <View class="self-start rounded bg-muted px-1.5 py-0.5">
+                              <Text class="text-[9.5px] text-muted-foreground">需先转写或生成精读</Text>
+                            </View>
+                          </If>
                         <View class="flex-row items-center justify-between gap-2">
                           <View class="flex-row items-center gap-1.5 flex-1 overflow-hidden">
                             <Ico
@@ -2089,6 +2299,7 @@ export function StreamList() {
                         </View>
                       </View>
                     </View>
+                    </View>
                   </View>
                 );
               }}
@@ -2127,6 +2338,8 @@ export function StreamList() {
           busy={deleteBusy}
           onDelete={(deleteManagedCopy) => void submitDeleteEpisode(deleteManagedCopy)}
         />
+
+        <EpubMakerDialog />
     </View>
   );
 }

@@ -667,6 +667,11 @@ export interface AmbientConnection {
   score: number;
   matchedTerms: string[];
   createdAt: number;
+  memoryTier?: "memory" | "extension";
+  memoryKind?: string;
+  connectionReason?: string;
+  relationType?: string;
+  targetKey?: string;
 }
 
 export interface BrainSearchHit {
@@ -1010,6 +1015,7 @@ export interface SipSettings {
   sidebarExpandedFolders?: string[];
   sidebarPinnedKeys?: string[];
   cardAspectRatio?: "3:4" | "4:5" | "1:1" | "16:9" | "9:16";
+  cardTargetCount?: number | null;
   cardBrandMode?: "auto" | "custom" | "hidden";
   cardBrandText?: string;
   aiMemoryMarkdown?: string;

@@ -11,6 +11,7 @@ import {formatClock} from "../utils/format";
 import {t} from "../utils/i18n";
 import {playbackTime} from "./study";
 import {notify} from "./appStore";
+import {createHighlightAnchor,normalizeText} from "../utils/highlightAnchor";
 
 export type Place="bar"|"more"|"off";
 export const names={color:"划线",translate:"翻译",analyze:"析句",quote:"收金句",lookup:"查词",note:"记笔记",ask:"问 AI",poster:"海报",read:"朗读",copy:"复制"};
@@ -52,10 +53,16 @@ export type Passage={
   target?:string;
   onSaved?:()=>void;
 };
-export function articlePassage(art:RssArticle,title:string,text:string,sentence:string,start?:number,version="original"):Passage{
+function stripHtmlTags(raw:string):string{
+  return normalizeText(raw.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ").replace(/<[^>]+>/g," "));
+}
+export function articlePassage(art:RssArticle,title:string,text:string,sentence:string,start?:number,version="original",docPlainText?:string):Passage{
+  const normalized=(docPlainText&&docPlainText.trim())?normalizeText(docPlainText):stripHtmlTags(art.contentHtml||art.summary||"");
+  const anchored=createHighlightAnchor(normalized,text,start,{version,title,start});
+  const pos=anchored.start>=0?anchored.start:Math.max(0,start??(art.contentHtml||art.summary||"").indexOf(text));
   return {sentence,quote:{sourceKind:art.origin==="obsidian"?"obsidian":"article",
     sourceId:art.id,sourceTitle:art.title||title,sourceAuthor:art.sourceName,sourceUrl:art.link,
-    anchorJson:JSON.stringify({version,title,start}),quoteOrig:text,positionOrder:Math.max(0,start??(art.contentHtml||art.summary||"").indexOf(text))}};
+    anchorJson:anchored.anchorJson,quoteOrig:text,positionOrder:pos}};
 }
 export function bookPassage(book:BookItem,sel:{text:string;sentence:string;cfi:string;page:number},chapter:string):Passage{
   const epub=sel.cfi.startsWith("epubcfi(");

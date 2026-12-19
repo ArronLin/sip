@@ -424,6 +424,70 @@ pub async fn clip_url_to_local_folder(state: &Arc<SipState>, url: &str) -> Resul
     }))
 }
 
+/// Lightweight URL clipper for MCP (`sip_save_url`) taking `&SipState`.
+/// Fetches & extracts via the unified readability pipeline (including Google Docs, X short-post expansion, and Wayback fallback),
+/// writes Markdown to the clip folder, mounts/scans it if already registered, and returns compact metadata.
+pub async fn clip_url_for_mcp(state: &SipState, url: &str, extra_tags: &[&str]) -> Result<Value> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err(anyhow!("Only http:// or https:// URLs can be saved."));
+    }
+    let extracted = fetch_and_extract_article(state, trimmed, true).await?;
+    let (clip_dir, is_default) = resolve_clip_folder(state);
+    std::fs::create_dir_all(&clip_dir)?;
+    let clean_title = sanitize_filename(&extracted.title);
+    let url_hash = short_hash(&extracted.url);
+    let md_path = choose_clip_md_path(&clip_dir, &clean_title, &extracted.url);
+    let mut body_md = extracted.content_markdown.clone();
+    if let Some(ref lead) = extracted.lead_image {
+        if !body_md.contains("![") {
+            body_md = format!("![cover]({lead})\n\n{body_md}");
+        }
+    }
+    let asset_slug = format!("clip-{url_hash}");
+    let (localized_md, image_count) =
+        localize_markdown_images(state, &body_md, &extracted.url, &clip_dir, &asset_slug).await;
+    let mut tag_list: Vec<&str> = vec!["clippings"];
+    for t in extra_tags {
+        let ct = t.trim().trim_start_matches('#');
+        if !ct.is_empty() && !tag_list.contains(&ct) {
+            tag_list.push(ct);
+        }
+    }
+    let final_md = build_obsidian_clipper_markdown(&extracted, &localized_md, &tag_list);
+    std::fs::write(&md_path, final_md.as_bytes())?;
+
+    let canon_raw = std::fs::canonicalize(&clip_dir).unwrap_or_else(|_| clip_dir.clone());
+    let canon_str = obsidian_source::normalize_folder_path(&canon_raw);
+    let canon = PathBuf::from(&canon_str);
+    let existing = state.rss_db.lock().list_obsidian_sources().unwrap_or_default();
+    let source = if let Some(found) = existing
+        .into_iter()
+        .find(|s| canon == Path::new(&s.folder_path) || (s.recursive && canon.starts_with(&s.folder_path)))
+    {
+        found
+    } else {
+        let vault_root = obsidian_source::detect_vault_root(&canon);
+        let name = if is_default {
+            "网页剪藏".to_string()
+        } else {
+            canon.file_name().and_then(|s| s.to_str()).unwrap_or("网页剪藏").to_string()
+        };
+        state.rss_db.lock().upsert_obsidian_source(&name, &canon_str, &vault_root, true, "managed_block")?
+    };
+    let _ = obsidian_source::scan_obsidian_source(state, &source.id);
+    let canon_md = std::fs::canonicalize(&md_path).unwrap_or(md_path).to_string_lossy().to_string();
+    Ok(json!({
+        "ok": true,
+        "title": extracted.title,
+        "url": extracted.url,
+        "engine": extracted.engine,
+        "filePath": canon_md,
+        "imageCount": image_count,
+        "chars": extracted.text_content.chars().count(),
+    }))
+}
+
 fn non_empty_str<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
     payload
         .get(key)

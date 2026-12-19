@@ -94,3 +94,41 @@ test("AmbientRecallCards never mislabels WeRead/book/docnote as podcast audio", 
   expect(ambientModalityLabel(podcast)).toBe("播客原声 14:22");
   expect(ambientSourceActionLabel(podcast)).toBe("听原声 14:22");
 });
+
+test("AmbientRecallCards distinguishes clip, bookmark, read_article and extension_article", () => {
+  const clip = makeConn({
+    highlightId: "",
+    sourceKind: "obsidian",
+    memoryKind: "clip",
+    memoryTier: "memory",
+  });
+  expect(ambientModalityLabel(clip)).toBe("曾剪藏");
+  expect(ambientSourceActionLabel(clip)).toBe("打开剪藏");
+
+  const bm = makeConn({
+    highlightId: "",
+    sourceKind: "article",
+    memoryKind: "bookmark",
+    memoryTier: "memory",
+  });
+  expect(ambientModalityLabel(bm)).toBe("已收藏");
+  expect(ambientSourceActionLabel(bm)).toBe("打开原文");
+
+  const read = makeConn({
+    highlightId: "",
+    sourceKind: "article",
+    memoryKind: "read_article",
+    memoryTier: "memory",
+  });
+  expect(ambientModalityLabel(read)).toBe("读过");
+  expect(ambientSourceActionLabel(read)).toBe("回看旧文");
+
+  const ext = makeConn({
+    highlightId: "",
+    sourceKind: "article",
+    memoryKind: "extension_article",
+    memoryTier: "extension",
+  });
+  expect(ambientModalityLabel(ext)).toBe("相关延伸");
+  expect(ambientSourceActionLabel(ext)).toBe("阅读延伸");
+});

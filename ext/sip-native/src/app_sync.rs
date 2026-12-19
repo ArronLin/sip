@@ -1800,6 +1800,7 @@ const SYNCED_SETTINGS_ALLOWLIST: &[&str] = &[
     "streamSortMode",
     "sidebarPinnedKeys",
     "cardAspectRatio",
+    "cardTargetCount",
     "cardBrandMode",
     "cardBrandText",
     "dismissedTips",
@@ -1972,6 +1973,7 @@ mod settings_sync_tests {
         s.theme_id = "celadon-rain".into();
         s.color_mode = "light".into();
         s.card_aspect_ratio = Some("4:5".into());
+        s.card_target_count = Some(6);
 
         let exported = extract_synced_settings(&s);
         assert!(!exported.contains_key("posterDirectory"));
@@ -1982,6 +1984,7 @@ mod settings_sync_tests {
         assert!(!exported.contains_key("themeId"));
         assert!(!exported.contains_key("colorMode"));
         assert_eq!(exported.get("cardAspectRatio").and_then(|v| v.as_str()), Some("4:5"));
+        assert_eq!(exported.get("cardTargetCount").and_then(|v| v.as_u64()), Some(6));
 
         let mut target = crate::rss_db::SipSettings::default();
         target.poster_directory = "/Local/KeepMe".into();
@@ -1992,6 +1995,7 @@ mod settings_sync_tests {
         assert_eq!(applied.theme_id, "frost-amber");
         assert_eq!(applied.color_mode, "system");
         assert_eq!(applied.card_aspect_ratio.as_deref(), Some("4:5"));
+        assert_eq!(applied.card_target_count, Some(6));
 
         // 纯本机字段变更不应触发云同步时间戳刷新
         let mut local_only = target.clone();

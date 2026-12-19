@@ -46,6 +46,7 @@ import { buildArticlePdfHtml } from "../utils/exportPdfHtml";
 import { sipApi } from "../api/client";
 import type { AmbientConnection } from "../types";
 import { xDeleteDialogTarget } from "../store/xBookmarks";
+import { openBookReader } from "../store/bookStore";
 import {
   activeArticle,
   allLabels,
@@ -158,11 +159,13 @@ import {
   knownWordsTick,
 } from "../utils/difficultWords";
 import {
-  applyHighlightsToDocument,
+  applyHighlightsWithReport,
+  extractDocumentPlainText,
   HIGHLIGHT_PALETTE,
   parseHighlightColor,
   stripHighlightColorTag,
 } from "../utils/textHighlights";
+import { createHighlightAnchor } from "../utils/highlightAnchor";
 import {
   filterExistingTags,
   hasExactTagMatch,
@@ -170,7 +173,11 @@ import {
   suggestArticleTags,
 } from "../utils/tagSuggestions";
 import { ARTICLE_PROMPTS, AiChatEmptyIntro, AiStreamCaret } from "./AiChatEmptyIntro";
-import { AmbientRecallPill, AmbientRecallSection } from "./AmbientRecallCards";
+import {
+  AmbientRecallEndSection,
+  AmbientRecallPill,
+  AmbientRecallSection,
+} from "./AmbientRecallCards";
 import { AiArtifactMessage } from "./AiArtifactCard";
 import {
   AiAnswerActionBar,
@@ -195,7 +202,8 @@ import { useChatVideoGen } from "../utils/useChatVideoGen";
 import type { AiImageArtifactData } from "../utils/imageArtifacts";
 import { type VideoAction, detectVideoIntent, extractPublicTopicHint, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
 import { ImageGenErrorCard, ImageGenProgressBar } from "./AiImageArtifactCard";
-import { VideoGenErrorCard, VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
+import { VideoGenErrorCard, VideoGenProgressBar } from "./VideoGenPopover";
+import { VideoGenSetupDialog } from "./VideoGenSetupDialog";
 import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
 import {
   Archive,
@@ -234,6 +242,7 @@ import {
   Subtitles,
   Tag,
   Trash2,
+  BookOpen,
   Volume2,
   X,
 } from "./Icons";
@@ -263,6 +272,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   const inspectorAaOpen = signal(false);
   const noteComposerOpen = signal(false);
   const exportingPdf = signal(false);
+  const exportingEpub = signal(false);
+  const sendingEpubKindle = signal(false);
   const savingManualHighlight = signal(false);
   let articleScrollRef: ScrollRef | null = null;
   const isThisArticleChatBusy = () => {
@@ -426,6 +437,9 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   const enrichingXLink = signal(false);
   const offlineArchiveUrl = signal<string | null>(null);
   const ambientConnections = signal<AmbientConnection[]>([]);
+  const ambientRefining = signal(false);
+  const ambientEngine = signal<"cache" | "ai" | "local">("local");
+  const ambientAiReady = signal(false);
   const expandedQuoteId = signal<string | null>(null);
   let pillHovered = false;
   let dismissTimer: ReturnType<typeof setTimeout> | null = null;
@@ -529,6 +543,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     savingHighlightNoteId.set(null);
     offlineArchiveUrl.set(null);
     ambientConnections.set([]);
+    ambientRefining.set(false);
+    ambientEngine.set("local");
     expandedQuoteId.set(null);
     bilingualJob = null;
     bilingualMap.set(art?.id ? (getPrefetchedBilingual(art.id) ?? {}) : {});
@@ -571,17 +587,67 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     }
   });
 
-  // Re-query Ambient Connections both when opening an article and once its full text hydrates
-  // (rewriteBody / translationMd / contentHtml), avoiding stale stub-only recommendations.
+  // Re-query Ambient Recall both when opening an article and once its full text hydrates
+  // (rewriteBody / translationMd / contentHtml). Instant path reads SQLite cache or fast local
+  // multi-source recall; if uncached and AI is ready, schedules a 1.5s dwell-gated async refine.
   let ambientReqId = 0;
   let lastAmbientKey = "";
+  let ambientDwellTimer: ReturnType<typeof setTimeout> | null = null;
+  function clearAmbientDwellTimer() {
+    if (ambientDwellTimer) {
+      clearTimeout(ambientDwellTimer);
+      ambientDwellTimer = null;
+    }
+  }
+  cleanup(() => {
+    clearAmbientDwellTimer();
+  });
+
+  function runAmbientRefine(id: string, reqId: number, force: boolean) {
+    if (!id || activeArticle()?.id !== id) return;
+    ambientRefining.set(true);
+    void sipApi
+      .refineAmbientConnections({ articleId: id, limit: 4, force })
+      .then((res) => {
+        if (reqId === ambientReqId && activeArticle()?.id === id) {
+          ambientConnections.set(res.connections ?? []);
+          if (res.engine) ambientEngine.set(res.engine);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (reqId === ambientReqId && activeArticle()?.id === id) {
+          ambientRefining.set(false);
+        }
+      });
+  }
+
+  function refreshAmbientConnections() {
+    const id = activeArticle()?.id ?? "";
+    if (!id || ambientRefining()) return;
+    clearAmbientDwellTimer();
+    const reqId = ++ambientReqId;
+    runAmbientRefine(id, reqId, true);
+  }
+
+  function dismissAmbientItem(conn: AmbientConnection) {
+    const id = activeArticle()?.id ?? "";
+    const tk = conn.targetKey ?? "";
+    if (!id || !tk) return;
+    ambientConnections.update((list) => list.filter((item) => item.targetKey !== tk));
+    void sipApi.dismissAmbientConnection({ articleId: id, targetKey: tk }).catch(() => {});
+  }
+
   effect(() => {
     const art = activeArticle();
     const id = art?.id ?? "";
     if (!id) {
       lastAmbientKey = "";
       ambientReqId++;
+      clearAmbientDwellTimer();
       ambientConnections.set([]);
+      ambientRefining.set(false);
+      ambientEngine.set("local");
       return;
     }
     const hydrated = Boolean(
@@ -592,12 +658,24 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     const key = `${id}|${hydrated ? 1 : 0}`;
     if (key === lastAmbientKey) return;
     lastAmbientKey = key;
+    clearAmbientDwellTimer();
+    ambientRefining.set(false);
     const reqId = ++ambientReqId;
     void sipApi
-      .getAmbientConnections({ articleId: id, limit: 5 })
+      .getAmbientConnections({ articleId: id, limit: 4 })
       .then((res) => {
-        if (reqId === ambientReqId && activeArticle()?.id === id) {
-          ambientConnections.set(res.connections ?? []);
+        if (reqId !== ambientReqId || activeArticle()?.id !== id) return;
+        ambientConnections.set(res.connections ?? []);
+        ambientEngine.set(res.engine ?? "local");
+        const aiReady = Boolean(res.aiReady);
+        ambientAiReady.set(aiReady);
+        if (!res.cached && aiReady) {
+          ambientDwellTimer = setTimeout(() => {
+            ambientDwellTimer = null;
+            if (reqId === ambientReqId && activeArticle()?.id === id) {
+              runAmbientRefine(id, reqId, false);
+            }
+          }, 1500);
         }
       })
       .catch(() => {});
@@ -1011,14 +1089,23 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
       });
   });
 
-  // Reactive TextViewDocument with persistent colored in-article highlights + offline difficult words injected
-  const highlightedDoc = computed(() => {
+  // Reactive TextViewDocument with 4-level anchored colored highlights + orphaned tracking + offline difficult words
+  const highlightRenderState = computed(() => {
     const prepared = preparedArticleDoc();
     if (!prepared) return null;
     const scheme = colorScheme();
-    const withHl = applyHighlightsToDocument(prepared.doc, articleHighlights(), scheme);
+    return applyHighlightsWithReport(prepared.doc, articleHighlights(), scheme);
+  });
+
+  const orphanedHighlightIds = computed(
+    () => highlightRenderState()?.orphanedIds ?? new Set<string>()
+  );
+
+  const highlightedDoc = computed(() => {
+    const state = highlightRenderState();
+    if (!state) return null;
     const dw = scannedWords();
-    return dw.length > 0 ? applyDifficultWordsToDocument(withHl, dw, scheme) : withHl;
+    return dw.length > 0 ? applyDifficultWordsToDocument(state.doc, dw, colorScheme()) : state.doc;
   });
 
   function copyCurrentMarkdown() {
@@ -1284,8 +1371,15 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     }
     savingManualHighlight.set(true);
     try {
-      const rawBody = art.contentHtml || art.summary || "";
-      const pos = Math.max(0, rawBody.indexOf(q));
+      const prepared = preparedArticleDoc();
+      const plainText = prepared
+        ? extractDocumentPlainText(prepared.doc)
+        : (art.contentHtml || art.summary || "").replace(/<[^>]+>/g, " ");
+      const anchored = createHighlightAnchor(plainText, q, undefined, {
+        version: articleVersion(),
+        title: displayTitle(),
+      });
+      const pos = anchored.start >= 0 ? anchored.start : Math.max(0, plainText.indexOf(q));
       const created = await saveHighlight({
         sourceKind: art.origin === "obsidian" ? "obsidian" : "article",
         sourceId: art.id,
@@ -1295,6 +1389,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
         quoteOrig: q,
         note: noteInput().trim(),
         color: "amber",
+        anchorJson: anchored.anchorJson,
         positionOrder: pos,
       });
       if (created) {
@@ -1396,8 +1491,11 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
 
   function passage(){
     const doc=highlightedDoc(),value=selectedText();
-    const sentence=doc?sentenceFor(TextView.plainText(doc),value,wordStart):value;
-    return articlePassage(activeArticle()!,displayTitle(),value,sentence,wordStart,articleVersion());
+    const plain=doc?TextView.plainText(doc):"";
+    const sentence=doc?sentenceFor(plain,value,wordStart):value;
+    const prepared=preparedArticleDoc();
+    const normPlain=prepared?extractDocumentPlainText(prepared.doc):plain;
+    return articlePassage(activeArticle()!,displayTitle(),value,sentence,wordStart,articleVersion(),normPlain);
   }
 
   function askSelectedText() {
@@ -1411,14 +1509,43 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   }
 
   function openAmbientSource(conn: AmbientConnection) {
+    const mk = (conn.memoryKind || "").toLowerCase();
     const kind = (conn.sourceKind || "").toLowerCase();
-    if (kind === "media" || kind === "episode" || kind === "podcast" || kind === "video") {
+    if (mk === "book" && !conn.highlightId && conn.sourceId) {
+      void openBookReader(conn.sourceId);
+      return;
+    }
+    if (
+      mk === "episode" ||
+      mk === "extension_episode" ||
+      kind === "media" ||
+      kind === "episode" ||
+      kind === "podcast" ||
+      kind === "video"
+    ) {
       if (conn.sourceId) {
         void openEpisodeFromCommand(conn.sourceId);
         return;
       }
     }
-    if (kind === "article" || kind === "rss" || kind === "social" || kind === "obsidian") {
+    if (
+      mk === "clip" ||
+      mk === "bookmark" ||
+      mk === "read_article" ||
+      mk === "extension_article" ||
+      kind === "article" ||
+      kind === "rss" ||
+      kind === "social" ||
+      kind === "obsidian"
+    ) {
+      if (!conn.highlightId && conn.sourceId) {
+        void openArticleFromCommand(conn.sourceId, kind);
+        return;
+      }
+      if (conn.highlightId) {
+        void openHighlightFromCommand(conn.highlightId, conn.sourceTitle || "");
+        return;
+      }
       if (conn.sourceId) {
         void openArticleFromCommand(conn.sourceId, kind);
         return;
@@ -1432,11 +1559,28 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   function compareAmbientWithAi(conn: AmbientConnection) {
     const quote = (conn.quoteOrig || conn.quoteZh || "").trim().slice(0, 420);
     const notePart = conn.note?.trim() ? `\n我当时的想法：「${conn.note.trim().slice(0, 200)}」` : "";
+    const reasonPart = conn.connectionReason?.trim()
+      ? `\n初步关联线索：「${conn.connectionReason.trim()}」`
+      : "";
     const timePart = conn.timeLabel?.trim() ? `（${conn.timeLabel.trim()}）` : "";
+    const kindLabel =
+      conn.memoryKind === "clip"
+        ? "剪藏文章"
+        : conn.memoryKind === "bookmark"
+          ? "收藏文章"
+          : conn.memoryKind === "read_article"
+            ? "之前读过的文章"
+            : conn.memoryKind === "episode"
+              ? "听过/转写过的播客"
+              : conn.memoryKind === "book"
+                ? "读过的电子书"
+                : conn.memoryKind === "extension_article" || conn.memoryKind === "extension_episode"
+                  ? "库内相关延伸"
+                  : "留下的历史摘录";
     inspectorVisible.set(true);
     inspectorTab.set("ai");
     void submitAiQuestion(
-      `结合我之前在《${conn.sourceTitle || "历史笔记"}》${timePart}留下的这条历史摘录：\n「${quote}」${notePart}\n\n请对比它与当前这篇文章的观点：有哪些呼应、补充或分歧？给我 2-3 条有启发性的洞察。`
+      `结合我${kindLabel}《${conn.sourceTitle || "历史记录"}》${timePart}的内容：\n「${quote}」${notePart}${reasonPart}\n\n请对比它与当前这篇文章的观点：有哪些呼应、补充或分歧？给我 2-3 条有启发性的洞察。`
     );
   }
 
@@ -1787,6 +1931,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
               <If when={!inspectorVisible()}>
                 <AmbientRecallPill
                   connections={ambientConnections}
+                  refining={ambientRefining}
                   onOpen={() => {
                     inspectorVisible.set(true);
                     inspectorTab.set("notes");
@@ -1953,6 +2098,103 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                 <SipSpinner size={12} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
               </If>
               <Text class="text-[12px] text-foreground">{exportingPdf() ? "正在导出 PDF…" : "导出为 A4 PDF"}</Text>
+            </View>
+            <View
+              onPress={async () => {
+                moreOpen.set(false);
+                const art = activeArticle();
+                if (!art || exportingEpub()) return;
+                exportingEpub.set(true);
+                const resolvedMode =
+                  articleVersion() === "rewrite" && art.rewriteBody
+                    ? "rewrite"
+                    : articleVersion() === "translation" && art.translationMd
+                      ? "translation"
+                      : isForeignBody() && bilingualMode() === "zh"
+                        ? "translation"
+                        : isForeignBody() && bilingualMode() === "bilingual"
+                          ? "bilingual"
+                          : "original";
+                notify(
+                  resolvedMode === "original"
+                    ? "正在生成 EPUB 电子书…"
+                    : "正在翻译并生成 EPUB 电子书…"
+                );
+                try {
+                  const res = await sipApi.exportArticlesEpub({
+                    items: [{ kind: "article", id: art.id }],
+                    title: displayTitle(),
+                    author: art.sourceName || "Sip 精选",
+                    coverTheme: "paper",
+                    contentMode: resolvedMode,
+                    fetchFulltext: true,
+                    includeHighlights: true,
+                  });
+                  notifyFileSaved(`已导出 EPUB：${res.fileName}`, res.path);
+                } catch (e) {
+                  notify(`导出 EPUB 失败：${String(e)}`, "error");
+                } finally {
+                  exportingEpub.set(false);
+                }
+              }}
+              role="button"
+              style={{ cursor: exportingEpub() ? "not-allowed" : "pointer" }}
+              class={
+                exportingEpub()
+                  ? "flex-row items-center gap-2 rounded-lg px-2.5 py-2 opacity-60"
+                  : "flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
+              }
+            >
+              <If when={exportingEpub()} else={<Ico icon={BookOpen} size={13} class="text-muted-foreground" />}>
+                <SipSpinner size={12} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
+              </If>
+              <Text class="text-[12px] text-foreground">{exportingEpub() ? "正在导出 EPUB…" : "导出为 EPUB 电子书"}</Text>
+            </View>
+            <View
+              onPress={async () => {
+                moreOpen.set(false);
+                const art = activeArticle();
+                if (!art || sendingEpubKindle()) return;
+                sendingEpubKindle.set(true);
+                const resolvedMode =
+                  articleVersion() === "rewrite" && art.rewriteBody
+                    ? "rewrite"
+                    : articleVersion() === "translation" && art.translationMd
+                      ? "translation"
+                      : isForeignBody() && bilingualMode() === "zh"
+                        ? "translation"
+                        : isForeignBody() && bilingualMode() === "bilingual"
+                          ? "bilingual"
+                          : "original";
+                notify("正在打包并推送到 Kindle…");
+                try {
+                  const res = await sipApi.sendArticlesEpubToKindle({
+                    items: [{ kind: "article", id: art.id }],
+                    title: displayTitle(),
+                    author: art.sourceName || "Sip 精选",
+                    coverTheme: "paper",
+                    contentMode: resolvedMode,
+                    fetchFulltext: true,
+                  });
+                  notify(`已推送到 Kindle：${res.fileName}`);
+                } catch (e) {
+                  notify(`推送 Kindle 失败：${String(e)}`, "error");
+                } finally {
+                  sendingEpubKindle.set(false);
+                }
+              }}
+              role="button"
+              style={{ cursor: sendingEpubKindle() ? "not-allowed" : "pointer" }}
+              class={
+                sendingEpubKindle()
+                  ? "flex-row items-center gap-2 rounded-lg px-2.5 py-2 opacity-60"
+                  : "flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
+              }
+            >
+              <If when={sendingEpubKindle()} else={<Ico icon={Send} size={13} class="text-muted-foreground" />}>
+                <SipSpinner size={12} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
+              </If>
+              <Text class="text-[12px] text-foreground">{sendingEpubKindle() ? "正在推送 Kindle…" : "发送到 Kindle（EPUB）"}</Text>
             </View>
             <View
               onPress={async () => {
@@ -3177,6 +3419,19 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   </View>
                 </If>
 
+                {/* Primary End-of-Article Active Recall ("记忆闪电") */}
+                <AmbientRecallEndSection
+                  connections={ambientConnections}
+                  refining={ambientRefining}
+                  engine={ambientEngine}
+                  aiReady={ambientAiReady}
+                  onOpenSource={openAmbientSource}
+                  onCompareWithAi={compareAmbientWithAi}
+                  onDismiss={dismissAmbientItem}
+                  onRefresh={refreshAmbientConnections}
+                  onCopied={() => notify("已带出处复制")}
+                />
+
                 {/* Readwise-Style End-of-Article Flow Bar */}
                 <View class="mt-8 pt-6 border-t border-border flex-row items-center justify-between gap-3 pb-10">
                   <View class="gap-0.5">
@@ -3531,12 +3786,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                           kind="article"
                           disabled={() => Boolean(isThisArticleChatBusy() || articleVideoGen.busy())}
                           onSelect={(prompt) => void submitAiQuestion(prompt)}
-                          onGenerateVideo={() =>
-                            void runArticleVideoGen(
-                              `请直接基于《${displayTitle()}》这篇文章的原文核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦原文主旨、关键论据与启发，不要只复述简短对话回复）。`,
-                              "根据原文生成讲解视频"
-                            )
-                          }
+                          onGenerateVideo={() => articleVideoGen.popoverOpen.set(true)}
                         />
                       </If>
                     }
@@ -3627,12 +3877,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                                   }
                                   videoGenerating={() => articleVideoGen.busy()}
                                   suggestVideo={() => shouldSuggestVideoForAnswer(turn().content)}
-                                  onGenerateVideo={() =>
-                                    void runArticleVideoGen(
-                                      `请直接基于《${displayTitle()}》这篇文章的原文核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦原文主旨、关键论据与启发，不要只复述简短对话回复）。`,
-                                      "根据原文生成讲解视频"
-                                    )
-                                  }
+                                  onGenerateVideo={() => articleVideoGen.popoverOpen.set(true)}
                                 />
                               </View>
                             }
@@ -3743,31 +3988,37 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   <View ref={articleChatScroll.bottomRef} style={{ height: 1 }} />
                 </Scroll>
 
-                <If when={articleVideoGen.popoverOpen()}>
-                  <VideoGenPopover
-                    options={() => articleVideoGen.options()}
-                    onChange={(patch) => articleVideoGen.updateOptions(patch)}
-                    busy={() => articleVideoGen.busy()}
-                    onClose={() => articleVideoGen.popoverOpen.set(false)}
-                    sourceLabel={() => activeArticle()?.contentHtml ? "当前正文" : "摘要或改写稿"}
-                    suggestedQuery={() => extractPublicTopicHint(displayTitle())}
-                    registerSubmit={articleVideoGen.registerSubmit}
-                    onGenerate={(action) => {
-                      void runArticleVideoGen(
-                        aiQuestion().trim() || `请将《${displayTitle()}》提炼为一条有创意的知识讲解短视频`,
-                        undefined, action
-                      );
-                      aiQuestion.set("");
-                    }}
-                  />
-                </If>
+                <VideoGenSetupDialog
+                  open={() => articleVideoGen.popoverOpen()}
+                  onClose={() => articleVideoGen.popoverOpen.set(false)}
+                  contentTitle={() => displayTitle()}
+                  contentKindLabel={() => "文章"}
+                  sourceLabel={() => activeArticle()?.contentHtml ? "当前正文" : "摘要或改写稿"}
+                  suggestedQuery={() => extractPublicTopicHint(displayTitle())}
+                  initialTopicPrompt={() => aiQuestion()}
+                  options={() => articleVideoGen.options()}
+                  onChange={(patch, o) => articleVideoGen.updateOptions(patch, o)}
+                  liveJob={() => articleVideoGen.currentJob()}
+                  onCancelJob={() => void articleVideoGen.cancel()}
+                  busy={() => articleVideoGen.busy()}
+                  onGenerate={({ action, topicPrompt }) => {
+                    const defaultPrompt = `请直接基于《${displayTitle()}》这篇文章的原文核心内容，制作一条通俗、有洞见的知识讲解短视频（聚焦原文主旨、关键论据与启发，不要只复述简短对话回复）。`;
+                    const finalPrompt = topicPrompt
+                      ? `请基于《${displayTitle()}》的原文制作讲解短视频。额外要求：${topicPrompt}`
+                      : defaultPrompt;
+                    const label = topicPrompt ? `/视频 ${topicPrompt}` : "根据原文生成讲解视频";
+                    void runArticleVideoGen(finalPrompt, label, action);
+                    if (aiQuestion().trim()) aiQuestion.set("");
+                    if (aiChatMode() === "video") aiChatMode.set("ask");
+                  }}
+                />
 
                 {/* Unified ChatGPT / Qiaomu-agent Style Composer */}
                 <AiUnifiedComposer
                   scope="article"
                   value={() => aiQuestion()}
                   onChange={(v) => aiQuestion.set(v)}
-                  onSubmit={() => articleVideoGen.submitComposer(() => void submitAiQuestion())}
+                  onSubmit={() => void submitAiQuestion()}
                   placeholder={() => "就这篇文章提问，或让 AI 画图解…"}
                   busy={() => isThisArticleChatBusy()}
                   mode={() => aiChatMode()}
@@ -4284,6 +4535,13 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                                   {h().quoteOrig}
                                 </Text>
                               </View>
+                              <If when={orphanedHighlightIds().has(h().id)}>
+                                <View class="self-start rounded-full bg-muted px-2 py-0.5">
+                                  <Text class="text-[10.5px] text-muted-foreground">
+                                    原文已变动 · 保留摘录
+                                  </Text>
+                                </View>
+                              </If>
 
                               {/* Readwise / Matter inline marginalia editor */}
                               <If
@@ -4430,9 +4688,14 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                     {/* Ambient Connections: Active Recall ("记忆闪电") */}
                     <AmbientRecallSection
                       connections={ambientConnections}
+                      refining={ambientRefining}
+                      engine={ambientEngine}
+                      aiReady={ambientAiReady}
                       onOpenSource={openAmbientSource}
                       onCompareWithAi={compareAmbientWithAi}
-                      onCopied={() => notify("已带出处复制历史笔记")}
+                      onDismiss={dismissAmbientItem}
+                      onRefresh={refreshAmbientConnections}
+                      onCopied={() => notify("已带出处复制")}
                       fontSize={panelFs}
                       fontFamily={panelFont}
                     />

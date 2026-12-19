@@ -50,7 +50,7 @@ BriefingVideoSetupDialog.tsx: 今日细品视频制片弹窗（SipDialog 680px�
 BriefingVideoStudioDialog.tsx: 今日细品放映室弹窗（SipDialog 940px），左侧自适应播放器、新闻章节导航条与「跳进原文细品」联动，右侧双栏切换「分镜与微调」（单镜重做/一键转横竖屏/换风格重绘）与「转发与发布」（导出 MP4/封面图/配套目录、5 平台文案与本期提及原文清单一键复制）。
 BriefingPictorialDialog.tsx: 零等待实时声画早报弹窗（SipDialog 840px），从悬浮播控条唤起，随早报 TTS 同步展示 L1 高清图/排版舞台、来源标、霞鹜文楷标题与柔底口播词，支持一键跳原文及导出高清视频。
 BriefingMiniPlayer.tsx: 极简固定左封面的全局单球胶囊播控条（零悬停抖动、不随锚边翻转、展开/收起共享等高/等内边距/等描边、临界阻尼弹簧平滑形变、`overflow: hidden` 仅作用于抽屉裁切容器避免裁切投影），支持任意位置自由拖拽记忆、60fps Canvas 进度环圆球、可拖拽段落进度条、实时画报模式入口、切上下条、读原文、一键下载完整早报音频（含进行态与点击取消）、显式展开/收起与停止。
-AmbientRecallCards.tsx: 主动记忆闪电（`AmbientRecallPill` 顶栏克制胶囊 + `AmbientRecallSection` 跨模态历史摘录卡片），去机器分数改用相对时间/模态出处标签，支持一键回听播客原声/定位原篇以及带着旧摘录一键向 AI 发起观点对照追问。
+AmbientRecallCards.tsx: 主动记忆闪电（`AmbientRecallPill` 顶栏克制胶囊含防裁切右对齐 Tooltip + `AmbientRecallEndSection` 文末主展示区 + `AmbientRecallSection` 右侧栏卡片），支持剪藏/收藏/真实已读/划线/播客/电子书/库内延伸身份区分、AI 一句话连接点（柔和圆角底色无左竖线）、手动重新挖掘与永久忽略。
 BriefingQuickSection.tsx: 每日简报 Section 02「速览摘要」独立模块：罗马数字分节头、精致圆角 2 列杂志短波卡片（整卡可点 + 100×72 配图）与极简目录微图模式一键切换。
 hackerBooks.ts: 书架和命令面板共享书目、质量排序与书名作者索引。搜索可命中无评分图书。
 BookSearchState.tsx: 每个在线书源独立记录检索版本。按等待、空结果、失败显示下一步。
@@ -62,7 +62,7 @@ MediaTranscriptBody.tsx: 区分转写和翻译失败。长节目按小时显示�
 ShadowingBar.tsx: 行内跟读教练条，自动探测本地或云端（DeepSeek/豆包/OpenAI）ASR，提供 120ms 实时声纹音量条、停顿自动识别逐词亮绿评分与智能/定时停顿倒计时。
 SubtitleStyleEditor.tsx: 播放器浮层与设置页共用的双语视频字幕实时预览舞台，提供 3 套观影场景预设、中/原文 6 色独立配色、黑底胶囊/描边无底切换、语序与字号调节。
 MediaCompanionPanel.tsx: 视频优先采用整期字幕。选文标明精读、导读或问答。精读、导读和回答中的时间先查字幕，再换算到播放时间（支持 `T` 快捷键显隐正文时间戳）。 精读生成完成后可进入 DeepReader。 SubCast-style .ep-right companion panel with 5 clean underline tabs (字幕 / 精读 / 卡片 / 导读 / 问答), per-tab context-aware Aa typography popover, 2px top reading progress bars, native A4 PDF export buttons (精读/导读/问答), inline proximity stage progress bars, clickable AI ConnectCard, and magazine-grade Chinese typography.
-MediaCardDeckPanel.tsx: Unified full-width Joka-style multi-ratio (`3:4`/`4:5`/`1:1`/`16:9`/`9:16`) multi-slide workspace for both Media Episodes and RSS Articles honoring `cardsProvider`/`defaultProvider` scenario routing, configurable footer brand (`auto`/`custom`/`hidden`), W3C CLReq CJK-Latin typography, clean model-free header, live CLI queue/progress & cancellation, anti-fallback session LRU memory cache, keyboard ←/→ paging, full-screen Lightbox dialog, 4 bundled CJK fonts, and batch PNG export with Finder reveal.
+MediaCardDeckPanel.tsx: Unified full-width Joka-style multi-ratio (`3:4`/`4:5`/`1:1`/`16:9`/`9:16`) multi-slide workspace for both Media Episodes and RSS Articles honoring `cardsProvider`/`defaultProvider` scenario routing, configurable target card count (`不限` or `3–20` per-deck override with cache isolation), configurable footer brand (`auto`/`custom`/`hidden`), W3C CLReq CJK-Latin typography, clean model-free header, live CLI queue/progress & cancellation, anti-fallback session LRU memory cache, keyboard ←/→ paging, full-screen Lightbox dialog, 4 bundled CJK fonts, and batch PNG export with Finder reveal.
 MediaWorkspace.tsx: 分别显示音频与原生视频错误。优先播放已下载音频；等待 `episodeLoading()` 结束后再按规范 ID 自动拉取共享或官方字幕，避免乐观 stub 竞态。将进度交给 listeningSession。按校准时间定位。字幕变化时构建当前句索引。原生画面单击播放，双击全屏。切换原声和精读时停止另一方。默认优先使用基于 `BookAssetServer` `localhost /yt-embed` 的无边框 `YT.Player` 官方播放器（含 6 秒预热、20 秒起播/缓冲看门狗与 `yt-shield` 点击/双击/快捷键桥接），受限或代理场景自动无缝切换原生视频流三级容灾（`native-hls` → `proxy-hls` → `mp4`，含 14 秒起播超时、2 秒轮询播中卡顿自愈与过期前 15 分钟续期）。视频画面内叠加双语字幕（`InVideoSubtitleOverlay`）仿 SubCast 支持英文单词直点查词与加生词本、打开词卡时自动冻结当前字幕句并暂停播放、关闭后 300ms 防抖续播，外层 `box-none` 保持画面空白处单击播放/双击全屏。SubCast-authentic video/podcast stage with 3-state play/loading/pause SipSpinner machine, zero-jitter fixed-height audio card, bilingual titles, clickable in-video overlaid bilingual subtitles, zero-reload native fullscreen cinema mode, draggable Splitter, and MediaCompanionPanel.
 HighlightsView.tsx: 支持从 Cmd+K 精准定位任意深层金句并置顶高亮（`pendingHighlightFocus`）；按当前字幕校准回到节目，书摘按保存位置返回原书。单行整合工具栏+导出 Popup+40 条分页展开，统一语义色卡。Unified Knowledge Studio notebook for RSS, Obsidian, WeRead, Book, and SubCast media highlights with Markdown export, and Poster Studio.
 JokaCanvas.tsx: 按需启动本机海报页面。按请求编号接收 PNG 并透传离线字体回退霞鹜文楷标识（`fallbackFont`）。失败允许重试。
@@ -99,7 +99,8 @@ SettingsImageGenCard.tsx: 对话生图与视觉图解引擎配置卡片（带彩
 SettingsVideoGenCard.tsx: 保存默认风格、制作模式、画幅、语言、配音与模型。未指定时采用自由定制和 1080p。
 AiVideoArtifactCard.tsx: 展示视频、分段耗时与发布包。回传本次重绘的风格、精修、单镜重做、分镜稿、画幅与转高清请求。
 VideoChoices.tsx: 设置、伴读和作品卡共享风格菜单和可改写的提示全文。联动主副语言并防止重复。
-VideoGenPopover.tsx: 三类伴读栏共享视频配置。复用风格选择器。按次授权检索与原文配图。支持首镜预览、取消和重试。
+VideoGenPopover.tsx: 三类伴读栏共享视频进度条与重试卡片（及窄栏配置弹层）。复用风格选择器。按次授权检索与原文配图。支持首镜预览、取消和重试。
+VideoGenSetupDialog.tsx: 居中讲解视频制片弹窗（对齐早报制片弹窗视觉），支持零修改默认直出、按共用顺序展示前七种风格、展开预设与手写提示、画幅/时长/制作档位持久化、可选单次讲解侧重点及折叠高级抽屉（语言/字幕/配音/清晰度/帧率/单次联网与配图授权）。
 ProviderModelCatalog.tsx: Inline saved-model chip manager (collapses >8 saved chips with inline filter), Gemini model ID normalization (`normalizeModelId`), and remote model catalog fetcher (OpenRouter / OpenAI-compatible / Anthropic / Ollama) with real-time search, vendor/free quick filters, one-click pin/remove, and instant selection.
 SettingsPrimitives.tsx: Shared zero-jitter SettingsSegmentedTabs, SettingsSwitchRow, SettingsSecretField (masked saved-key state + replace toggle), and splitModelId namespace/short-name formatter for Settings panels.
 AgentModelSelector.tsx: 基于 `MagpieModelPickerPanel` 与 `MagpieEffortPicker` 的本机 CLI Agent 紧凑双胶囊模型与推理档选择器（带品牌图标、左侧厂商纵栏、收藏、搜索与自定义模型 ID 直选）。
@@ -154,9 +155,9 @@ PlatformIcon.tsx: 从各平台官网抓取并本地打包的 14 个官方 favico
 BilingualArticleBody.tsx: 出版级逐行/逐段双语对照正文渲染组件，纯排/批注/微底及仅中文/仅原文模式合并输出单一原生可拖选 `<TextView>`（同时支持中文译文自由选中、跨段跨语种连续拖选与双语划线高亮），遮罩模式展开后亦使用可拖选 `<TextView>`。
 SocialVideoPlayer.tsx: 统一行内社交视频/GIF 播放器，展示视频封面与时长角标，支持即刻 `/social/mediaMeta` 与微博 `/social/weibo-video` 按需解析与过期地址自动续签、行内 NSH `<Video controls>` 播放、右上角呼起 `MediaLightbox` 全屏放大，以及解码受限时自动无缝切换 Safari UA `WKWebView` 内嵌播放或浏览器打开。
 MediaLightbox.tsx: 基于 NSH `<Dialog>` 的统一全屏图片画廊翻页（`object-contain` + `pointerEvents: "none"` 穿透空白点关 + `←`/`→`/`Esc`/页码条）与视频全屏播放（含自动 Safari `WKWebView` 降级）灯箱组件。
-SocialLoginDialog.tsx: 基于 SipDialog（640px 桌面视口）与 Safari UA `WKWebView` 的应用内 X/微博/即刻/知乎/小红书一键登录弹窗（支持自定义引导副标题 `reason`）。登录成功后自动通过原生 `WKHTTPCookieStore` 或即刻 `localStorage`（`JK_ACCESS_TOKEN` 等）抓取登录凭证、关闭弹窗并续传原订阅/预览动作。
-YouTubeLoginDialog.tsx: 基于 SipDialog 与 Safari UA `WKWebView` 的应用内 YouTube 可选登录弹窗（共享 `WKWebsiteDataStore`，供 `SettingsAboutPanel` 与 `MediaWorkspace` 机器人校验兜底一键调用，登录成功后自动刷新 `subcast-core` Cookie 提示并续播）。
-BilibiliLoginDialog.tsx: 基于 SipDialog 与 Safari UA `WKWebView` 的应用内 B 站一键登录弹窗（`passport.bilibili.com`），供 `VideoPlatformHub`、`SettingsAboutPanel` 与 `MediaWorkspace` 调用，登录成功后自动检测 `SESSDATA` 并解锁高清流、字幕与关注导入。
+SocialLoginDialog.tsx: 基于 SipDialog（640px 桌面视口）的跨平台社交登录弹窗：macOS 下 X 与 Reddit 使用支持 Google/Apple 弹窗的独立 `WKWebView` 窗口，Windows 下除即刻外全部使用自动注入 Sip 代理且支持 Google/Apple 弹窗与 `HttpOnly` Cookie 捕获的独立 `WebView2` 窗口；自动检测窗口关闭与网络受阻并保留一键「改用浏览器凭证」兜底。
+YouTubeLoginDialog.tsx: 基于 SipDialog 的 YouTube 可选登录弹窗（macOS 内嵌 Safari UA `WKWebView`，Windows 独立 `WebView2` 窗口共享 `Sip/webview2-login` 登录态与 Sip 代理；过滤重定向取消误报），供 `SettingsAboutPanel` 与 `MediaWorkspace` 机器人校验兜底一键调用。
+BilibiliLoginDialog.tsx: 基于 SipDialog 的 B 站一键登录弹窗（`passport.bilibili.com`，macOS 内嵌 Safari UA `WKWebView`，Windows 独立 `WebView2` 窗口共享 `Sip/webview2-login` 登录态；过滤重定向取消误报），供 `VideoPlatformHub`、`SettingsAboutPanel` 与 `MediaWorkspace` 调用。
 TedLoginDialog.tsx: 基于 SipDialog 与 macOS 原生独立 OAuth 窗口（`auth.ted.com/session/new`，支持 Google / Apple / 邮箱登录）的 TED 登录弹窗，含窗口存活感知轮询、登录后自动同步「TED 最新演讲」最近 8 条双语视频到视听库、非 macOS 降级说明，供 `VideoPlatformHub`、`SocialVideoTab`、`PreviewDrawer`、`DiscoverView` 与 `MediaWorkspace` 调用。
 VideoPlatformHub.tsx: 挂载于 `DiscoverView`「视频与播客」Tab 顶部的 YouTube、B 站与 TED 统一入口面板，支持外部指定平台切换与片单导入触发，提供三平台登录态展示、一键导入我的订阅/关注/片单弹窗，以及频道/UP 主与单视频双模式搜索直达 `MediaWorkspace`。
 JikeFollowsDialog.tsx: 共享 `SocialFollowsDialog` 实现的即刻、微博、知乎与 Reddit 关注/社区导入弹窗（`JikeFollowsDialog` / `WeiboFollowsDialog` / `ZhihuFollowsDialog` / `RedditFollowsDialog`），支持切换用户与圈子/超话/专栏/社区 Tab、本地实时筛选、单条预览、多选勾选与节流顺序批量订阅。

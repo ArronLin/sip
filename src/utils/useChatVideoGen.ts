@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh (computed, effect, signal), sipApi, appStore (unifiedSettings, notify), activity store (upsertClientActivity), videoArtifacts (VideoGenOptions, readVideoDefaultsFromSettings, serializeVideoArtifactBlock)
- * [OUTPUT]: 按任务隔离联网选择与重试快照。返回首镜预览路径。exports ChatVideoJobState, StartChatVideoInput, videoJobsByTarget, activeBackgroundVideoCount, useChatVideoGen hook scoped by targetKey with non-blocking background execution, Activity Center sync, and inline retry
+ * [OUTPUT]: 按任务隔离联网选择与重试快照，支持防抖与即时偏好持久化。返回首镜预览路径与当前任务状态。exports ChatVideoJobState, StartChatVideoInput, videoJobsByTarget, activeBackgroundVideoCount, useChatVideoGen hook scoped by targetKey with non-blocking background execution, Activity Center sync, and inline retry
  * [POS]: Shared per-target asynchronous background video-generation controller for Article, Media, and Book AI chat panels (never leaks progress across unrelated articles or blocks chat input)
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -11,6 +11,7 @@ import { notify, unifiedSettings } from "../store/appStore";
 import {
   readVideoDefaultsFromSettings,
   serializeVideoArtifactBlock,
+  videoOptionsToSubcastPatch,
   videoRunOptions,
   type VideoAction,
   type VideoGenOptions,
@@ -125,8 +126,49 @@ export function useChatVideoGen(getTargetKey?: () => string) {
     previousTarget = key;
   });
 
-  function updateOptions(patch: Partial<VideoGenOptions>) {
+  let persistSeq = 0;
+  let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function flushPersistOptions() {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    const u = unifiedSettings();
+    if (!u) return;
+    const seq = ++persistSeq;
+    const snapshot = options();
+    try {
+      const saved = await sipApi.saveSettings({
+        subcast: { ...u.subcast, ...videoOptionsToSubcastPatch(snapshot) },
+      });
+      if (seq === persistSeq) {
+        lastSettings = JSON.stringify(
+          readVideoDefaultsFromSettings(saved.subcast as Record<string, unknown>)
+        );
+        unifiedSettings.set(saved);
+      }
+    } catch {
+      // Keep local selection active even if background persistence fails.
+    }
+  }
+
+  function updateOptions(
+    patch: Partial<VideoGenOptions>,
+    opts?: { persist?: boolean; immediate?: boolean }
+  ) {
     options.update((prev) => ({ ...prev, ...patch }));
+    if (opts?.persist) {
+      if (opts.immediate) {
+        void flushPersistOptions();
+      } else {
+        if (persistTimer) clearTimeout(persistTimer);
+        persistTimer = setTimeout(() => {
+          persistTimer = null;
+          void flushPersistOptions();
+        }, 250);
+      }
+    }
   }
 
   function dismissError(explicitKey?: string) {
@@ -164,6 +206,7 @@ export function useChatVideoGen(getTargetKey?: () => string) {
   }
 
   async function start(request: StartChatVideoInput) {
+    if (persistTimer) void flushPersistOptions();
     const input = { ...request, options: request.options ?? options() };
     const key = input.targetKey?.trim() || resolveTargetKey();
     if (videoJobsByTarget()[key]?.status === "running") {
@@ -432,6 +475,7 @@ export function useChatVideoGen(getTargetKey?: () => string) {
   }
 
   return {
+    currentJob,
     busy,
     jobId,
     stageMessage,
@@ -443,6 +487,7 @@ export function useChatVideoGen(getTargetKey?: () => string) {
     submitComposer,
     options,
     updateOptions,
+    flushPersistOptions,
     start,
     cancel,
     retry,

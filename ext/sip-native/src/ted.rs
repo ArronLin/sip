@@ -286,7 +286,7 @@ async fn ted_graphql(query: &str, cookie_override: Option<String>) -> Result<Val
 // ============================================================================
 
 pub async fn auth_status(force_refresh: bool) -> Result<Value> {
-    let supported = cfg!(target_os = "macos");
+    let supported = crate::wk_cookies::supports_native_cookie_capture();
     let (cookie_hdr, fingerprint, window_open) = tokio::task::spawn_blocking(|| {
         (
             wk_cookies::extract_ted_cookie_header("www.ted.com"),

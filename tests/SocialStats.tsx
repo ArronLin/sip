@@ -558,6 +558,9 @@ sipApi.logoutSocialCookie = async (platform) => {
   }
   return { ok: true, clearedCookies: 2, config: { ...socialCfgState } };
 };
+sipApi.clearSocialWebview = async () => ({ ok: true, clearedCookies: 0 });
+sipApi.openNativeSocialLogin = async () => ({ ok: true });
+sipApi.closeNativeSocialLogin = async () => ({ ok: true });
 sipApi.previewSocial = async (input, title) => ({
   feedUrl: input,
   title: title || "向阳乔木",

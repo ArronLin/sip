@@ -40,6 +40,8 @@ Bilingual.test.ts: 验证分批边界、漏译重试、预取缓存与切文后�
 ArticleFulltext.test.ts: 验证纯图 RSS 载荷的可见文本长度判定、跨 `personal`/`newsletter_pool`/`qiaomu` 来源的自动全文补抓策略、截断摘要识别以及防正文降级保护。
 Ted.test.ts: 验证 TED 演讲/主题 URL 识别、剪贴板分类标签及官方 `auth.ted.com/session/new` 登录入口契约。
 
+VideoSetupDialog.tsx: 独立挂载讲解视频配置弹窗。隔离模型和真实制片任务。
+VideoSetupDialog.test.tsx: 校验前排与展开风格、偏好写入和单次授权。
 VideoStudio.tsx: 窄栏挂载视频配置与作品卡。回显发往任务入口的风格和来源，隔离外部请求。
 VideoStage.test.mjs: Node 验证起音、跨镜速度、字体修复、数字单位避让、倒放、取景与补画。核对长译文整镜排版、字幕遮挡、贴图灰底、读回上限、故障镜号与本镜重采样。
 VideoStudio.test.tsx: 验证自由定制、风格顺序与旧预设。重绘和改写均隔离单次偏好。覆盖原文、语言、字幕、联网、配图、发布素材、单镜重做与画幅复用。
