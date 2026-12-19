@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [INPUT]: depends on nsh 0.10+, gh CLI (logged in as joeseesun), python3, signing keys in ~/.config/sip-release-keys/, and macOS codesign / notarytool profile
 # [OUTPUT]: builds signed NSH OTA hot-update packages (.nshpkg) or full notarized macOS releases (.tar.gz + zstd binary diff patches + notarized DMG installer), writes signed latest.json + latest.json.sig, and publishes to GitHub Releases (joeseesun/sip)
-# [POS]: 发布完整包或热更新。签名清单上传后同步官网与 README。
+# [POS]: 按应用大小预留磁盘镜像空间，发布完整包或热更新。签名清单上传后同步官网与 README。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -euo pipefail
 
@@ -365,7 +365,10 @@ if [[ "$MODE" == "app" ]]; then
     mkdir -p "$DMG_STAGE"
     cp -R "$APP_BUNDLE" "$DMG_STAGE/Sip.app"
     ln -s /Applications "$DMG_STAGE/Applications"
-    hdiutil create -volname "Sip" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_VER_FILE" >/dev/null
+    # APFS 自动估算在大应用上会低估镜像容量。为文件系统和签名预留空间。
+    STAGE_KB="$(du -sk "$DMG_STAGE" | awk '{print $1}')"
+    DMG_MB="$((STAGE_KB / 1024 + 128))"
+    hdiutil create -size "${DMG_MB}m" -fs HFS+ -volname "Sip" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_VER_FILE" >/dev/null
     rm -rf "$DMG_STAGE"
     if [[ -n "$SIGN_ID" ]]; then
       codesign --force --sign "$SIGN_ID" --timestamp "$DMG_VER_FILE"
