@@ -1,6 +1,6 @@
 """
 [INPUT]: 独立目录、模拟的 GitHub 任务、NSH 编译记录和微型安装包。
-[OUTPUT]: 验证原生缓存、公证复核、包版本、源码提交、跨进程续跑和上传前的检查。
+[OUTPUT]: 验证原生缓存、公证复核、临时下载隔离、版本、源码提交和跨进程续跑。
 [POS]: 与 test-sync-release.py 分别覆盖公开之前和之后的发布流程。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -181,6 +181,54 @@ class CandidateTests(unittest.TestCase):
             desktop.run("collect", SOURCE, CANDIDATE)
         sleep.assert_not_called()
         collect.assert_not_called()
+
+    def early_windows(self, result, asset_id=87):
+        for platform in desktop.WORKFLOWS:
+            path = desktop.receipt(SOURCE, CANDIDATE, platform)
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text("51")
+        output = self.root/".nsh/release-out"
+        current = run_info(status="in_progress", conclusion=None)
+        rows = [current, run_info("linux"), result]
+
+        def receive(key, run_id, candidate, dest):
+            folder = dest/(key + "-" + next(index))
+            archive(folder, key)
+            return desktop.verify(folder, key, "1.2.4")
+
+        index = iter(str(i) for i in range(4))
+        with patch.object(desktop, "preflight"), patch.object(desktop, "check_run", side_effect=rows), \
+                patch.object(desktop, "windows_artifact", side_effect=[87, asset_id]), \
+                patch("time.sleep", side_effect=lambda _: self.assertFalse(output.exists())), \
+                patch.object(desktop, "collect", side_effect=receive) as download:
+            desktop.run("collect", SOURCE, CANDIDATE)
+            self.assertEqual(len(list(output.iterdir())), 4)
+            return sum(call.args[0] == "win" for call in download.call_args_list)
+
+    def test_early_download_waits_for_success_and_runs_once(self):
+        self.assertEqual(self.early_windows(run_info()), 1)
+
+    def test_rerun_discards_early_download(self):
+        self.assertEqual(self.early_windows(run_info(run_attempt=2)), 2)
+
+    def test_changed_early_artifact_stops_release(self):
+        with self.assertRaisesRegex(ValueError, "临时包已被替换"):
+            self.early_windows(run_info(), asset_id=88)
+        self.assertFalse((self.root/".nsh/release-out").exists())
+
+    def test_failed_check_never_promotes_early_download(self):
+        with self.assertRaisesRegex(ValueError, "桌面构建失败"):
+            self.early_windows(run_info(conclusion="failure"))
+        self.assertFalse((self.root/".nsh/release-out").exists())
+        self.assertFalse(list(self.root.glob(".nsh/desktop-runs/*/*/win-*")))
+
+    def test_artifact_must_belong_to_requested_run(self):
+        artifact = dict(name="Sip-win-" + CANDIDATE, expired=False, id=9,
+                        workflow_run=dict(id=51, head_sha=SOURCE, head_branch="main"))
+        with patch.object(desktop, "github", return_value={"artifacts": [artifact]}):
+            self.assertEqual(desktop.windows_artifact(SOURCE, CANDIDATE, "51"), 9)
+            with self.assertRaisesRegex(ValueError, "来源不符"):
+                desktop.windows_artifact(SOURCE, CANDIDATE, "52")
 
     def test_archive_checksum_contents_and_unexpected_file(self):
         for platform in desktop.WORKFLOWS:

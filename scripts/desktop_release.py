@@ -2,7 +2,7 @@
 """
 [INPUT]: main 上的已验证提交、候选版本与构建号、两条只读 CI 构建任务。
 [OUTPUT]: 在 .nsh 下保存任务编号和校验通过的候选包。按任务的运行次数隔离重跑结果。
-[POS]: 在 Mac 构建期间分别下载和验证先完成的平台。此模块不创建标签、不发布 Release。
+[POS]: Windows 打包后先临时下载。检查通过且来源复核一致后才接收文件。此模块不发布 Release。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 import hashlib
@@ -16,7 +16,8 @@ import tarfile
 import tempfile
 import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import NamedTuple
 from pathlib import Path
 
 from release_api import DESKTOP_ARCHIVES, REPO, ROOT, github, read_github, require
@@ -118,15 +119,47 @@ def verify(folder, platform, version):
     return file, checksum
 
 
-def wait_for_builds(source, candidate):
+class StagedDownload(NamedTuple):
+    run_id: str
+    asset_id: int
+    download: Future
+
+
+def windows_artifact(source, candidate, run_id):
+    rows = github(f"actions/runs/{run_id}/artifacts")["artifacts"]
+    matches = [a for a in rows if a["name"] == f"Sip-win-{candidate}" and not a["expired"]]
+    if not matches:
+        return None
+    require(len(matches) == 1, "Windows 候选包出现重名")
+    task = matches[0]["workflow_run"]
+    require(task["id"] == int(run_id) and task["head_sha"] == source and task["head_branch"] == "main",
+            "Windows 候选包来源不符")
+    return matches[0]["id"]
+
+
+def wait_for_builds(source, candidate, prefetch):
     pending = {p: receipt(source, candidate, p).read_text().strip() for p in WORKFLOWS}
     deadline = time.monotonic() + 75 * 60
+    next_probe = 0
     while pending:
+        early = None
         for platform, run_id in list(pending.items()):
             row = check_run(platform, source, run_id)
             if row["status"] == "completed":
                 require(row["conclusion"] == "success", f"桌面构建失败 {row['html_url']}")
                 yield platform, (pending.pop(platform), int(row["run_attempt"]))
+            elif platform == "win" and row["status"] == "in_progress" and row["run_attempt"] == 1:
+                early = run_id
+        # Windows 打包和检查分开执行。重跑任务的文件名不变，因此只提前取第一次。
+        if early and time.monotonic() >= next_probe:
+            next_probe = time.monotonic() + 25
+            try:
+                asset = windows_artifact(source, candidate, early)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                asset = None
+            if asset:
+                prefetch(early, asset)
+                next_probe = deadline
         if pending:
             require(time.monotonic() < deadline, f"等待构建超时 {pending}")
             time.sleep(8)
@@ -143,11 +176,11 @@ def collect(platform, run_id, candidate, dest):
         return folder
 
     paths = verify(read_github(download), platform, candidate.split("+")[0])
-    print(f"{platform} 验证完成，构建编号 {run_id}", flush=True)
+    print(f"{platform} 文件校验通过，构建编号 {run_id}", flush=True)
     return paths
 
 
-def checked_candidate(platform, source, candidate, task, dest):
+def checked_candidate(platform, source, candidate, task, dest, staged=None):
     run_id, attempt = task
     # GitHub 的重新运行沿用任务编号。重新运行后必须下载新产物。
     folder = receipt(source, candidate, platform).parent
@@ -162,7 +195,17 @@ def checked_candidate(platform, source, candidate, task, dest):
             return paths
         except (OSError, ValueError, KeyError, zipfile.BadZipFile, tarfile.TarError):
             print(f"{platform} 本地文件失效，从本次任务重新下载", flush=True)
-    paths = collect(platform, run_id, candidate, dest)
+    paths = None
+    if staged and platform == "win" and (run_id, attempt) == (staged.run_id, 1):
+        try:
+            downloaded = staged.download.result()
+            require(windows_artifact(source, candidate, run_id) == staged.asset_id, "Windows 临时包已被替换")
+            paths = downloaded
+            print("Windows 工作流通过，已复核并接收临时包", flush=True)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            print("临时下载未完成，改从成功任务下载", flush=True)
+    if paths is None:
+        paths = collect(platform, run_id, candidate, dest)
     # 整组替换，防止残留文件使后续重试一直重新下载。记录最后写入。
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder) as working:
@@ -196,9 +239,16 @@ def run(mode, source, candidate, option=None):
     out = ROOT / ".nsh/release-out"
     with tempfile.TemporaryDirectory(dir=ROOT / ".nsh") as tmp:
         with ThreadPoolExecutor(max_workers=2) as pool:
+            staged = None
+
+            def prefetch(run_id, asset):
+                nonlocal staged
+                print(f"Windows 安装包 {asset} 已生成，检查期间仅下载到临时目录", flush=True)
+                staged = StagedDownload(run_id, asset, pool.submit(collect, "win", run_id, candidate, Path(tmp)))
+
             # 先完成的平台立即下载。只在两个任务都通过后，才将文件交给发布目录。
-            jobs = [pool.submit(checked_candidate, key, source, candidate, task, Path(tmp))
-                    for key, task in wait_for_builds(source, candidate)]
+            jobs = [pool.submit(checked_candidate, key, source, candidate, task, Path(tmp), staged)
+                    for key, task in wait_for_builds(source, candidate, prefetch)]
             pairs = [job.result() for job in jobs]
         preflight(source, candidate, preparing=preparing)
         # 两端均通过后才把安装包放进上传目录。
