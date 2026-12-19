@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 视频原文选择与编辑参数、历史作品记录及独立测试窗口。
- * [OUTPUT]: 验证制作模式默认值、多端来源、一次授权、主副语言、字幕开关、单镜重做与画幅请求。
+ * [OUTPUT]: 验证默认制作模式、改写风格、单次重绘、来源授权、主副语言、字幕、重做与画幅。
  * [POS]: 保证旧作品可读，避免搜索词跨任务复用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { expect, open, test } from "nsh/test";
 import {
   parseVideoArtifactBlock, readVideoDefaultsFromSettings, serializeVideoArtifactBlock,
-  videoLanguages, videoRunOptions, videoTimingSummary,
+  videoLanguages, videoRunOptions, videoTimingSummary, VIDEO_CREATIVE_STYLES,
 } from "../src/utils/videoArtifacts";
 import { articleVideoSource, mediaVideoSource, bookVideoSource, boundVideoSource } from "../src/utils/videoSource";
 
@@ -70,6 +70,57 @@ test("未授权的联网选项、冲突语言和旧作品都有安全默认值",
   const restored = parseVideoArtifactBlock(raw.split("\n")[1])!;
   expect(restored.scenes).toEqual(["开头", "结尾"]);
   expect(videoTimingSummary(restored)).toBe("渲染 3.2 秒");
+});
+
+test("换风格按次覆盖，旧作品和新作品保留完整提示", () => {
+  const names = VIDEO_CREATIVE_STYLES.map((s) => s.label);
+  expect(new Set(names).size).toBe(names.length);
+  expect(new Set(VIDEO_CREATIVE_STYLES.map((s) => s.id)).size).toBe(names.length);
+  const custom = "光从窗棂掠过画面，影子留在桌上";
+  const defaults = readVideoDefaultsFromSettings({ videoCreativeStyle: custom, videoProductionMode: "preview" });
+  const restyle = { mode: "restyle", sourceJobId: "test-clip" } as const;
+  for (const style of VIDEO_CREATIVE_STYLES) {
+    const result = videoRunOptions(defaults, { ...restyle, creativeHint: style.id });
+    expect(result.creativeHint).toBe(style.id);
+    expect(result.productionMode).toBe("custom");
+    expect(result.sourceJobId).toBe(restyle.sourceJobId);
+    expect(result.researchMode).toBe("off");
+    expect(result.useSourceImages).toBe(false);
+  }
+  expect(videoRunOptions(defaults, { ...restyle, creativeHint: "   " }).creativeHint).toBe("auto");
+  expect(videoRunOptions(defaults, restyle).creativeHint).toBe(custom);
+  expect(videoRunOptions(defaults).creativeHint).toBe(custom);
+  expect(videoRunOptions(defaults).productionMode).toBe("preview");
+});
+
+test("窄栏新建、保留配音换风格与改写提示互不串用", async () => {
+  using app = await open("./VideoStudio.tsx", { locale: "zh-CN" });
+  await app.setViewport(350, 720);
+  await app.press("text:配音与画面");
+  await app.waitFor("id:video-style");
+  expect(app.layout("id:video-style")?.width ?? 0).toBeGreaterThan(140);
+  await app.press("id:video-style");
+  await app.press("text:水墨长卷");
+  await app.press("id:video-submit");
+  await app.waitFor("text:custom new 水墨长卷");
+  await app.press("text:显示成片");
+  await app.press("text:编辑");
+  await app.press("id:video-edit");
+  await app.press("text:更换风格");
+  await app.press("id:video-style");
+  await app.press("text:黏土定格");
+  await app.press("text:开始制作");
+  await app.waitFor("text:custom test-clip 黏土定格");
+  await app.press("text:编辑");
+  await app.press("id:video-edit");
+  await app.press("text:更换风格");
+  await app.press("text:编辑提示");
+  await app.type("id:video-style-input", "地下暗河");
+  await app.press("text:开始制作");
+  await app.waitFor("text:custom test-clip 地下暗河");
+  await app.press("text:制作视频");
+  await app.press("id:video-submit");
+  await app.waitFor("text:custom new 水墨长卷");
 });
 
 test("隐藏字幕时跳过翻译，再次显示时保留双语偏好", () => {

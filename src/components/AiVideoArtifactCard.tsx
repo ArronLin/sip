@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 用 VideoChoice 选择画幅或镜头。SIP_ACCENT from "../utils/tokens", nsh primitives (Clipboard, Image, Text, Video, View, signal), Dialog from "nsh/base", sipApi, appStore (notify), videoArtifacts (AiVideoArtifactData, formatVideoDuration), Icons, SipTooltip
- * [OUTPUT]: 展示配套素材与分段耗时。回传精修、应用分镜稿、单镜重做和换画幅请求。exports AiVideoArtifactCard (inline click-to-play video card with poster preview, Lightbox fullscreen player dialog, export to Downloads, reveal in Finder, one-line inline visual refine, instant restyle reusing voiceover, and creative regenerate)
- * [POS]: Video artifact presentation component mounted inside AiArtifactCard across Article, Media, and Book AI Q&A panels
+ * [INPUT]: videoArtifacts 提供成片记录与编辑动作。VideoChoices 选择风格、画幅与镜头。
+ * [OUTPUT]: AiVideoArtifactCard 预览、导出和定位成片。编辑时只回传本次选择和原任务编号。
+ * [POS]: 文章、媒体和书籍伴读共享作品卡。换风格保留配音，不改下次创作的偏好。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Clipboard, Image, signal, Text, Video, View } from "nsh";
@@ -10,10 +10,10 @@ import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
 import { SIP_ACCENT } from "../utils/tokens";
 import {
-  formatVideoDuration, videoTimingSummary, VIDEO_ASPECT_RATIOS,
+  formatVideoDuration, videoTimingSummary, VIDEO_ASPECT_RATIOS, VIDEO_CREATIVE_STYLES,
   type AiVideoArtifactData, type VideoAction, type VideoAspectRatio, type VideoEditHandler,
 } from "../utils/videoArtifacts";
-import { VideoChoice } from "./VideoChoices";
+import { VideoChoice, VideoStylePicker } from "./VideoChoices";
 import { SipButton } from "./SipButton";
 import {
   Clapperboard,
@@ -51,6 +51,7 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
   const refineOpen = signal(false);
   const refineText = signal("");
   const edit = signal<VideoAction["mode"]>("refine");
+  const style = signal("auto");
   const scene = signal("0");
   const ratio = signal<VideoAspectRatio>("9:16");
   const showTiming = signal(false);
@@ -96,7 +97,10 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
     } else if (mode === "refine") {
       props.onEdit?.(prompt, "精修整片 · " + refineInstruction, { mode, sourceJobId, refineInstruction });
     } else if (mode === "restyle") {
-      props.onEdit?.(prompt, "保留配音，更换整片风格", { mode, sourceJobId });
+      const creativeHint = style().trim() || "auto";
+      const name = VIDEO_CREATIVE_STYLES.find((item) => item.id === creativeHint)?.label ?? "自定义风格";
+      const label = creativeHint === "auto" ? "保留配音，自动选择新风格" : "保留配音，重绘为" + name;
+      props.onEdit?.(prompt, label, { mode, sourceJobId, creativeHint });
     } else {
       props.onEdit?.(prompt, "更换创意，重新制作讲解视频");
     }
@@ -291,6 +295,7 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
             variant="secondary" onPress={() => {
               if (!refineOpen()) {
                 scene.set("0");
+                style.set("auto");
                 edit.set(sceneChoices().length ? "reshoot" : "refine");
                 ratio.set(VIDEO_ASPECT_RATIOS.find((v) => v.id !== props.video().aspectRatio)?.id ?? "9:16");
               }
@@ -319,6 +324,9 @@ export function AiVideoArtifactCard(props: AiVideoArtifactCardProps) {
                 selected={ratio} onSelect={(value) => ratio.set(value)} />
             </If>
           </View>
+          <If when={edit() === "restyle"}>
+            <VideoStylePicker above selected={style} onSelect={(hint) => style.set(hint)} />
+          </If>
           <If when={asksForText()}>
             <View class="rounded-lg border border-border bg-background px-2.5 py-1.5">
               <Input

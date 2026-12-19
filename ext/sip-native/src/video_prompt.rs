@@ -1,6 +1,6 @@
 /**
  * [INPUT]: serde 读写分镜。video_alignment 提供配音时间点。video_stage_runtime 封装离线舞台。
- * [OUTPUT]: 定义素材、分镜和时序。导出 video_direction 的自由创作约定。生成声画核对提示。
+ * [OUTPUT]: 定义素材、分镜和时序。统一导演镜号。分开保存画面事实与拍法。导出自由创作约定与声画核对提示。
  * [POS]: 两种渲染器共用分镜和完整取景意图。单镜 design 可覆盖全片 colorScript。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,6 +10,30 @@ pub use crate::video_stage_runtime::{build_fallback_stage_html, wrap_stage_html_
 pub(crate) use direction::{FREE_DIRECTOR, StageBrief};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+// 只对镜号兼容整数。保留作者写下的前导零，不把镜号当成数组下标。
+pub(crate) fn scene_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    match Value::deserialize(d)? {
+        Value::String(id) => Ok(id),
+        Value::Number(id) if id.is_u64() => Ok(id.to_string()),
+        _ => Err(serde::de::Error::custom("镜号必须是字符串或非负整数")),
+    }
+}
+
+// 画面事实只辅助重绘。可接受逐条列出的句子。缺项或格式不完整时沿用旧镜头笔记。
+fn screen_facts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = Value::deserialize(d)?;
+    let text = match &value {
+        Value::String(s) => Some(s.trim().to_owned()),
+        Value::Array(lines) => lines
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()
+            .map(|lines| lines.join("\n")),
+        _ => None,
+    };
+    Ok(text.filter(|s| !s.trim().is_empty()))
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +95,7 @@ pub struct VideoScene {
     #[serde(default)]
     pub sources: Vec<String>,
 
+    #[serde(deserialize_with = "scene_id")]
     pub id: String,
     #[serde(default)]
     pub headline: String,
@@ -83,6 +108,12 @@ pub struct VideoScene {
     pub subtitle_primary: String,
     #[serde(default)]
     pub subtitle_secondary: String,
+    #[serde(
+        default,
+        deserialize_with = "screen_facts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub screen_facts: Option<String>,
     #[serde(default)]
     pub visual_beat: String,
     #[serde(default)]
@@ -200,7 +231,7 @@ pub struct VideoDirectorPlan {
     pub layout_metaphor: String,
     #[serde(default)]
     pub visual_direction: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "scene_id")]
     pub hero_scene_id: String,
     #[serde(default)]
     pub audio_mood: String,
@@ -562,6 +593,68 @@ pub fn extract_html_document(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_fact_notes_leave_the_old_visual_beat_available() {
+        let scene = |note: Value| {
+            serde_json::from_value::<VideoScene>(serde_json::json!({
+                "id":"s", "visualBeat":"水面退去", "screenFacts":note
+            }))
+            .unwrap()
+        };
+        let complete = scene(serde_json::json!(["岸线位置不变", "水位下降"]));
+        assert_eq!(
+            complete.screen_facts.as_deref(),
+            Some("岸线位置不变\n水位下降")
+        );
+        for note in [
+            Value::Null,
+            Value::from("  "),
+            serde_json::json!(["岸线位置不变", 5]),
+        ] {
+            let old = scene(note);
+            assert!(old.screen_facts.is_none());
+            assert_eq!(old.visual_beat, "水面退去");
+            assert!(
+                serde_json::to_value(&old)
+                    .unwrap()
+                    .get("screenFacts")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_director_ids_choose_the_same_hero_and_keep_text_strict() {
+        let mut data = serde_json::json!({
+            "title":"一处细节",
+            "heroSceneId":13,
+            "scenes":[{"id":"01"},{"id":"02"},{"id":"13","startSec":4.0,"endSec":8.0}]
+        });
+        let first: VideoDirectorPlan = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(first.hero_scene_id, "13");
+        assert_eq!(first.scenes[0].id, "01");
+        assert_eq!(compute_hero_poster_time_sec(&first, 10.), 6.2);
+        data["scenes"][2]["id"] = Value::from(13);
+        let second: VideoDirectorPlan = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(second.scenes[2].id, "13");
+        assert_eq!(compute_hero_poster_time_sec(&second, 10.), 6.2);
+        assert_eq!(
+            serde_json::to_value(&second).unwrap()["scenes"][2]["id"],
+            "13"
+        );
+        for invalid in [
+            Value::Null,
+            Value::from(true),
+            Value::from(1.2),
+            Value::from(-1),
+        ] {
+            data["scenes"][2]["id"] = invalid;
+            assert!(serde_json::from_value::<VideoDirectorPlan>(data.clone()).is_err());
+        }
+        data["scenes"][2] = serde_json::json!({"id":"13","narration":13});
+        assert!(serde_json::from_value::<VideoDirectorPlan>(data).is_err());
+    }
 
     #[test]
     fn stage_repair_does_not_promote_truncated_documents() {

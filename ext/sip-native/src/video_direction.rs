@@ -1,7 +1,7 @@
 /**
  * [INPUT]: video_pipeline 提供创意偏好。video_prompt 提供分镜和图源。video_alignment 提供实测起音。
- * [OUTPUT]: FREE_DIRECTOR 指导自由分镜。StageBrief 传达创意偏好、画面证据与配音时钟。
- * [POS]: 分离口播节拍与画面剪辑。新建和换风格共用同一份离线渲染约定。
+ * [OUTPUT]: FREE_DIRECTOR 指导自由分镜。StageBrief 传递风格全文与配音时钟，重绘后重置旧片的美术说明。
+ * [POS]: 分离口播节拍与画面剪辑。换风格沿用事实和取景。旧稿缺少事实时保留原笔记。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::{VideoAssetMeta, VideoDirectorPlan, VideoScene};
@@ -11,7 +11,7 @@ use serde_json::Value;
 
 pub(crate) const FREE_DIRECTOR: &str = r#"你为这篇作品导演一部原创短片。尊重用户指定的风格、语言、时长与素材权限。
 找出原文中能改变观众直觉的具体细节。长文要看到后面的反例与限定。区分实拍、观察、解释和推测。先决定观众会记住哪一个画面，再从素材内部找到拍法。把概念写成可以看见的动作，写清视角、材质和光线如何让这篇内容有自己的气质。制作技术和风格术语不出现在台词里。
-比较候选概念时，改变观众站在哪里、看多大、跟随什么。先试试贴近真实对象内部看一次，再想一种完全不同的媒介或荒诞而准确的比喻。选解释成本最低、最有视觉发现的一种。若隐喻本身需要再配一行图例才能懂，回到题材本身。近景让人看清一次动作，全景让人重新理解它的尺度。避免总让观众坐在仪表台外读说明。
+比较候选概念时，改变观众站在哪里、看多大、跟随什么。若已指定媒介，就在这种媒介里尝试不同视点。否则也可以试一种意外而准确的比喻。选解释成本最低、最有视觉发现的一种。若隐喻本身需要再配一行图例才能懂，回到题材本身。近景看清一次动作，全景重新理解它的尺度。让这种材料特有的动作承担一处关键解释。想象拿掉背景和配色，观众是否仍能从动作认出这种拍法？
 一条 scenes 记录是一次口播，画面可以跨多句延续，也可以在一句中切换视点。要求准确同步时，highlightPhrase 逐字摘取 narration 中的关键词，数字也沿用口播写法。重要转折写进 visualBeat，说明说到哪个词、什么东西发生什么变化、观众因此看懂什么。相邻动作有关时，用 transitionToNext 写下留在画面里的对象、位置或运动方向，让下一镜接得住。证据、地点或观点跳变时可以直接切。shot 只供索引和故障恢复使用。无需给每句旁白配一张独立版面。
 静音连看关键画面。若换篇文章只换文字就能沿用，重新寻找题材特有的物体、关系或行为。让视觉揭示旁白没法直接传达的尺度、机制、情绪或反差。严谨图解、实拍剪辑、手作动画、表现性文字或未列出的拍法都欢迎。节奏由内容决定，可停留，可留白。"#;
 
@@ -28,6 +28,46 @@ pub(crate) struct StageBrief<'a> {
 }
 
 impl StageBrief<'_> {
+    // 作品卡与历史记录只能使用简短名称。保留完整创意指令供后续精修参考。
+    pub fn record_restyle(plan: &mut VideoDirectorPlan, style: &str) {
+        let style = style.trim();
+        let (name, prompt) = match style {
+            "" | "auto" => ("自由创作", ""),
+            _ => {
+                let label = style.split(['｜', ':', '：']).next().unwrap_or("").trim();
+                let name = if label.is_empty() || label.chars().count() > 18 || label.contains('\n')
+                {
+                    "自定义风格"
+                } else {
+                    label
+                };
+                (name, style)
+            }
+        };
+        plan.archetype = format!("{name} · 重绘");
+        plan.visual_direction = prompt.to_owned();
+        plan.concepts.clear();
+        plan.layout_metaphor.clear();
+        plan.color_mood.clear();
+        plan.palette_preset.clear();
+        plan.color_script = Value::Null;
+        // 后续审片、精修和创作记录也读这份分镜。原任务仍保留完整拍法。
+        for s in &mut plan.scenes {
+            s.transition_to_next.clear();
+            s.visual_prompt.clear();
+            if let Some(design) = s.design.as_object_mut() {
+                for key in ["bg", "fg", "accent", "second", "finish", "font", "camera"] {
+                    design.remove(key);
+                }
+            }
+            if s.image_refs.is_empty()
+                && let Some(facts) = s.screen_facts.as_ref().filter(|v| !v.trim().is_empty())
+            {
+                s.visual_beat.clone_from(facts);
+            }
+        }
+    }
+
     pub fn safe(&self) -> u32 {
         crate::video_stage_runtime::bottom_safe_px(
             self.width,
@@ -87,15 +127,18 @@ headline、shot 和 highlightPhrase 是内部提示，按需取舍。避免逐�
         );
         let mut direction = String::new();
         if restyle {
-            direction.push_str("这次换风格。保留口播、事实、取景要求与实测时间轴。previousSceneNote 是旧片笔记，仅供核实事实和原图范围。请另选媒介、视点和镜头衔接，重新组织画面。\n");
+            direction.push_str("这次换风格。保留口播、事实、取景要求与实测时间轴。screenFacts 是必须成立的关系和条件，无需抄到画面。previousSceneNote 是旧片笔记，仅供核实事实和原图范围。请按本次风格重新选择视点、动作和镜头衔接。\n");
         }
         match self.exploration {
-            "bold" => direction.push_str("用户选择了大胆实验。先想一个能让人停下来看的原创瞬间，再为它拍一部有鲜明作者气质的短片。试着让人置身事件中，在近到能看到材质的细节与意外的全景之间调度视线。让物体的动作、受力或形态变化把原理演出来。数字可成为事件发生后的痕迹。避免退回常见的演示面板和每句一图。自由选择最能讲清这篇作品的媒介与风格。\n"),
+            "bold" => direction.push_str("用户选择了大胆实验。先想一个能让人停下来看的原创瞬间，再为它拍一部有鲜明作者气质的短片。试着让人置身事件中，在近到能看到材质的细节与意外的全景之间调度视线。让物体的动作、受力或形态变化把原理演出来。数字可成为事件发生后的痕迹。避免退回常见的演示面板和每句一图。\n"),
             "faithful" => direction.push_str("用户选择了忠实原文。沿用原文的视点、语气和比喻。让材料本身成为主角，保留证据、比较条件和不确定性，避免另造情节。\n"),
             _ => {}
         }
         if !style.trim().is_empty() && style.trim() != "auto" {
             direction.push_str(&format!("用户指定的视觉方向为「{}」。\n", style.trim()));
+            direction.push_str("让选定的媒介参与解释。挑一处最难讲清的因果，拍清主体做了什么、周围怎样响应、留下什么可辨认的变化。镜头只在需要改变观察尺度时移动。留住同一对象和光源关系，动作停稳时让人看清证据。若换张底图就能改成别的风格，请重想这一段的动作和构图。\n");
+        } else if self.exploration == "bold" {
+            direction.push_str("自由选择最能讲清这篇作品的媒介与风格。\n");
         }
         let user = format!(
             "{direction}请完成 {duration:.3} 秒、{w}×{h} 的单文件动画。\n【导演方案与实测口播时间轴】\n{}\n【可用本地原图】\n{}",
@@ -139,8 +182,14 @@ fn screen_plan(plan: &VideoDirectorPlan, restyle: bool) -> Value {
                 });
                 item.insert("index".into(), Value::from(i));
                 if restyle {
-                    // 旧画面笔记可能含实验条件或裁切边界。与新导演的绘制指令分开。
-                    if let Some(note) = item.remove("visualBeat") {
+                    // 旧稿的实验条件、带图镜头的取景边界可能只写在拍法里。
+                    let note = item.remove("visualBeat");
+                    if item.contains_key("screenFacts") {
+                        item.remove("shot");
+                    }
+                    if let Some(note) = note.filter(|_| {
+                        !item.contains_key("screenFacts") || item.contains_key("imageRefs")
+                    }) {
                         item.insert("previousSceneNote".into(), note);
                     }
                     item.remove("transitionToNext");
@@ -192,7 +241,7 @@ fn word_cues(scene: &VideoScene) -> Vec<Value> {
 fn present(value: &Value) -> bool {
     match value {
         Value::Null => false,
-        Value::String(s) => !s.is_empty(),
+        Value::String(s) => !s.trim().is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
         _ => true,
@@ -298,6 +347,37 @@ mod tests {
     }
 
     #[test]
+    fn restyle_releases_old_staging_only_when_it_has_independent_evidence() {
+        let mut plan = VideoDirectorPlan {
+            scenes: vec![VideoScene {
+                shot: "compare".into(),
+                narration: "转向了。".into(),
+                screen_facts: Some("约六百米深处的水流与表层大致相反".into()),
+                visual_beat: "左右分栏，各画一支箭头".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let old = screen_plan(&plan, false);
+        let fresh = screen_plan(&plan, true);
+        let shot = &fresh["scenes"][0];
+        assert_eq!(shot["screenFacts"], "约六百米深处的水流与表层大致相反");
+        assert_eq!(shot["narration"], "转向了。");
+        assert!(shot.get("previousSceneNote").is_none());
+        assert!(shot.get("shot").is_none() && shot.get("visualBeat").is_none());
+        assert_eq!(old["scenes"][0]["shot"], "compare");
+        plan.scenes[0].image_refs = vec!["map".into()];
+        let picture = screen_plan(&plan, true);
+        assert_eq!(
+            picture["scenes"][0]["previousSceneNote"],
+            old["scenes"][0]["visualBeat"]
+        );
+        plan.scenes[0].image_refs.clear();
+        plan.scenes[0].screen_facts = Some("   ".into());
+        assert!(screen_plan(&plan, true)["scenes"][0]["previousSceneNote"].is_string());
+    }
+
+    #[test]
     fn voice_visibility_and_restyle_do_not_depend_on_each_other() {
         let mut s = canvas();
         let plan = VideoDirectorPlan::default();
@@ -320,6 +400,53 @@ mod tests {
         s.exploration = "faithful";
         let (_, user) = s.prompts(&plan, &[], "auto", false);
         assert!(user.contains("忠实原文") && !user.contains("大胆实验"));
+    }
+
+    #[test]
+    fn restyle_keeps_the_instruction_out_of_the_title_and_drops_stale_descriptions() {
+        let mut plan = VideoDirectorPlan {
+            title: "潮汐".into(),
+            layout_metaphor: "旧隐喻".into(),
+            color_mood: "霓虹".into(),
+            palette_preset: "night".into(),
+            color_script: json!({"ink":"#111111"}),
+            concepts: vec!["霓虹灯".into()],
+            scenes: vec![VideoScene {
+                screen_facts: Some("涨潮淹没滩涂".into()),
+                visual_beat: "灯光渐亮".into(),
+                transition_to_next: "切到发光的招牌".into(),
+                design: json!({"bg":"#555","camera":"push","layout":"fit"}),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let style = "水墨长卷｜跟随同一笔墨迹看潮水漫过滩涂";
+        StageBrief::record_restyle(&mut plan, style);
+        assert_eq!(plan.archetype, "水墨长卷 · 重绘");
+        assert_eq!(plan.visual_direction, style);
+        assert_eq!(plan.title, "潮汐");
+        assert!(plan.layout_metaphor.is_empty() && plan.color_mood.is_empty());
+        assert!(plan.palette_preset.is_empty() && plan.color_script.is_null());
+        assert!(plan.concepts.is_empty());
+        assert_eq!(plan.scenes[0].visual_beat, "涨潮淹没滩涂");
+        assert_eq!(plan.scenes[0].design, json!({"layout":"fit"}));
+        assert!(plan.scenes[0].transition_to_next.is_empty());
+        let mut s = canvas();
+        s.exploration = "bold";
+        let (_, user) = s.prompts(&plan, &[], style, true);
+        assert_eq!(user.matches(style).count(), 1);
+        assert!(user.contains("大胆实验") && !user.contains("自由选择最能讲清"));
+        assert!(!user.contains("旧隐喻"));
+        StageBrief::record_restyle(&mut plan, "跟着一缕光，从漫长的海岸线一直照到清晨的港口");
+        assert_eq!(plan.archetype, "自定义风格 · 重绘");
+        StageBrief::record_restyle(&mut plan, "auto");
+        assert_eq!(plan.archetype, "自由创作 · 重绘");
+        assert!(plan.visual_direction.is_empty());
+        assert!(
+            s.prompts(&plan, &[], "auto", true)
+                .1
+                .contains("自由选择最能讲清")
+        );
     }
 
     #[test]

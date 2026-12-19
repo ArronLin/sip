@@ -1,5 +1,5 @@
 /**
- * [INPUT]: Node 内建测试器执行离线字幕、起音查询、单位避让和补画脚本。
+ * [INPUT]: Node 内建测试器执行离线字幕、起音查询、居中或斜切数字的单位避让和补画脚本。
  * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、字幕、跨镜轨迹与孤立故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -31,8 +31,10 @@ function typeStage() {
     set font(value) { this.currentFont = value }
     getTransform() { return { ...this.matrix } }
     measureText(text) {
-      const [width, ascent] = String(text) === '256' ? [232,88] : [41,39]
-      return {width,actualBoundingBoxLeft:0,actualBoundingBoxRight:width,
+      const [width, ascent] = String(text) === '256' ? [232,88] :
+        text === '28' ? [184,110] : text === '小时' ? [102,51] : [41,39]
+      const left = this.textAlign === 'center' ? width/2 : 0
+      return {width,actualBoundingBoxLeft:left,actualBoundingBoxRight:width-left,
         actualBoundingBoxAscent:ascent,actualBoundingBoxDescent:0}
     }
     fillText(...args) { this.calls.push(args) }
@@ -79,6 +81,43 @@ test('画布只移动遮住数字的小单位，保留数字与实测压缩宽�
   assert.deepEqual(ctx.calls[2],['256',100,300,160])
   assert.deepEqual(ctx.calls[3],['个',280,285])
   assert.equal(Canvas.prototype.fillText,original)
+})
+
+test('居中数字和单位按左右墨迹避让，已压缩或画布右侧没有余量时保持原位', () => {
+  const {wrap,ctx} = typeStage()
+  ctx.textAlign = 'center'
+  const draw = wrap(max => {
+    ctx.fillText('28',1008,441,max)
+    ctx.fillText('小时',1141,456,1600)
+  })
+  draw(1500)
+  assert.deepEqual(ctx.calls[0],['28',1008,441,1500])
+  assert.ok(Math.abs(ctx.calls[1][1] - (1008 + 92 + 51 + 51*.18)) < 1e-6)
+  draw(136)
+  assert.equal(ctx.calls[3][1],1141)
+  ctx.canvas.width=1200
+  draw(1500)
+  assert.equal(ctx.calls[5][1],1141)
+})
+
+test('单独斜切的数字回到单位坐标后，只按同高处的字形留空', () => {
+  const {wrap,ctx} = typeStage()
+  const draw = wrap(shear => {
+    ctx.matrix = {a:2,b:0,c:shear*2,d:2,e:200,f:600}
+    ctx.fillText('256',0,0)
+    ctx.matrix = {a:2,b:0,c:0,d:2,e:0,f:0}
+    ctx.fillText('个',321,285)
+  })
+  draw(-.075)
+  // 共同高度落在数字坐标 [-54,-15]。右端取 332 + 54 × .075。
+  assert.ok(Math.abs(ctx.calls[1][1] - (332 + 54*.075 + 39*.18)) < 1e-6)
+  draw(.075)
+  assert.ok(Math.abs(ctx.calls[3][1] - (332 - 15*.075 + 39*.18)) < 1e-6)
+  draw(-1)
+  assert.equal(ctx.calls[5][1],321)
+  ctx.canvas.width=740
+  draw(-.075)
+  assert.equal(ctx.calls[7][1],321)
 })
 
 test('单位避让不跨帧、不跨画布、不改动故意叠字、旋转字或越界排版', () => {

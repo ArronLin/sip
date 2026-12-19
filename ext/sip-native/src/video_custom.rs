@@ -1,6 +1,6 @@
 /**
  * [INPUT]: StageBrief 绑定画幅、配音、字幕和创意偏好。WebKit 提供可见文字。
- * [OUTPUT]: design_stage 生成、检查并修复可离线渲染的 HTML。
+ * [OUTPUT]: design_stage 生成、检查并修复离线 HTML。重绘只给成片写入本次风格名。
  * [POS]: StagePreview 复检补画和故障时刻。已通过的镜头保留作者画面。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -247,8 +247,8 @@ pub(super) async fn design_stage(
         (s, u, "正在按精修指令微调动态舞台代码".to_string())
     } else {
         let restyle = mode == "restyle";
-        if restyle && !creative_hint.is_empty() && creative_hint != "auto" {
-            plan.archetype = format!("{} · 重绘", creative_hint);
+        if restyle {
+            StageBrief::record_restyle(plan, creative_hint);
         }
         let message = if restyle {
             "正在复用配音轨，换一套全新视觉风格重绘舞台…"

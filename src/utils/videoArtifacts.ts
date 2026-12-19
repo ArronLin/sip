@@ -1,6 +1,6 @@
 /**
  * [INPUT]: none (pure TypeScript video artifact serialization, intent detection, and config defaults)
- * [OUTPUT]: 提供默认自由定制、已存制作模式、单次联网授权和二次编辑请求。仅为可见双语字幕请求翻译。
+ * [OUTPUT]: 提供自由定制、可编辑的风格提示和单次授权。重绘可单独选择风格，保留原始配置。
  * [POS]: Shared frontend contract for conversational AI explainer videos across ArticleReader, MediaCompanionPanel, BookReaderInspector, AiArtifactCard, SettingsVideoGenCard, and VideoGenPopover
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -15,7 +15,7 @@ export type ResearchMode = "off" | "auto" | "deep";
 export type VideoAction =
   | { mode: "create"; researchMode: ResearchMode; researchQuery: string; useSourceImages?: boolean }
   | { mode: "refine"; sourceJobId: string; refineInstruction: string }
-  | { mode: "restyle"; sourceJobId: string }
+  | { mode: "restyle"; sourceJobId: string; creativeHint?: string }
   | { mode: "manuscript"; sourceJobId: string }
   | { mode: "reshoot"; sourceJobId: string; sceneIndex: number; refineInstruction: string }
   | { mode: "reframe"; sourceJobId: string; aspectRatio: VideoAspectRatio };
@@ -136,7 +136,32 @@ export const VIDEO_CREATIVE_STYLES: ReadonlyArray<{
   label: string;
   desc: string;
 }> = [
-  { id: "auto", label: "自动匹配", desc: "按题材自动匹配最佳镜头语法与色彩剧本，规避近期重复套路" },
+  { id: "auto", label: "自动匹配", desc: "交给模型从原文里找画面，自由选择表现手法。" },
+  {
+    id: "水墨长卷｜在同一幅宣纸手卷里移步换景。挑一个出自原文的具体事物，用有起收、干湿和飞白的笔势画活它。跟着一笔的去向穿过几句旁白，近看墨边洇开，退远才看清它构成了什么。让前景遮挡或留白带出下一处景物。淡墨分远近，焦墨交代轮廓，只给关键变化一笔朱色。重要数字随事件落在画中干净处，保留比较条件，避免固定左右分栏。",
+    label: "水墨长卷",
+    desc: "跟着一笔墨走，浓淡、飞白和留白交代空间与时间。",
+  },
+  {
+    id: "黏土定格｜把原文里的对象做成有手作痕迹的哑光黏土实物，近距离拍摄同一座微缩片场。侧向柔光擦过指纹、圆钝边缘与贴地投影。用几种大胆配色分清角色。主角受力时压扁、鼓起、分裂或留下凹痕，让变化的原因看得见。姿势可以每秒更新十二次，镜头和字幕仍流畅。用物体变形衔接下一场，让结论在动作完成处读清。",
+    label: "黏土定格",
+    desc: "捏、压、拉、拆，把抽象变化拍成有重量的桌面小戏。",
+  },
+  {
+    id: "流场追踪｜把原文中的一个过程化成占满画面的流场示意。先认出一条与众不同的示踪线，贴着它穿过收窄、分岔或汇流处，再拉远看到整体结构，最后找回它。深色空间里用细密而有方向的短尾迹塑形，近疏远密，亮点只给关键对象。粒子必须沿有意义的路径运动，离开数据的部分标示为示意。只用原文支持的比例和单位，数字在变化处短暂停稳，别把背景做成仪表盘。",
+    label: "流场追踪",
+    desc: "从一条可追踪的路径拉远，看到分流、汇聚和整个系统。",
+  },
+  {
+    id: "微距穿行｜把镜头缩到原文中一件具体事物的尺度，置身事件内部。微距开场，轮廓越过画框，侧光掠过有厚度的表面。找一处缝隙、边缘或交接点，跟着动作穿进去，近物从镜头前掠过，远处仍有空间。让几句讲解发生在同一个立体场景里。到关键比较，始终看得见刚才的主角，后撤或绕行才发现它和周围的数量、距离或层次关系。把数字与条件短暂标在真实变化处，留下整幅画面给事件，避开左右分栏、仪表盘和横移展板。",
+    label: "微距穿行",
+    desc: "从一个细节内部出发，退到远景才看清它在整个系统中的位置。",
+  },
+  {
+    id: "彩绘皮影｜把原文里的角色或力量化成有辨识度的原创镂空彩皮剪影。暖灯照亮绢幕，透色的薄皮叠合变深，铆接关节依次牵动。把一个抽象关系演成推拉、阻挡、交接或让路的动作，给反应留一拍。借近处影子放大遮幕完成换景，转到下一幕仍能认出主角。正文数字放在幕面明净处，装饰纹样不能代替表演。",
+    label: "彩绘皮影",
+    desc: "借彩皮、灯影和关节动作演出冲突与因果。",
+  },
   {
     id: "Douyin/TikTok Viral Explainer: 0-2.5s pattern-interrupt Cold Open, high-contrast 3-color kinetic captions (white + canary-yellow highlightPhrase + black rounded stroke), Smiley Sans display, 9:16 golden safe-zone, 2.5s micro-cut cadence, punch/crashZoom camera, finish=viral, font=condensed",
     label: "抖音/TikTok 爆款",
@@ -358,6 +383,8 @@ export function videoRunOptions(options: VideoGenOptions, action?: VideoAction) 
     mode === "restyle" || mode === "refine" ? "custom" : "studio";
   return {
     ...options,
+    creativeHint: action?.mode === "restyle" && action.creativeHint !== undefined
+      ? action.creativeHint.trim() || "auto" : options.creativeHint,
     ...videoLanguages(options.primaryLang, options.secondaryLang),
     bilingualSubtitles: options.showSubtitles && options.bilingualSubtitles,
     productionMode,
