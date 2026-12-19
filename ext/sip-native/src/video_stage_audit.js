@@ -1,7 +1,7 @@
 /**
  * [INPUT]: WebKit 提供已加载的舞台，Rust 提供镜头时刻和字幕安全区。
  * [OUTPUT]: 返回画面文字、无法绘制的采样序号与布局问题。仅在开启字幕时检查遮挡。
- * [POS]: 仅在独立预检窗口执行。录制窗口不安装绘图监听。
+ * [POS]: 仅在独立预检窗口收集画面文字。单位避让按录制时的方式执行。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 ({ times, width, height, safe }) => {

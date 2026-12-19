@@ -41,7 +41,7 @@ src/video_review.rs: 录音前检查主副语言，纠正明显的跨文字体�
 src/video_speech_track.rs: 同一音色最多并发合成四镜。按实测音长和停顿排镜。无声模式单独估时。
 src/video_alignment.rs: 启用且已安装强制对齐时，按镜分窗匹配原词起音。校验失败的镜头保留估时。
 src/video_audio.rs: 合成立体声转场音效与氛围声。混音时随旁白压低背景音乐。输出时按帧数固定音轨终点。
-src/video_reuse.rs: 在新任务中复用旧分镜、素材和音轨。支持换画幅、重拍、改稿、换风格和精修。补录预览缺失的配音。
+src/video_reuse.rs: 换画幅、重拍、换风格与精修复用旧素材和混音。保留人声校准起音。改稿或缺配音时重新录音。
 src/video_studio.rs: macOS 原生渲染最多并行编码三镜。按绘制代码、镜头内容与帧数复用缓存。先输出首镜预览，再合并全片与音轨。
 src/macos_video_canvas.h: 计算标题与图片边界、取景和纸色渐变。提供 sRGB 绘图和字色校正。
 src/macos_video_layers.h: SipStudioPlate 的图层绘制。向量图避让文字。插图和媒体使用画布边界。
@@ -52,6 +52,7 @@ src/video_captions.rs: 按起音配对完整语句。旧稿按唯一原话或唯
 src/video_stage_runtime.rs: 在作者脚本前注入 `SipStage` 轨迹与图表。只给可见字幕预留空间。补画层记录镜号。
 src/video_stage_seek.js: 只在录制出错时试绘同镜前后时刻。两侧都成功才在一帧内重采样。
 src/video_stage_media.js: 对要求全图的本地图片校正取景和推近边界。其他镜头恢复原样。
+src/video_stage_units.js: 用 Canvas 字形边界校正同一行的大数字与小单位压字。只在本帧绘制期间生效。
 src/video_stage_clock.js: `shot` 定位当前镜。 `time` 查询任一镜原词起音。 `track` 用保形三次插值维持跨镜速度。
 src/video_storyboard.js: 用分镜和本地插图补画指定镜头。其余镜头保持原时间轴。无可用舞台时绘制全片。
 src/video_caption_hud.js: 自由舞台按时间窗绘制字幕和进度。译文退场时保留主字幕基线。

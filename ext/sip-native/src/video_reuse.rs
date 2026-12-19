@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 旧任务的分镜、音轨、图片与交付目录。video_alignment 按实际配音重算时间点。
+ * [INPUT]: 旧任务的分镜、人声、混音与图片。video_alignment 按原人声重算时间点。
  * [OUTPUT]: reuse 在独立任务中重排画幅、重摄、重绘或应用编辑稿。
- * [POS]: 检查引用素材、补录预览失败的配音。沿用原片语言、字幕开关与画幅。
+ * [POS]: 分离播放混音与对齐人声。检查素材，补录预览失败的配音。改稿时重新录音。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
@@ -294,7 +294,8 @@ pub(super) async fn reuse(
             compute_scene_sub_beats(&mut loaded_plan.scenes);
         }
     } else if let Some(audio) = &reused_audio {
-        alignment::prepare(state, job_id, audio, &mut loaded_plan.scenes, cancel).await;
+        let voice = alignment_source(&src_dir, work_dir, audio);
+        alignment::prepare(state, job_id, &voice, &mut loaded_plan.scenes, cancel).await;
         compute_scene_sub_beats(&mut loaded_plan.scenes);
     }
     let ratio_static: &'static str = match spec.aspect_ratio.as_str() {
@@ -327,6 +328,21 @@ pub(super) async fn reuse(
     ))
 }
 
+// 配乐和音效会改变字的起音。保留干声供下次重绘，旧片缺少干声时仍可复用混音。
+fn alignment_source(src: &Path, work: &Path, playback: &Path) -> PathBuf {
+    let voice = src.join("narration.m4a");
+    let copy = work.join("narration.m4a");
+    if playback == work.join("master_audio.m4a")
+        && voice
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        && std::fs::copy(&voice, &copy).is_ok()
+    {
+        return copy;
+    }
+    playback.to_owned()
+}
+
 // 分镜稿和原片都按素材 ID 校验。缺图时阻止出片，避免把替代图当作实拍。
 fn check_reused_assets(
     work: &Path,
@@ -353,4 +369,32 @@ fn check_reused_assets(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restyling_twice_keeps_voice_separate_from_the_mix() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let original = root.path();
+        let voice = original.join("narration.m4a");
+        let first = tempfile::tempdir()?;
+        let next = tempfile::tempdir()?;
+        let mix = first.path().join("master_audio.m4a");
+        std::fs::write(&mix, b"music and speech")?;
+        assert_eq!(alignment_source(original, first.path(), &mix), mix);
+        std::fs::write(&voice, b"")?;
+        assert_eq!(alignment_source(original, first.path(), &mix), mix);
+        std::fs::write(&voice, b"speech")?;
+        let dry = alignment_source(original, first.path(), &mix);
+        assert_eq!(std::fs::read(&dry)?, b"speech");
+        assert_eq!(std::fs::read(&mix)?, b"music and speech");
+        let new_mix = next.path().join("master_audio.m4a");
+        let second = alignment_source(first.path(), next.path(), &new_mix);
+        assert_eq!(std::fs::read(second)?, b"speech");
+        assert_eq!(alignment_source(original, first.path(), &dry), dry);
+        Ok(())
+    }
 }

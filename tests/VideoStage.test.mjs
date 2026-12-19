@@ -1,6 +1,6 @@
 /**
- * [INPUT]: Node 内建测试器执行离线字幕、起音查询和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验取景、字幕、跨镜轨迹、切镜与孤立故障恢复。
+ * [INPUT]: Node 内建测试器执行离线字幕、起音查询、单位避让和补画脚本。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字距、取景、字幕、跨镜轨迹、切镜与孤立故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -20,6 +20,73 @@ function motion(cues) {
 function clock(cues) {
   return motion(cues).shot
 }
+
+function typeStage() {
+  class Canvas {
+    canvas = {width: 1920}
+    textAlign = 'left'
+    matrix = {a:1,b:0,c:0,d:1,e:0,f:0}
+    calls = []
+    getTransform() { return { ...this.matrix } }
+    measureText(text) {
+      const [width, ascent] = String(text) === '256' ? [232,88] : [41,39]
+      return {width,actualBoundingBoxLeft:0,actualBoundingBoxRight:width,
+        actualBoundingBoxAscent:ascent,actualBoundingBoxDescent:0}
+    }
+    fillText(...args) { this.calls.push(args) }
+  }
+  const window = {CanvasRenderingContext2D:Canvas}
+  const wrap = runInNewContext(runtime('video_stage_units.js'), {window})
+  return {Canvas, wrap, ctx:new Canvas()}
+}
+
+test('画布只移动遮住数字的小单位，保留数字与实测压缩宽度', () => {
+  const {Canvas,wrap,ctx} = typeStage()
+  const original = Canvas.prototype.fillText
+  const draw = wrap(t => {
+    ctx.fillText(256,100,300,320)
+    ctx.fillText('个',321,285)
+    ctx.fillText('256',100,300,160)
+    ctx.fillText('个',280,285)
+    return t
+  })
+  assert.equal(draw(2),2)
+  assert.deepEqual(ctx.calls[0],[256,100,300,320])
+  assert.ok(ctx.calls[1][1]>332 && ctx.calls[1][1]<341)
+  assert.deepEqual(ctx.calls[2],['256',100,300,160])
+  assert.deepEqual(ctx.calls[3],['个',280,285])
+  assert.equal(Canvas.prototype.fillText,original)
+})
+
+test('单位避让不跨帧、不跨画布、不改动故意叠字、旋转字或越界排版', () => {
+  const {Canvas,wrap,ctx} = typeStage()
+  const other = new Canvas()
+  const original = Canvas.prototype.fillText
+  for (const [value,x,y,change] of [
+    ['个',321,215], ['个',341,285], ['个',200,285], ['一条消息',321,285],
+    ['个',321,285,c=>{c.matrix.b=.1}], ['个',321,285,c=>{c.matrix.e=3}],
+    ['个',321,285,c=>{c.textAlign='right'}], ['个',321,285,c=>{c.canvas.width=365}],
+  ]) {
+    const current = new Canvas()
+    wrap(() => {
+      current.fillText('256',100,300)
+      change?.(current)
+      current.fillText(value,x,y)
+    })(0)
+    assert.deepEqual(current.calls.at(-1),[value,x,y])
+  }
+  const seek = wrap(t => {
+    if(t===0) ctx.fillText(256,100,300)
+    else if(t===1) {ctx.fillText(256,100,300);other.fillText('个',321,285)}
+    else if(t===2) throw Error('检查异常恢复')
+    else ctx.fillText('个',321,285)
+  })
+  seek(0);seek(3);seek(1)
+  assert.equal(ctx.calls[1][1],321)
+  assert.equal(other.calls[0][1],321)
+  assert.throws(()=>seek(2),/检查异常恢复/)
+  assert.equal(Canvas.prototype.fillText,original)
+})
 
 test('跨镜轨迹按实测起音过点，同向不停顿，停留和折返均不越界', () => {
   const {time, track} = motion([

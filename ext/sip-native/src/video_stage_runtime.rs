@@ -1,6 +1,6 @@
 /**
  * [INPUT]: video_prompt 提供素材绑定和取景要求。video_captions 提供双语时间窗。
- * [OUTPUT]: 注入跨镜轨迹、配音时钟、完整取景、字幕和单帧恢复。illustrate 记录补画镜号。
+ * [OUTPUT]: 注入跨镜轨迹、配音时钟、完整取景、单位避让、字幕和单帧恢复。illustrate 记录补画镜号。
  * [POS]: video_storyboard.js 补画指定镜头。未选中的镜头仍调用原作者时间轴。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -659,7 +659,8 @@ img[data-sip-frame] {{
   const SHOW_SUBS = {show_subtitles};
   const fitImages = ({image_script})({full_images});
 
-  const userSeek = typeof window.__sipVideoSeek === 'function' ? ({seek_script})(window.__sipVideoSeek, CUES) : null;
+  const fitUnits = ({unit_script});
+  const userSeek = typeof window.__sipVideoSeek === 'function' ? ({seek_script})(fitUnits(window.__sipVideoSeek), CUES) : null;
   window.__sipStageMissingSeek = !userSeek;
   const maxHeight = {max_height};
   {caption_script}
@@ -689,6 +690,7 @@ img[data-sip-frame] {{
 }})();
 </script>"#,
         image_script = include_str!("video_stage_media.js"),
+        unit_script = include_str!("video_stage_units.js"),
         seek_script = include_str!("video_stage_seek.js"),
         caption_script = include_str!("video_caption_hud.js"),
     );
