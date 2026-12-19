@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 中文界面断言指定 zh-CN。depends on open/expect/test from "nsh/test" and App.tsx / tests/Subscriptions.tsx, PixelFriends scene data, Hacker Books 完整或示例快照、相对模块定位的 EPUB、resolveFontFamily
- * [OUTPUT]: 验证 macOS 关窗与重开。检查侧栏和阅读设置中的选文工具位置。 验证启动直达阅读、四季指南翻页、快捷键、发现入口与弹层拦截、本机字体选择弹窗与搜索。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
+ * [OUTPUT]: 检查含精读或仅含速览的简报及再次进入。验证 macOS 关窗与重开。检查侧栏和阅读设置中的选文工具位置。 验证启动直达阅读、四季指南翻页、快捷键、发现入口与弹层拦截、本机字体选择弹窗与搜索。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
  * [POS]: Automated regression suite run via `nsh test`
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -303,11 +303,15 @@ test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Insp
   await app.keyboard.press("escape");
   expect(app.shows("id:popup-content")).toBe(false);
 
-  // 1b. Open "今日细品" (Daily Briefing 3+10 + More Recommendations), verify 3+10 renders and cache-hit re-entry never deadlocks
+  // 首次同步可能只有速览。确认有实际内容，再验证缓存命中后的再次进入。
+  async function waitForBriefingContent() {
+    await app.waitFor("id:briefing-masthead-video");
+    expect(app.shows("text:必精读") || app.shows("text:速览摘要")).toBe(true);
+  }
   await app.press("text:今日细品");
   await app.waitFor("id:for-you-view");
   await app.waitFor("text:重新编排");
-  await app.waitFor("text:必精读");
+  await waitForBriefingContent();
   await app.press("text:更多推荐");
   await app.waitFor("text:换一批");
   expect(app.shows("text:全部精选")).toBe(true);
@@ -316,7 +320,7 @@ test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Insp
   await app.press("text:换一批");
   await app.waitFor("text:全部精选");
   await app.press("text:每日简报");
-  await app.waitFor("text:必精读");
+  await waitForBriefingContent();
   await app.press("text:电子书架");
   await app.waitFor("text:道德经");
 

@@ -1,5 +1,17 @@
+//! [INPUT]: 翻译引擎设置、原文及目标语言。net 提供共享客户端。
+//! [OUTPUT]: 按引擎优先级翻译单行和多行文本。导出分片和分批工具。
+//! [POS]: 免费翻译入口。独立计算各服务的请求上限，保留原文行序。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
+//!
 //! Fast multi-engine free translation (Bilibili Index-Translate-35B-A3B, Microsoft Edge, Google2, Google,
 //! Yandex Free, DeepL Free, plus elon.qiaomu.ai relay fallback) with per-endpoint cooldowns and native batching.
+#[path = "translation_parts.rs"]
+mod parts;
+#[path = "translate_bilibili.rs"]
+mod bilibili;
+pub use parts::{LineParts, request_groups};
+pub use bilibili::{INDEX_TRANSLATE_BATCH_CHARS, INDEX_TRANSLATE_BATCH_ITEMS, translate_numbered};
+use bilibili::run_bilibili_lines;
 use crate::net;
 use anyhow::{anyhow, Result};
 use futures_util::stream::{self, StreamExt};
@@ -27,11 +39,6 @@ fn google2_key() -> String {
         .collect();
     String::from_utf8(bytes).unwrap_or_default()
 }
-const BILIBILI_TRANSLATE_URL: &str = "https://index-translate.bilibili.com/v1/chat/completions";
-const BILIBILI_TRANSLATE_MODEL: &str = "Index-Translate-35B-A3B";
-const BILIBILI_TIMEOUT: Duration = Duration::from_secs(12);
-const BILIBILI_BATCH_MAX_ITEMS: usize = 20;
-const BILIBILI_BATCH_MAX_CHARS: usize = 2500;
 const MICROSOFT_URL: &str = "https://edge.microsoft.com/translate/translatetext";
 const YANDEX_FREE_URL: &str = "https://translate.yandex.net/api/v1/tr.json/translate";
 const DEEPL_FREE_URL: &str = "https://www2.deepl.com/jsonrpc";
@@ -404,200 +411,18 @@ async fn deepl_single(text: &str, tl: &str) -> Result<(String, String)> {
     Ok((translated, detected))
 }
 
-fn bilibili_target_label(tl: &str) -> &'static str {
-    match tl.trim().to_ascii_lowercase().as_str() {
-        "zh" | "zh-cn" | "zh-hans" => "简体中文",
-        "zh-tw" | "zh-hk" | "zh-hant" => "繁体中文",
-        "en" | "en-us" | "en-gb" => "英文",
-        "ja" | "jp" => "日文",
-        "ko" | "kr" => "韩文",
-        "fr" => "法文",
-        "de" => "德文",
-        "es" => "西班牙文",
-        _ => "简体中文",
-    }
-}
-
-fn parse_bilibili_translations_json(raw: &str, expected: usize) -> Option<Vec<String>> {
-    let trimmed = raw.trim();
-    let unfenced = if trimmed.starts_with("```") {
-        let body = trimmed.trim_start_matches("```");
-        let body = body.strip_prefix("json").or_else(|| body.strip_prefix("JSON")).unwrap_or(body);
-        body.trim().trim_end_matches("```").trim()
-    } else {
-        trimmed
-    };
-    let slice = match (unfenced.find('{'), unfenced.rfind('}')) {
-        (Some(s), Some(e)) if e > s => &unfenced[s..=e],
-        _ => unfenced,
-    };
-    let v: Value = serde_json::from_str(slice).ok()?;
-    let arr = v.get("translations")?.as_array()?;
-    if arr.len() != expected {
-        return None;
-    }
-    let out: Vec<String> = arr
-        .iter()
-        .map(|item| item.as_str().unwrap_or("").trim().to_string())
-        .collect();
-    if out.iter().any(|s| s.is_empty()) {
-        return None;
-    }
-    Some(out)
-}
-
-async fn bilibili_chat(messages: Value, max_tokens: u32) -> Result<String> {
-    let body = json!({
-        "model": BILIBILI_TRANSLATE_MODEL,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": 0.1
-    });
-    let res = net::client()
-        .post(BILIBILI_TRANSLATE_URL)
-        .header("Content-Type", "application/json")
-        .json(&body)
-        .timeout(BILIBILI_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| {
-            mark_endpoint_failed("bilibili");
-            e
-        })?;
-    if !res.status().is_success() {
-        mark_endpoint_failed("bilibili");
-        return Err(anyhow!("B 站免费翻译返回 {}", res.status().as_u16()));
-    }
-    let data: Value = res.json().await.map_err(|e| {
-        mark_endpoint_failed("bilibili");
-        e
-    })?;
-    let content = data["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if content.is_empty() {
-        mark_endpoint_failed("bilibili");
-        return Err(anyhow!("B 站免费翻译没有返回内容"));
-    }
-    clear_endpoint_cooldown("bilibili");
-    Ok(content)
-}
-
-async fn bilibili_single(text: &str, tl: &str) -> Result<(String, String)> {
-    let target = bilibili_target_label(tl);
-    let system_prompt = format!(
-        "你是专业科技与人文双语翻译，请将用户输入准确自然地翻译为{target}。\
-        保留行业公认的公司名、产品名、专有名词和常见缩写（如 LLMs、AI、a16z 等），不要把 LLMs 误译为法学硕士；\
-        只输出译文正文，不要加引号、前缀或解释。"
-    );
-    let out = bilibili_chat(
-        json!([
-            { "role": "system", "content": system_prompt },
-            { "role": "user", "content": text }
-        ]),
-        512,
-    )
-    .await?;
-    Ok((out, String::new()))
-}
-
-async fn bilibili_batch(lines: &[String], tl: &str) -> Result<Vec<String>> {
-    if lines.is_empty() {
-        return Ok(vec![]);
-    }
-    if lines.len() == 1 {
-        let (t, _) = bilibili_single(&lines[0], tl).await?;
-        return Ok(vec![t]);
-    }
-    let target = bilibili_target_label(tl);
-    let system_prompt = format!(
-        "你是资深科技与人文双语编辑，请将输入数组中的每一条文本翻译为自然、准确、简洁的{target}：\n\
-        1. 保留行业公认或无通译的公司名、产品名、专有名词及缩写（如 LLMs、AI、a16z 等），严禁将 LLMs 误译为法学硕士；\n\
-        2. 不要加多余引号或解释，严格保持输入数组逐项 1:1 对应，不得合并或遗漏；\n\
-        3. 仅返回合法 JSON 对象：{{\"translations\": [\"译文1\", \"译文2\", ...]}}，长度与输入完全一致。"
-    );
-    let payload: Vec<Value> = lines
-        .iter()
-        .enumerate()
-        .map(|(i, s)| json!({ "i": i, "text": s }))
-        .collect();
-    let user_prompt = serde_json::to_string(&payload).unwrap_or_default();
-    let raw = bilibili_chat(
-        json!([
-            { "role": "system", "content": system_prompt },
-            { "role": "user", "content": user_prompt }
-        ]),
-        2048,
-    )
-    .await?;
-    parse_bilibili_translations_json(&raw, lines.len()).ok_or_else(|| {
-        mark_endpoint_failed("bilibili");
-        anyhow!("B 站免费翻译批量 JSON 格式不匹配")
-    })
-}
-
-async fn run_bilibili_lines(lines: &[String], tl: &str) -> Result<Vec<String>> {
-    let mut batches: Vec<Vec<String>> = Vec::new();
-    let mut cur = Vec::new();
-    let mut chars = 0usize;
-    for l in lines {
-        let len = l.chars().count();
-        if !cur.is_empty()
-            && (cur.len() >= BILIBILI_BATCH_MAX_ITEMS || chars + len > BILIBILI_BATCH_MAX_CHARS)
-        {
-            batches.push(std::mem::take(&mut cur));
-            chars = 0;
-        }
-        chars += len;
-        cur.push(l.clone());
-    }
-    if !cur.is_empty() {
-        batches.push(cur);
-    }
-    let tl_owned = tl.to_string();
-    let res: Vec<Result<Vec<String>>> = stream::iter(batches)
-        .map(|b| {
-            let t = tl_owned.clone();
-            async move { bilibili_batch(&b, &t).await }
-        })
-        .buffered(4)
-        .collect()
-        .await;
-    let mut out = Vec::with_capacity(lines.len());
-    for r in res {
-        out.extend(r?);
-    }
-    Ok(out)
-}
-
 fn chunk_array(lines: &[String]) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    let mut chars = 0usize;
-    for l in lines {
-        let len = l.chars().count();
-        if !cur.is_empty() && (cur.len() >= BATCH_ARRAY_MAX_ITEMS || chars + len > BATCH_ARRAY_MAX_CHARS) {
-            out.push(std::mem::take(&mut cur));
-            chars = 0;
-        }
-        chars += len;
-        cur.push(l.clone());
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+    request_groups(lines, BATCH_ARRAY_MAX_ITEMS, BATCH_ARRAY_MAX_CHARS)
+        .into_iter().map(<[String]>::to_vec).collect()
 }
 
-/// Groups lines into requests of at most `max` characters (a single longer line goes alone, cut if needed).
+// 超长单行独占一组。由实际使用的直连或中转服务按各自上限拆分。
 fn chunks(lines: &[String], max: usize) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = Vec::new();
     let mut cur: Vec<String> = Vec::new();
     let mut size = 0;
     for l in lines {
-        let l: String = l.replace('\n', " ").chars().take(max).collect();
+        let l = l.replace('\n', " ");
         let n = l.chars().count() + 1;
         if !cur.is_empty() && size + n > max {
             out.push(std::mem::take(&mut cur));
@@ -690,12 +515,18 @@ fn parse_anchored(text: &str, count: usize) -> Option<Vec<String>> {
 
 async fn translate_group_google(lines: &[String], tl: &str, use_relay: bool) -> Result<Vec<String>> {
     if lines.len() == 1 {
-        let (text, _) = if use_relay {
-            google_relay(&lines[0], tl).await?
-        } else {
-            google_direct(&lines[0], tl).await?
-        };
-        return Ok(vec![text.trim().to_string()]);
+        let limit = if use_relay { RELAY_CHUNK } else { DIRECT_CHUNK };
+        let parts = LineParts::new(lines, limit);
+        let mut out = Vec::with_capacity(parts.texts.len());
+        for fragment in &parts.texts {
+            let (text, _) = if use_relay {
+                google_relay(fragment, tl).await?
+            } else {
+                google_direct(fragment, tl).await?
+            };
+            out.push(text);
+        }
+        return parts.complete(out, tl);
     }
     let joined = lines
         .iter()
@@ -1006,7 +837,10 @@ pub async fn translate_single_with_engine(
             }
         }
         let res = match candidate {
-            FreeEngine::Bilibili => bilibili_single(text, tl).await,
+            FreeEngine::Bilibili => run_bilibili_lines(&[text.to_string()], tl)
+                .await
+                .and_then(|mut lines| lines.pop().map(|t| (t, String::new()))
+                    .ok_or_else(|| anyhow!("B 站免费翻译没有返回内容"))),
             FreeEngine::Microsoft => microsoft_batch(&[text.to_string()], tl)
                 .await
                 .and_then(|mut v| v.pop().ok_or_else(|| anyhow!("微软翻译空返回"))),
@@ -1044,6 +878,8 @@ mod tests {
         let c = chunks(&lines, 40);
         assert!(c.len() > 1);
         assert_eq!(c.iter().map(Vec::len).sum::<usize>(), 10);
+        let long = vec!["海".repeat(RELAY_CHUNK * 3 + 1), "尾段".into()];
+        assert_eq!(chunks(&long, RELAY_CHUNK).concat(), long);
     }
     #[test]
     fn anchored_parsing_recovers_merged_and_cjk_brackets() {
@@ -1063,7 +899,7 @@ mod tests {
         assert_eq!(FreeEngine::parse("deepl"), FreeEngine::Deepl);
         assert_eq!(FreeEngine::parse("auto"), FreeEngine::Auto);
         assert_eq!(engine_order(FreeEngine::Auto)[0], FreeEngine::Bilibili);
-        let parsed = parse_bilibili_translations_json(
+        let parsed = bilibili::parse_bilibili_translations_json(
             "```json\n{\"translations\": [\"松鼠会做而大语言模型不会的事\"]}\n```",
             1,
         )

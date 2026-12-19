@@ -390,6 +390,10 @@ pub fn is_hosted_index_translate(p: &Provider) -> bool {
         .is_ok_and(|url| url.host_str() == Some("index-translate.bilibili.com"))
 }
 
+pub fn needs_numbered_translation(p: &Provider) -> bool {
+    p.model.trim() == "Index-Translate-2B" && is_hosted_index_translate(p)
+}
+
 fn initial_token_budget(p: &Provider, mode: &str, max_tokens: u32) -> u32 {
     let budget = match mode {
         "high" | "xhigh" | "max" | "on" | "enabled" => max_tokens.max(65_536),
@@ -747,6 +751,7 @@ pub async fn chat_with_thinking(
                     || l.contains("at most")
                     || l.contains("less than")
                     || l.contains("maximum"))
+                    && !is_hosted_index_translate(p)
                     && step_down_budget(&mut budget, &mut omit_max_tokens, anthropic)
                 {
                     continue;
@@ -821,7 +826,7 @@ pub async fn chat_with_thinking(
                     {
                         thought = true;
                     }
-                    if v["choices"][0]["finish_reason"].as_str() == Some("length") {
+                    if matches!(v["choices"][0]["finish_reason"].as_str(), Some("length" | "max_tokens")) {
                         cut = true;
                     }
                     text_of(&d["content"])
@@ -849,7 +854,7 @@ pub async fn chat_with_thinking(
                 if msg["reasoning_content"].is_string() || msg["reasoning"].is_string() {
                     thought = true;
                 }
-                if v["choices"][0]["finish_reason"].as_str() == Some("length")
+                if matches!(v["choices"][0]["finish_reason"].as_str(), Some("length" | "max_tokens"))
                     || v["stop_reason"].as_str() == Some("max_tokens")
                 {
                     cut = true;
@@ -887,7 +892,7 @@ pub async fn chat_with_thinking(
                     budget = retry_budget;
                     continue;
                 }
-                if !anthropic && !omit_max_tokens {
+                if !anthropic && !omit_max_tokens && !is_hosted_index_translate(p) {
                     omit_max_tokens = true;
                     if thinking_mode != "high" && thinking_ctrl == ThinkingCtrl::None {
                         thinking_ctrl = ThinkingCtrl::Effort("low".into());
@@ -1062,6 +1067,7 @@ mod think_off_tests {
         assert_eq!(initial_token_budget(&provider, "off", 1024), 1024);
         for model in ["Index-Translate-2B", "Index-Translate-9B"] {
             provider.model = model.into();
+            assert_eq!(needs_numbered_translation(&provider), model == "Index-Translate-2B");
             assert_eq!(initial_token_budget(&provider, "high", 1024), 4096);
             assert_eq!(initial_token_budget(&provider, "high", 65_536), 4096);
             assert_eq!(initial_token_budget(&provider, "off", 300), 300);

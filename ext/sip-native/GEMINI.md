@@ -95,6 +95,8 @@ src/book_db.rs: 新增 `english_font_family` / `english_font_size_offset`、WebD
 src/webdav_client.rs: 统一同步传输层（SyncTransport），封装纯 Rust RFC 4918 WebDAV 客户端（含并发限流与坚果云 429 退避）、零配置本机云盘文件夹驱动（LocalSyncClient 原子写入）与 macOS / Windows 跨平台云盘目录自动探测（iCloud/坚果云本地盘/OneDrive/Dropbox/Google Drive）。
 src/app_sync.rs: 同步退订以本机源 ID 记录远端删除时间。全站多端数据同步引擎（`_sip/sync/*.json`），基于 `SyncTransport` 实现订阅源与分组、播客/视频节目（`subcast-core`）、文章已读/收藏/元数据、跨模态金句划线、生词本 FSRS + 已认识词、AI 阅读记忆（`MEMORY.md`）与白名单安全设置（`settings.json`）的语义级无冲突合并、墓碑防复活与每域 ETag 快路径。
 src/book_webdav.rs: 全站与书籍云同步统一编排引擎（同时支持本机云盘文件夹与 WebDAV 且数据格式 100% 互通），按 `AppSyncScopes` 调度书籍原件/进度/书签/划线/伴读与 `app_sync` 六大域同步，并以 `index.json` 的 `app_revision` 保持闲置态 1 次 `HEAD` 请求零传输快路径。
+src/test_state.rs: 在独立目录初始化运行时、书籍库、订阅库和媒体库。仅供测试。
+src/media_request_tests.rs: 本机模型记录播客请求。核对模型覆盖、个人偏好和长文片段还原。
 src/webdav_tests.rs: 本机 Mock WebDAV 与本地云盘双端集成测试，覆盖书籍无冲突合并、按需下载、网盘新书发现、墓碑删除、1 请求 ETag 快路径以及全站六大域双端同步合并与冲突保留。
 src/book_meta.rs: 查找作者和封面。按目录及子文件夹递归检查新书（跳过隐藏目录与包目录），以文件指纹和内容去重。
 src/book_extract.rs: 纯 Rust 零新增依赖 EPUB/CBZ 内嵌元数据与 5 级封面提取器，在本地复制/软链/文件夹导入时自动提取封面与作者，并在 `/books/list` 自动补全存量缺失封面。
@@ -109,7 +111,7 @@ src/recommender.rs: Pure-local privacy-first cross-media recommender (`/recommen
 src/stream_ranker.rs: Local-first personalized stream ranker powering `/rss/articles` (`sort=recommended`) and `/recommend/impressions` with bilingual concept bridge, Okapi BM25 + Cosine RRF fusion, 60s cached user profile, gravity time decay, Thompson Sampling source exploration, 48h cross-source consensus boost, impression decay, MMR diversity + sliding-window source scatter, and session-snapshot pagination.
 
 src/weread_policy.rs: 按书记录暂停或隐藏。恢复时保留旧笔记。
-src/walk_translation.rs: 缓存标题与摘要译文、列表标题批量 AI 翻译（`translate_titles_with_llm`）及文章/HN 评论逐段上下文 AI 优先双语翻译（支持独立 `bilingualProvider`/`bilingualModel` 与 `bilingualTranslateMode` 场景路由、独立 `bilingual-ai-v2` 缓存键、严格 1:1 JSON 阵列对齐及 Google 翻译兜底）。
+src/walk_translation.rs: 漫步、标题、文章和 HN 评论共用翻译缓存。按 bilingualProvider 与 bilingualModel 选择模型。按句切分超长段落，缺片时保留空位。免费引擎补译失败项。
 src/card_art.rs: 共用字体、颜色、文字度量、绘图与 PNG 编码。
 src/quote_poster.rs: 为无浏览器测试提供原生图片渲染。独立保存接口按用户选择写入图片。
 
