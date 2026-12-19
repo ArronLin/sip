@@ -263,7 +263,6 @@ export function MediaTranscriptBody(props: MediaTranscriptBodyProps) {
       if (fk !== lastFollowedKey) {
         const smooth = lastFollowedKey.startsWith(epId + ":");
         lastFollowedKey = fk;
-        selectedLineIdx.set(null);
         focusLine(i, smooth);
       }
     });

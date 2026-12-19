@@ -2152,11 +2152,6 @@ pub async fn get_daily_briefing(
             .and_then(|raw| serde_json::from_str::<LlmBriefsResponse>(strip_json_fence(raw)).ok());
 
         if parsed_deep.is_some() || parsed_briefs.is_some() {
-            // If one lane failed, fast-translate offline fallback titles so no English titles leak
-            if parsed_deep.is_none() || parsed_briefs.is_none() {
-                fast_translate_offline_titles(state, &mut offline_payload).await;
-            }
-
             let cand_map: HashMap<&str, (&RssArticle, bool)> = scored
                 .iter()
                 .map(|c| (c.article.id.as_str(), (c.article, c.is_external)))
@@ -2325,7 +2320,6 @@ pub async fn get_daily_briefing(
                 available_dates: Vec::new(),
             }
         } else {
-            fast_translate_offline_titles(state, &mut offline_payload).await;
             let err_msg = res_a
                 .err()
                 .or_else(|| res_b.err())
@@ -2335,8 +2329,6 @@ pub async fn get_daily_briefing(
             offline_payload
         }
     } else {
-        // Phase 1 fast path: translate foreign titles in ~0.4-0.8s using free Edge/Google batch translator
-        fast_translate_offline_titles(state, &mut offline_payload).await;
         offline_payload
     };
 
