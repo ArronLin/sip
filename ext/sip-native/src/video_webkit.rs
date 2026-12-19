@@ -1,10 +1,13 @@
 /**
- * [INPUT]: macos_video_render.m 提供逐帧回调，FFmpeg 编码。
- * [OUTPUT]: audit_stage_html 校验舞台。render_stage_to_mp4 输出成片。
- * [POS]: 只服务自由舞台。通过独占锁约束 WebKit 的并发。
+ * [INPUT]: macos_video_render.m 提供逐帧回调。video_frame_pipe 排序并校验共享帧。
+ * [OUTPUT]: audit_stage_html 校验舞台。render_stage_to_mp4 按全部视频帧封装成片。
+ * [POS]: Canvas 逐帧连续绘制。确定性 DOM 动画跨窗口采样，画面不一致时单窗口重录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
+#[cfg(target_os = "macos")]
+#[path = "video_frame_pipe.rs"]
+mod frame_pipe;
 #[cfg(target_os = "macos")]
 type SipVideoFrameCallback = extern "C" fn(
     frame_index: std::ffi::c_int,
@@ -16,6 +19,7 @@ type SipVideoFrameCallback = extern "C" fn(
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
+    fn sip_video_render_workers() -> i32;
     fn sip_render_html_video_frames(
         html_path_utf8: *const std::ffi::c_char,
         base_dir_utf8: *const std::ffi::c_char,
@@ -25,6 +29,8 @@ unsafe extern "C" {
         duration_sec: f64,
         poster_time_sec: f64,
         poster_path_utf8: *const std::ffi::c_char,
+        lane: i32,
+        lanes: i32,
         frame_cb: SipVideoFrameCallback,
         user_data: *mut std::ffi::c_void,
     ) -> *mut std::ffi::c_char;
@@ -35,7 +41,10 @@ unsafe extern "C" {
         height: std::ffi::c_int,
         sample_times: *const f64,
         sample_count: std::ffi::c_int,
+        sheet_indices: *const usize,
+        sheet_count: usize,
         bottom_safe_px: std::ffi::c_int,
+        audit_js: *const std::ffi::c_char,
         contact_sheet_path_utf8: *const std::ffi::c_char,
     ) -> *mut std::ffi::c_char;
     fn sip_free_cstr(ptr: *mut std::ffi::c_char);
@@ -47,24 +56,23 @@ pub(super) async fn audit_stage_html(
     base_dir: PathBuf,
     width: u32,
     height: u32,
-    sample_times: Vec<f64>,
+    frames: &ReviewFrames,
     bottom_safe_px: u32,
     contact_sheet_path: Option<PathBuf>,
-) -> Vec<String> {
+) -> Option<StageAudit> {
     use std::ffi::{CStr, CString};
+    let sample_times = frames.times.clone();
+    let indices = frames.indices.clone();
     tokio::task::spawn_blocking(move || {
         if sample_times.is_empty() {
-            return Vec::new();
+            return None;
         }
-        let Ok(html_c) = CString::new(html_path.to_string_lossy().as_ref()) else {
-            return Vec::new();
-        };
-        let Ok(base_c) = CString::new(base_dir.to_string_lossy().as_ref()) else {
-            return Vec::new();
-        };
+        let html_c = CString::new(html_path.to_string_lossy().as_ref()).ok()?;
+        let base_c = CString::new(base_dir.to_string_lossy().as_ref()).ok()?;
         let sheet_c = contact_sheet_path
             .as_ref()
             .and_then(|p| CString::new(p.to_string_lossy().as_ref()).ok());
+        let script = CString::new(include_str!("video_stage_audit.js")).expect("内置检查脚本");
         let raw_json = unsafe {
             let ptr = sip_audit_html_video_stage(
                 html_c.as_ptr(),
@@ -73,32 +81,27 @@ pub(super) async fn audit_stage_html(
                 height as std::ffi::c_int,
                 sample_times.as_ptr(),
                 sample_times.len() as std::ffi::c_int,
+                indices.as_ptr(),
+                indices.len(),
                 bottom_safe_px as std::ffi::c_int,
+                script.as_ptr(),
                 sheet_c
                     .as_ref()
                     .map(|c| c.as_ptr())
                     .unwrap_or(std::ptr::null()),
             );
             if ptr.is_null() {
-                return Vec::new();
+                return None;
             }
             let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
             sip_free_cstr(ptr);
             s
         };
-        serde_json::from_str::<Value>(&raw_json)
-            .ok()
-            .and_then(|v| {
-                v["issues"].as_array().map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect()
-                })
-            })
-            .unwrap_or_default()
+        StageAudit::parse(&raw_json, sample_times.len())
     })
     .await
-    .unwrap_or_default()
+    .ok()
+    .flatten()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -107,19 +110,18 @@ pub(super) async fn audit_stage_html(
     _base_dir: PathBuf,
     _width: u32,
     _height: u32,
-    _sample_times: Vec<f64>,
+    _frames: &ReviewFrames,
     _bottom_safe_px: u32,
     _contact_sheet_path: Option<PathBuf>,
-) -> Vec<String> {
-    Vec::new()
+) -> Option<StageAudit> {
+    None
 }
 
 #[cfg(target_os = "macos")]
 struct PipeCallbackCtx {
-    stdin: Option<ChildStdin>,
+    frames: frame_pipe::FramePipe<ChildStdin>,
     cancel: Arc<AtomicBool>,
     job_id: String,
-    write_failed: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -133,16 +135,16 @@ extern "C" fn video_frame_pipe_cb(
     if user_data.is_null() || rgba_bytes.is_null() {
         return 1;
     }
-    let ctx = unsafe { &mut *(user_data as *mut PipeCallbackCtx) };
+    let ctx = unsafe { &*(user_data as *const PipeCallbackCtx) };
     if ctx.cancel.load(Ordering::Relaxed) {
+        ctx.frames.abort("已取消视频生成".into());
         return 2;
     }
     let slice = unsafe { std::slice::from_raw_parts(rgba_bytes, byte_len) };
-    if let Some(ref mut stdin) = ctx.stdin {
-        if stdin.write_all(slice).is_err() {
-            ctx.write_failed = true;
-            return 1;
-        }
+    match ctx.frames.submit(frame_index, total_frames, slice) {
+        Err(()) => return 1,
+        Ok(false) => return 0,
+        Ok(true) => {}
     }
     if frame_index == 0 || frame_index % 6 == 0 || frame_index + 1 == total_frames {
         let ratio = (frame_index + 1) as f64 / (total_frames.max(1) as f64);
@@ -150,8 +152,8 @@ extern "C" fn video_frame_pipe_cb(
         update_job(
             &ctx.job_id,
             "rendering",
-            &format!("离屏渲染与硬件编码中… {pct}%"),
-            0.52 + ratio * 0.45,
+            &format!("正在按配音节奏合成画面… {pct}%"),
+            0.62 + ratio * 0.31,
         );
     }
     0
@@ -163,6 +165,7 @@ fn spawn_ffmpeg_encoder(
     width: u32,
     height: u32,
     fps: u32,
+    frames: usize,
     audio_path: Option<&Path>,
     output_mp4: &Path,
     use_videotoolbox: bool,
@@ -227,7 +230,8 @@ fn spawn_ffmpeg_encoder(
         "+faststart",
     ]);
     if audio_path.is_some() {
-        cmd.args(["-c:a", "aac", "-b:a", "160k", "-shortest"]);
+        cmd.args(["-c:a", "aac", "-b:a", "160k", "-af"])
+            .arg(crate::video_audio::fit_audio(frames, fps));
     } else {
         cmd.arg("-an");
     }
@@ -258,91 +262,129 @@ pub(super) async fn render_stage_to_mp4(
     use std::ffi::{CStr, CString};
 
     let _guard = RENDER_LOCK.lock().await;
-
-    let try_encode = move |use_vt: bool| -> Result<()> {
+    let html_c = CString::new(html_path.to_string_lossy().as_ref())?;
+    let base_c = CString::new(base_dir.to_string_lossy().as_ref())?;
+    let poster_c = CString::new(poster_path.to_string_lossy().as_ref())?;
+    let expected = (duration_sec * f64::from(fps)).ceil() as i32;
+    let try_encode = move |use_vt: bool, lanes: i32| -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("已取消视频生成"));
+        }
         let mut child = spawn_ffmpeg_encoder(
             &ffmpeg_bin,
             width,
             height,
             fps,
+            expected as usize,
             audio_path.as_deref(),
             &output_mp4,
             use_vt,
         )?;
-        let stdin = child.stdin.take();
-        let mut cb_ctx = PipeCallbackCtx {
-            stdin,
+        let stdin = child.stdin.take().context("无法连接视频编码器")?;
+        let ctx = PipeCallbackCtx {
+            frames: frame_pipe::FramePipe::new(stdin, lanes, fps as i32),
             cancel: Arc::clone(&cancel),
             job_id: job_id.clone(),
-            write_failed: false,
         };
-
-        let html_c = CString::new(html_path.to_string_lossy().as_ref())?;
-        let base_c = CString::new(base_dir.to_string_lossy().as_ref())?;
-        let poster_c = CString::new(poster_path.to_string_lossy().as_ref())?;
-
-        let render_err: Option<String> = unsafe {
+        let capture = |lane: i32| unsafe {
+            // 原生层在所有回调退出后返回。主线程从不等待其他窗口的帧。
             let ptr = sip_render_html_video_frames(
                 html_c.as_ptr(),
                 base_c.as_ptr(),
-                width as std::ffi::c_int,
-                height as std::ffi::c_int,
-                fps as std::ffi::c_int,
+                width as i32,
+                height as i32,
+                fps as i32,
                 duration_sec,
                 poster_time_sec,
                 poster_c.as_ptr(),
+                lane,
+                lanes,
                 video_frame_pipe_cb,
-                (&mut cb_ctx as *mut PipeCallbackCtx) as *mut std::ffi::c_void,
+                std::ptr::from_ref(&ctx).cast_mut().cast(),
             );
-            if ptr.is_null() {
-                None
-            } else {
+            if !ptr.is_null() {
                 let msg = CStr::from_ptr(ptr).to_string_lossy().into_owned();
                 sip_free_cstr(ptr);
-                Some(msg)
+                ctx.frames.abort(msg);
             }
         };
-
-        // Close stdin so FFmpeg flushes and finalizes the MP4 moov atom.
-        drop(cb_ctx.stdin.take());
+        std::thread::scope(|group| {
+            for lane in 1..lanes {
+                let capture = &capture;
+                if let Err(error) =
+                    std::thread::Builder::new().spawn_scoped(group, move || capture(lane))
+                {
+                    ctx.frames.abort(format!("无法并行渲染：{error}"));
+                    return;
+                }
+            }
+            capture(0);
+        });
+        // 先关闭写入端，再等待 FFmpeg 完成 MP4 封装。
+        let rendered = ctx.frames.finish(expected).map(drop);
         let output = child.wait_with_output().context("等待 FFmpeg 结束失败")?;
-
-        if let Some(msg) = render_err {
-            return Err(anyhow!(msg));
-        }
+        rendered.map_err(anyhow::Error::msg)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(anyhow!("FFmpeg 封装失败：{}", stderr.trim()));
         }
-        let meta = std::fs::metadata(&output_mp4)?;
-        if meta.len() < 1024 {
-            return Err(anyhow!("生成的 MP4 文件异常为空"));
-        }
+        anyhow::ensure!(
+            std::fs::metadata(&output_mp4)?.len() >= 1024,
+            "生成的 MP4 文件异常为空"
+        );
         Ok(())
     };
 
-    tokio::task::spawn_blocking(move || match try_encode(true) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let msg = e.to_string();
-            if msg.contains("取消") {
-                return Err(e);
-            }
-            // If failure was a transient WebKit/snapshot glitch rather than FFmpeg VideoToolbox,
-            // retry once with hardware encoding before falling back to software libx264.
-            let is_render_glitch =
-                msg.contains("帧渲染失败") || msg.contains("渲染超时") || msg.contains("内核进程");
-            if is_render_glitch {
-                std::thread::sleep(std::time::Duration::from_millis(450));
-                if let Ok(()) = try_encode(true) {
-                    return Ok(());
-                }
-            }
-            try_encode(false)
+    tokio::task::spawn_blocking(move || {
+        let raw =
+            std::fs::read_to_string(html_path.with_file_name("raw_stage.html")).unwrap_or_default();
+        let lanes = if duration_sec >= 4.0 && parallel_safe(&raw) {
+            unsafe { sip_video_render_workers() }
+        } else {
+            1
+        };
+        let mut error = match try_encode(true, lanes) {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        let retryable = |e: &anyhow::Error| {
+            let text = e.to_string();
+            !text.contains("取消") && !text.starts_with("舞台脚本异常")
+        };
+        if !retryable(&error) {
+            return Err(error);
         }
+        let msg = error.to_string();
+        let encoder_failure = msg.contains("FFmpeg") || msg.contains("编码管道");
+        if !encoder_failure
+            && (lanes > 1
+                || msg.contains("渲染超时")
+                || msg.contains("帧渲染失败")
+                || msg.contains("内核进程"))
+        {
+            error = match try_encode(true, 1) {
+                Ok(()) => return Ok(()),
+                Err(e) => e,
+            };
+        }
+        if !retryable(&error) {
+            return Err(error);
+        }
+        try_encode(false, 1)
     })
     .await
     .map_err(|e| anyhow!("视频渲染线程中断：{e}"))?
+}
+
+// WebKit 的 Canvas 路径栅格化依赖窗口缓存。相同的秒帧不能证明中间笔画相同。
+#[cfg(target_os = "macos")]
+fn parallel_safe(raw: &str) -> bool {
+    static WALL_CLOCK: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(
+        r"(?i)(?:math\s*\.\s*random|(?:date|performance)\s*\.\s*now|requestAnimationFrame|setInterval|setTimeout|<video|<iframe|<canvas|\.getContext\s*\(|webgl|@keyframes|\.animate\s*\()"
+    ).unwrap()
+    });
+    !raw.is_empty() && raw.contains("__sipVideoSeek") && !WALL_CLOCK.is_match(raw)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -362,4 +404,73 @@ pub(super) async fn render_stage_to_mp4(
     _cancel: Arc<AtomicBool>,
 ) -> Result<()> {
     Err(anyhow!("当前平台暂不支持原生离屏视频渲染"))
+}
+
+#[cfg(all(target_os = "macos", test))]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn clock_driven_stages_keep_one_window() {
+        let seek = "window.__sipVideoSeek = t => draw(t)";
+        assert!(parallel_safe(seek));
+        for non_deterministic in [
+            "Math.random()",
+            "setTimeout(fn)",
+            "@keyframes a",
+            "<video>",
+            "<canvas id='scene'></canvas>",
+            "const pen = stage.getContext ('2d')",
+            "Date.now()",
+            "window.requestAnimationFrame(fn)",
+        ] {
+            assert!(!parallel_safe(&format!("{seek}\n{non_deterministic}")));
+        }
+        assert!(!parallel_safe(""));
+    }
+
+    #[test]
+    #[ignore = "需指定本地 SIP_STUDIO_FFMPEG"]
+    fn encoder_keeps_hold_after_narration() -> Result<()> {
+        let ffmpeg = PathBuf::from(std::env::var("SIP_STUDIO_FFMPEG")?);
+        let work = tempfile::tempdir()?;
+        let audio = work.path().join("voice.wav");
+        let video = work.path().join("film.mp4");
+        let source = Command::new(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=d=1.4:r=44100"])
+            .arg(&audio)
+            .status()?;
+        assert!(source.success());
+        let mut encoder =
+            spawn_ffmpeg_encoder(&ffmpeg, 128, 72, 24, 48, Some(&audio), &video, false)?;
+        encoder
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&vec![128; 128 * 72 * 4 * 48])?;
+        let result = encoder.wait_with_output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let frames = Command::new(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(video)
+            .args([
+                "-an",
+                "-vf",
+                "scale=1:1",
+                "-pix_fmt",
+                "gray",
+                "-f",
+                "rawvideo",
+                "-",
+            ])
+            .output()?;
+        assert!(frames.status.success());
+        assert_eq!(frames.stdout.len(), 48);
+        Ok(())
+    }
 }

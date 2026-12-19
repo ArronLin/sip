@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 导演初稿、原文、联网摘录与可用素材清单。
- * [OUTPUT]: reconcile 核对证据与调度。align_language 纠正语言错位。complete_captions 补译字幕。
+ * [OUTPUT]: reconcile 核对证据与调度。align_language 纠正语言错位。complete_captions 按句补译字幕。
  * [POS]: 录音前核对论断。与成片抽检分开，避免重录无误镜头。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -246,7 +246,7 @@ pub(super) async fn complete_captions(
         .map(|s| s.narration.as_str())
         .collect::<Vec<_>>();
     let req = format!(
-        "将每句旁白按顺序转为精炼自然的{secondary_lang}字幕，保留数字和关键限定。只输出 JSON，字段 lines 为等长字符串数组。"
+        "逐镜把每个完整句子依次翻译成精炼自然的{secondary_lang}字幕，问句与回答分别翻译，保留人名、数字和关键限定。只输出 JSON，字段 lines 为等长字符串数组。每镜一个字符串，镜内句间以 \\n 分隔。"
     );
     let result = run_video_llm(
         state,

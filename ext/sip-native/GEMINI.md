@@ -26,26 +26,37 @@ src/http_client.rs: 5 秒 TTL 动态系统代理感知 HTTP 客户端中心（�
 src/shadow_rpc.rs: 暴露 `/media/shadow/{status,start,level,clear,hear,stop,open-mic-settings}` 接口，桥接 `subcast_core::shadow` 本地与云端（DeepSeek/豆包/OpenAI）跟读打分。
 src/macos_pdf.m: macOS Objective-C 离屏 `WKWebView` + `NSPrintOperation` A4 PDF 渲染桥接（禁用脚本、44pt 页边距、主队列安全释放与 30s 超时保护）。
 src/video_gen.rs: `/ai/video-{start,status,cancel,export,reveal}` 的任务入口。按编号返回进度、预览和成片路径。
-src/video_pipeline.rs: `run_video_pipeline` 编排新建与复用任务。记录各阶段耗时。原生镜头抽检失败时重绘并复检。
+src/video_pipeline.rs: `run_video_pipeline` 编排新建与复用任务。记录各阶段耗时，验收后写入成片记录。
+src/video_output.rs: 统一录制、验收和交付。转场脚本失败时按原稿重录。原生分镜按镜重绘并复检。
 src/video_director.md: 逐步指导导演选题、取证、试戏、艺术定调、分镜和复核。由 video_editor 编译进提示词。
 src/macos_video_figure.h: 用关节姿态和步态绘制原生线描人物。macos_video_studio.m 传入脚底坐标与动作。
-src/video_editor.rs: `context` 提取可见正文。`brief` 规定叙事、语言和逐镜设计。`normalize` 校验引用、数值和素材。
-src/video_prompt.rs: 定义分镜、素材、时序和封面时刻。`build_director_guidance` 按画幅、创意要求和近期风格补充导演指引。
+src/video_editor.rs: 提取正文，指导分镜，校验引用、数值和素材。早报按条目绑定图片和片尾。
+src/video_prompt.rs: 定义分镜、素材、全图意图与封面时刻。`ReviewFrames` 统一抽帧时刻和原镜号。审片对照旁白和画面意图。
 src/video_inference.rs: `run_video_llm` 调用流式模型，响应取消与超时。可选视觉模型审阅镜头拼图。
 src/video_research.rs: 仅用获准公开的关键词检索维基百科、Crossref 和 Europe PMC。返回编号摘录。`research.md` 记录来源与素材许可。
 src/video_commons.rs: 按域名和许可筛选 Wikimedia Commons 素材。仅收录符合条件的公有领域或 CC0 文件。FFmpeg 离线截取无声短片。
 src/video_assets.rs: 在配音时补绘缺少画面的镜头。将原文图片、可选生成图和本地字体写入任务目录。
 src/video_review.rs: 录音前检查主副语言，纠正明显的跨文字体系混用。`reconcile` 在配音前对照原文和检索资料校正论断。保留原镜顺序与构图。
 src/video_speech_track.rs: 同一音色最多并发合成四镜。按实测音长和停顿排镜。无声模式单独估时。
-src/video_audio.rs: 合成立体声转场音效与氛围声。FFmpeg 混音时随旁白压低背景音乐并归一化响度。
+src/video_alignment.rs: 启用且已安装强制对齐时，按镜分窗匹配原词起音。校验失败的镜头保留估时。
+src/video_audio.rs: 合成立体声转场音效与氛围声。混音时随旁白压低背景音乐。输出时按帧数固定音轨终点。
 src/video_reuse.rs: 在新任务中复用旧分镜、素材和音轨。支持换画幅、重拍、改稿、换风格和精修。补录预览缺失的配音。
 src/video_studio.rs: macOS 原生渲染最多并行编码三镜。按绘制代码、镜头内容与帧数复用缓存。先输出首镜预览，再合并全片与音轨。
-src/macos_video_canvas.h: 原生分镜共用 sRGB 绘图、底片光照和字色校正。按焦点、缩放和运镜方向计算取景区域。
-src/macos_video_studio.m: `sip_studio_clip` 将图文、视频和矢量图层绘入像素缓冲。AVAssetWriter 编码 H.264。封面单独绘制。
-src/video_custom.rs: `design_stage` 根据已定时的分镜生成或修订自由舞台 HTML。检查舞台并尝试修复。
-src/video_stage_runtime.rs: 提供共用色板。向离线舞台注入 `SipStage` 动效、图表和字幕。提供备用 HTML。
-src/video_webkit.rs: 串行调用 WebKit 离屏检查和逐帧渲染。将帧交给 FFmpeg 编码。
-src/macos_video_render.m: 离屏 WKWebView 检查脚本、布局和安全区。按指定时刻回传 RGBA 帧并截取封面。
+src/macos_video_canvas.h: 计算标题与图片边界、取景和纸色渐变。提供 sRGB 绘图和字色校正。
+src/macos_video_layers.h: SipStudioPlate 的图层绘制。向量图避让文字。插图和媒体使用画布边界。
+src/macos_video_studio.m: `sip_studio_clip` 编排标题和双语时间窗。跨画幅时保护原图。合成图层后编码 H.264。单独绘制封面。
+src/video_custom.rs: `design_stage` 生成自由舞台。StagePreview 补采疑点并复检修订稿。失败时保留可用原稿。
+src/video_stage_audit.rs: 比对逐镜文字、原文与分镜。检查日期和计量标注。仅返回多帧印证的镜号。
+src/video_captions.rs: 按起音配对完整语句。旧稿按唯一原话或唯一问句定位译文。两种渲染器与 SRT 共用切点。
+src/video_stage_runtime.rs: 统一色板和底部安全线。注入 `SipStage` 动效、图表和字幕。筛选本地插图。
+src/video_stage_media.js: 对要求全图的本地图片校正取景和推近边界。其他镜头恢复原样。
+src/video_stage_clock.js: `SipStage.shot(t)` 按绝对时间定位分镜。按原词及出现次序查询起音。
+src/video_storyboard.js: 用分镜和本地插图补画指定镜头。其余镜头保持原时间轴。无可用舞台时绘制全片。
+src/video_caption_hud.js: 自由舞台按时间窗绘制字幕和进度。译文退场时保留主字幕基线。
+src/video_stage_audit.js: 在预检窗口读取可见图文。跟踪画布文字，忽略运行时字幕和隐藏图层。
+src/video_webkit.rs: 自由舞台按硬件和脚本选择窗口数。Canvas 在同一窗口连续绘制。FFmpeg 补静音，保留片尾停顿。
+src/video_frame_pipe.rs: 后台按序写入 FFmpeg。跨窗口逐字节比对首尾帧与整秒帧。核对总帧数。
+src/macos_video_render.m: WKWebView 预检和录制等待换镜图片解码。主队列截图，后台队列回传 RGBA 帧。
 src/video_delivery.rs: `inspect` 解码成片，抽查镜头中点和音轨峰值。`deliver` 将单片 DESIGN.md、script.md、封面、字幕、旁白、分镜、来源、文案和检查结果写入 `kit/`。
 src/pdf_export.rs: 暴露 `/export/pdf` 串行化生成 A4 PDF 与 `/export/annotated-pdf` 保存无损增量带批注 PDF 至下载文件夹。
 src/pdf_layout_model.rs: 按需下载与 SHA-256 校验 67MB `PP-DocLayoutV3-FP16-ONNX` 本地深度版面模型（`/pdf/layout-model/{status,ensure}`）。
@@ -129,7 +140,7 @@ src/x_sync_sources.rs: 零外部 CLI 依赖的 X 书签同步引擎（Sip 原生
 ## 讲解视频
 
 - 新建任务时，`video_editor::brief` 与 `build_director_guidance` 共同指导分镜。配音时长决定镜头边界。
-- macOS 默认采用原生分镜。`colorScript` 设定全片色彩和字体。单镜 `design` 可覆盖这些属性并指定构图与运镜。
+- macOS 新建讲解视频默认自由定制。快制、预览和视频早报显式使用原生分镜。原生分镜用 `colorScript` 和单镜 `design` 定义构图与运镜。
 - 自由舞台按分镜时序生成离线 HTML。换风格和精修走 WebKit 渲染路径。
 - 两条路径共用成片验收。任务交付后移除 `.pending`，历史扫描才收录 `video.mp4`。
 

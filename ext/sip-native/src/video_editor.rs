@@ -1,11 +1,12 @@
 /**
  * [INPUT]: video_director.md 定义导演工作流。dom_query 和 regex 提取可见正文。video_prompt 的分镜、正文、用户语言和研究材料。
- * [OUTPUT]: brief、context、normalize、voice、language。
+ * [OUTPUT]: 导演指引、逐句双语约定、正文和分镜校验。按早报设置绑定来源和片尾。
  * [POS]: 从全文选证据，给导演保留自由构图空间。校验来源和素材后再合成。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-use crate::video_prompt::{VideoAssetMeta, VideoDirectorPlan};
+use crate::video_prompt::{VideoAssetMeta, VideoDirectorPlan, VideoScene};
 use anyhow::{Result, ensure};
+use serde_json::Value;
 use std::collections::HashSet;
 
 pub fn language(tag: &str) -> &'static str {
@@ -111,7 +112,10 @@ pub fn context(text: &str, html: &str, focus: &str) -> String {
                 .filter(|w| lower.contains(**w))
                 .count()
                     * 3
-                + s.iter().filter(|c| "“”\"「」『』".contains(**c)).count().min(6)
+                + s.iter()
+                    .filter(|c| "“”\"「」『』".contains(**c))
+                    .count()
+                    .min(6)
                 + s.iter().filter(|c| c.is_ascii_digit()).count().min(8)
         };
         let best = if i == 0 {
@@ -190,7 +194,7 @@ pub fn brief(
     };
     let captions = if bilingual {
         format!(
-            "subtitleSecondary 用{secondary}翻译本镜核心句，适合手机两行读完，不省略关键限定。每镜同时输出 subtitlePrimary（{primary}）和 subtitleSecondary（{secondary}），两者不可混淆。"
+            "每镜 subtitlePrimary 用{primary}写短句。subtitleSecondary 用{secondary}依次翻译 narration 每一个完整句子，问句与回答分别翻译，保留人名、数字和限定。每句译文适合手机两行读完。多句仍用一个 JSON 字符串，句间以 \\n 分隔。"
         )
     } else {
         "不要输出 subtitleSecondary。".into()
@@ -341,6 +345,83 @@ pub fn normalize(
     Ok(warnings)
 }
 
+pub(crate) fn apply_briefing_post_rules(
+    plan: &mut VideoDirectorPlan,
+    assets: &[VideoAssetMeta],
+    briefing_meta: Option<&Value>,
+) {
+    let Some(bm) = briefing_meta else {
+        return;
+    };
+    if let Some(tag) = bm["issueTag"].as_str().filter(|s| !s.trim().is_empty()) {
+        plan.issue_tag = Some(tag.trim().to_string());
+    }
+    let show_source_badge = bm["showSourceBadge"].as_bool().unwrap_or(true);
+    let ai_override_items: HashSet<String> = bm["aiOverrideItemIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    enforce_briefing_asset_binding(plan, assets, &ai_override_items, show_source_badge);
+
+    // 只在用户启用时追加一次片尾。
+    if bm["brandOutro"]["enabled"].as_bool() == Some(true) {
+        let host = bm["brandOutro"]["hostName"].as_str().unwrap_or("").trim();
+        let slogan = bm["brandOutro"]["slogan"].as_str().unwrap_or("").trim();
+        let show_colophon = bm["brandOutro"]["showSipColophon"]
+            .as_bool()
+            .unwrap_or(true);
+        let issue_tag = bm["issueTag"].as_str().unwrap_or("今日细品").trim();
+        let already_injected = plan.scenes.iter().any(|s| s.id == "brand_outro_scene");
+        if !already_injected && (!host.is_empty() || !slogan.is_empty() || show_colophon) {
+            let headline = if host.is_empty() { issue_tag } else { host }.to_owned();
+            let mut narration_parts = Vec::new();
+            if !host.is_empty() {
+                narration_parts.push(format!("我是{host}"));
+            }
+            if !slogan.is_empty() {
+                narration_parts.push(slogan.to_string());
+            } else {
+                narration_parts.push("明天继续陪你细品好内容。".to_string());
+            }
+            if show_colophon {
+                narration_parts.push("本期由 Sip 细品编排。".to_string());
+            }
+            let quote = if show_colophon {
+                format!(
+                    "{}{}",
+                    if slogan.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{slogan}\n")
+                    },
+                    format!("{issue_tag} · 由 Sip 细品编排")
+                )
+            } else {
+                slogan.to_string()
+            };
+            plan.scenes.push(VideoScene {
+                id: "brand_outro_scene".into(),
+                shot: "finale".into(),
+                headline,
+                narration: narration_parts.join("，").replace("。，", "。"),
+                subtitle_primary: if !slogan.is_empty() {
+                    slogan.to_string()
+                } else {
+                    format!("{issue_tag} · 下期见")
+                },
+                chapter_label: Some("下期见".into()),
+                quote_excerpt: quote,
+                pause_after: "hold".into(),
+                est_sec: 4.5,
+                sources: vec!["S".into()],
+                ..Default::default()
+            });
+        }
+    }
+}
+
 /// Strictly isolates image-to-news bindings for multi-item Daily Briefing videos so
 /// narration for News A never shows News B's photo, cycles unused images of the same item,
 /// and populates clean translucent source credit pills.
@@ -379,16 +460,12 @@ pub fn enforce_briefing_asset_binding(
 
             if scene.image_refs.is_empty()
                 && !ai_override_items.contains(sid)
-                && matches!(
-                    scene.shot.as_str(),
-                    "photo" | "spotlight" | "opener" | ""
-                )
+                && matches!(scene.shot.as_str(), "photo" | "spotlight" | "opener" | "")
             {
                 let item_real_assets: Vec<&VideoAssetMeta> = assets
                     .iter()
                     .filter(|a| {
-                        a.id.starts_with("img_")
-                            && a.item_id.as_deref() == Some(sid.as_str())
+                        a.id.starts_with("img_") && a.item_id.as_deref() == Some(sid.as_str())
                     })
                     .collect();
                 if !item_real_assets.is_empty() {
@@ -499,7 +576,12 @@ mod tests {
             rel_path: "./assets/web_1.jpg".into(),
             ..Default::default()
         };
-        assert!(needs_reconcile(&clean_plan, &[web_asset.clone()], &[], false));
+        assert!(needs_reconcile(
+            &clean_plan,
+            &[web_asset.clone()],
+            &[],
+            false
+        ));
         let mut grounded = clean_plan.clone();
         grounded.scenes[0].image_refs = vec!["web_1".into()];
         assert!(!needs_reconcile(&grounded, &[web_asset], &[], false));
@@ -584,7 +666,10 @@ mod tests {
 
         // News A rejected img_3 (belongs to B) and cycled img_1 -> img_2
         assert_eq!(plan.scenes[0].image_refs, vec!["img_1"]);
-        assert_eq!(plan.scenes[0].source_credit.as_deref(), Some("图源 · One Useful Thing"));
+        assert_eq!(
+            plan.scenes[0].source_credit.as_deref(),
+            Some("图源 · One Useful Thing")
+        );
         assert_eq!(plan.scenes[1].image_refs, vec!["img_2"]);
         // News B had AI override so img_3 was NOT auto-attached
         assert!(plan.scenes[2].image_refs.is_empty());

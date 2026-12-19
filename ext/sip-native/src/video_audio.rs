@@ -1,7 +1,7 @@
 /**
- * [INPUT]: depends on crate::video_prompt::{VideoDirectorPlan, VideoScene}, anyhow, std::fs, std::path::{Path, PathBuf}, std::process::Command
- * [OUTPUT]: exports synthesize_soundbed_wav and mix_narration_with_soundbed
- * [POS]: Procedural zero-dependency SFX + ambient soundbed synthesizer and FFmpeg auto-ducking audio master mixer for ext/sip-native/src/video_gen.rs
+ * [INPUT]: video_prompt 提供分镜和音效时刻。FFmpeg 读取配音和本地音乐。
+ * [OUTPUT]: 合成音效、混音和响度归一化。按最终帧数给旁白补静音。
+ * [POS]: 原生和自由模式共用混音与音轨终点规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::video_prompt::{VideoDirectorPlan, VideoScene};
@@ -13,6 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SAMPLE_RATE: u32 = 44_100;
+
+/// 用画面帧数决定终点。以编码队列先结束的流为准会丢掉停顿或多出一帧静音。
+#[cfg(target_os = "macos")]
+pub(crate) fn fit_audio(frames: usize, fps: u32) -> String {
+    format!("apad,atrim=end={:.9}", frames as f64 / fps as f64)
+}
 
 const BGM_WARM_AMBIENT: &[u8] = include_bytes!("../assets/video-bgm/warm-ambient.m4a");
 const BGM_EDITORIAL_PULSE: &[u8] = include_bytes!("../assets/video-bgm/editorial-pulse.m4a");
@@ -259,7 +265,8 @@ fn render_sfx_cue(buf_l: &mut [f32], buf_r: &mut [f32], start_sec: f64, cue: &st
             for k in 0..len {
                 let t = k as f64 / sr;
                 let u = k as f64 / len as f64;
-                let freq = 240.0 + 185.0 * (2.0 * PI * 11.5 * t).sin() * (-4.2 * u).exp()
+                let freq = 240.0
+                    + 185.0 * (2.0 * PI * 11.5 * t).sin() * (-4.2 * u).exp()
                     + 90.0 * (1.0 - u);
                 phase += 2.0 * PI * freq / sr;
                 let env = (u * 22.0).min(1.0) * (-3.8 * u).exp() * 0.068;
@@ -681,7 +688,10 @@ mod tests {
             let mut l = vec![0.0_f32; SAMPLE_RATE as usize];
             let mut r = vec![0.0_f32; SAMPLE_RATE as usize];
             render_sfx_cue(&mut l, &mut r, 0.1, cue, 42);
-            let peak = l.iter().chain(r.iter()).fold(0.0_f32, |m, v| m.max(v.abs()));
+            let peak = l
+                .iter()
+                .chain(r.iter())
+                .fold(0.0_f32, |m, v| m.max(v.abs()));
             assert!(peak > 0.005, "{cue} peak was too quiet: {peak}");
         }
     }

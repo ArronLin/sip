@@ -1,53 +1,74 @@
-let lastSubText = '';
-let subTokens = [];
+/**
+ * [INPUT]: 自由舞台注入分镜时间窗、可选起音、时长和底部安全区。
+ * [OUTPUT]: updateHud 逐帧绘制主副字幕和进度。译文退场时保持主字幕基线。
+ * [POS]: video_stage_runtime.rs 嵌入离线舞台。仅在换句和字体加载后测量高度。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ */
+const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', {granularity:'word'}) : null;
+const emptyPart = { text: '', at: 0 };
+let previousPrimary, previousTranslation, tokens = [], needsMeasure = true;
+document.fonts?.addEventListener('loadingdone', () => { needsMeasure = true; });
 
 function tokenizeSubtitle(text) {
-  const out = [];
-  const re = /([A-Za-z0-9%.\-]+|[，。！？、；：,.!?;:\s]+|[\u4e00-\u9fff]{1,2}|.)/g;
-  let m;
-  while ((m = re.exec(text)) !== null) out.push(m[0]);
-  return out.length ? out : [text];
+  const words = [];
+  const count = s => (s.match(/[\p{L}\p{N}]/gu) || []).length;
+  let offset = 0, prefix = '';
+  function add(word) {
+    const n = count(word);
+    if (!n) {
+      if (words.length) words[words.length - 1].text += word;
+      else prefix += word;
+      return;
+    }
+    words.push({text:prefix + word, offset});
+    prefix = '';
+    offset += n;
+  }
+  // 日期和带单位的数字整组换行。标点与空格不占用独立的高亮时段。
+  const chunks = text.split(/(\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?|\d+(?:[.,:]\d+)*(?:[%％℃]|公里|微米|毫米|千米|千克)?)/gu);
+  chunks.forEach((chunk, i) => {
+    if (!chunk) return;
+    if (i % 2) add(chunk);
+    else if (segmenter) for (const {segment} of segmenter.segment(chunk)) add(segment);
+    else for (const word of chunk.match(/[\p{Script=Han}]{1,2}|[A-Za-z]+|./gu) || []) add(word);
+  });
+  return words.length ? words : [{ text, offset:0 }];
 }
 
-function renderKineticPrimary(pEl, text, ratio) {
-  if (!pEl) return;
-  if (text !== lastSubText) {
-    lastSubText = text;
-    subTokens = tokenizeSubtitle(text);
-    pEl.textContent = '';
-    for (let i = 0; i < subTokens.length; i++) {
-      const sp = document.createElement('span');
-      sp.className = 'sip-sw sip-sw-next';
-      sp.textContent = subTokens[i];
-      pEl.appendChild(sp);
+function pickPhrase(parts, ratio) {
+  if (!parts?.length) return { part:emptyPart, end:1 };
+  let i = 0;
+  while (i + 1 < parts.length && parts[i + 1].at <= ratio + 1e-8) i++;
+  return { part:parts[i], end:parts[i + 1]?.at ?? 1 };
+}
+
+function renderKineticPrimary(el, part, end, ratio) {
+  if (!el) return;
+  if (previousPrimary !== part) {
+    previousPrimary = part;
+    needsMeasure = true;
+    tokens = tokenizeSubtitle(part.text);
+    el.textContent = '';
+    for (const token of tokens) {
+      const span = document.createElement('span');
+      span.textContent = token.text;
+      el.appendChild(span);
     }
   }
-  const kids = pEl.childNodes;
-  const total = kids.length;
-  if (total === 0) return;
-  const activeIdx = Math.min(total - 1, Math.floor(Math.max(0, Math.min(0.999, ratio)) * total));
-  for (let i = 0; i < total; i++) {
-    const el = kids[i];
-    if (!el || !el.className) continue;
-    if (i < activeIdx) el.className = 'sip-sw sip-sw-past';
-    else if (i === activeIdx) el.className = 'sip-sw sip-sw-now';
-    else el.className = 'sip-sw sip-sw-next';
+  const local = Math.max(0, (ratio - part.at) / Math.max(0.001, end - part.at));
+  let active = Math.min(tokens.length - 1, Math.floor(local * tokens.length));
+  if (part.marks?.length) {
+    active = -1;
+    for (let i = 0; i < tokens.length; i++) {
+      if (part.marks[tokens[i].offset] <= ratio + 1e-8) active = i;
+    }
   }
-}
-
-function pickPhrase(parts, speechRatio) {
-  if (!Array.isArray(parts) || parts.length === 0) return { text: '', start: 0, end: 1 };
-  let idx = 0;
-  for (let i = 0; i < parts.length; i++) {
-    if ((Number(parts[i].at) || 0) <= speechRatio) idx = i;
-  }
-  const cur = parts[idx];
-  const nextAt = idx + 1 < parts.length ? (Number(parts[idx + 1].at) || 1) : 1;
-  return {
-    text: String(cur && cur.text || '').trim(),
-    start: Number(cur && cur.at) || 0,
-    end: Math.max((Number(cur && cur.at) || 0) + 0.05, nextAt),
-  };
+  tokens.forEach(({text}, i) => {
+    const span = el.childNodes[i];
+    const state = i === active ? 'now' : i < active ? 'past' : 'next';
+    const name = 'sip-sw' + (text.length < 18 ? ' sip-unit' : '') + ' sip-sw-' + state;
+    if (span.className !== name) span.className = name;
+  });
 }
 
 function updateHud(t) {
@@ -56,42 +77,44 @@ function updateHud(t) {
   if (bar && TOTAL > 0) bar.style.width = ((clamped / TOTAL) * 100).toFixed(3) + '%';
   const hud = document.getElementById('sip-sub-hud');
   if (!hud) return;
-  if (!SHOW_SUBS || !Array.isArray(CUES) || CUES.length === 0) {
-    hud.style.opacity = '0';
-    return;
-  }
-  let active = null;
-  for (let i = 0; i < CUES.length; i++) {
-    if (clamped >= CUES[i].startSec && clamped <= CUES[i].endSec + 0.05) { active = CUES[i]; break; }
-  }
-  if (!active) active = CUES[CUES.length - 1];
-  const local = Math.max(0, clamped - active.startSec);
-  const speechDur = Math.max(0.1, Number(active.speech) || (active.endSec - active.startSec));
-  const speechRatio = Math.max(0, Math.min(1, local / speechDur));
-  const pSeg = pickPhrase(active.parts, speechRatio);
-  const tSeg = pickPhrase(active.translation, speechRatio);
-  const pEl = document.getElementById('sip-sub-primary');
-  const sEl = document.getElementById('sip-sub-secondary');
-  const localRatio = Math.max(0, Math.min(1, (speechRatio - pSeg.start) / Math.max(0.05, pSeg.end - pSeg.start)));
-  renderKineticPrimary(pEl, pSeg.text, localRatio);
-  if (sEl) {
-    sEl.textContent = tSeg.text;
-    sEl.style.display = tSeg.text ? 'block' : 'none';
-  }
-  if (!pSeg.text && !tSeg.text) { hud.style.opacity = '0'; return; }
-  const pill = document.getElementById('sip-sub-pill');
-  if (pill) {
-    pill.style.transform = 'scale(1)';
-    const h = pill.scrollHeight || 0;
-    if (maxHeight > 0 && h > maxHeight) {
-      const scale = Math.max(0.62, maxHeight / h);
-      pill.style.transform = 'scale(' + scale.toFixed(3) + ')';
+  const active = SHOW_SUBS && CUES.find(cue => clamped >= cue.startSec && clamped < cue.endSec);
+  if (!active) { hud.style.opacity = '0'; return; }
+  const ratio = Math.min(1, (clamped - active.startSec) / Math.max(0.1, active.speech));
+  const primary = pickPhrase(active.parts, ratio);
+  const translation = pickPhrase(active.translation, ratio).part;
+  if (!primary.part.text && !translation.text) { hud.style.opacity = '0'; return; }
+  renderKineticPrimary(document.getElementById('sip-sub-primary'), primary.part, primary.end, ratio);
+  if (previousTranslation !== translation) {
+    previousTranslation = translation;
+    const secondary = document.getElementById('sip-sub-secondary');
+    if (secondary) {
+      secondary.textContent = translation.text;
+      secondary.style.display = translation.text ? 'block' : 'none';
     }
+    needsMeasure = true;
   }
-  const remain = active.endSec - clamped;
-  const fadeIn = Math.min(1, Math.max(0, local / 0.22));
-  const fadeOut = Math.min(1, Math.max(0, remain / 0.22));
-  const op = Math.min(fadeIn, fadeOut);
-  hud.style.opacity = String(op.toFixed(3));
-  hud.style.transform = 'translateY(' + ((1 - fadeIn) * 8).toFixed(1) + 'px)';
+  if (needsMeasure) {
+    const pill = document.getElementById('sip-sub-pill');
+    if (pill) {
+      // 同镜只有一段译文时按实际字体预留高度。逆序定位也能得到相同基线。
+      const reference = !translation.text && active.translation?.find(p => p.text);
+      const secondary = reference && document.getElementById('sip-sub-secondary');
+      if (secondary) {
+        secondary.textContent = reference.text;
+        secondary.style.display = 'block';
+      }
+      const h = pill.scrollHeight;
+      if (secondary) {
+        secondary.textContent = '';
+        secondary.style.display = 'none';
+      }
+      const scale = maxHeight > 0 && h > maxHeight ? maxHeight / h : 1;
+      pill.style.marginBottom = Math.max(0, h - pill.scrollHeight) * scale + 'px';
+      pill.style.transform = 'scale(' + scale + ')';
+    }
+    needsMeasure = false;
+  }
+  // 镜头直接衔接，不在每个切点上下跳动或闪黑。只使用全片末尾的余量淡出。
+  const fade = Math.min(0.20, Math.max(0, TOTAL - active.startSec - active.speech));
+  hud.style.opacity = String(fade > 0 ? Math.min(1, (TOTAL - clamped) / fade) : 1);
 }

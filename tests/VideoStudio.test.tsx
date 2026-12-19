@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 视频原文选择与编辑参数、历史作品记录及独立测试窗口。
- * [OUTPUT]: 验证多端来源、一次授权、主副语言、字幕开关、单镜重做与画幅请求。
+ * [OUTPUT]: 验证制作模式默认值、多端来源、一次授权、主副语言、字幕开关、单镜重做与画幅请求。
  * [POS]: 保证旧作品可读，避免搜索词跨任务复用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -47,7 +47,12 @@ test("未授权的联网选项、冲突语言和旧作品都有安全默认值",
   expect(videoLanguages("en", "en").secondaryLang).toBe("zh");
   expect(videoLanguages("zh", "Français").secondaryLang).toBe("fr");
   const plain = videoRunOptions(defaults);
-  expect(plain.productionMode).toBe("studio");
+  expect(plain.productionMode).toBe("custom");
+  expect(readVideoDefaultsFromSettings({ videoProductionMode: "old" }).productionMode).toBe("custom");
+  for (const mode of ["studio", "preview", "custom"] as const) {
+    const saved = readVideoDefaultsFromSettings({ videoProductionMode: mode });
+    expect(videoRunOptions(saved).productionMode).toBe(mode);
+  }
   expect(plain.researchMode).toBe("off");
   expect(plain.useSourceImages).toBe(false);
   const authorized = videoRunOptions(defaults, {

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: none (pure TypeScript video artifact serialization, intent detection, and config defaults)
- * [OUTPUT]: 导出视频任务配置、可改写的导演提示、单次联网授权、二次编辑请求和耗时摘要。videoRunOptions 仅为可见双语字幕请求翻译。
+ * [OUTPUT]: 提供默认自由定制、已存制作模式、单次联网授权和二次编辑请求。仅为可见双语字幕请求翻译。
  * [POS]: Shared frontend contract for conversational AI explainer videos across ArticleReader, MediaCompanionPanel, BookReaderInspector, AiArtifactCard, SettingsVideoGenCard, and VideoGenPopover
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -9,6 +9,7 @@ export type VideoAspectRatio = "9:16" | "3:4" | "16:9" | "1:1";
 export type VideoQuality = "720p" | "1080p";
 
 export type ProductionMode = "studio" | "custom" | "preview";
+export const DEFAULT_PRODUCTION_MODE: ProductionMode = "custom";
 export type Exploration = "auto" | "bold" | "faithful";
 export type ResearchMode = "off" | "auto" | "deep";
 export type VideoAction =
@@ -21,8 +22,8 @@ export type VideoAction =
 export type VideoEditHandler = (prompt: string, label: string, action?: VideoAction) => void;
 
 export const PRODUCTION_MODES = [
-  { id: "studio", label: "精品快制", hint: "本机合成，按内容编排图解与素材" },
   { id: "custom", label: "自由定制", hint: "为每条视频单独设计动效，耗时较长" },
+  { id: "studio", label: "精品快制", hint: "本机合成，按内容编排图解与素材" },
   { id: "preview", label: "快速预览", hint: "低清样片，跳过插画和视觉审稿" },
 ] as const;
 
@@ -234,7 +235,7 @@ export function readVideoDefaultsFromSettings(
     typeof s.videoModel === "string" && s.videoModel.trim() ? s.videoModel.trim() : undefined;
 
   return {
-    productionMode: s.videoProductionMode === "custom" || s.videoProductionMode === "preview" ? s.videoProductionMode : "studio",
+    productionMode: PRODUCTION_MODES.find(({ id }) => id === s.videoProductionMode)?.id ?? DEFAULT_PRODUCTION_MODE,
     exploration: s.videoExploration === "bold" || s.videoExploration === "faithful" ? s.videoExploration : "auto",
     aspectRatio,
     quality,

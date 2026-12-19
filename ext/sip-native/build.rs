@@ -1,5 +1,5 @@
 /**
- * [INPUT]: macOS 的 Cookie、PDF、WebKit 视频捕获与原生视频合成桥。
+ * [INPUT]: macOS 的 Cookie、PDF、WebKit 视频捕获、原生分镜及图层头文件。
  * [OUTPUT]: 编译 libsip_macos_cookies.a，链接系统框架。
  * [POS]: 只在 macOS 目标编译 Objective-C。Rust 通过 C ABI 调用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -19,6 +19,7 @@ fn main() {
     };
 
     println!("cargo:rerun-if-changed=src/macos_video_canvas.h");
+    println!("cargo:rerun-if-changed=src/macos_video_layers.h");
     println!("cargo:rerun-if-changed=src/macos_video_figure.h");
     let mut archive = Command::new("/usr/bin/ar");
     archive

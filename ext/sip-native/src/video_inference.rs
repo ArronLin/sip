@@ -1,16 +1,17 @@
 /**
- * [INPUT]: 模型设置、任务状态、流式推理接口。
+ * [INPUT]: 模型设置、任务状态、流式推理接口和实际抽帧清单。
  * [OUTPUT]: run_video_llm 调用导演。critique_contact_sheet_with_vlm 返回画面问题。
  * [POS]: 区分流式超时、取消和非视觉服务。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
-/// Optional VLM visual critique pass on the rendered 3x3 contact sheet.
+/// 预检只看九格选帧，成片拼图包含全部镜头。
 /// Silently returns empty Vec if provider is CLI-only, non-vision, or times out.
 pub(super) async fn critique_contact_sheet_with_vlm(
     resolved: &settings::ResolvedProvider,
     sheet_path: &Path,
     plan: &VideoDirectorPlan,
+    frames: &ReviewFrames,
     width: u32,
     height: u32,
     bottom_safe_px: u32,
@@ -28,7 +29,7 @@ pub(super) async fn critique_contact_sheet_with_vlm(
         return Vec::new();
     }
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let rubric = build_vlm_critique_prompt(plan, width, height, bottom_safe_px);
+    let rubric = build_vlm_critique_prompt(plan, frames, width, height, bottom_safe_px);
     let base = resolved.provider.base_url.trim_end_matches('/');
     let api_key_owned = llm::get_key(&resolved.provider.id).unwrap_or_default();
     let api_key = api_key_owned.trim();
