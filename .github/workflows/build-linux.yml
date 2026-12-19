@@ -51,7 +51,7 @@ jobs:
           nsh check
           nsh package --target linux
           mkdir dist
-          cp .nsh/out/*.tar.gz "dist/Sip-${TAG#v}-linux-x86_64.tar.gz"
+          cp .nsh/out/Sip-*-linux-*.tar.gz "dist/Sip-${TAG#v}-linux-x86_64.tar.gz"
           cd dist && sha256sum *.tar.gz > "Sip-${TAG#v}-linux-x86_64.tar.gz.sha256"
       - name: Launch packaged app and verify Clipper
         run: |
