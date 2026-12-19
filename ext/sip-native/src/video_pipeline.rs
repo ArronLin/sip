@@ -360,67 +360,48 @@ pub(super) async fn run_video_pipeline(
         mark("director");
         let mut art_plan = plan.clone();
         let captions_plan = plan.clone();
-        let translation_future = async {
-            if !bilingual
-                || captions_plan
-                    .scenes
-                    .iter()
-                    .all(|s| !s.subtitle_secondary.trim().is_empty())
-            {
-                return Ok(None);
-            }
-            let lines = captions_plan
-                .scenes
-                .iter()
-                .map(|s| s.narration.as_str())
-                .collect::<Vec<_>>();
-            let req = format!(
-                "将每句旁白按顺序转为精炼自然的{secondary_lang}字幕，保留数字和关键限定。只输出 JSON，字段 lines 为等长字符串数组。"
-            );
-            let result = run_video_llm(
-                state,
-                &resolved,
-                job_id,
-                "director",
-                "正在补全第二语言字幕",
-                (0.28, 0.33),
-                &format!("video-director:{job_id}"),
-                &req,
-                &json!(lines).to_string(),
-                2600,
-                true,
-                &cancel,
-            )
-            .await?;
-            let parsed = extract_json_object(&result).context("字幕格式无效")?;
-            let translations: Vec<String> = serde_json::from_value(parsed["lines"].clone())?;
-            anyhow::ensure!(
-                translations.len() == lines.len()
-                    && translations.iter().all(|t| !t.trim().is_empty()),
-                "翻译字幕不完整，请重试"
-            );
-            Ok::<_, anyhow::Error>(Some(translations))
-        };
+        let translation_future = review::complete_captions(
+            state,
+            &resolved,
+            job_id,
+            &captions_plan,
+            bilingual,
+            secondary_lang,
+            &cancel,
+        );
         let art_future = async {
-            // 4. Optional AI Key-Art generation + TTS voiceover + broadcast audio mastering
-            if enable_key_art && !cancel.load(Ordering::Relaxed) {
-                let has_visual_prompt = art_plan
+            if enable_key_art
+                && !cancel.load(Ordering::Relaxed)
+                && art_plan
                     .scenes
                     .iter()
-                    .any(|s| !s.visual_prompt.trim().is_empty());
-                if has_visual_prompt {
-                    update_job(job_id, "keyart", "正在生成核心镜原创主视觉插画…", 0.27);
-                    generate_key_art_assets(
-                        state,
-                        &mut art_plan,
-                        &mut assets,
-                        &assets_dir,
-                        aspect_ratio,
-                        job_id,
-                        &cancel,
-                    )
-                    .await;
-                }
+                    .any(|s| !s.visual_prompt.trim().is_empty())
+            {
+                update_job(job_id, "keyart", "正在生成核心镜原创主视觉插画…", 0.27);
+                generate_key_art_assets(
+                    state,
+                    &mut art_plan,
+                    &mut assets,
+                    &assets_dir,
+                    aspect_ratio,
+                    job_id,
+                    &cancel,
+                )
+                .await;
+            }
+            if studio && !preview {
+                complete_art(
+                    state,
+                    &resolved,
+                    job_id,
+                    &mut art_plan,
+                    primary,
+                    aspect_ratio,
+                    &cancel,
+                )
+                .await
+            } else {
+                None
             }
         };
         let sound_future = async {
@@ -444,7 +425,9 @@ pub(super) async fn run_video_pipeline(
             )
             .await
         };
-        let (_, sound, translations) = tokio::join!(art_future, sound_future, translation_future);
+        let (art_note, sound, translations) =
+            tokio::join!(art_future, sound_future, translation_future);
+        notes.extend(art_note);
         if let Some(translated) = translations? {
             for (s, t) in plan.scenes.iter_mut().zip(translated) {
                 s.subtitle_secondary = t;
@@ -453,6 +436,7 @@ pub(super) async fn run_video_pipeline(
         }
         for (s, art) in plan.scenes.iter_mut().zip(art_plan.scenes) {
             s.image_refs = art.image_refs;
+            s.art = art.art;
         }
         let (ap, dur, warn) = sound?;
         if enable_tts && ap.is_none() && !preview {

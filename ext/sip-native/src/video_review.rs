@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 导演初稿、原文、联网摘录与可用素材清单。
- * [OUTPUT]: reconcile 核对证据与调度。align_language 修正跨文字体系的语言错位。
+ * [OUTPUT]: reconcile 核对证据与调度。align_language 纠正语言错位。complete_captions 补译字幕。
  * [POS]: 录音前核对论断。与成片抽检分开，避免重录无误镜头。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -223,6 +223,55 @@ pub(super) async fn align_language(
     }
     Ok(())
 }
+pub(super) async fn complete_captions(
+    state: &SipState,
+    resolved: &settings::ResolvedProvider,
+    job_id: &str,
+    captions_plan: &VideoDirectorPlan,
+    bilingual: bool,
+    secondary_lang: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Option<Vec<String>>> {
+    if !bilingual
+        || captions_plan
+            .scenes
+            .iter()
+            .all(|s| !s.subtitle_secondary.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    let lines = captions_plan
+        .scenes
+        .iter()
+        .map(|s| s.narration.as_str())
+        .collect::<Vec<_>>();
+    let req = format!(
+        "将每句旁白按顺序转为精炼自然的{secondary_lang}字幕，保留数字和关键限定。只输出 JSON，字段 lines 为等长字符串数组。"
+    );
+    let result = run_video_llm(
+        state,
+        resolved,
+        job_id,
+        "director",
+        "正在补全第二语言字幕",
+        (0.28, 0.33),
+        &format!("video-director:{job_id}"),
+        &req,
+        &json!(lines).to_string(),
+        2600,
+        true,
+        cancel,
+    )
+    .await?;
+    let parsed = extract_json_object(&result).context("字幕格式无效")?;
+    let translations: Vec<String> = serde_json::from_value(parsed["lines"].clone())?;
+    anyhow::ensure!(
+        translations.len() == lines.len() && translations.iter().all(|t| !t.trim().is_empty()),
+        "翻译字幕不完整，请重试"
+    );
+    Ok(Some(translations))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

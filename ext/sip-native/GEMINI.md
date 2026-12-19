@@ -34,7 +34,7 @@ src/video_prompt.rs: 定义分镜、素材、时序和封面时刻。`build_dire
 src/video_inference.rs: `run_video_llm` 调用流式模型，响应取消与超时。可选视觉模型审阅镜头拼图。
 src/video_research.rs: 仅用获准公开的关键词检索维基百科、Crossref 和 Europe PMC。返回编号摘录。`research.md` 记录来源与素材许可。
 src/video_commons.rs: 按域名和许可筛选 Wikimedia Commons 素材。仅收录符合条件的公有领域或 CC0 文件。FFmpeg 离线截取无声短片。
-src/video_assets.rs: 将原文图片、可选生成图和本地字体写入任务目录。
+src/video_assets.rs: 在配音时补绘缺少画面的镜头。将原文图片、可选生成图和本地字体写入任务目录。
 src/video_review.rs: 录音前检查主副语言，纠正明显的跨文字体系混用。`reconcile` 在配音前对照原文和检索资料校正论断。保留原镜顺序与构图。
 src/video_speech_track.rs: 同一音色最多并发合成四镜。按实测音长和停顿排镜。无声模式单独估时。
 src/video_audio.rs: 合成立体声转场音效与氛围声。FFmpeg 混音时随旁白压低背景音乐并归一化响度。
