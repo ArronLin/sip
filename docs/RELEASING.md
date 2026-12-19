@@ -139,6 +139,15 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test tests/Updat
 
 NSH 在根目录的 `target` 编译依赖。Cargo 清单在 `ext/sip-native` 和 `ext/subcast-core`。
 缓存键区分编译任务、平台、Rust 工具链和 NSH 依赖。
+
+两端保留原生代码的优化等级。runner 关闭跨库全量链接优化，使用 16 个代码生成单元。
+检查和测试仍使用各自的配置。Windows 的类型检查和翻译测试并行执行，两项均须成功。
+另存 NSH 的 describe、runner、Cargo.lock 和 .built 记录。
+缓存键包括原生源码、依赖、Rust 编译器和去除版本号与构建号后的配置。
+命中后先校验程序摘要。NSH 再核对当前编译选项和依赖输入。
+每次重新生成 TSX、安装包和校验文件。Linux 仍启动安装包并检查两个剪藏接口。
+Windows 打包任务命中两个程序时无需恢复 Cargo 依赖目录。
+若摘要不符，停止打包并检查对应缓存。不要跳过摘要校验。
 只有在 main 手动运行且留空 `release_tag` 时才保存缓存。
 演练只生成 CI 产物。不会向正式版添加或替换文件。
 

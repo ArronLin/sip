@@ -23,6 +23,8 @@ permissions:
 env:
   TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
   NSH_VERSION: v0.10.1
+  # rust-cache 会设置此值。命中原生程序时也须使用同一编译环境。
+  CARGO_INCREMENTAL: "0"
   SIP_CANDIDATE: ${{ inputs.candidate }}
 jobs:
   build:
@@ -57,10 +59,26 @@ jobs:
           cache-directories: target
           cache-all-crates: true
           cache-bin: false
+      - name: Identify native inputs
+        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == ''
+        id: identity
+        run: python3 -B scripts/check-build-cache.py key package
+      - name: Restore verified NSH executables
+        id: native
+        if: steps.identity.outputs.key != ''
+        uses: actions/cache@v4
+        with:
+          key: sip-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_VERSION }}-${{ steps.identity.outputs.key }}
+          path: |
+            .nsh/rust-describe/Cargo.lock
+            .nsh/rust-describe/.built
+            target/describe/nsh-app-*-describe
+            target/runner/nsh-app-*-linux-app
       - name: Measure restored Rust libraries
         if: inputs.release_tag == ''
         env:
           CACHE_HIT: ${{ steps.rust.outputs.cache-hit }}
+          NATIVE_CACHE_HIT: ${{ steps.native.outputs.cache-hit }}
         run: python3 scripts/check-build-cache.py before package
       - name: Install GTK and Native Shell
         run: |
@@ -88,6 +106,9 @@ jobs:
           cd dist && sha256sum "Sip-${TAG#v}-linux-x86_64.tar.gz" > "Sip-${TAG#v}-linux-x86_64.tar.gz.sha256"
       - name: Measure Rust libraries after build
         if: inputs.release_tag == ''
+        env:
+          NATIVE_CACHE_HIT: ${{ steps.native.outputs.cache-hit }}
+          NATIVE_CHECK: ${{ steps.identity.outputs.key }}
         run: python3 scripts/check-build-cache.py after package
       - name: Launch packaged app and verify Clipper
         run: |

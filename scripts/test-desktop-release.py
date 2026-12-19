@@ -1,6 +1,6 @@
 """
-[INPUT]: 独立目录、模拟的 GitHub 任务、微型 ZIP 和 tar.gz 安装包。
-[OUTPUT]: 验证版本、提交来源、跨进程续跑和双端上传前的文件检查。
+[INPUT]: 独立目录、模拟的 GitHub 任务、NSH 编译记录和微型安装包。
+[OUTPUT]: 验证原生缓存失效、包版本、源码提交、跨进程续跑和上传前的检查。
 [POS]: 与 test-sync-release.py 分别覆盖公开之前和之后的发布流程。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import runpy
 import subprocess
 import tarfile
 import tempfile
@@ -21,6 +22,55 @@ import desktop_release as desktop
 SOURCE = "a" * 40
 CANDIDATE = "1.2.4+13"
 BASE = dict(id="ai.qiaomu.sip", version="1.2.3", build=12)
+CACHE = runpy.run_path(str(Path(__file__).with_name("check-build-cache.py")))
+
+
+class NativeCacheTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(tmp.name)
+        self.records = Path(".nsh/rust-describe/.built")
+        self.records.mkdir(parents=True)
+        self.env = patch.dict(os.environ, RUNNER_TEMP=tmp.name, GITHUB_STEP_SUMMARY="summary",
+                              NATIVE_CACHE_HIT="true", NATIVE_CHECK="key", CACHE_HIT="")
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def program(self, profile):
+        path = Path("target", profile, f"nsh-app-{profile}").resolve()
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"verified")
+        info = dict(binary=str(path), hash=hashlib.sha256(path.read_bytes()).hexdigest())
+        (self.records/f"build-profile-{profile}.json").write_text(json.dumps(info))
+        return path
+
+    def test_complete_program_cache_needs_no_rlibs(self):
+        for profile in ("runner", "describe"):
+            self.program(profile)
+        for phase in ("before", "after"):
+            CACHE["main"](phase, "package")
+        self.assertIn("2 个与恢复时", Path("summary").read_text(encoding="utf-8"))
+
+    def test_incomplete_and_modified_programs_cannot_claim_a_hit(self):
+        binary = self.program("runner")
+        with self.assertRaisesRegex(ValueError, "不完整"):
+            CACHE["main"]("before", "package")
+        self.program("describe")
+        binary.write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "记录不符"):
+            CACHE["main"]("before", "package")
+
+    def test_build_number_is_metadata_but_native_sources_invalidate(self):
+        def key(sources, **config):
+            Path("nsh.json").write_text(json.dumps({**BASE, **config}))
+            with patch.object(subprocess, "check_output", side_effect=[sources, b"toolchain"]):
+                return CACHE["native_key"]()
+        initial = key(b"source")
+        self.assertEqual(initial, key(b"source", version="2.0.1", build=31))
+        self.assertNotEqual(initial, key(b"new source"))
+        self.assertNotEqual(initial, key(b"source", rust=["other"]))
 
 
 def run_info(platform="win", **changes):

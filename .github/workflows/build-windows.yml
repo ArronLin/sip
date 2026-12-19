@@ -24,6 +24,8 @@ permissions:
 
 env:
   NSH_VERSION: v0.10.1
+  # rust-cache 会设置此值。命中原生程序时也须使用同一编译环境。
+  CARGO_INCREMENTAL: "0"
   PYTHONUTF8: "1"
   SIP_CANDIDATE: ${{ inputs.candidate }}
 
@@ -54,7 +56,29 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Identify native inputs
+        if: matrix.task == 'package' && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == ''
+        id: identity
+        run: python -B scripts/check-build-cache.py key package
+      - name: Restore verified NSH executables
+        id: native
+        if: steps.identity.outputs.key != ''
+        uses: actions/cache@v4
+        with:
+          key: sip-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_VERSION }}-${{ steps.identity.outputs.key }}
+          path: |
+            .nsh/rust-describe/Cargo.lock
+            .nsh/rust-describe/.built
+            target/describe/nsh-app-*-describe.exe
+            target/runner/nsh-app-*-windows-app.exe
+
       - name: Cache Cargo registry and target
+        if: steps.native.outputs.cache-hit != 'true'
         id: rust
         uses: Swatinem/rust-cache@v2
         with:
@@ -74,11 +98,6 @@ jobs:
           version: "18.1.8"
           directory: ${{ runner.temp }}\llvm18
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - name: Set candidate version
         if: github.event_name == 'workflow_dispatch' && inputs.candidate != ''
         env:
@@ -89,6 +108,7 @@ jobs:
         if: inputs.release_tag == ''
         env:
           CACHE_HIT: ${{ steps.rust.outputs.cache-hit }}
+          NATIVE_CACHE_HIT: ${{ steps.native.outputs.cache-hit }}
         run: python scripts/check-build-cache.py before ${{ matrix.task }}
 
       - name: Install Native Shell (nsh)
@@ -119,20 +139,36 @@ jobs:
         env:
           LIBCLANG_PATH: ${{ runner.temp }}\llvm18\bin
         run: |
-          nsh check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path ext/subcast-core/Cargo.toml -- translate llm:: ai::tests::
+          # 两个 Cargo 工作区使用不同的 target。必须等两项都完成。
+          $tests = Start-Process -FilePath cargo -NoNewWindow -PassThru -ArgumentList @(
+            'test', '--locked', '--manifest-path', 'ext/subcast-core/Cargo.toml', '--', 'translate', 'llm::', 'ai::tests::'
+          )
+          try {
+            nsh check
+            $check = $LASTEXITCODE
+          } finally {
+            $tests.WaitForExit()
+          }
+          if ($check -ne 0 -or $tests.ExitCode -ne 0) {
+            throw "nsh check=$check, cargo test=$($tests.ExitCode)"
+          }
 
       - name: Package Windows x86_64 zip
         if: matrix.task == 'package'
         shell: pwsh
         env:
           LIBCLANG_PATH: ${{ runner.temp }}\llvm18\bin
+          SIP_SAVE_NATIVE: ${{ steps.identity.outputs.key }}
           CARGO_PROFILE_RUNNER_LTO: 'off'
           CARGO_PROFILE_RUNNER_CODEGEN_UNITS: '16'
         run: |
           nsh package --target windows -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 首次生成 Cargo.lock 后，再让 NSH 为 describe 写入输入指纹。
+          if ($env:SIP_SAVE_NATIVE -and !(Test-Path '.nsh/rust-describe/.built/*profile-describe.json')) {
+            nsh build --release -o "$env:RUNNER_TEMP/sip-describe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $zip = Get-ChildItem -Path ".nsh\out" -Filter "Sip-*-windows-x86_64.zip" | Select-Object -First 1
           if (-not $zip) {
             Write-Error "Expected Sip-*-windows-x86_64.zip in .nsh\out, found:"
@@ -151,6 +187,9 @@ jobs:
 
       - name: Measure Rust libraries after build
         if: inputs.release_tag == ''
+        env:
+          NATIVE_CACHE_HIT: ${{ steps.native.outputs.cache-hit }}
+          NATIVE_CHECK: ${{ steps.identity.outputs.key }}
         run: python scripts/check-build-cache.py after ${{ matrix.task }}
 
       - name: Upload Windows build artifact
