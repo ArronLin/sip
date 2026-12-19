@@ -1,5 +1,5 @@
 /**
- * [INPUT]: SipState 提供任务环境。video_pipeline 调用配音对齐、舞台预检与渲染。
+ * [INPUT]: SipState 提供任务环境。StageBrief 约定画面。video_pipeline 调用配音对齐、舞台预检与渲染。
  * [OUTPUT]: 向 router 提供启动、查询、取消、导出和定位接口。
  * [POS]: 按任务编号记录进度、预览路径、成片和阶段耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -36,11 +36,10 @@ mod pipeline;
 use crate::font_assets;
 use crate::state::SipState;
 use crate::video_prompt::{
-    ReviewFrames, VideoAssetMeta, VideoDirectorPlan, VideoScene, VideoStyleRecord,
-    build_director_guidance, build_fallback_stage_html, build_stage_prompts,
-    build_stage_refine_prompts, build_stage_repair_prompts, build_stage_restyle_prompts,
-    build_vlm_critique_prompt, compute_hero_poster_time_sec, compute_scene_sub_beats,
-    extract_html_document, extract_json_object, resolve_scene_pause_sec,
+    ReviewFrames, StageBrief, VideoAssetMeta, VideoDirectorPlan, VideoScene, VideoStyleRecord,
+    build_director_guidance, build_fallback_stage_html, build_stage_refine_prompts,
+    build_stage_repair_prompts, build_vlm_critique_prompt, compute_hero_poster_time_sec,
+    compute_scene_sub_beats, extract_html_document, extract_json_object, resolve_scene_pause_sec,
     wrap_stage_html_with_runtime,
 };
 use anyhow::{Context, Result, anyhow};

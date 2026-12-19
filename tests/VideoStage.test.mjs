@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Node 内建测试器执行离线字幕、起音查询和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验取景、字幕、动效、切镜与孤立故障恢复。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验取景、字幕、跨镜轨迹、切镜与孤立故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,9 +13,55 @@ function runtime(file) {
   return readFileSync(new URL('../ext/sip-native/src/' + file, import.meta.url), 'utf8')
 }
 
-function clock(cues) {
+function motion(cues) {
   return runInNewContext(runtime('video_stage_clock.js'))(cues)
 }
+
+function clock(cues) {
+  return motion(cues).shot
+}
+
+test('跨镜轨迹按实测起音过点，同向不停顿，停留和折返均不越界', () => {
+  const {time, track} = motion([
+    {id:'s',startSec:0,endSec:2,speech:1.5,parts:[{text:'开门',at:0,marks:[0,.5]}]},
+    {id:'t',startSec:2,endSec:7,speech:4,parts:[{text:'过山过桥',at:0,marks:[0,.1,.625,.75]}]},
+  ])
+  assert.equal(time(0,.5,'开'), 0)
+  assert.equal(time(0,.5,'门'), .75)
+  assert.equal(time(1,.1,'过',2), 4.5)
+  assert.equal(time(1,.8,'雨'), 6)
+  assert.equal(time(1,8), 7)
+  assert.equal(time(2), null)
+  assert.equal(time('constructor'), null)
+  assert.equal(time(.5), null)
+  const path = track([[time(0),0,5],[time(1),60,10],[time(1,.1,'过',2),61,10],[7,30,0]])
+  const dx = 1e-5
+  const vLeft = (60-path(2-dx)[0])/dx, vRight = (path(2+dx)[0]-60)/dx
+  assert.ok(vLeft > .1 && Math.abs(vLeft-vRight)<.001)
+  for (let i = 250; i >= 0; i--) {
+    const [x,y] = path(2+i/100)
+    assert.ok(x>=60 && x<=61)
+    assert.equal(y,10)
+  }
+  assert.deepEqual([...path(4.5)],[61,10])
+  assert.deepEqual([...path(22)],[30,0])
+  assert.deepEqual([...path(-1)],[0,5])
+  assert.deepEqual([...path(2)],[60,10])
+})
+
+test('相同时间以最后一个有效点为准，反复跳转与调用者改值不会改变轨迹', () => {
+  const {track} = motion([])
+  const rows = [[2,11],[0,1],[null,0],[1,2,3],[1,NaN],[2,5]]
+  const sample = track(rows)
+  rows[1][1] = 100
+  sample(0)[0] = 200
+  assert.equal(sample(1)[0],3)
+  assert.equal(sample(0)[0],1)
+  assert.equal(sample(2)[0],5)
+  assert.equal(track([[1,42]])(0)[0],42)
+  assert.equal(track([])(0).length,0)
+  assert.equal(track(null)(0).length,0)
+})
 
 test('脚本只坏一帧时，按原帧率和本镜边界重采样，不改正常帧', () => {
   const wrap = runInNewContext('(' + runtime('video_stage_seek.js') + ')')

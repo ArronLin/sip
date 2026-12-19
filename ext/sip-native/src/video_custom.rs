@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 原文、分镜、配音时序和修订意图。WebKit 提供可见文字。
+ * [INPUT]: StageBrief 绑定画幅、配音、字幕和创意偏好。WebKit 提供可见文字。
  * [OUTPUT]: design_stage 生成、检查并修复可离线渲染的 HTML。
  * [POS]: StagePreview 复检补画和故障时刻。已通过的镜头保留作者画面。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -23,7 +23,12 @@ pub(super) struct StagePreview<'a> {
 
 impl StagePreview<'_> {
     fn safe(&self) -> u32 {
-        crate::video_stage_runtime::bottom_safe_px(self.width, self.height, self.bilingual)
+        crate::video_stage_runtime::bottom_safe_px(
+            self.width,
+            self.height,
+            self.subtitles,
+            self.bilingual,
+        )
     }
 
     pub fn save(&self, raw: &str) -> Result<()> {
@@ -208,14 +213,7 @@ pub(super) async fn design_stage(
     assets: &[VideoAssetMeta],
     work_dir: &Path,
     stage_html_path: &Path,
-    width: u32,
-    height: u32,
-    total_duration: f64,
-    aspect_ratio: &str,
-    has_audio: bool,
-    show_subtitles: bool,
-    bilingual: bool,
-    has_wenkai: bool,
+    brief: StageBrief<'_>,
     mode: &str,
     prior_raw_html: Option<String>,
     refine_instruction: &str,
@@ -226,93 +224,40 @@ pub(super) async fn design_stage(
     cancel: &Arc<AtomicBool>,
     warning: Option<String>,
 ) -> Result<Option<String>> {
-    // 5. Pass 2: Generate / Restyle / Refine bespoke HTML/SVG interactive motion stage
-    let bottom_safe_px = crate::video_stage_runtime::bottom_safe_px(width, height, bilingual);
-
-    let (stage_system, stage_user, stage_label) = if mode == "refine" {
-        if let Some(ref existing) = prior_raw_html {
-            let instr = if refine_instruction.is_empty() {
-                if prompt.is_empty() {
-                    "优化排版层次、放大核心字号并增强动效节奏".to_string()
-                } else {
-                    prompt.to_string()
-                }
-            } else {
-                refine_instruction.to_string()
-            };
-            update_job(job_id, "stage", "正在按你的精修指令微调视觉舞台…", 0.36);
-            let (s, u) = build_stage_refine_prompts(
-                existing,
-                &instr,
-                &plan,
-                width,
-                height,
-                total_duration,
-                bottom_safe_px,
-            );
-            (s, u, "正在按精修指令微调动态舞台代码".to_string())
-        } else {
-            update_job(
-                job_id,
-                "stage",
-                &format!("正在设计「{}」专属动态视觉舞台…", plan.archetype),
-                0.38,
-            );
-            let (s, u) = build_stage_prompts(
-                &plan,
-                &assets,
-                width,
-                height,
-                total_duration,
-                aspect_ratio,
-                has_audio,
-                bilingual,
-                has_wenkai,
-            );
-            (s, u, format!("正在编写「{}」动态舞台代码", plan.archetype))
-        }
-    } else if mode == "restyle" {
-        if !creative_hint.is_empty() && creative_hint != "auto" {
+    let (width, height, total_duration) = (brief.width, brief.height, brief.duration);
+    let bottom_safe_px = brief.safe();
+    let (stage_system, stage_user, stage_label) = if mode == "refine"
+        && let Some(existing) = prior_raw_html.as_deref()
+    {
+        let instr = match (refine_instruction.is_empty(), prompt.is_empty()) {
+            (false, _) => refine_instruction,
+            (true, false) => prompt,
+            (true, true) => "优化排版层次、放大核心字号并增强动效节奏",
+        };
+        update_job(job_id, "stage", "正在按你的精修指令微调视觉舞台…", 0.36);
+        let (s, u) = build_stage_refine_prompts(
+            existing,
+            instr,
+            plan,
+            width,
+            height,
+            total_duration,
+            bottom_safe_px,
+        );
+        (s, u, "正在按精修指令微调动态舞台代码".to_string())
+    } else {
+        let restyle = mode == "restyle";
+        if restyle && !creative_hint.is_empty() && creative_hint != "auto" {
             plan.archetype = format!("{} · 重绘", creative_hint);
         }
-        update_job(
-            job_id,
-            "stage",
-            "正在复用配音轨，换一套全新视觉风格重绘舞台…",
-            0.36,
-        );
-        let (s, u) = build_stage_restyle_prompts(
-            &plan,
-            &assets,
-            width,
-            height,
-            total_duration,
-            aspect_ratio,
-            has_audio,
-            bilingual,
-            has_wenkai,
-            creative_hint,
-        );
-        (s, u, "正在用全新视觉风格重绘舞台代码".to_string())
-    } else {
-        update_job(
-            job_id,
-            "stage",
-            &format!("正在设计「{}」专属动态视觉舞台…", plan.archetype),
-            0.38,
-        );
-        let (s, u) = build_stage_prompts(
-            &plan,
-            &assets,
-            width,
-            height,
-            total_duration,
-            aspect_ratio,
-            has_audio,
-            bilingual,
-            has_wenkai,
-        );
-        (s, u, format!("正在编写「{}」动态舞台代码", plan.archetype))
+        let message = if restyle {
+            "正在复用配音轨，换一套全新视觉风格重绘舞台…"
+        } else {
+            "正在设计画面与镜头衔接…"
+        };
+        update_job(job_id, "stage", message, 0.38);
+        let (s, u) = brief.prompts(plan, assets, creative_hint, restyle);
+        (s, u, "正在编写动态舞台代码".to_string())
     };
 
     let stage_user = if mode == "refine" && prior_raw_html.is_none() {
@@ -353,10 +298,10 @@ pub(super) async fn design_stage(
         width,
         height,
         duration: total_duration,
-        subtitles: show_subtitles,
-        bilingual,
-        font: has_wenkai,
-        voiced: has_audio,
+        subtitles: brief.subtitles,
+        bilingual: brief.bilingual,
+        font: brief.font,
+        voiced: brief.voiced,
         cancel,
     };
     let frames = ReviewFrames::stage(plan);

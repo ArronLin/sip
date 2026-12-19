@@ -1,7 +1,7 @@
 /**
- * [INPUT]: video_gen 提供任务和设置。video_alignment 在配音完成后提供起音时间。
+ * [INPUT]: video_gen 提供任务与创意偏好。video_alignment 在配音完成后提供起音时间。
  * [OUTPUT]: 调用 video_output 导出和复检。返回成片、配套文件及分阶段耗时。
- * [POS]: 新建默认走自由舞台。显式快制与预览走原生渲染。隐藏字幕时跳过翻译。
+ * [POS]: 新建默认走自由舞台。分镜和舞台共用创意偏好。显式快制与预览走原生渲染。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
@@ -93,6 +93,7 @@ pub(super) async fn run_video_pipeline(
         secondary_lang
     };
     let creative_hint = option("creativeHint", "videoCreativeStyle").unwrap_or("auto");
+    let exploration = payload["exploration"].as_str().unwrap_or("auto");
     let enable_key_art = !preview && enabled("enableKeyArt", "videoEnableKeyArt");
     let enable_vlm_critique = !preview && enabled("enableVlmCritique", "videoEnableVlmCritique");
     let mode = payload["mode"]
@@ -258,7 +259,7 @@ pub(super) async fn run_video_pipeline(
         let dir_system = crate::video_editor::brief(
             primary,
             secondary_lang,
-            payload["exploration"].as_str().unwrap_or("auto"),
+            exploration,
             bilingual,
             studio,
             target_secs,
@@ -296,7 +297,7 @@ pub(super) async fn run_video_pipeline(
             let p1_system = crate::video_editor::brief(
                 primary,
                 secondary_lang,
-                payload["exploration"].as_str().unwrap_or("auto"),
+                exploration,
                 bilingual,
                 studio,
                 p1_secs,
@@ -340,7 +341,7 @@ pub(super) async fn run_video_pipeline(
             let p2_system = crate::video_editor::brief(
                 primary,
                 secondary_lang,
-                payload["exploration"].as_str().unwrap_or("auto"),
+                exploration,
                 bilingual,
                 studio,
                 p2_secs,
@@ -440,8 +441,7 @@ pub(super) async fn run_video_pipeline(
 
         let norm_notes =
             crate::video_editor::normalize(&mut plan, &assets, &clipped_source, &research)?;
-        let force_reconcile =
-            research_mode == "deep" || payload["exploration"].as_str() == Some("faithful");
+        let force_reconcile = research_mode == "deep" || exploration == "faithful";
         if !preview
             && crate::video_editor::needs_reconcile(&plan, &assets, &norm_notes, force_reconcile)
         {
@@ -646,14 +646,17 @@ pub(super) async fn run_video_pipeline(
             &assets,
             &work_dir,
             &stage_html_path,
-            width,
-            height,
-            total_duration,
-            aspect_ratio,
-            audio_path.is_some(),
-            show_subtitles,
-            bilingual,
-            has_wenkai,
+            StageBrief {
+                width,
+                height,
+                duration: total_duration,
+                aspect: aspect_ratio,
+                voiced: audio_path.is_some(),
+                subtitles: show_subtitles,
+                bilingual,
+                font: has_wenkai,
+                exploration,
+            },
             &mode,
             prior_raw_html,
             &refine_instruction,

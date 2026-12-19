@@ -26,11 +26,12 @@ src/http_client.rs: 5 秒 TTL 动态系统代理感知 HTTP 客户端中心（�
 src/shadow_rpc.rs: 暴露 `/media/shadow/{status,start,level,clear,hear,stop,open-mic-settings}` 接口，桥接 `subcast_core::shadow` 本地与云端（DeepSeek/豆包/OpenAI）跟读打分。
 src/macos_pdf.m: macOS Objective-C 离屏 `WKWebView` + `NSPrintOperation` A4 PDF 渲染桥接（禁用脚本、44pt 页边距、主队列安全释放与 30s 超时保护）。
 src/video_gen.rs: `/ai/video-{start,status,cancel,export,reveal}` 的任务入口。按编号返回进度、预览和成片路径。
-src/video_pipeline.rs: `run_video_pipeline` 编排新建与复用任务。记录各阶段耗时，验收后写入成片记录。
+src/video_pipeline.rs: `run_video_pipeline` 为分镜与舞台传入同一创意偏好。记录阶段耗时，验收后写入成片记录。
 src/video_output.rs: 统一录制、验收和交付。按出错时刻补画一镜。局部修复失败才改用内置舞台。
-src/video_director.md: 逐步指导导演选题、取证、试戏、艺术定调、分镜和复核。由 video_editor 编译进提示词。
+src/video_director.md: 指导原生分镜选题、取证、艺术定调和复核。由 video_editor 编译进提示词。
+src/video_direction.rs: 自由分镜用动作衔接口播。StageBrief 传递创意偏好和实测起音。换风格时移除旧配色，保留证据和取景约定。
 src/macos_video_figure.h: 用关节姿态和步态绘制原生线描人物。macos_video_studio.m 传入脚底坐标与动作。
-src/video_editor.rs: 提取正文，指导分镜，校验引用、数值和素材。早报按条目绑定图片和片尾。
+src/video_editor.rs: 提取正文，区分自由创作和原生分镜。校验引用、数值和素材。早报按条目绑定图片和片尾。
 src/video_prompt.rs: 定义分镜、素材、全图意图与封面时刻。`ReviewFrames` 统一抽帧时刻和原镜号。审片对照旁白和画面意图。
 src/video_inference.rs: `run_video_llm` 调用流式模型，响应取消与超时。可选视觉模型审阅镜头拼图。
 src/video_research.rs: 仅用获准公开的关键词检索维基百科、Crossref 和 Europe PMC。返回编号摘录。`research.md` 记录来源与素材许可。
@@ -45,13 +46,13 @@ src/video_studio.rs: macOS 原生渲染最多并行编码三镜。按绘制代�
 src/macos_video_canvas.h: 计算标题与图片边界、取景和纸色渐变。提供 sRGB 绘图和字色校正。
 src/macos_video_layers.h: SipStudioPlate 的图层绘制。向量图避让文字。插图和媒体使用画布边界。
 src/macos_video_studio.m: `sip_studio_clip` 编排标题和双语时间窗。跨画幅时保护原图。合成图层后编码 H.264。单独绘制封面。
-src/video_custom.rs: `design_stage` 生成自由舞台。StagePreview 在原稿合并补画镜号。复检全片各镜和故障时刻。
+src/video_custom.rs: `design_stage` 按 StageBrief 生成或重绘舞台。StagePreview 在原稿合并补画镜号。复检各镜和故障时刻。
 src/video_stage_audit.rs: 记录失败采样序号。比对可见文字与分镜。核实多帧重复的日期和计量疑点。
 src/video_captions.rs: 按起音配对完整语句。旧稿按唯一原话或唯一问句定位译文。两种渲染器与 SRT 共用切点。
-src/video_stage_runtime.rs: 注入 `SipStage` 动效、图表、取景和字幕。补画层记录镜号。字幕使用原始时钟。
+src/video_stage_runtime.rs: 在作者脚本前注入 `SipStage` 轨迹与图表。只给可见字幕预留空间。补画层记录镜号。
 src/video_stage_seek.js: 只在录制出错时试绘同镜前后时刻。两侧都成功才在一帧内重采样。
 src/video_stage_media.js: 对要求全图的本地图片校正取景和推近边界。其他镜头恢复原样。
-src/video_stage_clock.js: `SipStage.shot(t)` 按绝对时间定位分镜。按原词及出现次序查询起音。
+src/video_stage_clock.js: `shot` 定位当前镜。 `time` 查询任一镜原词起音。 `track` 用保形三次插值维持跨镜速度。
 src/video_storyboard.js: 用分镜和本地插图补画指定镜头。其余镜头保持原时间轴。无可用舞台时绘制全片。
 src/video_caption_hud.js: 自由舞台按时间窗绘制字幕和进度。译文退场时保留主字幕基线。
 src/video_stage_audit.js: 预检逐镜读取可见图文。分别记录无法绘制的采样和排版问题。排除运行时字幕。
@@ -145,7 +146,7 @@ src/x_sync_sources.rs: 零外部 CLI 依赖的 X 书签同步引擎（Sip 原生
 
 - 新建任务时，`video_editor::brief` 与 `build_director_guidance` 共同指导分镜。配音时长决定镜头边界。
 - macOS 新建讲解视频默认自由定制。快制、预览和视频早报显式使用原生分镜。原生分镜用 `colorScript` 和单镜 `design` 定义构图与运镜。
-- 自由舞台按分镜时序生成离线 HTML。换风格和精修走 WebKit 渲染路径。
+- 自由舞台按口播时序生成离线 HTML。画面可跨句延续。换风格和精修走 WebKit 渲染路径。
 - 两条路径共用成片验收。任务交付后移除 `.pending`，历史扫描才收录 `video.mp4`。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

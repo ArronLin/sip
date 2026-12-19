@@ -1,6 +1,6 @@
 /**
  * [INPUT]: video_prompt 提供素材绑定和取景要求。video_captions 提供双语时间窗。
- * [OUTPUT]: 注入时钟、完整取景、字幕和单帧恢复。illustrate 记录补画镜号。
+ * [OUTPUT]: 注入跨镜轨迹、配音时钟、完整取景、字幕和单帧恢复。illustrate 记录补画镜号。
  * [POS]: video_storyboard.js 补画指定镜头。未选中的镜头仍调用原作者时间轴。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -112,18 +112,18 @@ pub fn resolve_palette_tokens(plan: &VideoDirectorPlan) -> &'static PaletteToken
 }
 
 /// 编排、复检、字幕共用同一条底部安全线。
-pub(crate) fn bottom_safe_px(width: u32, height: u32, bilingual: bool) -> u32 {
-    let fraction = match (height > width, bilingual) {
-        (true, true) => 0.21,
-        (true, false) => 0.16,
-        (false, true) => 0.19,
-        (false, false) => 0.14,
+pub(crate) fn bottom_safe_px(w: u32, h: u32, visible: bool, bilingual: bool) -> u32 {
+    let fraction = match (visible, h > w, bilingual) {
+        (false, _, _) => 0.,
+        (true, true, true) => 0.21,
+        (true, true, false) => 0.16,
+        (true, false, true) => 0.19,
+        (true, false, false) => 0.14,
     };
-    (height as f64 * fraction) as u32
+    (h as f64 * fraction) as u32
 }
 
-/// Injects local font `@font-face`, curated palette CSS vars, film grain layer,
-/// `window.SipStage` motion + visualization components, and word-by-word kinetic subtitle HUD.
+/// 在作者脚本运行前安装舞台工具，画面就绪后挂载字幕和取景保护。
 pub fn wrap_stage_html_with_runtime(
     raw_html: &str,
     plan: &VideoDirectorPlan,
@@ -145,7 +145,8 @@ pub fn wrap_stage_html_with_runtime(
     };
 
     let sub_bottom = (height as f64 * if is_portrait { 0.064 } else { 0.035 }) as u32;
-    let max_height = bottom_safe_px(width, height, bilingual).saturating_sub(sub_bottom + 2);
+    let max_height =
+        bottom_safe_px(width, height, show_subtitles, bilingual).saturating_sub(sub_bottom + 2);
     let primary_px = if is_portrait {
         ((width as f64) * 0.050).round().clamp(26.0, 54.0) as u32
     } else {
@@ -623,7 +624,7 @@ img[data-sip-frame] {{
     }}
   }}
   window.SipStage = {{
-    shot: ({clock})(JSON.parse(document.getElementById('sip-video-cues').textContent)),
+    ...({clock})(JSON.parse(document.getElementById('sip-video-cues').textContent)),
     palette: {{ id: '{pid}', bg: '{bg}', surface: '{surface}', fg: '{fg}', muted: '{muted}', accent: '{accent}', accent2: '{accent2}' }},
     clamp01: clamp01, progress: progress, easeOutExpo: easeOutExpo, easeOutBack: easeOutBack,
     spring: spring, stagger: stagger, counter: counter, drawPath: drawPath,
@@ -693,11 +694,10 @@ img[data-sip-frame] {{
     );
 
     let mut out = raw_html.to_string();
-    if let Some(pos) = out.to_ascii_lowercase().find("</head>") {
-        out.insert_str(pos, &head_inject);
-    } else {
-        out = format!("{head_inject}\n{out}");
-    }
+    let lower = out.to_ascii_lowercase();
+    let head = lower.find("</head>").unwrap_or(0);
+    let before_script = lower[..head].find("<script").unwrap_or(head);
+    out.insert_str(before_script, &head_inject);
     if let Some(pos) = out.to_ascii_lowercase().rfind("</body>") {
         out.insert_str(pos, &body_inject);
     } else {

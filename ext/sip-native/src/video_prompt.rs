@@ -1,10 +1,13 @@
 /**
  * [INPUT]: serde 读写分镜。video_alignment 提供配音时间点。video_stage_runtime 封装离线舞台。
- * [OUTPUT]: 定义素材、分镜和时序。生成导演指引与声画核对提示。
+ * [OUTPUT]: 定义素材、分镜和时序。导出 video_direction 的自由创作约定。生成声画核对提示。
  * [POS]: 两种渲染器共用分镜和完整取景意图。单镜 design 可覆盖全片 colorScript。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
+#[path = "video_direction.rs"]
+mod direction;
 pub use crate::video_stage_runtime::{build_fallback_stage_html, wrap_stage_html_with_runtime};
+pub(crate) use direction::{FREE_DIRECTOR, StageBrief};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -341,77 +344,6 @@ pub fn build_director_guidance(
     )
 }
 
-pub fn build_stage_prompts(
-    plan: &VideoDirectorPlan,
-    assets: &[VideoAssetMeta],
-    width: u32,
-    height: u32,
-    total_duration: f64,
-    aspect_ratio: &str,
-    has_tts: bool,
-    bilingual: bool,
-    has_wenkai_font: bool,
-) -> (String, String) {
-    let is_portrait = height > width;
-    let bottom_safe_px = crate::video_stage_runtime::bottom_safe_px(width, height, bilingual);
-    let top_safe_px = if is_portrait {
-        (height as f64 * 0.08) as u32
-    } else {
-        (height as f64 * 0.06) as u32
-    };
-
-    let font_note = if has_wenkai_font {
-        "本地已内置 `./fonts/wenkai.ttf`（`'LXGW WenKai'`），同时可用 `'PingFang SC'`, `'Noto Serif SC'`, `'SF Pro Display'`。"
-    } else {
-        "可用 `'PingFang SC'`, `'Hiragino Sans GB'`, `'SF Pro Display'` 构建杂志级排版层次。"
-    };
-
-    let audio_mode_note = if has_tts {
-        "本片配有旁白与底部逐词高亮字幕，画面专心负责视觉隐喻、图形叙事与镜头调度。"
-    } else {
-        "本片为无声模式，请让画面大字与视觉动效本身完整讲清故事。"
-    };
-
-    let craft = crate::video_editor::CRAFT;
-    let system = format!(
-        r#"{craft}
-你使用 HTML5/SVG/Canvas 实现导演选定的 visualDirection 与 colorScript。让相邻镜头有视觉联系，按内容选择切点。
-
-【目标】
-把导演方案实现为一个**令人惊艳、完全离线自包含、像素级精准的 HTML5 动画舞台**（用于 macOS 离屏逐帧渲染成 MP4）。
-**把这里当成你的自由画布**：请大胆发挥定制 SVG 插画、Canvas 2D 粒子/流体/光影、手工拼贴、杂志大字排版、前景/中景/远景三层空间纵深与流畅镜头转场，彻底告别千篇一律的“圆角卡片 PPT”！
-
-【仅有的 4 条硬性技术契约】
-1. 固定画布：`width: {width}px; height: {height}px; overflow: hidden;`（{aspect_ratio}），零边距、无滚动条。
-2. **绝对确定性驱动**：禁止用 `setTimeout`/`setInterval`/`Date.now()`/`Math.random()` 推进主动画；必须实现同步无状态函数 `window.__sipVideoSeek = function(t) {{ ... }}`，传入任意 `t ∈ [0, {total_duration:.2}]` 秒立刻精准画出第 `t` 秒完整画面。
-3. 安全区与读屏清晰度：顶部留白 ≥ `{top_safe_px}px`，底部留白 ≥ `{bottom_safe_px}px` 给运行时字幕（核心文字勿侵入底部安全区）；视频字号要大方易读（主标题建议 64px+），无左竖线装饰条，避免大面积重绘 `filter: blur()`。
-4. 本地资产与字体：原图只能用清单中的相对路径（如 `./assets/img_1.jpg`）。fit、报道封面和图表须完整保留图内文字，按比例放入画框，推拉时移动整幅画框。仅对明确的局部特写或满幅镜头裁切。{font_note} {audio_mode_note}
-
-【可选底层工具箱（按需使用，绝不限制你的自由创作）】
-运行时已在 `<head>` 预置 `window.SipStage`：
-- 用 `const shot=SipStage.shot(t)` 取本镜 id、从 0 开始的 index、startSec、endSec 和 progress。用 `shot.at("原话") ?? shot.startSec` 取得该词首次说出的全片秒数。第二次出现用 `shot.at("原话",2)`。镜外 shot 为 null，未找到词时 at 返回 null。动效从被说到的词开始，不要均分全片。
-- 数学/物理曲线：`progress(t,start,dur)` / `stagger` / `easeOutExpo` / `easeOutBack` / `spring(p,180,18)` / `stepTime(t,12)` / `beatPulse(t,atSec,dur)`
-- 确定性随机与运镜：`rand(seed)` / `noise1D(x,seed)` / `handheld(t)` / `parallax(el,t,start,dur,depth)` / `camera(el,t,start,dur,opts)` / `worldCamera(el,t,[{{t,x,y,scale,rot}},...])` / `wipeMask` / `zoomThrough` / `drawPath` / `highlight` / `counter`
-- 动效时序：`beats[].atSec` 是全片绝对秒数。有逐词对齐时取原词起音，缺少时按镜内位置估算。用 `SipStage.beatPulse(t, beat.atSec, 0.45)` 或 `progress(t, beat.atSec, 0.45)` 配合口播揭示关键细节。优先用 `worldCamera` 连续推拉摇移或 `zoomThrough` 空间衔接，避免生硬翻页感。
-- 若某镜需要快速渲染 Vox 暖纸原文微距高亮，可按需调用 `SipStage.mountPaperQuote(el, {{ excerpt, highlight }}, p)`。
-
-【逐镜核对】
-按每镜 startSec 和 endSec 呈现本镜 narration 所指的主体、动作或因果过程。visualBeat 是构图依据。保留有依据的比喻与对照，禁止自行插入另一事件、地点或实验。核对画面内的每个专名、日期、单位与数值，不添加原稿没有的数据。讲述照片时使用该镜 imageRefs 指向的原图，缺图时改用明确的示意。底部字幕由运行时绘制，画面只保留有信息增量的短标注。片尾不要显示网址或二维码。
-
-【Done When】
-① 每一帧都像艺术品而非网页模板，且 `heroSceneId` 在 55% 处可直接当封面；② 任意时刻零 JS 报错、无空白帧、无溢出或侵入底部字幕区；③ 仅输出完整 `<!DOCTYPE html>...</html>` 代码。"#
-    );
-
-    let plan_json = serde_json::to_string_pretty(plan).unwrap_or_else(|_| "{}".to_string());
-    let assets_json = serde_json::to_string_pretty(assets).unwrap_or_else(|_| "[]".to_string());
-
-    let user = format!(
-        "请为以下导演方案编写完整的单文件离线 HTML 动画舞台（总时长 {total_duration:.2} 秒，尺寸 {width}×{height}）：\n\n【导演方案与精确分镜时间轴（startSec ~ endSec 已对齐真实配音时长）】\n```json\n{plan_json}\n```\n\n【可用的本地原图资产清单】\n```json\n{assets_json}\n```\n\n请直接输出完整 `<!DOCTYPE html>` 代码，确保 `window.__sipVideoSeek(t)` 对 `0 <= t <= {total_duration:.2}` 每一帧都能同步呈现出电影级动态画面。"
-    );
-
-    (system, user)
-}
-
 /// Builds a fast targeted repair prompt when preflight WebKit stage audit detects runtime or layout flaws.
 pub fn build_stage_repair_prompts(
     broken_html: &str,
@@ -488,42 +420,6 @@ pub fn build_stage_refine_prompts(
         existing_html
     );
     (system, user)
-}
-
-/// Builds a fresh visual-restyle prompt reusing the exact director script & TTS timeline.
-pub fn build_stage_restyle_prompts(
-    plan: &VideoDirectorPlan,
-    assets: &[VideoAssetMeta],
-    width: u32,
-    height: u32,
-    total_duration: f64,
-    aspect_ratio: &str,
-    has_tts: bool,
-    bilingual: bool,
-    has_wenkai_font: bool,
-    style_hint: &str,
-) -> (String, String) {
-    let (sys, mut user) = build_stage_prompts(
-        plan,
-        assets,
-        width,
-        height,
-        total_duration,
-        aspect_ratio,
-        has_tts,
-        bilingual,
-        has_wenkai_font,
-    );
-    let extra = if style_hint.trim().is_empty() || style_hint.trim() == "auto" {
-        "\n\n【换风格重绘特别要求】\n请彻底推翻上一版的色板、排版布局与镜头隐喻，用耳目一新的艺术方向重新打造全部画面（保持原分镜时间轴与旁白节奏完全一致）。".to_string()
-    } else {
-        format!(
-            "\n\n【换风格重绘特别要求】\n用户希望切换为全新视觉方向：「{}」。请彻底重绘色板、图形语言与镜头隐喻，同时严格保持原分镜时间轴与旁白对齐。",
-            style_hint.trim()
-        )
-    };
-    user.push_str(&extra);
-    (sys, user)
 }
 
 /// 自由舞台审片覆盖首尾与中段。原生成片的拼图保留全部镜头。
