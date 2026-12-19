@@ -2,7 +2,7 @@
 Native Shell (nsh 0.10) + TSX (Solid Signals) + Embedded WKWebView Book Engine (`foliate-js` + `pdfjs-dist` + `marked`) + Rust (`ext/sip-native` + `subcast-core`) + SQLite + Lucide (`nsh-icon-lucide`)
 
 <directory>
-.github/ - 缺陷、建议与 PR 模板。
+.github/ - 协作模板与 Windows、Linux 发布工作流。
 docs/ - 发布与 Apple 公证手册（RELEASING.md）及 README 使用的界面截图和海报样张。
 licenses/ - 随源码分发的第三方许可。NOTICE.md 说明来源。
 tests/ - 本地订阅、播放器、大书架、随机漫步、选文工具与核心数据可靠性（退出刷盘串行、短文零阻塞、分页与短词召回）回归测试。使用独立合成数据。

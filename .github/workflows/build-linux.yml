@@ -1,0 +1,94 @@
+# [INPUT]: 正式版标签与 NSH 0.10.1。
+# [OUTPUT]: 已启动验证的 Linux x64 压缩包和校验文件。
+# [POS]: 只给已有正式版附加文件。构建任务无写权限。
+# [PROTOCOL]: Update this header on change, then check AGENTS.md
+name: Build Linux Release
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing stable tag
+        required: true
+        type: string
+  release:
+    types: [published]
+permissions:
+  contents: read
+env:
+  TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && !contains(github.event.release.tag_name, '-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install GTK and Native Shell
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev libasound2-dev libssl-dev libfontconfig-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth dbus-x11 fonts-noto-cjk gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+          curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/install.sh"
+          NSH_VERSION=v0.10.1 sh "$RUNNER_TEMP/install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Package Linux x64
+        run: |
+          test "v$(jq -r .version nsh.json)" = "$TAG"
+          python3 scripts/pack-hackerbooks.py --sample
+          nsh --version
+          nsh check
+          nsh package --target linux
+          mkdir dist
+          cp .nsh/out/*.tar.gz "dist/Sip-${TAG#v}-linux-x86_64.tar.gz"
+          cd dist && sha256sum *.tar.gz > "Sip-${TAG#v}-linux-x86_64.tar.gz.sha256"
+      - name: Launch packaged app and verify Clipper
+        run: |
+          mkdir probe
+          tar xzf dist/*.tar.gz -C probe
+          find probe -maxdepth 3 -type f | head -40
+          export SIP_DATA_DIR="$RUNNER_TEMP/sip" GSK_RENDERER=cairo
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' python3 - <<'PY'
+          import json, os, pathlib, subprocess, time, urllib.request
+          exe=next(p for p in pathlib.Path("probe").rglob("*") if p.is_file() and p.name.lower()=="sip")
+          cfg=pathlib.Path(os.environ["SIP_DATA_DIR"])/"mcp-server.json"
+          app=subprocess.Popen([exe.resolve()],cwd=exe.parent)
+          try:
+              for _ in range(90):
+                  assert app.poll() is None
+                  if cfg.exists(): break
+                  time.sleep(1)
+              time.sleep(5)
+              info=json.loads(cfg.read_text())
+              base=info["url"].removesuffix("/mcp")
+              assert base.startswith("http://127.0.0.1:")
+              for api in ("clip","x-bookmarks"):
+                  req=urllib.request.Request(f"{base}/api/{api}/handshake",headers={"Authorization":info["authorization"]})
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      assert json.load(r)["ok"]
+                  print(api,"OK")
+              assert app.poll() is None
+          finally:
+              if app.poll() is None: app.terminate()
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: dist/*
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x64
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c *.sha256
+          gh release upload "$TAG" *.tar.gz *.sha256 --repo "$GITHUB_REPOSITORY"
