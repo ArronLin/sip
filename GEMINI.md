@@ -32,7 +32,7 @@ App.test.tsx - 验证全部音视频、启动直达阅读、字标、手动指�
 </config>
 
 <delivery>
-每次功能开发或修复完成并通过 `nsh check && nsh test` 后，自动执行 Release 打包（`nsh package --target macos`），覆盖安装到 `/Applications/Sip.app`、刷新 LaunchServices 并自动启动供用户直接测试；Windows 桌面端由 `.github/workflows/build-windows.yml` 在 `windows-latest` 上自动构建。对外发版（`ota`/`app` × `stable`/`beta`）前**必须先阅读 `docs/RELEASING.md`**，一律通过 `scripts/release.sh` 执行（内含 OTA 原生改动护栏与发版后线上 HTTP 200/字节数自动验真），严禁手动拼装 `gh release`。
+每次功能开发或修复完成并通过 `nsh check && SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test` 后，自动执行 Release 打包（`nsh package --target macos`），覆盖安装到 `/Applications/Sip.app`、刷新 LaunchServices 并自动启动供用户直接测试；Windows 桌面端由 `.github/workflows/build-windows.yml` 在 `windows-latest` 上自动构建。对外发版（`ota`/`app` × `stable`/`beta`）前**必须先阅读 `docs/RELEASING.md`**，一律通过 `scripts/release.sh` 执行（内含 OTA 原生改动护栏与发版后线上 HTTP 200/字节数自动验真），严禁手动拼装 `gh release`。
 </delivery>
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

@@ -41,6 +41,19 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result.count("/download/v1.2.3/"),6)
         self.assertNotIn("/download/v1.2.3-ota",result)
 
+    def test_desktop_archives(self):
+        full = fixture()
+        for suffix in ("linux-x86_64.tar.gz", "windows-x86_64.zip"):
+            full["assets"].append(dict(full["assets"][0],name="Sip-1.2.3-"+suffix))
+        for current in (full,fixture(True)):
+            data = metadata(current,full,False)
+            self.assertEqual(data["linuxSha"], "a"*64)
+            self.assertEqual(data["winSize"], "18.0 MB")
+        self.assertNotIn("linuxSha",metadata(fixture(),fixture(),False))
+        full["assets"][-1]["digest"] = ""
+        with self.assertRaises(ValueError):
+            metadata(full,full,False)
+
     def test_missing_signature(self):
         r = fixture(True)
         del r["assets"][1]

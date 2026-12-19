@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 [INPUT]: Sip 公开 Release、已签名的本地发布产物与相邻的 sip-website。
-[OUTPUT]: 发布官网版本数据与分享图，再更新 README 的版本区。
+[OUTPUT]: 按已上传的桌面安装包发布官网版本数据与分享图，再更新 README 的版本区。
 [POS]: release.sh 的最后一步。可独立重试，不修改 Release。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -71,9 +71,19 @@ def metadata(current, full, verify_local=True):
         result[prefix + "Size"] = f"{item['size']/1e6:.1f} MB"
         result["intelSha" if prefix == "intel" else "dmgSha256"] = sha
     result["tarSha256"] = digest(files[f"Sip-{version}-macos-aarch64.tar.gz"])
+    for key, suffix in (("win","windows-x86_64.zip"),("linux","linux-x86_64.tar.gz")):
+        name = f"Sip-{version}-{suffix}"
+        if name in files:
+            item = files[name]
+            result[key+"Sha"] = digest(item)
+            result[key+"Size"] = f"{item['size']/1e6:.1f} MB"
     if verify_local:
         for name, asset in latest.items():
             require(Path(name).name == name, "产物名称异常")
+            # 远端 CI 生成的安装包不在本地签名目录中。
+            if name.startswith((f"Sip-{version}-windows-", f"Sip-{version}-linux-")) and not (OUT/name).exists():
+                digest(asset)
+                continue
             require(hashlib.sha256((OUT/name).read_bytes()).hexdigest() == digest(asset),
                     "本地产物与发布文件不同 " + name)
     return result
@@ -127,7 +137,8 @@ def live(data):
     def matches(prefix):
         page = get(prefix + "download/")
         return (BASE+"/tag/"+data["tag"]+'"' in get(prefix)
-                and data["dmgSha256"] in page and data["intelSha"] in page)
+                and data["dmgSha256"] in page and data["intelSha"] in page
+                and all(data[k] in page for k in ("winSha","linuxSha") if k in data))
 
     for _ in range(36):
         try:
