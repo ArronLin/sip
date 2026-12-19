@@ -140,3 +140,17 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test tests/Updat
 正式仓库的 `app` 和 `ota` 发布在签名清单验真通过后自动运行 `scripts/sync-release.py`（`--dry-run`、`--beta` 和其他仓库自动跳过）。需确保：
 - 同级目录存在 `sip-website`，两仓均在 `main` 分支且工作区干净；
 - 本机具备 Python 3.9+、Node.js 20+、npm、Chrome 与两仓推送权限。
+
+全平台发布时，在原发版命令前设置 `SIP_WAIT_FOR_DESKTOP=1`。
+GitHub 公开正式版后触发 Windows 和 Linux 构建。Mac 更新清单立即可用。
+同步脚本每 30 秒核对两端安装包与各自的 `.sha256`。
+文件齐全后再更新官网与 README。等待期间官网保留上一版下载。
+若出现新正式版或等待超过 75 分钟，脚本停止同步。
+确认目标仍为最新正式版且构建成功后，单独重试同步。
+
+```sh
+SIP_WAIT_FOR_DESKTOP=1 python3 scripts/sync-release.py "$TAG"
+python3 scripts/sync-release.py "$TAG" --check
+```
+
+未设置此开关时按现有文件同步。热更新和 `--check` 不等待。

@@ -1,16 +1,18 @@
 """
 [INPUT]: 本地 README 和模拟的 GitHub Release。
-[OUTPUT]: 校验版本、下载链接、构建号和缺失文件。
+[OUTPUT]: 校验版本、下载链接、构建号、分批上传和等待超时。
 [POS]: 发版后同步脚本的离线回归测试。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 import runpy
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 sync = runpy.run_path(str(Path(__file__).with_name("sync-release.py")))
 metadata = sync["metadata"]
 readme = sync["readme"]
+current_release = sync["current_release"]
 source = (sync["ROOT"]/"README.md").read_text()
 
 
@@ -26,6 +28,35 @@ def fixture(ota=False):
 
 
 class SyncTests(unittest.TestCase):
+    def test_wait_for_uploaded_archives_and_checksums(self):
+        partial, full = fixture(), fixture()
+        for suffix in ("linux-x86_64.tar.gz", "windows-x86_64.zip"):
+            for ext in ("", ".sha256"):
+                file = dict(full["assets"][0], name="Sip-1.2.3-" + suffix + ext)
+                full["assets"].append(file)
+                partial["assets"].append(dict(file))
+        partial["assets"][-1]["state"] = "new"
+        api = Mock(side_effect=[fixture(), partial, full])
+        with patch.dict(current_release.__globals__, github=api), patch("time.sleep") as wait:
+            self.assertIs(current_release("v1.2.3", True), full)
+            self.assertEqual(wait.call_count, 2)
+
+    def test_wait_stops_for_newer_release_or_timeout(self):
+        api = Mock(side_effect=[fixture(), fixture(True), fixture()])
+        with patch.dict(current_release.__globals__, github=api), patch("time.sleep"):
+            with self.assertRaisesRegex(ValueError, "当前正式版"):
+                current_release("v1.2.3", True)
+            with patch("time.monotonic", side_effect=[0, 75 * 60]):
+                with self.assertRaisesRegex(ValueError, "超时"):
+                    current_release("v1.2.3", True)
+
+    def test_normal_sync_and_ota_do_not_wait(self):
+        api = Mock(side_effect=[fixture(), fixture(True)])
+        with patch.dict(current_release.__globals__, github=api), patch("time.sleep") as wait:
+            self.assertEqual(current_release("v1.2.3"), fixture())
+            self.assertEqual(current_release("v1.2.3-ota.22", True), fixture(True))
+            wait.assert_not_called()
+
     def test_app(self):
         d = metadata(fixture(),fixture(),False)
         result = readme(source,d)

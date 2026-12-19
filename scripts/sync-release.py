@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-[INPUT]: Sip 公开 Release、已签名的本地发布产物与相邻的 sip-website。
+[INPUT]: Sip 公开 Release、本地签名产物、sip-website 和 SIP_WAIT_FOR_DESKTOP。
 [OUTPUT]: 按已上传的桌面安装包发布官网版本数据与分享图，再更新 README 的版本区。
-[POS]: release.sh 的最后一步。可独立重试，不修改 Release。
+[POS]: release.sh 的最后一步。全平台发布可等齐 CI 文件再切换官网。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -20,6 +21,7 @@ REPO = "joeseesun/sip"
 BASE = "https://github.com/" + REPO + "/releases"
 WEB = "https://sip.qiaomu.ai"
 META = "src/release.json"
+DESKTOP_ARCHIVES = {"win": "windows-x86_64.zip", "linux": "linux-x86_64.tar.gz"}
 
 
 def run(*args, cwd=ROOT):
@@ -38,6 +40,27 @@ def github(path):
 def assets(release):
     require(not release["draft"] and not release["prerelease"], "只同步公开正式版")
     return {a["name"]: a for a in release["assets"] if a["state"] == "uploaded"}
+
+
+def current_release(tag, wait_for_desktop=False):
+    # GitHub 发布后才触发两端构建。等待期间保留官网上一版可下载的链接。
+    deadline = time.monotonic() + 75 * 60
+    expected = {f"Sip-{tag.removeprefix('v')}-{name}{ext}"
+                for name in DESKTOP_ARCHIVES.values() for ext in ("", ".sha256")}
+    previous = None
+    while True:
+        current = github("releases/latest")
+        require(current["tag_name"] == tag, "仅允许同步当前正式版")
+        if not wait_for_desktop or "-ota." in tag:
+            return current
+        missing = sorted(expected - assets(current).keys())
+        if not missing:
+            return current
+        if missing != previous:
+            print("保留官网现有下载，等待 CI 上传", ", ".join(missing), flush=True)
+            previous = missing
+        require(time.monotonic() < deadline, "等待超时，请检查构建后重试官网同步")
+        time.sleep(30)
 
 
 def digest(asset):
@@ -71,7 +94,7 @@ def metadata(current, full, verify_local=True):
         result[prefix + "Size"] = f"{item['size']/1e6:.1f} MB"
         result["intelSha" if prefix == "intel" else "dmgSha256"] = sha
     result["tarSha256"] = digest(files[f"Sip-{version}-macos-aarch64.tar.gz"])
-    for key, suffix in (("win","windows-x86_64.zip"),("linux","linux-x86_64.tar.gz")):
+    for key, suffix in DESKTOP_ARCHIVES.items():
         name = f"Sip-{version}-{suffix}"
         if name in files:
             item = files[name]
@@ -156,8 +179,8 @@ def main():
     parser.add_argument("tag")
     parser.add_argument("--check",action="store_true")
     args = parser.parse_args()
-    current = github("releases/latest")
-    require(current["tag_name"] == args.tag, "仅允许同步当前正式版")
+    wait = os.environ.get("SIP_WAIT_FOR_DESKTOP") == "1" and not args.check
+    current = current_release(args.tag, wait)
     full = github("releases/tags/"+args.tag.split("-")[0]) if "-ota." in args.tag else current
     data = metadata(current, full)
     if not args.check:
