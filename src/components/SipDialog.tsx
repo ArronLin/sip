@@ -1,6 +1,6 @@
 /**
- * [INPUT]: nsh (Text, View) 与 nsh/base (Dialog)、Icons (Ico, X)
- * [OUTPUT]: SipDialog、SipDialogCloseButton、SipDialogFooter、SipDialogSize、openSipDialogCount 与 dismissTopSipDialog
+ * [INPUT]: tokens 提供主题色。nsh 提供弹窗栈信号与过渡。nsh (Text, View) 与 nsh/base (Dialog)、Icons (Ico, X)
+ * [OUTPUT]: 导出 SipToastLayer 和 activeDialogToastSlot。最上层弹窗承接提示与撤销。SipDialog、SipDialogCloseButton、SipDialogFooter、SipDialogSize、openSipDialogCount 与 dismissTopSipDialog
  * [POS]: 全局统一弹窗容器。收敛遮罩点击关闭、Esc 退出、顶部图标关闭和底栏左辅右主动作层级。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

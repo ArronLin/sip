@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on sipApi from ../api/client, RssArticle/ChatMessage/SipSettings from ../types, articleFulltext policy (needsFulltextEnrichment, shouldAcceptFulltextReplacement), and bilingual helpers (extractTranslatableBlocks, isPredominantlyForeignArticle)
  * [OUTPUT]: exports speculative article prefetch cache (getPrefetchedArticle, setPrefetchedArticle, getPrefetchedBilingual, mergePrefetchedBilingual, scheduleNextArticlesPrefetch, cancelScheduledPrefetch, clearPrefetchCache)
- * [POS]: Zero-latency speculative prefetch engine powering instant 0ms article switching and first-screen bilingual rendering across appStore and ArticleReader
+ * [POS]: 预取后两篇正文和首屏译文。预取只填缓存，已读由打开文章的操作写入。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { sipApi } from "../api/client";
@@ -163,7 +163,7 @@ async function runSequentialPrefetch(
     if (!fullArticle && !inFlightArticleIds.has(id)) {
       inFlightArticleIds.add(id);
       try {
-        const res = await sipApi.getArticle(id);
+        const res = await sipApi.getArticle(id, { markRead: false });
         if (epoch !== prefetchEpoch) return;
         fullArticle = res.article;
         setPrefetchedArticle(res.article, Array.isArray(res.chat) ? res.chat : []);

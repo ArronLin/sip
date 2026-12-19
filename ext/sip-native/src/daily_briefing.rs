@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on state::SipState, rss_db::RssArticle, rss_api::parse_feed_xml, http_client::client, book_server::allowed_proxy_referer, subcast_core::{llm, ops, settings}, chrono, regex, serde, serde_json, tokio
- * [OUTPUT]: exports get_daily_briefing() (Consensus-first 3 Deep Reads + 10 Briefings combining built-in overseas Newsletter public pool + local high-signal Newsletters + 20% Chinese editorial sources, strict noise filtering, cross-newsletter consensus clustering, bilingual Chinese+Original titles, smart editorial thumbnail extraction with OG-image fallback & dynamic hotlink proxy, and per-day SQLite KV cache), replace_briefing_deep_item(), and mark_briefing_items_read()
+ * [OUTPUT]: 合并两路结果后统一补译标题。exports get_daily_briefing() (Consensus-first 3 Deep Reads + 10 Briefings combining built-in overseas Newsletter public pool + local high-signal Newsletters + 20% Chinese editorial sources, strict noise filtering, cross-newsletter consensus clustering, bilingual Chinese+Original titles, smart editorial thumbnail extraction with OG-image fallback & dynamic hotlink proxy, and per-day SQLite KV cache), replace_briefing_deep_item(), and mark_briefing_items_read()
  * [POS]: Backend engine for the "今日细品" (Daily Briefing) magazine experience inside ForYouView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

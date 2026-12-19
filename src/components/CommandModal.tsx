@@ -1,10 +1,10 @@
 /**
  * [INPUT]: depends on nsh primitives (computed, effect, keymap, Scroll, signal, Text, View), Dialog/Input from "nsh/base", sipApi, appStore, bookStore, hackerBooks, discoverSearch, commandCatalog, CommandSearchCanvas, PreviewDrawer, SipArt (SipSpinner), Icons, format utilities, tokens
  * [OUTPUT]: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（按需挂载 + animation="none" 瞬时唤起 + 紧凑态固定 620×520 防首帧高度跳变；空输入/> 为紧凑命令面板且支持 keywords 隐藏词检索；输入关键词平滑展开为 920×680 书店式全站+全网发现搜索画布，支持 ↑/↓/回车 全键盘选择并打开或预览结果，点击金句直达目标金句定位，点击预览在浮层内切入 PreviewDrawer 并可按 Esc 分层返回搜索结果，订阅原地生效不关窗）。exports CommandModal, dismissCommandStep
- * [POS]: In-place wide search studio and command launcher mounted inside SipShell
+ * [POS]: SipShell 内的全局搜索。输入变化即作废上一次请求，同词并发提交只查一次。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { cleanup, computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -40,7 +40,7 @@ import { looksLikeLink } from "../utils/format";
 import { SIP_ACCENT } from "../utils/tokens";
 import { buildCommandCatalog, type CommandAction } from "./commandCatalog";
 import { type CommandNavItem, CommandSearchCanvas } from "./CommandSearchCanvas";
-import { loadCatalog, type Catalog } from "./hackerBooks";
+import { loadCatalog, matchesBookName, type Catalog } from "./hackerBooks";
 import { CommandIcon, Ico, Link2, Search, X } from "./Icons";
 import { PreviewDrawer } from "./PreviewDrawer";
 import { SipSpinner } from "./SipArt";
@@ -96,6 +96,7 @@ export function CommandModal() {
   );
 
   let searchSeq = 0;
+  let runningQuery = "";
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let localQueryTimer: ReturnType<typeof setTimeout> | null = null;
   let socialConfigFetched = false;
@@ -114,6 +115,7 @@ export function CommandModal() {
   function clearSearchResults() {
     clearTimer();
     searchSeq++;
+    runningQuery = "";
     knowledgeHits.set([]);
     knowledgeTotal.set(0);
     liveMediaResults.set([]);
@@ -143,7 +145,7 @@ export function CommandModal() {
     wideNavIdx.set(-1);
   }
 
-  activeCommandStepDismisser = () => {
+  const dismissStep = () => {
     if (previewTarget()) {
       previewTarget.set(null);
       return true;
@@ -152,6 +154,13 @@ export function CommandModal() {
     closeModal();
     return true;
   };
+
+  activeCommandStepDismisser = dismissStep;
+  cleanup(() => {
+    clearTimer();
+    searchSeq++;
+    if (activeCommandStepDismisser === dismissStep) activeCommandStepDismisser = null;
+  });
 
   effect(() => {
     if (!commandOpen()) {
@@ -242,10 +251,13 @@ export function CommandModal() {
   const bookMatches = computed<HackerBookEntry[]>(() => {
     const q = localCatalogQuery().trim().toLowerCase();
     if (!q || isCommandOnlyMode() || isLinkMode()) return [];
-    const entries = hbCatalog()?.entries ?? [];
-    return entries
-      .filter((b) => `${b.t} ${b.tz ?? ""} ${(b.a || []).join(" ")}`.toLowerCase().includes(q))
-      .slice(0, 24);
+    const matches: HackerBookEntry[] = [];
+    for (const book of hbCatalog()?.entries ?? []) {
+      if (!matchesBookName(book, q)) continue;
+      matches.push(book);
+      if (matches.length === 24) break;
+    }
+    return matches;
   });
 
   async function runUnifiedSearch(rawQ: string) {
@@ -255,6 +267,8 @@ export function CommandModal() {
       clearSearchResults();
       return;
     }
+    if (runningQuery === q) return;
+    runningQuery = q;
     const seq = ++searchSeq;
     const socialOn = sipSettings().showSocial !== false;
     searchPending.set(false);
@@ -333,9 +347,9 @@ export function CommandModal() {
       : Promise.resolve();
 
     const mediaPromise = Promise.all([
-      sipApi.searchMedia(q).catch((e) => ({
+      sipApi.searchMedia(q).catch(() => ({
         results: [] as MediaSearchResult[],
-        warning: String(e) as string | null,
+        warning: "音视频暂时无法加载，请稍后重试",
       })),
       sipApi.bilibiliSearch(q, "channel", 8).catch(() => ({ results: [], signedIn: false })),
       sipApi.youtubeSearch(q, "channel", 8).catch(() => ({ results: [], signedIn: false })),
@@ -394,7 +408,11 @@ export function CommandModal() {
         if (seq === searchSeq) searchingMedia.set(false);
       });
 
-    await Promise.all([localPromise, discoveryPromise, socialPromise, mediaPromise]);
+    try {
+      await Promise.all([localPromise, discoveryPromise, socialPromise, mediaPromise]);
+    } finally {
+      if (seq === searchSeq) runningQuery = "";
+    }
   }
 
   async function handleLoadMore(scope: CommandSearchScope, socialPlatform: string) {
@@ -436,7 +454,7 @@ export function CommandModal() {
     } catch {
       // Keep current results intact on transient failure
     } finally {
-      if (loadingMoreScope() === key) loadingMoreScope.set(null);
+      if (seq === searchSeq && loadingMoreScope() === key) loadingMoreScope.set(null);
     }
   }
 
@@ -446,19 +464,10 @@ export function CommandModal() {
     selectedCmdIdx.set(0);
     cmdNavigated.set(false);
     wideNavIdx.set(-1);
-    clearTimer();
-    if (!rawQ || rawQ.startsWith(">") || looksLikeLink(rawQ)) {
-      localCatalogQuery.set("");
-      clearSearchResults();
-      return;
-    }
-    knowledgeHits.set([]);
-    knowledgeTotal.set(0);
-    liveMediaResults.set([]);
-    curatedMediaResults.set([]);
-    socialResults.set([]);
-    rssResults.set([]);
-    mediaWarning.set(null);
+    // 在等待新词输入完成前，让旧词的所有响应和键盘目标失效。
+    localCatalogQuery.set("");
+    clearSearchResults();
+    if (!rawQ || rawQ.startsWith(">") || looksLikeLink(rawQ)) return;
     searchPending.set(true);
     localQueryTimer = setTimeout(() => {
       localCatalogQuery.set(rawQ);

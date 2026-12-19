@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on nsh primitives (Text, View), SocialContentItem, platformBadgeMeta, SipButton, Icons
  * [OUTPUT]: exports DiscoverSearchModeToggle (Accounts/Channels vs Posts/Content switcher) and DiscoverContentResults (platform live content search results with Read/Preview and Follow-Author actions)
- * [POS]: Mounted inside DiscoverView search results when a specific platform scope is selected
+ * [POS]: DiscoverView 展示单平台搜索。上层渲染重试提示，失败时隐藏空结果。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Text, View } from "nsh";
@@ -81,6 +81,7 @@ export function DiscoverContentResults(props: {
   items: () => SocialContentItem[];
   loading: () => boolean;
   notice: () => string | null;
+  failed: () => boolean;
   query: () => string;
   onOpenContent: (item: SocialContentItem) => void;
   onSubscribeAuthor: (item: SocialContentItem) => void;
@@ -99,8 +100,8 @@ export function DiscoverContentResults(props: {
           <If
             when={props.loading()}
             else={
-              <If when={!props.notice()}>
-                <View class="rounded-xl border border-border bg-card px-5 py-8 items-center">
+              <If when={!props.notice() && !props.failed()}>
+                <View testID="discover-content-empty" class="rounded-xl border border-border bg-card px-5 py-8 items-center">
                   <Text class="text-[12.5px] text-muted-foreground">
                     {`未找到与「${props.query()}」相关的实时内容，可以换个关键词或切换回「账号 / 频道」`}
                   </Text>

@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on rusqlite::{Connection, params}, crate::discovery::lookup_bestblogs_wechat_for_legacy_t5t6, serde, serde_json, chrono
- * [OUTPUT]: 提供 `list_articles_paged` 偏移分页、旧 `rss.t5t6.com` 微信公众号订阅自动迁移至 BestBlogs 源及零 Schema 迁移的 `FTS5 trigram + 零分配 INSTR/LIKE 正文与作者融合召回`（覆盖 1–2 字中文短词、英文缩写与中英混合检索）。支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
+ * [INPUT]: rss_unsubscribe 在单个事务内移除订阅和普通缓存。depends on rusqlite::{Connection, params}, crate::discovery::lookup_bestblogs_wechat_for_legacy_t5t6, serde, serde_json, chrono
+ * [OUTPUT]: 批量已读区分文章 ID 和订阅源 ID。目录检查与名称查询跳过未读聚合。已退订源的保留文章不再混入订阅流。提供 `list_articles_paged` 偏移分页、旧 `rss.t5t6.com` 微信公众号订阅自动迁移至 BestBlogs 源及零 Schema 迁移的 `FTS5 trigram + 零分配 INSTR/LIKE 正文与作者融合召回`（覆盖 1–2 字中文短词、英文缩写与中英混合检索）。支持精选源本地别名/跨模态分组/订阅态覆盖与公众号目录默认收敛、节目自定义名称与批量更新（含事务删除、恢复与批量标已读）、侧栏排序模式与展开记忆（`sidebarSortMode`/`sidebarExpandedFolders`）、任意订阅桶手动排序（`subscription_order`）与拖拽重排（`reorder_feed_folders`）以及订阅入库时间/内容活跃度聚合。支持社交动态与学习统计开关、动态元字段、study_pulse 与 hn_discussions 讨论缓存表。阅读状态和收藏独立保存，保留历史数据表。 保存频道倍速、精读语速。按名称移动现有分组，保留订阅关系。exports RssDb, HnDiscussionRow and core RSS domain models (PersonalFeed, QiaomuSource, RssArticle, SipSettings 含海报与 HN 双轨默认值)
  * [POS]: Local SQLite persistence layer for Sip RSS feeds, Qiaomu cache, read/bookmark state, and typography preferences
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1079,6 +1079,22 @@ impl RssDb {
         Ok(())
     }
 
+    pub fn has_qiaomu_sources(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM qiaomu_sources WHERE enabled = 1)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn qiaomu_source_names(&self) -> Result<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, COALESCE(NULLIF(custom_name, ''), name) FROM qiaomu_sources WHERE enabled = 1",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn list_qiaomu_sources(&self) -> Result<Vec<QiaomuSource>> {
         let mut stmt = self.conn.prepare(
             "SELECT q.id,
@@ -1222,36 +1238,7 @@ impl RssDb {
             return Ok(());
         }
         if delete {
-            let now = chrono::Utc::now().timestamp_millis();
-            let tx = self.conn.unchecked_transaction()?;
-            for id in ids {
-                let url_opt: Option<String> = tx
-                    .query_row("SELECT url FROM personal_feeds WHERE id = ?1", params![id], |r| r.get(0))
-                    .optional()?;
-                tx.execute(
-                    "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
-                     AND id NOT IN (SELECT article_id FROM bookmarks)",
-                    params![id],
-                )?;
-                tx.execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
-                tx.execute(
-                    "INSERT INTO rss_sync_tombstones(scope, item_id, deleted_at) VALUES('feed', ?1, ?2)
-                     ON CONFLICT(scope, item_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)",
-                    params![id, now],
-                )?;
-                if let Some(url) = url_opt {
-                    let norm = url.trim().to_ascii_lowercase();
-                    if !norm.is_empty() {
-                        tx.execute(
-                            "INSERT INTO rss_sync_tombstones(scope, item_id, deleted_at) VALUES('feed_url', ?1, ?2)
-                             ON CONFLICT(scope, item_id) DO UPDATE SET deleted_at = MAX(deleted_at, excluded.deleted_at)",
-                            params![norm, now],
-                        )?;
-                    }
-                }
-            }
-            tx.commit()?;
-            return Ok(());
+            return self.unsubscribe_local(ids);
         }
         if let Some(raw_group) = group_name {
             let trimmed = raw_group.trim();
@@ -1615,9 +1602,7 @@ impl RssDb {
                 .query_map(params![target], |r| r.get(0))?
                 .flatten()
                 .collect();
-            for fid in ids {
-                let _ = self.delete_personal_feed(&fid);
-            }
+            self.unsubscribe_local(&ids)?;
         } else {
             self.conn.execute(
                 "UPDATE personal_feeds SET group_name = '' WHERE group_name = ?1",
@@ -1703,30 +1688,6 @@ impl RssDb {
             "UPDATE personal_feeds SET last_error = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, err, now],
         )?;
-        Ok(())
-    }
-
-    pub fn delete_personal_feed(&self, id: &str) -> Result<()> {
-        let now = chrono::Utc::now().timestamp_millis();
-        let url_opt: Option<String> = self
-            .conn
-            .query_row("SELECT url FROM personal_feeds WHERE id = ?1", params![id], |r| r.get(0))
-            .optional()?;
-        // Keep bookmarked articles intact; prune non-bookmarked entries of this feed
-        self.conn.execute(
-            "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
-             AND id NOT IN (SELECT article_id FROM bookmarks)",
-            params![id],
-        )?;
-        self.conn
-            .execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
-        let _ = self.record_sync_tombstone("feed", id, now);
-        if let Some(url) = url_opt {
-            let norm = url.trim().to_ascii_lowercase();
-            if !norm.is_empty() {
-                let _ = self.record_sync_tombstone("feed_url", &norm, now);
-            }
-        }
         Ok(())
     }
 
@@ -1997,6 +1958,14 @@ impl RssDb {
         );
         let mut bind: Vec<String> = Vec::new();
         let has_explicit_source = source_id.is_some_and(|s| !s.is_empty());
+        // 退订后，收藏与笔记仍可打开原文。订阅流只展示未被移除的源。
+        if !only_bookmarked && !has_explicit_source && matches!(origin, Some("all" | "article" | "personal" | "social")) {
+            sql.push_str(
+                " AND (a.origin NOT IN ('personal', 'social') OR pf.id IS NOT NULL
+                 OR NOT EXISTS (SELECT 1 FROM rss_sync_tombstones t
+                                WHERE t.scope = 'feed' AND t.item_id = a.source_id))",
+            );
+        }
         if let Some(o) = origin.filter(|s| !s.is_empty()) {
             if o == "all" {
                 sql.push_str(
@@ -2731,6 +2700,18 @@ impl RssDb {
         Ok(count)
     }
 
+    // 只写界面选中的已入库文章。空数组不扩大范围，重复点击不改变阅读时间。
+    pub fn batch_mark_articles_read(&self, article_ids: &[String]) -> Result<usize> {
+        if article_ids.is_empty() {
+            return Ok(0);
+        }
+        Ok(self.conn.execute(
+            "INSERT OR IGNORE INTO read_state(article_id, read_at)
+             SELECT id, ?1 FROM articles WHERE id IN (SELECT value FROM json_each(?2))",
+            params![chrono::Utc::now().timestamp_millis(), serde_json::to_string(article_ids)?],
+        )?)
+    }
+
     pub fn batch_mark_sources_read(&self, source_ids: &[String]) -> Result<usize> {
         if source_ids.is_empty() {
             return Ok(0);
@@ -3090,17 +3071,6 @@ impl RssDb {
                 f.created_at
             ],
         )?;
-        Ok(())
-    }
-
-    pub fn delete_personal_feed_raw(&self, id: &str) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM articles WHERE source_id = ?1 AND origin IN ('personal', 'social')
-             AND id NOT IN (SELECT article_id FROM bookmarks)",
-            params![id],
-        )?;
-        self.conn
-            .execute("DELETE FROM personal_feeds WHERE id = ?1", params![id])?;
         Ok(())
     }
 

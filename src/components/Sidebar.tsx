@@ -679,7 +679,7 @@ export function Sidebar() {
               <Text class="line-clamp-1 text-[11px] text-muted-foreground flex-1">
                 {() => `更新 v${updaterState().update?.version ?? ""}`}
               </Text>
-              <Text class="text-[10px] font-mono tabular-nums text-sip-accent">
+              <Text class="text-[11px] tabular-nums text-sip-accent">
                 {() => (updaterState().pct > 0 ? `${updaterState().pct}%` : "连接中")}
               </Text>
             </View>

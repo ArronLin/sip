@@ -1,7 +1,7 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (Text, View), Icons (Check, Ico), SipArt (SipSpinner), and SipTooltip
  * [OUTPUT]: exports SipButton enforcing universal 5-state interaction feedback (hover, active press, pointer cursor, 60fps SipSpinner loading lock, danger variant, inline done state, and optional custom SipTooltip) with zero layout jitter
- * [POS]: Shared interactive button primitive across Settings, Discover, Reader, and Media panels
+ * [POS]: 设置、发现、阅读与媒体共用按钮。仅在进入加载期后计时和复位。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
@@ -179,8 +179,9 @@ export function SipButton(props: SipButtonProps) {
           }, 1000);
         }
       }
-    } else {
+    } else if (startedAt !== 0) {
       stopTimer();
+      startedAt = 0;
       loadingElapsedMs.set(-1);
     }
   });

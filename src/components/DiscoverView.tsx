@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 使用指南通过 activeChannel.tab 直达博客、音视频与图书。本地音视频导入提示从 Finder 复制路径。显示任务操作。recognition 选择本机模型。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input from "nsh/base", sipApi, appStore, DiscoverPrimitives, DiscoverSocialTab, DiscoverManageTab, WechatCatalogPanel, DiscoverBooksPanel, VideoPlatformHub, PreviewDrawer, JikeFollowsDialog, Icons, format utilities
- * [OUTPUT]: exports DiscoverView clean bookstore-style scrollable discovery workspace with unified editorial cards, compact top bar, in-place preview browsing, live search, and 8 harmonized discovery tabs
+ * [OUTPUT]: 换词立即作废旧结果。区分零条结果与分区请求失败。保留原词和重试入口。exports DiscoverView clean bookstore-style scrollable discovery workspace with unified editorial cards, compact top bar, in-place preview browsing, live search, and 8 harmonized discovery tabs
  * [POS]: Full-width Studio view inside SipShell reachable from Sidebar「探索发现」、专栏管理或「+」icon
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -65,6 +65,7 @@ import {
   chunkRows,
   cleanTemplateDescription,
   DiscoverFilterInput,
+  DiscoverNoticeBar,
   DiscoverSectionHeader,
   DiscoverSourceCard,
 } from "./DiscoverPrimitives";
@@ -159,7 +160,7 @@ export function DiscoverView() {
       pendingDiscoverQuery.set(null);
       query.set(pq);
       previewTarget.set(null);
-      void runUnifiedSearch(pq);
+      scheduleSearch(pq, 0);
     }
   });
 
@@ -178,6 +179,8 @@ export function DiscoverView() {
   const searchScope = signal<DiscoverSearchScope>("all");
   const resultMode = signal<DiscoverResultMode>("accounts");
   const searching = signal(false);
+  const searchFailure = signal("");
+  const blogFailed = signal(false);
   const mediaSearchResults = signal<MediaSearchResult[]>([]);
   const mediaSearchWarning = signal<string | null>(null);
   const rssSearchResults = signal<DiscoveryItem[]>([]);
@@ -272,10 +275,14 @@ export function DiscoverView() {
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let blogTimer: ReturnType<typeof setTimeout> | null = null;
   let searchSeq = 0;
+  let runningKey = "";
   let blogSeq = 0;
 
   async function loadBlogs(q: string, limit: number) {
+    if (blogTimer) clearTimeout(blogTimer);
+    blogTimer = null;
     const seq = ++blogSeq;
+    blogFailed.set(false);
     blogLoading.set(true);
     try {
       const bRes = await sipApi.queryDiscovery("blogs", q.trim(), limit);
@@ -284,7 +291,7 @@ export function DiscoverView() {
         if (!q.trim()) blogTotal.set(bRes.total);
       }
     } catch {
-      // ignore transient errors
+      if (seq === blogSeq) blogFailed.set(true);
     } finally {
       if (seq === blogSeq) blogLoading.set(false);
     }
@@ -320,7 +327,7 @@ export function DiscoverView() {
       mediaPicks.set(mRes.items);
       featuredRss.set(fRes.items);
       wechatRss.set(wRes.items);
-      blogItems.set(bRes.items);
+      if (!blogSeq) blogItems.set(bRes.items);
       blogTotal.set(bRes.total);
       if (sipSettings().showSocial !== false) {
         if (socialPlatform() === "readwise_x") {
@@ -423,35 +430,56 @@ export function DiscoverView() {
 
   void loadInitialCatalogs();
 
-  async function runUnifiedSearch(rawQ: string, scopeOverride?: DiscoverSearchScope) {
-    if (searchTimer) {
-      clearTimeout(searchTimer);
-      searchTimer = null;
-    }
-    const q = rawQ.trim();
-    const scope = scopeOverride ?? searchScope();
-    if (!q || looksLikeLink(q)) {
-      searchSeq++;
-      mediaSearchResults.set([]);
-      rssSearchResults.set([]);
-      socialSearchResults.set([]);
-      contentSearchResults.set([]);
-      contentSearchNotice.set(null);
-      mediaSearchWarning.set(null);
-      searching.set(false);
-      contentSearchLoading.set(false);
-      return;
-    }
-    const seq = ++searchSeq;
-    searching.set(true);
-    mediaSearchWarning.set(null);
+  // 输入时立即作废旧请求，等待期间不允许旧卡片响应订阅。
+  function resetSearch() {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = null;
+    searchSeq++;
+    runningKey = "";
+    mediaSearchResults.set([]);
+    rssSearchResults.set([]);
+    socialSearchResults.set([]);
+    contentSearchResults.set([]);
     contentSearchNotice.set(null);
+    mediaSearchWarning.set(null);
+    searchFailure.set("");
+    searching.set(false);
+    contentSearchLoading.set(false);
+  }
+
+  function scheduleSearch(raw: string, delay = 220) {
+    resetSearch();
+    const q = raw.trim();
+    if (!q || looksLikeLink(q)) return;
+    searching.set(true);
+    contentSearchLoading.set(scopeSupportsContent(searchScope()));
+    searchTimer = setTimeout(() => void runUnifiedSearch(q), delay);
+  }
+
+  async function runUnifiedSearch(rawQ: string, scope = searchScope()) {
+    const q = rawQ.trim();
+    const key = scope + ":" + q;
+    if (runningKey === key) return;
+    resetSearch();
+    if (!q || looksLikeLink(q)) return;
+    runningKey = key;
+    const seq = searchSeq;
+    searching.set(true);
     const wantsContent = scope !== "all" && scopeSupportsContent(scope);
-    if (wantsContent) contentSearchLoading.set(true);
-    else {
-      contentSearchResults.set([]);
-      contentSearchLoading.set(false);
-    }
+    contentSearchLoading.set(wantsContent);
+    const reportFailure = (label: string) => {
+      if (seq !== searchSeq) return;
+      searchFailure.set(searchFailure() ? "部分搜索结果暂时无法加载" : label);
+    };
+    const failed = <T,>(label: string, fallback: T) => () => {
+      reportFailure(label);
+      return fallback;
+    };
+    const searchContent = (limit: number) =>
+      sipApi.searchSocialContent(q, scope, limit).catch(failed("帖子与内容暂时无法加载", {
+        items: [] as SocialContentItem[],
+        notice: null,
+      }));
 
     try {
       const socialOn = sipSettings().showSocial !== false;
@@ -463,7 +491,7 @@ export function DiscoverView() {
           .then((dRes) => {
             if (seq === searchSeq) rssSearchResults.set(dRes.items.filter((it) => it.kind === "rss"));
           })
-          .catch(() => {});
+          .catch(() => reportFailure("订阅源暂时无法加载"));
 
         const pSocial = socialOn
           ? sipApi
@@ -474,15 +502,15 @@ export function DiscoverView() {
                   syncSocialSearchFlags(sRes);
                 }
               })
-              .catch(() => {})
+              .catch(() => reportFailure("博主账号暂时无法加载"))
           : Promise.resolve().then(() => {
               if (seq === searchSeq) socialSearchResults.set([]);
             });
 
         const pMedia = Promise.all([
-          sipApi.searchMedia(q).catch((e) => ({ results: [] as MediaSearchResult[], warning: String(e) })),
-          sipApi.bilibiliSearch(q, "channel", 4).catch(() => ({ results: [], signedIn: false })),
-          sipApi.tedSearch(q, 4).catch(() => ({ results: [] })),
+          sipApi.searchMedia(q).catch(failed("音视频暂时无法加载", { results: [] as MediaSearchResult[], warning: null })),
+          sipApi.bilibiliSearch(q, "channel", 4).catch(failed("B 站频道暂时无法加载", { results: [], signedIn: false })),
+          sipApi.tedSearch(q, 4).catch(failed("TED 演讲暂时无法加载", { results: [] })),
         ]).then(([mRes, biliRes, tedRes]) => {
           if (seq !== searchSeq) return;
           const biliRows: MediaSearchResult[] = (biliRes.results ?? []).map((b) => ({
@@ -522,13 +550,8 @@ export function DiscoverView() {
         await Promise.all([pDiscovery, pSocial, pMedia]);
       } else if (scope === "youtube") {
         const [ytRes, contentRes] = await Promise.all([
-          sipApi.youtubeSearch(q, "channel", 16).catch(() => ({ results: [], signedIn: false })),
-          sipApi.searchSocialContent(q, "youtube", 16).catch(() => ({
-            platform: "youtube",
-            items: [] as SocialContentItem[],
-            notice: null,
-            supportsContentSearch: true,
-          })),
+          sipApi.youtubeSearch(q, "channel", 16).catch(failed("YouTube 频道暂时无法加载", { results: [], signedIn: false })),
+          searchContent(16),
         ]);
         if (seq !== searchSeq) return;
         const ytRows: MediaSearchResult[] = (ytRes.results ?? []).map((y) => ({
@@ -553,13 +576,8 @@ export function DiscoverView() {
         contentSearchNotice.set(contentRes.notice ?? null);
       } else if (scope === "bilibili") {
         const [biliRes, contentRes] = await Promise.all([
-          sipApi.bilibiliSearch(q, "channel", 16).catch(() => ({ results: [], signedIn: false })),
-          sipApi.searchSocialContent(q, "bilibili", 16).catch(() => ({
-            platform: "bilibili",
-            items: [] as SocialContentItem[],
-            notice: null,
-            supportsContentSearch: true,
-          })),
+          sipApi.bilibiliSearch(q, "channel", 16).catch(failed("B 站频道暂时无法加载", { results: [], signedIn: false })),
+          searchContent(16),
         ]);
         if (seq !== searchSeq) return;
         const biliRows: MediaSearchResult[] = (biliRes.results ?? []).map((b) => ({
@@ -584,13 +602,8 @@ export function DiscoverView() {
         contentSearchNotice.set(contentRes.notice ?? null);
       } else if (scope === "ted") {
         const [tedRes, contentRes] = await Promise.all([
-          sipApi.tedSearch(q, 12).catch(() => ({ results: [] })),
-          sipApi.searchSocialContent(q, "ted", 12).catch(() => ({
-            platform: "ted",
-            items: [] as SocialContentItem[],
-            notice: null,
-            supportsContentSearch: true,
-          })),
+          sipApi.tedSearch(q, 12).catch(failed("TED 演讲暂时无法加载", { results: [] })),
+          searchContent(12),
         ]);
         if (seq !== searchSeq) return;
         const tedRows: MediaSearchResult[] = (tedRes.results ?? []).map((t) => ({
@@ -616,12 +629,7 @@ export function DiscoverView() {
       } else if (scope === "wechat") {
         const [dRes, contentRes] = await Promise.all([
           sipApi.queryDiscovery("wechat", q, 40),
-          sipApi.searchSocialContent(q, "wechat", 16).catch(() => ({
-            platform: "wechat",
-            items: [] as SocialContentItem[],
-            notice: null,
-            supportsContentSearch: true,
-          })),
+          searchContent(16),
         ]);
         if (seq !== searchSeq) return;
         mediaSearchResults.set([]);
@@ -637,14 +645,9 @@ export function DiscoverView() {
         rssSearchResults.set(dRes.items);
       } else {
         const [sRes, contentRes] = await Promise.all([
-          sipApi.searchSocialPeople(q, scope, 25).catch(() => ({ results: [], curatedOnly: true })),
+          sipApi.searchSocialPeople(q, scope, 25).catch(failed("博主账号暂时无法加载", { results: [], curatedOnly: true })),
           wantsContent
-            ? sipApi.searchSocialContent(q, scope, 16).catch(() => ({
-                platform: scope,
-                items: [] as SocialContentItem[],
-                notice: null,
-                supportsContentSearch: true,
-              }))
+            ? searchContent(16)
             : Promise.resolve(null),
         ]);
         if (seq !== searchSeq) return;
@@ -657,11 +660,12 @@ export function DiscoverView() {
           contentSearchNotice.set(contentRes.notice ?? null);
         }
       }
-    } catch (e) {
+    } catch {
       if (seq !== searchSeq) return;
-      mediaSearchWarning.set(`搜索遇到问题：${String(e)}`);
+      reportFailure("搜索未完成，请检查网络后重试");
     } finally {
       if (seq === searchSeq) {
+        runningKey = "";
         searching.set(false);
         contentSearchLoading.set(false);
       }
@@ -699,9 +703,11 @@ export function DiscoverView() {
       searchScope.set(parsed.scope);
       resultMode.set(parsed.scope === "hn" ? "content" : "accounts");
       query.set(parsed.rest);
+      scheduleSearch(parsed.rest);
       return;
     }
     query.set(raw);
+    scheduleSearch(raw);
   }
 
   function isSocialOrMediaSubscribed(item: SocialSearchPerson): boolean {
@@ -785,27 +791,9 @@ export function DiscoverView() {
     void handleQuickSubscribe(targetUrl, kind, item.author);
   }
 
-  effect(() => {
-    const q = query();
-    if (searchTimer) clearTimeout(searchTimer);
-    if (!q.trim() || looksLikeLink(q)) {
-      searchSeq++;
-      mediaSearchResults.set([]);
-      rssSearchResults.set([]);
-      socialSearchResults.set([]);
-      contentSearchResults.set([]);
-      contentSearchNotice.set(null);
-      mediaSearchWarning.set(null);
-      searching.set(false);
-      contentSearchLoading.set(false);
-      return;
-    }
-    searchTimer = setTimeout(() => {
-      void runUnifiedSearch(q);
-    }, 300);
-  });
-
   cleanup(() => {
+    searchSeq++;
+    blogSeq++;
     if (searchTimer) clearTimeout(searchTimer);
     if (blogTimer) clearTimeout(blogTimer);
   });
@@ -921,7 +909,7 @@ export function DiscoverView() {
           ? raw
           : `https://${raw}`;
       await subscribeSmart(normalized, isSocial ? "social" : undefined, undefined, true);
-      query.set("");
+      if (trimmedQuery() === raw) handleSearchInputChange("");
     } catch (e) {
       if (
         await tryPromptSocialLogin(e, {
@@ -1485,7 +1473,8 @@ export function DiscoverView() {
 
                   <If when={trimmedQuery() !== ""}>
                     <View
-                      onPress={() => query.set("")}
+                      testID="discover-search-clear"
+                      onPress={() => handleSearchInputChange("")}
                       role="button"
                       accessibilityLabel="清空搜索"
                       style={{ cursor: "pointer" }}
@@ -1516,7 +1505,7 @@ export function DiscoverView() {
                           label="精读此条"
                           onPress={() => {
                             const url = trimmedQuery();
-                            query.set("");
+                            handleSearchInputChange("");
                             void openSingleUrlInReader(url);
                           }}
                         />
@@ -1565,6 +1554,10 @@ export function DiscoverView() {
               {/* ── LIVE SEARCH RESULTS ────────────────────────────────────────── */}
               <If when={trimmedQuery() !== "" && !isPastedLink()}>
                 <View testID="discover-search-results" class="flex-col gap-5">
+                  <If when={searchFailure()}>
+                    <DiscoverNoticeBar message={searchFailure} actionLabel="重试" actionTestID="discover-search-retry"
+                      onAction={() => void runUnifiedSearch(query())} />
+                  </If>
                   <If when={searchScope() !== "all" && scopeSupportsContent(searchScope())}>
                     <DiscoverSearchModeToggle
                       mode={resultMode}
@@ -1617,8 +1610,8 @@ export function DiscoverView() {
                             <If
                               when={mediaSearchResults().length > 0}
                               else={
-                                <If when={!searching()}>
-                                  <Text class="text-[12.5px] text-muted-foreground py-2">
+                                <If when={!searching() && !searchFailure() && !mediaSearchWarning()}>
+                                  <Text testID="discover-media-empty" class="text-[12.5px] text-muted-foreground py-2">
                                     未找到匹配的播客或视频频道，可以换个关键词，或切换至「帖子 / 内容」检索单条视频。
                                   </Text>
                                 </If>
@@ -1678,7 +1671,7 @@ export function DiscoverView() {
                             <If
                               when={socialSearchResults().length > 0}
                               else={
-                                <If when={!searching()}>
+                                <If when={!searching() && !searchFailure()}>
                                   <View class="rounded-xl border border-border bg-card px-5 py-6 items-center">
                                     <Text class="text-[12.5px] text-muted-foreground">
                                       {`未在「${platformBadgeMeta(searchScope()).label}」找到匹配账号，可尝试换个关键词或直接粘贴主页链接`}
@@ -1713,7 +1706,9 @@ export function DiscoverView() {
                           <View class="flex-col gap-2.5">
                             <DiscoverSectionHeader
                               title={
-                                searchScope() === "wechat"
+                                searching() && !rssSearchResults().length
+                                  ? `正在搜索「${trimmedQuery()}」…`
+                                  : searchScope() === "wechat"
                                   ? `微信公众号（${rssSearchResults().length}）`
                                   : searchScope() === "blogs"
                                     ? `中文独立博客（${rssSearchResults().length}）`
@@ -1723,10 +1718,10 @@ export function DiscoverView() {
                             <If
                               when={rssSearchResults().length > 0}
                               else={
-                                <If when={!searching()}>
+                                <If when={!searching() && !searchFailure()}>
                                   <View class="rounded-xl border border-border bg-card px-5 py-6 items-center">
                                     <Text class="text-[12.5px] text-muted-foreground">
-                                      未找到匹配的订阅源，可尝试切换至「帖子 / 内容」或直接粘贴链接
+                                      未找到匹配的订阅源，试试更短的关键词或直接粘贴链接
                                     </Text>
                                   </View>
                                 </If>
@@ -1761,6 +1756,7 @@ export function DiscoverView() {
                       items={contentSearchResults}
                       loading={contentSearchLoading}
                       notice={contentSearchNotice}
+                      failed={() => Boolean(searchFailure())}
                       query={trimmedQuery}
                       onOpenContent={handleOpenContentItem}
                       onSubscribeAuthor={handleSubscribeContentAuthor}
@@ -2433,7 +2429,7 @@ export function DiscoverView() {
                 <View testID="discover-blogs-tab" class="flex-col gap-4">
                   <View class="flex-row flex-wrap items-center justify-between gap-2.5">
                     <Text class="text-[12.5px] text-muted-foreground">
-                      {blogQuery().trim()
+                      {blogLoading() ? "正在检索独立博客…" : blogFailed() ? "独立博客" : blogQuery().trim()
                         ? `匹配到 ${blogItems().length} 个独立博客`
                         : `收录 ${blogTotal() || blogItems().length} 个中文独立博客，支持实时检索与一键试读`}
                     </Text>
@@ -2441,8 +2437,12 @@ export function DiscoverView() {
                       testID="discover-blogs-filter-input"
                       value={blogQuery}
                       onChange={(v) => {
+                        blogSeq++;
                         blogQuery.set(v);
                         blogLimit.set(80);
+                        blogFailed.set(false);
+                        blogLoading.set(true);
+                        blogItems.set([]);
                         if (blogTimer) clearTimeout(blogTimer);
                         blogTimer = setTimeout(() => {
                           void loadBlogs(v, 80);
@@ -2454,16 +2454,20 @@ export function DiscoverView() {
                     />
                   </View>
 
+                  <If when={blogFailed()}>
+                    <DiscoverNoticeBar message="博客目录暂时无法加载" actionLabel="重试" actionTestID="blog-search-retry"
+                      onAction={() => void loadBlogs(blogQuery(), blogLimit())} />
+                  </If>
                   <If
                     when={blogItems().length > 0}
                     else={
-                      <View class="rounded-xl border border-border bg-card px-5 py-8 items-center">
-                        <Text class="text-[12.5px] text-muted-foreground">
-                          {blogLoading()
-                            ? "正在检索独立博客…"
-                            : `未找到与「${blogQuery().trim()}」相关的独立博客`}
-                        </Text>
-                      </View>
+                      <If when={!blogLoading() && !blogFailed()}>
+                        <View class="rounded-xl border border-border bg-card px-5 py-8 items-center">
+                          <Text class="text-[12.5px] text-muted-foreground">
+                            {blogQuery().trim() ? `未找到与「${blogQuery().trim()}」相关的独立博客` : "暂无独立博客"}
+                          </Text>
+                        </View>
+                      </If>
                     }
                   >
                     <View class="flex-col gap-2.5">
@@ -2480,7 +2484,7 @@ export function DiscoverView() {
                     </View>
                   </If>
 
-                  <If when={!blogQuery().trim() && blogItems().length < blogTotal()}>
+                  <If when={!blogLoading() && !blogFailed() && !blogQuery().trim() && blogItems().length < blogTotal()}>
                     <View class="items-center pt-1">
                       <SipButton
                         size="sm"
