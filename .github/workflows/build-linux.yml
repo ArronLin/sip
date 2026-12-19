@@ -31,7 +31,7 @@ jobs:
       - name: Install GTK and Native Shell
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev libasound2-dev libssl-dev libfontconfig-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth dbus-x11 fonts-noto-cjk gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+          sudo apt-get install -y clang libclang-dev libdbus-1-dev pkg-config libudev-dev libxdo-dev libayatana-appindicator3-dev libgtk-4-dev libwebkitgtk-6.0-dev libasound2-dev libssl-dev libfontconfig-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth dbus-x11 fonts-noto-cjk gstreamer1.0-plugins-base gstreamer1.0-plugins-good
           curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/install.sh"
           NSH_VERSION=v0.10.1 sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
