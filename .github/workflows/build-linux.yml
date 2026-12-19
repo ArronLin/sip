@@ -1,14 +1,15 @@
-# [INPUT]: 正式版标签与 NSH 0.10.1。
+# [INPUT]: 正式版标签或手动指定的提交。使用 NSH 0.10.1。
 # [OUTPUT]: 已启动验证的 Linux x64 压缩包和校验文件。
-# [POS]: 只给已有正式版附加文件。构建任务无写权限。
+# [POS]: main 无标签演练预热缓存。仅正式版上传任务可写 Release。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 name: Build Linux Release
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing stable tag
-        required: true
+        description: Existing stable tag. Leave blank to test the selected commit without publishing.
+        required: false
+        default: ""
         type: string
   release:
     types: [published]
@@ -16,32 +17,47 @@ permissions:
   contents: read
 env:
   TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+  NSH_VERSION: v0.10.1
 jobs:
   build:
     if: github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && !contains(github.event.release.tag_name, '-'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - if: github.event_name == 'release' || inputs.release_tag != ''
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - uses: actions/checkout@v6
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        id: rust
         with:
-          workspaces: ". -> target"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          key: nsh-${{ env.NSH_VERSION }}-package-${{ hashFiles('nsh.lock') }}
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag == '' }}
+          # 仓库根目录没有 Cargo.toml。NSH 在此处的 target 编译运行时。
+          workspaces: |
+            ext/sip-native -> target
+            ext/subcast-core -> target
+          cache-directories: target
+          cache-all-crates: true
+          cache-bin: false
+      - name: Measure restored Rust libraries
+        if: inputs.release_tag == ''
+        env:
+          CACHE_HIT: ${{ steps.rust.outputs.cache-hit }}
+        run: python3 scripts/check-build-cache.py before package
       - name: Install GTK and Native Shell
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libclang-dev libdbus-1-dev pkg-config libudev-dev libxdo-dev libayatana-appindicator3-dev libgtk-4-dev libwebkitgtk-6.0-dev libasound2-dev libssl-dev libfontconfig-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb xauth dbus-x11 fonts-noto-cjk gstreamer1.0-plugins-base gstreamer1.0-plugins-good
           curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/install.sh"
-          NSH_VERSION=v0.10.1 sh "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Package Linux x64
         run: |
+          TAG="${TAG:-v$(jq -r .version nsh.json)}"
           test "v$(jq -r .version nsh.json)" = "$TAG"
           python3 scripts/pack-hackerbooks.py --sample
           nsh --version
@@ -53,6 +69,9 @@ jobs:
           mkdir dist
           cp .nsh/out/Sip-*-linux-*.tar.gz "dist/Sip-${TAG#v}-linux-x86_64.tar.gz"
           cd dist && sha256sum "Sip-${TAG#v}-linux-x86_64.tar.gz" > "Sip-${TAG#v}-linux-x86_64.tar.gz.sha256"
+      - name: Measure Rust libraries after build
+        if: inputs.release_tag == ''
+        run: python3 scripts/check-build-cache.py after package
       - name: Launch packaged app and verify Clipper
         run: |
           mkdir probe
@@ -88,6 +107,7 @@ jobs:
           path: dist/*
   publish:
     needs: build
+    if: github.event_name == 'release' || inputs.release_tag != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write

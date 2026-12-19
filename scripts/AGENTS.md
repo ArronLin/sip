@@ -5,6 +5,7 @@ prepare.sh: 核验内嵌 SubCast 与压缩词典资产，缺少书目时生成�
 assets-manifest.py: 生成与校验 `ext/sip-native/assets/assets-manifest.json` 核心打包资产 SHA-256 与字节大小清单。
 sample-books.json: 仅提供六条书目与统计值。不含书评与封面。
 dev.sh: 使用指定 Rust 工具链运行本地应用。
+check-build-cache.py: 对比桌面端构建前后的 Rust 依赖文件。空缓存命中时报警。演练失败不保存缓存。
 test-sync-release.py: 测试完整包、热更新、查询重试、分批上传、超时和新版本抢先发布。
 sync-release.py: 校验各平台 GitHub 产物。仅对短暂读取错误重试。SIP_WAIT_FOR_DESKTOP=1 时等齐安装包与校验文件。发布官网并核对线上内容，再提交 README。
 release.sh: 串行编译并签名两种架构。并行公证、制镜，全部通过后签清单。并发校验线上下载。演练用临时 nsh.json 核对目标版本。按暂存目录大小加 128 MiB 生成 HFS+ 镜像。双轨双频道发版脚本（`ota`/`app` × `stable`/`beta`）：`ota` 模式内置 `git diff` 原生层改动护栏（`--force-ota` 可覆写）；`app` 模式生成剥离本地符号 (`strip -x`)、Developer ID 签名并经 Apple notarization 公证装订的双架构应用与 DMG、zstd 差分补丁、多语言 `--notes-en`/`--notes-zh-tw`、签名 `latest.json(.sig)`，上传后自动执行线上 HTTP 200 与 `content-length` 逐字节验真，正式版完成后同步官网与 README。仅发布时执行。

@@ -135,6 +135,24 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test tests/Updat
 
 ---
 
+### Windows 和 Linux 构建缓存
+
+NSH 在根目录的 `target` 编译依赖。Cargo 清单在 `ext/sip-native` 和 `ext/subcast-core`。
+缓存键区分编译任务、平台、Rust 工具链和 NSH 依赖。
+只有在 main 手动运行且留空 `release_tag` 时才保存缓存。
+演练只生成 CI 产物。不会向正式版添加或替换文件。
+
+工具链或依赖更新后，可提前在 main 执行下列演练。
+
+```sh
+gh workflow run build-windows.yml --ref main
+gh workflow run build-linux.yml --ref main
+```
+
+首轮成功后再运行一次。核对 Actions 摘要中的恢复字节数、保留的库数和两次打包耗时。
+若精确命中却没有库，演练会提前失败。修复目录或缓存键后再预热。
+正式版遇到空缓存时告警并重新编译。签名、测试和验包照常执行。
+
 ## 七、官网与 README 同步前提
 
 正式仓库的 `app` 和 `ota` 发布在签名清单验真通过后自动运行 `scripts/sync-release.py`（`--dry-run`、`--beta` 和其他仓库自动跳过）。需确保：
