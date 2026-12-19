@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Node 内建测试器执行离线字幕、起音查询、居中或斜切数字的单位避让和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、字幕、跨镜轨迹与孤立故障恢复。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -242,6 +242,132 @@ test('预检按采样序号返回脚本异常，普通布局问题不触发补�
   assert.deepEqual(result.failed,[1])
   assert.equal(result.labels.length,3)
   assert.ok(result.issues.some(msg=>msg.includes('文字横向超出')))
+})
+
+// 内部画布为两倍分辨率。字幕框在视口坐标，不能拿画布坐标直接比较。
+function auditCaption(draw, {times = [1, 3], safe = 76, subtitle = '这一句', read} = {}) {
+  const canvas = {
+    localName:'canvas',isConnected:true,childNodes:[],closest:()=>false,
+    width:1920,height:1080,
+    getBoundingClientRect:()=>({left:0,top:0,right:960,bottom:540,width:960,height:540})
+  }
+  const pill = {
+    textContent:subtitle,
+    getBoundingClientRect:()=>({left:330,top:474,right:630,bottom:520,width:300,height:46})
+  }
+  class Context {
+    canvas=canvas
+    fillStyle='#123456'
+    globalCompositeOperation='source-over'
+    globalAlpha=1
+    getTransform(){return {a:2,b:0,c:0,d:2,e:40,f:20}}
+    measureText(){return {width:80,actualBoundingBoxLeft:0,actualBoundingBoxRight:80,
+      actualBoundingBoxAscent:15,actualBoundingBoxDescent:5}}
+    fillText(){}
+    drawImage(){}
+    clearRect(){}
+  }
+  const original=Context.prototype.fillText
+  const audit=runInNewContext(runtime('video_stage_audit.js'), {
+    window:{CanvasRenderingContext2D:Context,__sipVideoSeek(t){draw(new Context(), t, pill)}},
+    document:{
+      getElementById:id=>id==='sip-sub-pill'?pill:null,body:{querySelectorAll:()=>[canvas]},
+      createElement:()=>({getContext:()=>({getImageData:read})}),
+    },
+    getComputedStyle:()=>({visibility:'visible',opacity:1,display:'block'})
+  })
+  const result=JSON.parse(audit({times,width:960,height:540,safe}))
+  assert.equal(Context.prototype.fillText,original)
+  assert.equal(result.fatal,false)
+  return result
+}
+
+test('画布实字在两个时刻被实际字幕挡住才修订，保留原有文字记录', () => {
+  const draw=c=>c.fillText('河岸',400,490)
+  const result=auditCaption(draw)
+  assert.deepEqual(result.labels,[['河岸'],['河岸']])
+  assert.equal(result.issues.length,1)
+  assert.match(result.issues[0],/1\.0s.*字幕多次盖住.*河岸/)
+  assert.deepEqual(auditCaption(draw,{safe:0}).issues,[])
+  assert.deepEqual(auditCaption(draw,{subtitle:''}).issues,[])
+  assert.deepEqual(auditCaption(draw,{times:[1,1]}).issues,[])
+  assert.deepEqual(auditCaption((c,t)=>{if(t===1){draw(c);draw(c)}}).issues,[])
+  assert.deepEqual(auditCaption((c,t,p)=>{p.textContent=t===1?'这一句':'';draw(c)}).issues,[])
+})
+
+test('跳过字幕两侧、半透明装饰、离屏贴图、已清空的字和大幅旋转', () => {
+  const result=auditCaption(c=>{
+    c.fillText('已清空',400,490)
+    c.clearRect(0,0,1920,1080)
+    c.fillText('靠左',200,490)
+    c.fillText('靠上',400,440)
+    c.fillText('压缩到左侧',285,490,20)
+    c.fillStyle='rgba(0, 0, 0, 0.2)'
+    c.fillText('暗纹',400,490)
+    c.fillStyle='#123456'
+    c.getTransform=()=>({a:2,b:1,c:0,d:2,e:40,f:-380})
+    c.fillText('旋转装饰',400,490)
+    const off=new c.constructor()
+    off.canvas={isConnected:false}
+    off.fillText('离屏',400,490)
+    c.drawImage(off.canvas,0,0)
+  })
+  assert.deepEqual(result.issues,[])
+  assert.ok(result.labels[0].includes('离屏'))
+  assert.ok(!result.labels[0].includes('已清空'))
+})
+
+// 不透明物体周围叠一层纹理。用边缘像素区分正常透明底、衬板、渐隐和未裁切的材质。
+function textureRead(kind = 'noise') {
+  return (_x, _y, w, h) => {
+    const data = new Uint8ClampedArray(w * h * 4)
+    for (let i = 0; i < w * h; i++) {
+      const x = i % w, y = Math.floor(i / w)
+      const body = x >= w / 4 && x < w * .75 && y >= h / 4 && y < h * .75
+      const a = {transparent:0, solid:255, fade:70+x*4}[kind] ?? 173
+      const v = kind === 'plate' ? 105 : 60+(i*13)%140
+      data.set(body && kind !== 'grain' ? [210,120,60,255] :
+        [v,kind === 'tinted' ? v-44 : v,v,a],4*i)
+    }
+    return {data}
+  }
+}
+
+test('只复核多帧可见的同一张离屏贴图，不把衬板、透明边缘和全屏颗粒当成灰底', () => {
+  const src = {localName:'canvas',width:400,height:280,isConnected:false}
+  const draw = c => c.drawImage(src,20,30)
+  const hit = auditCaption(draw,{read:textureRead(),safe:0})
+  assert.equal(hit.issues.length,1)
+  assert.match(hit.issues[0],/离屏贴图边缘/)
+  for (const kind of ['transparent','solid','plate','tinted','fade','grain']) {
+    assert.deepEqual(auditCaption(draw,{read:textureRead(kind)}).issues,[],kind)
+  }
+  let reads = 0
+  const count = (...args) => { reads++; return textureRead()(...args) }
+  const ignored = c => {
+    c.drawImage(src,1000,0)
+    c.drawImage(src,0,0,5,5)
+    c.drawImage(src,0,0,960,540)
+    c.drawImage(src,0,0,100,100,0,0,200,200)
+    draw(c)
+    c.clearRect(0,0,1920,1080)
+  }
+  assert.deepEqual(auditCaption(ignored,{read:count}).issues,[])
+  assert.equal(reads,0)
+  assert.deepEqual(auditCaption(c=>{draw(c);draw(c)},{times:[1,1],read:count}).issues,[])
+  assert.equal(reads,1)
+  assert.deepEqual(auditCaption(c=>c.drawImage({...src},0,0),{read:count}).issues,[])
+  assert.deepEqual(auditCaption(draw,{read:()=>{throw Error('不能读贴图')}}).issues,[])
+})
+
+test('预检限制全片读回次数，超出预算仍继续记录文字', () => {
+  let reads = 0
+  const result = auditCaption(c=>{
+    for(let i=0;i<32;i++) c.drawImage({localName:'canvas',width:480,height:270},0,0)
+    c.fillText('继续画',0,0)
+  },{times:[1,2,3,4],read:(...args)=>{reads++;return textureRead('transparent')(...args)}})
+  assert.equal(reads,12)
+  assert.deepEqual(result.labels,[['继续画'],['继续画'],['继续画'],['继续画']])
 })
 
 test('完整取景只保护本镜绑定的图片，复用同一节点做特写时恢复原样', () => {

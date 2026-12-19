@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 视频原文选择与编辑参数、历史作品记录及独立测试窗口。
- * [OUTPUT]: 验证默认制作模式、改写风格、单次重绘、来源授权、主副语言、字幕、重做与画幅。
+ * [OUTPUT]: 验证默认制作模式、风格顺序、改写风格、单次重绘、来源授权、主副语言、字幕、重做与画幅。
  * [POS]: 保证旧作品可读，避免搜索词跨任务复用。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -72,6 +72,20 @@ test("未授权的联网选项、冲突语言和旧作品都有安全默认值",
   expect(videoTimingSummary(restored)).toBe("渲染 3.2 秒");
 });
 
+test("自动匹配仍是默认，前排提供不同媒介，旧预设继续可读", () => {
+  const labels = VIDEO_CREATIVE_STYLES.map((style) => style.label);
+  expect(labels.slice(0, 2)).toEqual(["自动匹配", "黏土片场"]);
+  expect(readVideoDefaultsFromSettings().creativeHint).toBe("auto");
+  for (const label of ["毛毡定格", "透明剖面", "逐格手绘", "像素漫游", "棚拍光影"]) {
+    expect(labels.slice(0, 7).includes(label)).toBe(true);
+  }
+  for (const label of ["黏土定格", "水墨长卷", "彩绘皮影"]) {
+    expect(labels.indexOf(label)).toBeGreaterThan(6);
+    const saved = VIDEO_CREATIVE_STYLES.find((style) => style.label === label)!.id;
+    expect(readVideoDefaultsFromSettings({ videoCreativeStyle: saved }).creativeHint).toBe(saved);
+  }
+});
+
 test("换风格按次覆盖，旧作品和新作品保留完整提示", () => {
   const names = VIDEO_CREATIVE_STYLES.map((s) => s.label);
   expect(new Set(names).size).toBe(names.length);
@@ -100,17 +114,17 @@ test("窄栏新建、保留配音换风格与改写提示互不串用", async ()
   await app.waitFor("id:video-style");
   expect(app.layout("id:video-style")?.width ?? 0).toBeGreaterThan(140);
   await app.press("id:video-style");
-  await app.press("text:水墨长卷");
+  await app.press("text:毛毡定格");
   await app.press("id:video-submit");
-  await app.waitFor("text:custom new 水墨长卷");
+  await app.waitFor("text:custom new 毛毡定格");
   await app.press("text:显示成片");
   await app.press("text:编辑");
   await app.press("id:video-edit");
   await app.press("text:更换风格");
   await app.press("id:video-style");
-  await app.press("text:黏土定格");
+  await app.press("text:透明剖面");
   await app.press("text:开始制作");
-  await app.waitFor("text:custom test-clip 黏土定格");
+  await app.waitFor("text:custom test-clip 透明剖面");
   await app.press("text:编辑");
   await app.press("id:video-edit");
   await app.press("text:更换风格");
@@ -120,7 +134,7 @@ test("窄栏新建、保留配音换风格与改写提示互不串用", async ()
   await app.waitFor("text:custom test-clip 地下暗河");
   await app.press("text:制作视频");
   await app.press("id:video-submit");
-  await app.waitFor("text:custom new 水墨长卷");
+  await app.waitFor("text:custom new 毛毡定格");
 });
 
 test("隐藏字幕时跳过翻译，再次显示时保留双语偏好", () => {

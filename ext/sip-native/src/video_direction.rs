@@ -1,7 +1,7 @@
 /**
  * [INPUT]: video_pipeline 提供创意偏好。video_prompt 提供分镜和图源。video_alignment 提供实测起音。
  * [OUTPUT]: FREE_DIRECTOR 指导自由分镜。StageBrief 传递风格全文与配音时钟，重绘后重置旧片的美术说明。
- * [POS]: 分离口播节拍与画面剪辑。换风格沿用事实和取景。旧稿缺少事实时保留原笔记。
+ * [POS]: 带图镜头保留取景笔记。旧稿缺少独立事实时，将笔记移出新时间轴供查证。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::{VideoAssetMeta, VideoDirectorPlan, VideoScene};
@@ -127,7 +127,7 @@ headline、shot 和 highlightPhrase 是内部提示，按需取舍。避免逐�
         );
         let mut direction = String::new();
         if restyle {
-            direction.push_str("这次换风格。保留口播、事实、取景要求与实测时间轴。screenFacts 是必须成立的关系和条件，无需抄到画面。previousSceneNote 是旧片笔记，仅供核实事实和原图范围。请按本次风格重新选择视点、动作和镜头衔接。\n");
+            direction.push_str("这次换风格。保留口播、事实、取景要求与实测时间轴。screenFacts 是必须成立的关系和条件，无需抄到画面。带图镜头用 previousSceneNote 核实原图范围和事实。请按本次风格重新选择视点、动作和镜头衔接。\n");
         }
         match self.exploration {
             "bold" => direction.push_str("用户选择了大胆实验。先想一个能让人停下来看的原创瞬间，再为它拍一部有鲜明作者气质的短片。试着让人置身事件中，在近到能看到材质的细节与意外的全景之间调度视线。让物体的动作、受力或形态变化把原理演出来。数字可成为事件发生后的痕迹。避免退回常见的演示面板和每句一图。\n"),
@@ -140,9 +140,17 @@ headline、shot 和 highlightPhrase 是内部提示，按需取舍。避免逐�
         } else if self.exploration == "bold" {
             direction.push_str("自由选择最能讲清这篇作品的媒介与风格。\n");
         }
+        let (timeline, notes) = screen_plan(plan, restyle);
+        let archive = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "【旧稿备查】\n{}\n只从旧稿核实原文对象、数值、单位、比较条件和限定。分清内容中的数量和旧画面为了演示才选的排列。舍弃旧稿的比喻、机位、形状、空间布局与文字落点。\n\n",
+                Value::Array(notes)
+            )
+        };
         let user = format!(
-            "{direction}请完成 {duration:.3} 秒、{w}×{h} 的单文件动画。\n【导演方案与实测口播时间轴】\n{}\n【可用本地原图】\n{}",
-            screen_plan(plan, restyle),
+            "{archive}{direction}请完成 {duration:.3} 秒、{w}×{h} 的单文件动画。\n【导演方案与实测口播时间轴】\n{timeline}\n【可用本地原图】\n{}",
             serde_json::to_string(assets).unwrap_or_else(|_| "[]".into())
         );
         (system, user)
@@ -150,10 +158,11 @@ headline、shot 和 highlightPhrase 是内部提示，按需取舍。避免逐�
 }
 
 // 分享文案、未选中的创意和估计时长不参与绘制。原分镜保留全部字段供编辑和交付。
-fn screen_plan(plan: &VideoDirectorPlan, restyle: bool) -> Value {
+fn screen_plan(plan: &VideoDirectorPlan, restyle: bool) -> (Value, Vec<Value>) {
+    let mut legacy_notes = Vec::new();
     let mut data = serde_json::to_value(plan).expect("导演分镜可序列化");
     let Some(obj) = data.as_object_mut() else {
-        return data;
+        return (data, legacy_notes);
     };
     obj.retain(|key, value| {
         !matches!(key.as_str(), "social" | "concepts" | "audioMood") && present(value)
@@ -182,15 +191,21 @@ fn screen_plan(plan: &VideoDirectorPlan, restyle: bool) -> Value {
                 });
                 item.insert("index".into(), Value::from(i));
                 if restyle {
-                    // 旧稿的实验条件、带图镜头的取景边界可能只写在拍法里。
+                    // 带图镜头需要原取景。旧稿里的实验条件离开时间轴，避免把原版式当成新指令。
                     let note = item.remove("visualBeat");
-                    if item.contains_key("screenFacts") {
-                        item.remove("shot");
-                    }
-                    if let Some(note) = note.filter(|_| {
-                        !item.contains_key("screenFacts") || item.contains_key("imageRefs")
-                    }) {
-                        item.insert("previousSceneNote".into(), note);
+                    if item.contains_key("imageRefs") {
+                        if item.contains_key("screenFacts") {
+                            item.remove("shot");
+                        }
+                        if let Some(note) = note {
+                            item.insert("previousSceneNote".into(), note);
+                        }
+                    } else {
+                        let shot = item.remove("shot");
+                        if !item.contains_key("screenFacts") && (note.is_some() || shot.is_some()) {
+                            legacy_notes
+                                .push(serde_json::json!({"index": i, "shot": shot, "note": note}));
+                        }
                     }
                     item.remove("transitionToNext");
                     item.remove("visualPrompt");
@@ -202,7 +217,7 @@ fn screen_plan(plan: &VideoDirectorPlan, restyle: bool) -> Value {
             }
         }
     }
-    data
+    (data, legacy_notes)
 }
 
 // 编剧写下的关键词与实际说出的数量共用对白时钟。没有可靠起音时保留运行时估算。
@@ -306,7 +321,7 @@ mod tests {
             ..Default::default()
         };
         let original = serde_json::to_value(&plan).unwrap();
-        let data = screen_plan(&plan, false);
+        let (data, _) = screen_plan(&plan, false);
         let shots = &data["scenes"];
         assert!(data.get("social").is_none() && data.get("concepts").is_none());
         assert_eq!(data["colorScript"], plan.color_script);
@@ -335,7 +350,7 @@ mod tests {
         );
         assert!(user.contains("胶片手绘") && !user.contains("这次换风格"));
         assert_eq!(user.matches("浪花退去").count(), 1);
-        let changed = screen_plan(&plan, true);
+        let (changed, _) = screen_plan(&plan, true);
         let shot = &changed["scenes"][0];
         assert!(changed.get("colorScript").is_none());
         assert!(shot.get("transitionToNext").is_none());
@@ -358,8 +373,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let old = screen_plan(&plan, false);
-        let fresh = screen_plan(&plan, true);
+        let (old, _) = screen_plan(&plan, false);
+        let (fresh, _) = screen_plan(&plan, true);
         let shot = &fresh["scenes"][0];
         assert_eq!(shot["screenFacts"], "约六百米深处的水流与表层大致相反");
         assert_eq!(shot["narration"], "转向了。");
@@ -367,14 +382,57 @@ mod tests {
         assert!(shot.get("shot").is_none() && shot.get("visualBeat").is_none());
         assert_eq!(old["scenes"][0]["shot"], "compare");
         plan.scenes[0].image_refs = vec!["map".into()];
-        let picture = screen_plan(&plan, true);
+        let (picture, _) = screen_plan(&plan, true);
         assert_eq!(
             picture["scenes"][0]["previousSceneNote"],
             old["scenes"][0]["visualBeat"]
         );
         plan.scenes[0].image_refs.clear();
         plan.scenes[0].screen_facts = Some("   ".into());
-        assert!(screen_plan(&plan, true)["scenes"][0]["previousSceneNote"].is_string());
+        let (_, prompt) = canvas().prompts(&plan, &[], "水墨", true);
+        let (archive, timeline) = prompt.split_once("【导演方案与实测口播时间轴】").unwrap();
+        assert!(archive.contains("左右分栏，各画一支箭头"));
+        assert!(!timeline.contains("左右分栏") && !timeline.contains("compare"));
+        assert!(timeline.contains("转向了。"));
+    }
+
+    #[test]
+    fn restyle_separates_legacy_notes_in_a_mixed_plan_without_losing_their_indices() {
+        let plan = VideoDirectorPlan {
+            scenes: vec![
+                VideoScene {
+                    screen_facts: Some("预填充阶段".into()),
+                    visual_beat: "原来的插画".into(),
+                    ..Default::default()
+                },
+                VideoScene {
+                    narration: "同时到达。".into(),
+                    shot: "分栏".into(),
+                    visual_beat: "把每分钟 20 次写在右上角".into(),
+                    ..Default::default()
+                },
+                VideoScene {
+                    image_refs: vec!["map".into()],
+                    visual_beat: "保留比例尺".into(),
+                    ..Default::default()
+                },
+                VideoScene::default(),
+            ],
+            ..Default::default()
+        };
+        let (new, notes) = screen_plan(&plan, true);
+        assert_eq!(
+            notes,
+            vec![json!({"index":1, "shot":"分栏","note":"把每分钟 20 次写在右上角"})]
+        );
+        assert_eq!(new["scenes"][0]["screenFacts"], "预填充阶段");
+        assert_eq!(new["scenes"][1]["narration"], "同时到达。");
+        assert_eq!(new["scenes"][2]["previousSceneNote"], "保留比例尺");
+        assert!(!new.to_string().contains("右上角"));
+        let (old, notes) = screen_plan(&plan, false);
+        assert!(notes.is_empty());
+        assert_eq!(old["scenes"][1]["shot"], "分栏");
+        assert_eq!(old["scenes"][1]["visualBeat"], "把每分钟 20 次写在右上角");
     }
 
     #[test]
@@ -517,7 +575,7 @@ mod tests {
         }))
         .unwrap();
         assert!(
-            screen_plan(&plan, false)["scenes"][0]
+            screen_plan(&plan, false).0["scenes"][0]
                 .get("wordCues")
                 .is_none()
         );
