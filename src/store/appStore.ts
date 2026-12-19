@@ -4,14 +4,16 @@
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { colorScheme, computed, lifecycle, signal, Storage } from "nsh";
-import { checkForPackage, checkForUpdate } from "nsh/updater";
-import { platform } from "os";
+import { colorScheme, computed, effect, lifecycle, signal, Storage } from "nsh";
 import { bumpSettingsWriteEpoch, getSettingsWriteEpoch, sipApi } from "../api/client";
 import { formatAiMemoryPrefix } from "../utils/aiMemoryPrompt";
 import type { AiArtifact } from "../utils/aiArtifacts";
 import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
-import { resolveAvailableUpdate, type ResolvedUpdate } from "../utils/updater";
+import {
+  availableUpdate,
+  setUpdaterNotifier,
+  startUpdaterLifecycle,
+} from "./updater";
 import {
   buildCurrentVersionNotice,
   evaluatePostUpdateNotice,
@@ -40,6 +42,7 @@ import type {
   SipColorMode,
   SipSettings,
   SipThemeId,
+  SipUiLanguage,
   StreamModality,
   StreamSortMode,
   TaskStatus,
@@ -55,6 +58,14 @@ import {
   normalizeSipColorMode,
   normalizeSipThemeId,
 } from "../utils/tokens";
+import {
+  applySipUiLanguage,
+  currentUiLanguage,
+  DEFAULT_SIP_UI_LANGUAGE,
+  normalizeSipUiLanguage,
+  resolvedUiLocale,
+  t,
+} from "../utils/i18n";
 import { isEpisodeWatched, isLikelyMediaUrl, isLikelySocialUrl, looksLikeLink } from "../utils/format";
 import {
   isWebArticleEligibleForFulltext,
@@ -251,7 +262,7 @@ export interface PendingSocialLoginRequest {
   onSuccess?: () => void | Promise<void>;
 }
 export const socialLoginPrompt = signal<PendingSocialLoginRequest | null>(null);
-export const availableUpdate = signal<ResolvedUpdate | null>(null);
+export { availableUpdate };
 export const postUpdateNotice = signal<UpdateNoticePayload | null>(null);
 
 const WHATS_NEW_SEEN_KEY = "sip.whatsNew.lastSeenKey.v1";
@@ -331,16 +342,8 @@ export async function checkPostUpdateNoticeOnStartup() {
 }
 
 export async function checkQuietUpdateOnStartup() {
-  if (platform() === "windows") return;
-  try {
-    const found = await resolveAvailableUpdate({
-      checkApp: () => checkForUpdate({ locale: "zh-CN" }),
-      checkPkg: () => checkForPackage({ locale: "zh-CN" }),
-    });
-    availableUpdate.set(found);
-  } catch {
-    // Silent in dev or when offline
-  }
+  setUpdaterNotifier(notify);
+  await startUpdaterLifecycle();
 }
 
 // ── Local Agents & Active Chat Model Selection ────────────────────────────────
@@ -1216,6 +1219,84 @@ export function startTaskPolling() {
   if (taskPollTimer) return;
   let revTick = 0;
   let idleTick = 0;
+  let revInFlight = false;
+
+  const pollObsidianRevisionNow = () => {
+    if (revInFlight) return;
+    revInFlight = true;
+    void sipApi
+      .getObsidianRevision()
+      .then(async ({ revision, pendingClip }) => {
+        if (revision > vaultRevision() || pendingClip) {
+          if (revision > vaultRevision()) {
+            vaultRevision.set(revision);
+          }
+          const { sources } = await sipApi.listObsidianSources();
+          obsidianSources.set(sources);
+          if (pendingClip) {
+            triggerClipArrival(
+              pendingClip.sourceId,
+              pendingClip.sourceName,
+              pendingClip.title,
+              pendingClip.articleId ?? null
+            );
+            if (pendingClip.openInSip) {
+              await selectChannel({
+                mode: "obsidian",
+                sourceId: pendingClip.sourceId,
+                label: pendingClip.sourceName,
+              });
+              if (pendingClip.articleId) {
+                void openArticle(pendingClip.articleId);
+              }
+              notify(`已从乔木剪藏打开「${pendingClip.title}」`);
+            } else {
+              const ch = activeChannel();
+              if (ch.mode === "obsidian" && ch.sourceId === pendingClip.sourceId) {
+                void loadCurrentStream(false);
+              }
+              const hlHint =
+                pendingClip.highlightsImported && pendingClip.highlightsImported > 0
+                  ? `（含 ${pendingClip.highlightsImported} 条划线）`
+                  : "";
+              notify(`已收到乔木剪藏「${pendingClip.title}」${hlHint}`, "info", {
+                label: "立即阅读",
+                onPress: () => {
+                  clipArrival.set(null);
+                  void (async () => {
+                    await selectChannel({
+                      mode: "obsidian",
+                      sourceId: pendingClip.sourceId,
+                      label: pendingClip.sourceName,
+                    });
+                    if (pendingClip.articleId) {
+                      void openArticle(pendingClip.articleId);
+                    }
+                  })();
+                },
+              });
+            }
+          } else {
+            const ch = activeChannel();
+            if (ch.mode === "obsidian") {
+              void loadCurrentStream(false);
+            }
+          }
+          void loadHighlights();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        revInFlight = false;
+      });
+  };
+
+  effect(() => {
+    if (lifecycle() === "active") {
+      pollObsidianRevisionNow();
+    }
+  });
+
   taskPollTimer = setInterval(async () => {
     try {
       const appActive = lifecycle() === "active";
@@ -1227,22 +1308,8 @@ export function startTaskPolling() {
         idleTick = 0;
       }
       revTick++;
-      if (appActive && revTick % 3 === 0 && obsidianSources().length > 0) {
-        void sipApi
-          .getObsidianRevision()
-          .then(async ({ revision }) => {
-            if (revision > vaultRevision()) {
-              vaultRevision.set(revision);
-              const { sources } = await sipApi.listObsidianSources();
-              obsidianSources.set(sources);
-              const ch = activeChannel();
-              if (ch.mode === "obsidian") {
-                void loadCurrentStream(false);
-              }
-              void loadHighlights();
-            }
-          })
-          .catch(() => {});
+      if (appActive && revTick % 2 === 0) {
+        pollObsidianRevisionNow();
       }
       const { tasks } = await sipApi.tasks();
       const prev = activeTasks();
@@ -1292,18 +1359,27 @@ export async function reloadSettings() {
   try {
     const s = await sipApi.getSettings();
     if (readEpoch !== getSettingsWriteEpoch()) return;
-    if (appearanceTouchedByUser) {
+    if (appearanceTouchedByUser || uiLanguageTouchedByUser) {
       unifiedSettings.set({
         ...s,
         sip: {
           ...s.sip,
-          themeId: currentThemeId(),
-          colorMode: currentColorMode(),
+          ...(appearanceTouchedByUser
+            ? { themeId: currentThemeId(), colorMode: currentColorMode() }
+            : {}),
+          ...(uiLanguageTouchedByUser ? { uiLanguage: currentUiLanguage() } : {}),
         },
       });
+      if (!appearanceTouchedByUser) {
+        applySipAppearance(s.sip?.themeId, s.sip?.colorMode);
+      }
+      if (!uiLanguageTouchedByUser) {
+        applySipUiLanguage(s.sip?.uiLanguage);
+      }
     } else {
       unifiedSettings.set(s);
       applySipAppearance(s.sip?.themeId, s.sip?.colorMode);
+      applySipUiLanguage(s.sip?.uiLanguage);
     }
     syncChatModelFromSettings(s);
   } catch (e) {
@@ -1625,7 +1701,13 @@ export function openDiscoverBookFromCommand(bookQuery: string) {
 
 export async function openHighlightFromCommand(highlightId: string, rawQuery = "") {
   pendingHighlightFocus.set({ id: highlightId, query: rawQuery.trim() });
-  await selectChannel({ mode: "highlights", label: "金句与海报" });
+  await selectChannel({ mode: "highlights", label: t("nav.highlightsFull") });
+}
+
+export async function openArticleNotesFromKnowledge(articleId: string, sourceKind?: string) {
+  await openArticleFromCommand(articleId, sourceKind);
+  inspectorVisible.set(true);
+  inspectorTab.set("notes");
 }
 
 export async function openEpisodeFromCommand(episodeId: string) {
@@ -1796,9 +1878,19 @@ export async function bootstrapApp() {
   startTaskPolling();
   if (!dailyBriefingPrewarmed) {
     dailyBriefingPrewarmed = true;
-    // Silently prewarm today's bilingual AI briefing 4s after launch (single-flight deduplicated in Rust)
+    // Silently prewarm today's bilingual AI briefing 4s after launch (single-flight deduplicated in Rust),
+    // then silently prewarm L1 editorial images for instant video briefing setup.
     setTimeout(() => {
-      void sipApi.getDailyBriefing({ force: false, useAi: true }).catch(() => {});
+      void sipApi
+        .getDailyBriefing({ force: false, useAi: true })
+        .then((res) => {
+          if (res?.date) {
+            void import("./briefingVideo")
+              .then((mod) => mod.loadBriefingVideoContext(res))
+              .catch(() => {});
+          }
+        })
+        .catch(() => {});
     }, 4000);
   }
   const bootSettingsEpoch = getSettingsWriteEpoch();
@@ -1825,6 +1917,15 @@ export async function bootstrapApp() {
     });
     if (bootSettingsEpoch === getSettingsWriteEpoch()) {
       unifiedSettings.set(data.settings);
+    }
+    if (!uiLanguageTouchedByUser) {
+      const normalizedLang = applySipUiLanguage(data.settings?.sip?.uiLanguage);
+      void Storage.setItem("sip_ui_language", normalizedLang).catch(() => {});
+    } else {
+      const wantLang = currentUiLanguage();
+      if (data.settings?.sip?.uiLanguage !== wantLang) {
+        void updateSipTypography({ uiLanguage: wantLang });
+      }
     }
     if (!appearanceTouchedByUser) {
       applySipAppearance(data.settings?.sip?.themeId, data.settings?.sip?.colorMode);
@@ -3501,6 +3602,36 @@ export async function saveArticleMeta(
             : a
         )
       );
+      if (patch.docNote !== undefined || patch.labels !== undefined) {
+        const docId = `docnote:${id}`;
+        const trimmedNote = (updated.docNote ?? "").trim();
+        if (trimmedNote) {
+          const projected: HighlightItem = {
+            id: docId,
+            sourceKind: updated.origin === "obsidian" ? "obsidian" : "article",
+            sourceId: id,
+            sourceTitle: updated.titleZh || updated.title || "已保存文章",
+            sourceAuthor: updated.sourceName || "",
+            sourceUrl: updated.link || "",
+            quoteOrig: "",
+            quoteZh: "",
+            note: trimmedNote,
+            timeLabel: "",
+            createdAt: Date.now(),
+            color: "amber",
+            tags: updated.labels ?? [],
+            anchorJson: '{"kind":"doc_note"}',
+            positionOrder: 0,
+          };
+          highlights.update((list) => {
+            const exists = list.some((h) => h.id === docId);
+            if (!exists) return [projected, ...list];
+            return list.map((h) => (h.id === docId ? projected : h));
+          });
+        } else if (patch.docNote !== undefined) {
+          highlights.update((list) => list.filter((h) => h.id !== docId));
+        }
+      }
     }
     return res.article;
   } catch (e) {
@@ -3509,11 +3640,47 @@ export async function saveArticleMeta(
   }
 }
 
+export async function updateHighlightNoteById(id: string, note: string): Promise<boolean> {
+  const trimmed = note.trim();
+  try {
+    await sipApi.updateHighlightNote(id, trimmed);
+    highlights.update((list) =>
+      list.map((h) => (h.id === id ? { ...h, note: trimmed } : h))
+    );
+    if (id.startsWith("docnote:")) {
+      const articleId = id.slice("docnote:".length);
+      const nextNote = trimmed || null;
+      const cur = activeArticle();
+      if (cur && cur.id === articleId) {
+        activeArticle.set({ ...cur, docNote: nextNote });
+      }
+      articles.update((list) =>
+        list.map((a) => (a.id === articleId ? { ...a, docNote: nextNote } : a))
+      );
+    }
+    notify("已更新笔记");
+    return true;
+  } catch (e) {
+    notify(`更新笔记失败：${String(e)}`, "error");
+    return false;
+  }
+}
+
 export async function deleteHighlightById(id: string) {
   try {
     await sipApi.deleteHighlight(id);
     highlights.update((list) => list.filter((h) => h.id !== id));
-    notify("已删除摘录");
+    if (id.startsWith("docnote:")) {
+      const articleId = id.slice("docnote:".length);
+      const cur = activeArticle();
+      if (cur && cur.id === articleId) {
+        activeArticle.set({ ...cur, docNote: null });
+      }
+      articles.update((list) =>
+        list.map((a) => (a.id === articleId ? { ...a, docNote: null } : a))
+      );
+    }
+    notify("已删除笔记");
   } catch (e) {
     notify(`删除失败：${String(e)}`, "error");
   }
@@ -4934,7 +5101,31 @@ export async function askActiveEpisode(
 
 export const activeThemeId = currentThemeId;
 export const activeColorMode = currentColorMode;
+export const activeUiLanguage = currentUiLanguage;
 let appearanceTouchedByUser = false;
+let uiLanguageTouchedByUser = false;
+
+export async function initSavedUiLanguage() {
+  try {
+    const raw = await Storage.getItem("sip_ui_language");
+    if (uiLanguageTouchedByUser) return;
+    applySipUiLanguage(raw ?? DEFAULT_SIP_UI_LANGUAGE);
+  } catch {
+    if (!uiLanguageTouchedByUser) {
+      applySipUiLanguage(DEFAULT_SIP_UI_LANGUAGE);
+    }
+  }
+}
+
+export async function setAppUiLanguage(lang: SipUiLanguage) {
+  uiLanguageTouchedByUser = true;
+  const nextLang = normalizeSipUiLanguage(lang);
+  applySipUiLanguage(nextLang);
+  void Storage.setItem("sip_ui_language", nextLang).catch(() => {});
+  if (unifiedSettings()) {
+    await updateSipTypography({ uiLanguage: nextLang });
+  }
+}
 
 export async function initSavedAppearance() {
   try {

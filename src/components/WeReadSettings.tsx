@@ -92,7 +92,7 @@ export function WeReadSettings(){
         }</Each>
         <View class="flex-1" style={{minWidth:130}}><Input class={field} placeholder="搜索书名或作者" value={query()} onChange={e=>query.set(e.value)}/></View>
       </View>
-      <Text class={hint}>暂停后保留已有笔记。隐藏会同时暂停同步，仅影响 Sip，可在「已隐藏」恢复。</Text>
+      <Text class={hint}>暂停保留已有笔记；隐藏会暂停同步，可在「已隐藏」恢复。</Text>
       <View style={{height:250}}>
         <If when={!!list().length} else={<Text class={hint}>此处暂无书籍</Text>}>
           <List class="flex-1" each={list()} estimatedItemSize={58} keyExtractor={b=>b.bookId}>

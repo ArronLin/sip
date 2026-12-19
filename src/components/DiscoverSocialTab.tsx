@@ -153,7 +153,7 @@ export function DiscoverSocialTab(props: DiscoverSocialTabProps) {
         }
       >
         <DiscoverNoticeBar
-          message="尚未登录 X，目前仅匹配本地精选库。登录 X 后即可按中文昵称实时搜索全部 X 账号（如“玉伯”“宝玉”）。"
+          message="未登录 X，仅匹配本地精选库；登录后可按中文昵称搜全网 X 账号。"
           actionLabel="一键登录 X"
           actionVariant="primary"
           onAction={() =>

@@ -890,7 +890,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
             <If when={!props.searchingLocal() && !props.searchingDiscover() && !hasAnyResults()}>
               <View class="py-10 items-center px-6">
                 <Text class="text-[13px] text-muted-foreground text-center">
-                  {`未找到与「${trimmedQ()}」相关的站内内容或全网源，可以换个词、粘贴链接，或输入 > 搜索命令`}
+                  {`未找到「${trimmedQ()}」，可换词、粘贴链接或输入 > 搜命令`}
                 </Text>
               </View>
             </If>
@@ -903,8 +903,8 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                     <Ico icon={MessageCircle} size={14} class="text-emerald-600 dark:text-emerald-400" />
                     <Text class="line-clamp-1 text-[12px] text-muted-foreground">
                       {props.wechatMpConfigured?.()
-                        ? "全网微信公众号（微信公众平台免费搜前 5 候选，看头像和简介再订阅）"
-                        : "全网微信公众号（搜前 5 候选，¥0.2/条最多 ¥1，看头像和简介再订阅）"}
+                        ? "全网公众号 · 免费搜前 5 候选"
+                        : "全网公众号 · 搜前 5 候选（≤¥1）"}
                     </Text>
                   </View>
                   <View class="flex-row items-center gap-2" style={{ flexShrink: 0 }}>
@@ -1024,7 +1024,7 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
               <View class="flex-row items-center gap-2 flex-1 min-w-0">
                 <Ico icon={Compass} size={14} class="text-muted-foreground" />
                 <Text class="line-clamp-1 text-[12px] text-muted-foreground">
-                  想去完整「探索发现」或搜在线书库（Gutenberg / 乔木书库）？
+                  前往「探索发现」逛更多源与在线书库
                 </Text>
               </View>
               <Text class="text-[12px] font-medium text-foreground" style={{ flexShrink: 0 }}>

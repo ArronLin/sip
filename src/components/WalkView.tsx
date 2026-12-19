@@ -21,6 +21,7 @@ import {
 import { walk, kinds, type Filter, type Encounter } from "../store/walk";
 import { createWalkTranslation, walkLanguages } from "../store/walkTranslation";
 import { formatDuration } from "../utils/format";
+import { t } from "../utils/i18n";
 import {
   resolveEnglishFontFamily,
   resolveEnglishFontSize,
@@ -33,13 +34,19 @@ import { SipIconButton } from "./SipChrome";
 import { SipEmptyState } from "./SipEmptyState";
 import { ShelfQuote } from "./ShelfQuote";
 
-const labels = { all: "混合", quote: "书摘", article: "文章", podcast: "播客", word: "生词" };
-const hints = {
-  all: "先读一篇文章、划一句书摘，或收藏一个生词。",
-  quote: "阅读时划一句喜欢的话，或在书架关联微信读书。",
-  article: "先同步文章或添加订阅。",
-  podcast: "订阅播客后，这里会出现可收听的单集。",
-  word: "阅读或听播客时，查词后就能加入生词本。",
+const labelFor = (mode: Filter) => {
+  if (mode === "all") return t("walk.tabAll");
+  if (mode === "quote") return t("walk.tabQuote");
+  if (mode === "article") return t("walk.tabArticle");
+  if (mode === "podcast") return t("walk.tabPodcast");
+  return t("walk.tabWord");
+};
+const hintFor = (mode: Filter) => {
+  if (mode === "all") return t("walk.emptyAll");
+  if (mode === "quote") return t("walk.emptyQuote");
+  if (mode === "article") return t("walk.emptyArticle");
+  if (mode === "podcast") return t("walk.emptyPodcast");
+  return t("walk.emptyWord");
 };
 const modes: Filter[] = ["all", ...kinds];
 const accent = "text-[14px] font-medium text-sip-accent";
@@ -429,22 +436,22 @@ function Content(p: {
       <Text class={source}>{article ? e.source : e.episode.showTitle || ""}</Text>
       <View class="flex-row items-center gap-2">
         <SipButton
-          label={article ? "阅读文章" : "打开单集"}
+          label={() => (article ? t("walk.readArticle") : t("walk.openEpisode"))}
           testID="walk-open"
           variant="secondary"
           onPress={() => {
             if (article) {
-              activeChannel.set({ mode: "qiaomu", label: "随机漫步", fromWalk: true });
+              activeChannel.set({ mode: "qiaomu", label: t("walk.title"), fromWalk: true });
               void openArticle(e.articleId);
             } else {
               episodes.set([e.episode]);
-              activeChannel.set({ mode: "media", label: "随机漫步", fromWalk: true });
+              activeChannel.set({ mode: "media", label: t("walk.title"), fromWalk: true });
               void openEpisode(e.episode.id);
             }
           }}
         />
         <If when={wordCardsEnabled() && tr.foreign && (tr.language()!=="zh" || tr.missing())}>
-          <SipButton label="查词" testID="walk-lookup" variant="ghost" onPress={()=>openWordCard({
+          <SipButton label={() => t("walk.lookupWord")} testID="walk-lookup" variant="ghost" onPress={()=>openWordCard({
             sentence:tr.originalText, episodeId:article?"article:"+e.articleId:e.episode.id,
             episodeTitle:article?e.title:e.episode.title, showTitle:article?e.source:e.episode.showTitle||"",
             start:0,end:0,local:article&&e.articleId.startsWith("obsdoc:"),
@@ -452,7 +459,7 @@ function Content(p: {
         </If>
         <If when={tr.missing() && !tr.original()}>
           <SipButton testID="walk-translate" variant="ghost" onPress={tr.translate}
-            loading={tr.busy} loadingLabel="翻译中…" label={() => tr.tried() ? "重试翻译" : "翻译成中文"} />
+            loading={tr.busy} loadingLabel={t("walk.translating")} label={() => tr.tried() ? t("walk.retryTranslate") : t("walk.translateToZh")} />
         </If>
       </View>
     </View>
@@ -492,13 +499,13 @@ export function WalkView() {
       <View desktop={{ windowDrag: true }} style={barStyle()} class={bar}>
         <SipIconButton
           icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
-          tooltip={sidebarVisible() ? "收起侧边栏" : "展开侧边栏"}
+          tooltip={sidebarVisible() ? t("common.collapseSidebar") : t("common.expandSidebar")}
           onPress={() => sidebarVisible.update((v) => !v)}
         />
-        <Text class="text-[14.5px] font-semibold flex-1 text-foreground">随机漫步</Text>
+        <Text class="text-[14.5px] font-semibold flex-1 text-foreground">{t("walk.title")}</Text>
         <View class="flex-row p-0.5 rounded-lg bg-muted">
           {modes.map((mode) => (
-            <WalkTab id={mode} label={labels[mode]}
+            <WalkTab id={mode} label={labelFor(mode)}
               selected={()=>walk.filter()===mode} choose={()=>void walk.next(mode)}/>
           ))}
         </View>
@@ -509,9 +516,9 @@ export function WalkView() {
             <Text class="text-[14px] text-center text-muted-foreground">正在挑选内容…</Text>
           </If>
           <If when={!walk.busy() && empty()}>
-            <SipEmptyState kind="compass" title={walk.error()} hint={hints[walk.filter()]}>
+            <SipEmptyState kind="compass" title={walk.error()} hint={hintFor(walk.filter())}>
               <If when={walk.filter() !== "all"}>
-                <SipButton label="回到混合" variant="secondary" onPress={() => walk.next("all")} />
+                <SipButton label={() => t("walk.tabAll")} variant="secondary" onPress={() => walk.next("all")} />
               </If>
             </SipEmptyState>
           </If>
@@ -538,13 +545,13 @@ export function WalkView() {
           <Text class={source}>{empty() ? "" : walk.only() ? "目前只有这一条" : "← → / J K / 空格 切换"}</Text>
           <SipButton
             testID="walk-next"
-            label={() => (empty() ? "再试一次" : walk.canForward() ? "下一条" : "换一条")}
+            label={() => (empty() ? t("walk.anotherItem") : walk.canForward() ? t("walk.nextItem") : t("walk.anotherItem"))}
             icon={Shuffle}
             variant="primary"
             loading={walk.busy}
-            loadingLabel="正在找…"
+            loadingLabel={t("stream.loading")}
             onPress={() => walk.next()}
-            tooltip={() => (empty() ? "再试一次" : walk.canForward() ? "下一条" : "换一条")}
+            tooltip={() => (empty() ? t("walk.anotherItem") : walk.canForward() ? t("walk.nextItem") : t("walk.anotherItem"))}
             tooltipShortcut="→ / J / Space"
           />
         </View>

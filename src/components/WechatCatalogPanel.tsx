@@ -197,8 +197,8 @@ export function WechatCatalogPanel(props: {
             }}
             placeholder={() =>
               mode() === "articles" && props.dajialaConfigured()
-                ? "输入关键词按回车搜索全网微信文章…"
-                : `筛选 ${props.items().length} 个免费精选公众号，或输入名称搜候选…`
+                ? "输入关键词回车搜微信文章…"
+                : `筛选 ${props.items().length} 个精选公众号，或搜候选…`
             }
           />
 
@@ -234,12 +234,12 @@ export function WechatCatalogPanel(props: {
 
         <Text class="text-[11.5px] text-muted-foreground px-0.5">
           {mode() === "articles" && props.dajialaConfigured()
-            ? "按需搜索全网微信文章（10 分钟缓存，显式点击或回车才请求），点开即可精读。"
+            ? "按需搜索全网微信文章（10 分钟缓存），点开即读。"
             : freeAccountSearch()
-              ? `收录 ${props.items().length} 个免费精选公众号；未收录时输入 2 字以上按回车即可免费搜前 5 个候选，对照头像和简介确认后再订阅。`
+              ? `收录 ${props.items().length} 个精选公众号；未收录时回车可免费搜前 5 候选。`
               : props.dajialaConfigured()
-                ? `收录 ${props.items().length} 个免费精选公众号（本地筛选 0 费用）；未收录时「搜前 5 个候选」按实际返回条数计费（¥0.2/条，最多 ¥1），对照头像和简介确认后再订阅。登录个人订阅号后台可免费搜候选。`
-                : `收录 ${props.items().length} 个免费精选公众号（含 BestBlogs 公开源），免登录一键试读与订阅。`}
+                ? `收录 ${props.items().length} 个精选公众号；「搜前 5 个候选」最多 ¥1，登录订阅号后台可免费。`
+                : `收录 ${props.items().length} 个免费精选公众号，免登录试读与订阅。`}
         </Text>
       </View>
 
@@ -432,10 +432,10 @@ export function WechatCatalogPanel(props: {
             </Text>
             <Text class="text-[12px] text-muted-foreground text-center">
               {freeAccountSearch()
-                ? "你可以点击上方「搜候选（免费）」对照头像与简介确认后再订阅，或粘贴该公众号的任意文章链接订阅。"
+                ? "可点上方免费搜候选，或粘贴该公众号文章链接订阅。"
                 : props.dajialaConfigured()
-                  ? "你可以点击上方「搜前 5 个候选」（¥0.2/条，最多 ¥1）对照头像与简介确认后再订阅，或粘贴该公众号的任意文章链接免费解析订阅。"
-                  : "你可以直接粘贴该公众号的任意文章链接订阅，或前往「设置 › 社交平台 › 公众号」扫码登录订阅号后台开启免费搜候选。"}
+                  ? "可点上方搜前 5 候选（≤¥1），或粘贴该公众号文章链接。"
+                  : "可粘贴文章链接订阅，或去设置登录订阅号后台免费搜索。"}
             </Text>
             <If when={!canSearchAccounts()}>
               <SipButton

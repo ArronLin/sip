@@ -6,6 +6,7 @@
  */
 import { Popup, popupAnchor } from "./Popup";
 import { SIP_ACCENT } from "../utils/tokens";
+import { t } from "../utils/i18n";
 import { Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
 import { WeReadSettings } from "./WeReadSettings";
 import { Input } from "nsh/base";
@@ -315,7 +316,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
           </View>
           <If
             when={hasWeReadShelf()}
-            else={<Text class="text-[14.5px] font-semibold text-foreground">本地书架 ({books().length})</Text>}
+            else={<Text class="text-[14.5px] font-semibold text-foreground">{`${t("bookshelf.localShelf")} (${books().length})`}</Text>}
           >
             <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
               <View
@@ -336,7 +337,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
                       : "text-[11.5px] font-medium text-muted-foreground"
                   }
                 >
-                  本地书架 ({books().length})
+                  {`${t("bookshelf.localShelf")} (${books().length})`}
                 </Text>
               </View>
               <View
@@ -357,7 +358,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
                       : "text-[11.5px] font-medium text-muted-foreground"
                   }
                 >
-                  微信读书 ({weReadBooks().length})
+                  {`${t("bookshelf.weread")} (${weReadBooks().length})`}
                 </Text>
               </View>
             </View>
@@ -637,7 +638,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
               value={localPathInput()}
               onChange={(e) => { const v = e.value; localPathInput.set(v) }}
               onSubmit={() => void handleImportLocalPath()}
-              placeholder="粘贴本地 EPUB / PDF / MOBI / AZW3 / FB2 / CBZ / MD / TXT / HTML 文件路径…"
+              placeholder="粘贴本地电子书文件路径…"
               class="h-8 rounded-lg bg-card border border-border px-3 text-[12.5px] text-foreground"
             />
           </View>

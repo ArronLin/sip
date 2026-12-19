@@ -115,7 +115,7 @@ export function SocialMorePlatformsTab(props: {
         title="已订阅的开放与扩展平台"
         addPlaceholder="粘贴 Bluesky / GitHub / Hacker News 链接"
         emptyTitle="还没有订阅开放平台内容"
-        emptyHint="支持 Bluesky、GitHub、Hacker News 等免登录开放平台，直接粘贴链接即可添加。"
+        emptyHint="支持 Bluesky、GitHub、Hacker News，粘贴链接即可订阅。"
       />
 
       {/* 3. Collapsed Hacker News Dual-Track Drawer */}

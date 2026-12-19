@@ -31,6 +31,7 @@ import {
   inspectorVisible,
   isEffectiveMediaView,
   initSavedAppearance,
+  initSavedUiLanguage,
   lightboxActionTick,
   lightboxActive,
   lightboxNavTick,
@@ -94,12 +95,14 @@ import { ActivityCenterDialog } from "./ActivityCenterDialog";
 import { AiMemoryDialog } from "./AiMemoryDialog";
 import { AiArtifactModal } from "./AiArtifactModal";
 import { BriefingMiniPlayer } from "./BriefingMiniPlayer";
+import { BriefingPictorialDialog } from "./BriefingPictorialDialog";
 import { openActivityCenter } from "../store/activity";
 import {
   DEFAULT_GLOBAL_CLIP_SHORTCUT,
   syncGlobalClipShortcut,
   unregisterGlobalClipShortcut,
 } from "../utils/globalClipper";
+import { useNativeAppMenu } from "../utils/appMenu";
 import { sipApi } from "../api/client";
 import { SettingsView } from "./SettingsView";
 import { UpdateWhatsNewCard } from "./UpdateWhatsNewCard";
@@ -125,10 +128,12 @@ let booted = false;
 export function SipShell(props: PosterOptions = {}) {
   useFolderScan();
   useWebDavSync();
+  useNativeAppMenu();
   if (!booted) {
     booted = true;
     registerDialogEpochReader(() => sipDialogEpoch());
     void initSavedAppearance();
+    void initSavedUiLanguage();
     void bootstrapApp();
   }
 
@@ -865,6 +870,7 @@ export function SipShell(props: PosterOptions = {}) {
 
       {/* Persistent Daily Briefing Mini Player (continues playing across views) */}
       <BriefingMiniPlayer walking={walking} />
+      <BriefingPictorialDialog />
 
       {/* Bottom-right non-modal post-update What's New card */}
       <UpdateWhatsNewCard walking={walking} />

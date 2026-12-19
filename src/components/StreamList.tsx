@@ -7,6 +7,7 @@
 import {enqueue,upNext} from "../store/study";
 import { Popup, popupAnchor } from "./Popup";
 import { SIP_ACCENT } from "../utils/tokens";
+import { t } from "../utils/i18n";
 import { cleanup, computed, effect, Image, List, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
@@ -336,7 +337,7 @@ export function StreamList() {
                   : "text-[10.5px] text-muted-foreground"
               }
             >
-              最新
+              {t("stream.latest")}
             </Text>
           </View>
           <View
@@ -357,7 +358,7 @@ export function StreamList() {
                   : "text-[10.5px] text-muted-foreground"
               }
             >
-              推荐
+              {t("stream.recommended")}
             </Text>
           </View>
         </View>
@@ -365,7 +366,7 @@ export function StreamList() {
           <View
             testID="stream-sort-rerank"
             role="button"
-            tooltip={<SipTooltip label="换一批推荐（已曝光内容自动沉底）" placement="bottom" />}
+            tooltip={<SipTooltip label={() => t("stream.rerankTooltip")} placement="bottom" />}
             style={{ cursor: reranking() ? "default" : "pointer" }}
             onPress={() => {
               if (reranking()) return;
@@ -423,29 +424,31 @@ export function StreamList() {
   const activeFilterTooltip = computed(() => {
     const parts: string[] = [];
     const f = streamFilter();
-    if (f === "unread") parts.push("仅未读");
-    else if (f === "bookmarked") parts.push("已收藏");
-    else if (f === "highlighted") parts.push("有划线");
-    else if (f === "transcribed") parts.push("有字幕");
-    if (isSocial() && sipSettings().socialOriginalOnly) parts.push("仅原创");
+    if (f === "unread") parts.push(t("stream.unreadOnly"));
+    else if (f === "bookmarked") parts.push(t("stream.bookmarkedOnly"));
+    else if (f === "highlighted") parts.push(t("stream.withHighlights"));
+    else if (f === "transcribed") parts.push(t("stream.withSubtitles"));
+    if (isSocial() && sipSettings().socialOriginalOnly) parts.push(t("stream.originalOnly"));
     if (mediaCollection() === "link" && linkPlatformFilter() !== "all") {
       const platNames: Record<string, string> = {
         youtube: "YouTube",
-        bilibili: "B站",
-        xiaoyuzhou: "小宇宙",
-        other: "其他",
+        bilibili: t("stream.platformBilibili"),
+        xiaoyuzhou: t("stream.platformXiaoyuzhou"),
+        other: t("stream.platformOther"),
       };
       parts.push(platNames[linkPlatformFilter()] ?? linkPlatformFilter());
     }
-    return parts.length > 0 ? `筛选（已启用：${parts.join("、")}）` : "筛选列表";
+    return parts.length > 0 ? t("stream.filterActive", { items: parts.join(" · ") }) : t("stream.filterList");
   });
 
   const streamCountText = computed(() =>
     streamLoading()
-      ? "同步中…"
+      ? t("stream.syncing")
       : isMedia()
-        ? `${filteredEpisodes().length} 集`
-        : `${visibleArticles().length} ${isSocial() ? "条" : "篇"}`
+        ? t("stream.episodesCount", { n: filteredEpisodes().length })
+        : isSocial()
+          ? t("stream.postsCount", { n: visibleArticles().length })
+          : t("stream.articlesCount", { n: visibleArticles().length })
   );
 
   function FilterMenuRow(props: {
@@ -523,8 +526,8 @@ export function StreamList() {
                   <SipTooltip
                     label={() =>
                       mediaCollection() === "local"
-                        ? "导入本地音视频（复制到媒体库）"
-                        : "粘贴 YouTube / B站 / 小宇宙 / 通用视频链接"
+                        ? t("stream.importLocalMediaTooltip")
+                        : t("stream.importUrlTooltip")
                     }
                   />
                 }
@@ -532,7 +535,7 @@ export function StreamList() {
                 class="flex-row items-center gap-1 rounded-md border border-border bg-card px-2 mr-1 hover:bg-accent active:opacity-75"
               >
                 <Ico icon={Plus} size={12} class="text-foreground/80" />
-                <Text class="text-[11.5px] font-medium text-foreground">导入</Text>
+                <Text class="text-[11.5px] font-medium text-foreground">{t("stream.import")}</Text>
               </View>
             </If>
             <If when={isSocialAggregate()}>
@@ -540,7 +543,7 @@ export function StreamList() {
                 testID="social-add-btn"
                 onPress={() => openDiscoverPage("social")}
                 role="button"
-                tooltip={<SipTooltip label="发现与订阅博主" />}
+                tooltip={<SipTooltip label={() => t("stream.discoverCreatorsTooltip")} />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
               >
@@ -553,11 +556,11 @@ export function StreamList() {
                 onPress={() => {
                   void updateSipTypography({ socialViewMode: "cards" });
                   if (activeChannel().mode !== "social") {
-                    void selectChannel({ mode: "social", label: "全部动态" });
+                    void selectChannel({ mode: "social", label: t("nav.allSocial") });
                   }
                 }}
                 role="button"
-                tooltip={<SipTooltip label="切换卡片速览" />}
+                tooltip={<SipTooltip label={() => t("stream.switchCardViewTooltip")} />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
               >
@@ -575,7 +578,7 @@ export function StreamList() {
                 }
               }}
               role="button"
-              tooltip={<SipTooltip label={() => (searchOpen() ? "关闭搜索" : "搜索当前列表")} />}
+              tooltip={<SipTooltip label={() => (searchOpen() ? t("stream.closeSearch") : t("stream.searchCurrentList"))} />}
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
             >
@@ -591,7 +594,7 @@ export function StreamList() {
                 void loadCurrentStream(true);
               }}
               role="button"
-              tooltip={<SipTooltip label={() => (streamLoading() ? "正在刷新…" : "刷新当前列表")} />}
+              tooltip={<SipTooltip label={() => (streamLoading() ? t("stream.refreshing") : t("stream.refreshCurrentList"))} />}
               style={{ cursor: streamLoading() ? "default" : "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class="items-center justify-center rounded-md hover:bg-black/[0.05] dark:hover:bg-white/[0.08] active:opacity-75"
             >
@@ -608,7 +611,7 @@ export function StreamList() {
                 menuOpen.update((v) => !v);
               }}
               role="button"
-              tooltip={<SipTooltip label="列表视图与批量操作" disabled={menuOpen} />}
+              tooltip={<SipTooltip label={() => t("stream.listViewAndBatch")} disabled={menuOpen} />}
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class={
                 menuOpen()
@@ -629,7 +632,7 @@ export function StreamList() {
               style={{ width: 244 }}
             >
               <View class="flex-row items-center justify-between">
-                <Text class="text-[11px] text-muted-foreground">列表密度</Text>
+                <Text class="text-[11px] text-muted-foreground">{t("stream.listDensity")}</Text>
                 <View class="flex-row items-center gap-1 rounded-md bg-muted p-0.5">
                   <View
                     onPress={() => void updateSipTypography({ listDensity: "comfortable" })}
@@ -640,7 +643,7 @@ export function StreamList() {
                         : "rounded px-2 py-0.5"
                     }
                   >
-                    <Text class="text-[11px] text-foreground">舒适</Text>
+                    <Text class="text-[11px] text-foreground">{t("stream.densityComfortable")}</Text>
                   </View>
                   <View
                     onPress={() => void updateSipTypography({ listDensity: "compact" })}
@@ -651,7 +654,7 @@ export function StreamList() {
                         : "rounded px-2 py-0.5"
                     }
                   >
-                    <Text class="text-[11px] text-foreground">紧凑</Text>
+                    <Text class="text-[11px] text-foreground">{t("stream.densityCompact")}</Text>
                   </View>
                 </View>
               </View>
@@ -664,7 +667,7 @@ export function StreamList() {
                   role="button"
                   class="flex-1 flex-row items-center justify-between rounded-md border border-border px-2.5 py-1"
                 >
-                  <Text class="text-[11px] text-muted-foreground">封面缩略图</Text>
+                  <Text class="text-[11px] text-muted-foreground">{t("stream.coverThumbnails")}</Text>
                   <If when={sipSettings().showThumbnails}>
                     <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
                   </If>
@@ -676,7 +679,7 @@ export function StreamList() {
                   role="button"
                   class="flex-1 flex-row items-center justify-between rounded-md border border-border px-2.5 py-1"
                 >
-                  <Text class="text-[11px] text-muted-foreground">文章摘要</Text>
+                  <Text class="text-[11px] text-muted-foreground">{t("stream.articleSummary")}</Text>
                   <If when={sipSettings().showSummary}>
                     <Ico icon={Check} size={11} class={SIP_ACCENT.icon} />
                   </If>
@@ -695,7 +698,7 @@ export function StreamList() {
                   >
                     <Ico icon={CheckCircle2} size={13} class="text-muted-foreground" />
                     <Text class="text-[12px] text-foreground">
-                      将当前 {unreadArticleCount()} 篇未读标为已读
+                      {t("stream.markUnreadRead", { n: unreadArticleCount() })}
                     </Text>
                   </View>
                 </If>
@@ -711,7 +714,7 @@ export function StreamList() {
                     class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent active:bg-muted"
                   >
                     <Ico icon={Link2} size={13} class="text-muted-foreground" />
-                    <Text class="text-[12px] text-foreground">粘贴音视频链接导入…</Text>
+                    <Text class="text-[12px] text-foreground">{t("stream.pasteMediaUrl")}</Text>
                   </View>
                 </If>
                 <If when={mediaCollection() === "local"}>
@@ -725,7 +728,7 @@ export function StreamList() {
                     class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent active:bg-muted"
                   >
                     <Ico icon={Plus} size={13} class="text-muted-foreground" />
-                    <Text class="text-[12px] text-foreground">选择本地音视频…</Text>
+                    <Text class="text-[12px] text-foreground">{t("stream.pickLocalMedia")}</Text>
                   </View>
                   <View
                     onPress={() => {
@@ -737,7 +740,7 @@ export function StreamList() {
                     class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent active:bg-muted"
                   >
                     <Ico icon={FolderSync} size={13} class="text-muted-foreground" />
-                    <Text class="text-[12px] text-foreground">仅引用导入本地音视频…</Text>
+                    <Text class="text-[12px] text-foreground">{t("stream.linkLocalMedia")}</Text>
                   </View>
                 </If>
                 <View
@@ -751,7 +754,7 @@ export function StreamList() {
                 >
                   <Ico icon={Plus} size={13} class="text-muted-foreground" />
                   <Text class="text-[12px] text-foreground">
-                    {isSocial() ? "发现更多博主…" : "添加新订阅源或视频频道"}
+                    {isSocial() ? t("stream.discoverMoreCreators") : t("stream.addNewSource")}
                   </Text>
                 </View>
               </View>
@@ -801,7 +804,7 @@ export function StreamList() {
             <View class="flex-row items-center gap-0.5 rounded-lg bg-muted/75 p-0.5 border border-border/60">
               <View
                 testID="saved-tab-bookmarks"
-                onPress={() => void selectChannel({ mode: "bookmarks", label: "收藏" })}
+                onPress={() => void selectChannel({ mode: "bookmarks", label: t("nav.saved") })}
                 role="button"
                 style={{ cursor: "pointer", minHeight: 25 }}
                 class={
@@ -817,12 +820,12 @@ export function StreamList() {
                       : "text-[11.5px] text-muted-foreground"
                   }
                 >
-                  站内收藏
+                  {t("nav.siteSaved")}
                 </Text>
               </View>
               <View
                 testID="saved-tab-x-bookmarks"
-                onPress={() => void selectChannel({ mode: "x_bookmarks", label: "X 书签" })}
+                onPress={() => void selectChannel({ mode: "x_bookmarks", label: t("nav.xBookmarks") })}
                 role="button"
                 style={{ cursor: "pointer", minHeight: 25 }}
                 class={
@@ -838,7 +841,7 @@ export function StreamList() {
                       : "text-[11.5px] text-muted-foreground"
                   }
                 >
-                  X 书签
+                  {t("nav.xBookmarks")}
                 </Text>
                 <If when={xBookmarkCount() > 0}>
                   <Text class="text-[10.5px] text-muted-foreground/80">
@@ -858,8 +861,8 @@ export function StreamList() {
                 value={searchQuery()}
                 placeholder={
                   isMedia()
-                    ? "搜索节目单集…"
-                    : "搜索标题或摘要…"
+                    ? t("stream.searchEpisodesPlaceholder")
+                    : t("stream.searchArticlesPlaceholder")
                 }
                 autoFocus
                 onChange={(e) => {
@@ -886,7 +889,7 @@ export function StreamList() {
             </If>
             <If when={!canRecommendSort() && isHnView()}>
               <View class="flex-row items-center rounded-md bg-muted/75 p-0.5 border border-border/60">
-                <Each of={[{ id: "default", label: "默认" }, { id: "points", label: "高分" }, { id: "comments", label: "热议" }] as const}>
+                <Each of={[{ id: "default", label: () => t("stream.hnDefault") }, { id: "points", label: () => t("stream.hnTop") }, { id: "comments", label: () => t("stream.hnHot") }] as const}>
                   {(s) => {
                     const active = () => hnSort() === s().id;
                     return (
@@ -901,7 +904,7 @@ export function StreamList() {
                         }
                       >
                         <Text class={active() ? "text-[10.5px] font-medium text-foreground" : "text-[10.5px] text-muted-foreground"}>
-                          {s().label}
+                          {s().label()}
                         </Text>
                       </View>
                     );
@@ -963,7 +966,7 @@ export function StreamList() {
               style={{ width: 176 }}
             >
               <View class="flex-row items-center justify-between px-2 py-0.5">
-                <Text class="text-[11px] font-medium text-muted-foreground">筛选</Text>
+                <Text class="text-[11px] font-medium text-muted-foreground">{t("stream.filterLabel")}</Text>
                 <If when={hasActiveFilter()}>
                   <View
                     testID="stream-filter-reset"
@@ -981,17 +984,17 @@ export function StreamList() {
                     }}
                     class="rounded px-1 py-0.5 hover:bg-accent active:opacity-75"
                   >
-                    <Text class="text-[11px] font-medium text-sip-accent">重置</Text>
+                    <Text class="text-[11px] font-medium text-sip-accent">{t("stream.reset")}</Text>
                   </View>
                 </If>
               </View>
-              <FilterMenuRow id="all" label="全部" testID="stream-filter-all" />
-              <FilterMenuRow id="unread" label="仅未读" testID="stream-filter-unread" />
+              <FilterMenuRow id="all" label={t("stream.all")} testID="stream-filter-all" />
+              <FilterMenuRow id="unread" label={t("stream.unreadOnly")} testID="stream-filter-unread" />
               <If when={activeChannel().mode === "obsidian"}>
-                <FilterMenuRow id="highlighted" label="有划线" testID="stream-filter-highlighted" />
+                <FilterMenuRow id="highlighted" label={t("stream.withHighlights")} testID="stream-filter-highlighted" />
               </If>
-              <If when={isMedia()} else={<FilterMenuRow id="bookmarked" label="已收藏" testID="stream-filter-bookmarked" />}>
-                <FilterMenuRow id="transcribed" label="有字幕" testID="stream-filter-transcribed" />
+              <If when={isMedia()} else={<FilterMenuRow id="bookmarked" label={t("stream.bookmarkedOnly")} testID="stream-filter-bookmarked" />}>
+                <FilterMenuRow id="transcribed" label={t("stream.withSubtitles")} testID="stream-filter-transcribed" />
               </If>
               <If when={isSocial()}>
                 <View class="border-t border-border pt-1 mt-0.5">
@@ -1017,7 +1020,7 @@ export function StreamList() {
                           : "text-[12px] text-foreground/90"
                       }
                     >
-                      仅原创
+                      {t("stream.originalOnly")}
                     </Text>
                     <If when={sipSettings().socialOriginalOnly}>
                       <Ico icon={Check} size={12} class={SIP_ACCENT.icon} />
@@ -1032,7 +1035,7 @@ export function StreamList() {
           <View class="flex-row items-center justify-between px-3.5 py-1.5 border-b border-border">
             <SortModeSegmented />
             <Text class="text-[11px] text-muted-foreground">
-              {streamLoading() ? "同步中…" : `${visibleArticles().length} 篇`}
+              {streamLoading() ? t("stream.syncing") : t("stream.articlesCount", { n: visibleArticles().length })}
             </Text>
           </View>
         </If>

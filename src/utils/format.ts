@@ -1,9 +1,10 @@
 /**
- * [INPUT]: none
+ * [INPUT]: depends on t from ./i18n for locale-aware relative time labels
  * [OUTPUT]: exports relative time, duration, timestamp formatting, isEpisodeWatched (matching subcast-core IS_WATCHED_SQL), YouTube URL helpers, and social/media URL classifiers (incl. Mastodon/Reddit/GitHub/Substack/V2EX)
  * [POS]: Pure formatting utility module used by stream rows, media players, and transcript views
  * [PROTOCOL]: Update this header on change, then check GEMINI.md
  */
+import { t } from "./i18n";
 
 export function formatRelativeTime(tsMs?: number | null): string {
   if (!tsMs || tsMs <= 0) return "";
@@ -11,10 +12,10 @@ export function formatRelativeTime(tsMs?: number | null): string {
   const ms = tsMs < 1e12 ? tsMs * 1000 : tsMs;
   const diffSec = Math.floor((Date.now() - ms) / 1000);
   if (diffSec >= -300) {
-    if (diffSec < 60) return "刚刚";
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
-    if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)}天前`;
+    if (diffSec < 60) return t("time.justNow");
+    if (diffSec < 3600) return t("time.minutesAgo", { n: Math.floor(diffSec / 60) });
+    if (diffSec < 86400) return t("time.hoursAgo", { n: Math.floor(diffSec / 3600) });
+    if (diffSec < 86400 * 7) return t("time.daysAgo", { n: Math.floor(diffSec / 86400) });
   }
   const d = new Date(ms);
   const y = d.getFullYear();

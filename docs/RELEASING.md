@@ -1,24 +1,76 @@
-# 发布 Sip · 细品 / Releasing Sip
+# 发布 Sip · 细品 / Releasing Sip（Agent & 维护者操作手册）
 
-Sip 的正式发布与 Apple 公证（Notarization）操作手册。发布前先对照本手册核对签名、公证、增量包与线上校验，流程变更时同步更新本文与 [scripts/release.sh](../scripts/release.sh)。
+Sip 的正式发布、抢先体验（Beta）发布与 Apple 公证（Notarization）单一事实手册。**所有未来开发 Agent 与维护者在执行发版前必须先阅读本文，一律通过 [scripts/release.sh](../scripts/release.sh) 发布，严禁手动拼装 `gh release create` 或颠倒清单上传顺序。**
 
-## 选择发布通道
+---
 
-| 改动范围 | 通道 | 触达用户 | 命令 |
+## 一、2×2 发版决策矩阵（Agent 必看）
+
+Sip 拥有两条正交发布轴：**打包载体（`ota` vs `app`）** × **触达频道（`stable` vs `beta`）**。
+
+### 1. 先选载体：`ota` 还是 `app`？（由 `git diff` 决定，不靠猜测）
+
+| 自上次 `app` 发版 tag 起的改动范围 | 必须选择 | 原因 |
+| --- | --- | --- |
+| 改动 100% 落在 `src/`、`locales/` 或普通前端静态资源 | **`ota`**（`.nshpkg` 热更新） | 几百 KB，客户端后台静默拉取，秒级生效，无需重新公证 |
+| 触及 `ext/`（Rust `sip-native` / `subcast-core`）、`book-engine/`、`assets/app-icon*`、`nsh.json` 非 `version`/`build` 字段（如 `updater.channels` / 权限 / 依赖）或 NSH Runtime 升级 | **`app`**（双架构公证 App + DMG + zstd 差分补丁） | OTA 包无法替换原生二进制、权限或 `nsh.json` 元数据 |
+
+> **自动硬护栏**：`scripts/release.sh ota` 会自动对比上一个稳定版 `app` tag 到 `HEAD` 的 `git diff`。一旦检测到 `ext/`、`book-engine/`、图标或 `nsh.json` 非版本字段变更，脚本会**直接拒绝执行**并要求改用 `app`（仅在确认不影响已安装原生壳时可加 `--force-ota`）。拿不准时一律走 **`app`**。
+
+### 2. 再选频道：`stable` 还是 `beta`？
+
+| 目标人群 | 命令参数 | GitHub Release Tag | 是否改写 `main` 的 `nsh.json` 与官网 |
 | --- | --- | --- | --- |
-| 仅 `src/`（TSX 界面、文案、交互、CSS），未改 `ext/sip-native/` Rust 代码或原生权限 | **TSX 增量热更新（OTA）** | 客户端启动或「检查增量更新」后秒级拉取 | `./scripts/release.sh ota "更新说明"` |
-| 改动 `ext/sip-native/`、Rust 依赖、`ext/subcast-core/`、图标或 NSH Runtime | **完整应用发版（App + DMG + 差分补丁）** | 应用内 zstd 差分更新 + DMG 全新安装 | `./scripts/release.sh app <版本号> "更新说明"` |
+| 全量正式用户（默认） | 不加 `--beta` | `vX.Y.Z`（`app`）或 `vX.Y.Z-ota.N`（`ota`） | **是**（提交推送 `nsh.json` 并运行 `sync-release.py`） |
+| 抢先体验内测用户（开启「设置 › 关于与更新 › Beta 频道」） | 加 `--beta` | 固定 Prerelease 标签 `beta` | **否**（不动 `latest`、不推 `nsh.json`、不改官网） |
 
-拿不准时一律走 **`app` 完整发版**。
+### 3. 版本号与 `build` 规则（NSH 硬约束）
 
-## 环境与凭据前提
+- `nsh.json` 的 `build` 是 `app` 与 `ota` 共享的**全局单调递增整数**，NSH 具备回滚保护，任何低于或等于当前运行 `build` 的包都会被拒绝。
+- **Beta 毕业转正式版**：Beta 版 `app` 使用 prerelease 语义版本号（如 `0.4.1-beta.1`），正式发布时去掉后缀（`0.4.1`）。因为 semver 中 `0.4.1 > 0.4.1-beta.1`，Beta 用户会自动平滑升级至正式版。
+- **未发过 Beta 时的安全兜底**：客户端开启 Beta 频道后若遇到 `beta/latest.json` 返回 404，会自动静默降级检查正式版频道并友好提示，不会报红。
+
+---
+
+## 二、客户端自动更新行为说明（为何用户无需折腾）
+
+- **自动后台下载 + 退出时静默安装**：默认开启（用户可在「设置 › 关于与更新」关闭）。启动 Wave 2 后静默检查，之后每 6 小时周期复查；发现新版后后台下载（离开设置页不中断）、验签并自动调用 NSH `installOnQuit()`，不打断当前阅读；用户也可随时点击侧栏胶囊、顶部菜单栏「Sip → 立即重启更新…」或 `⌘K` 一键重启生效。
+- **Beta 频道开关**：默认关闭，位于「设置 › 关于与更新」，面向希望提前体验新功能的用户开放。
+- **跳过此版本**：持久化在客户端 `Storage` 中，仅静音后台提醒；手动点击「检查更新」仍可重新看到该版本。
+
+---
+
+## 三、双语 Release Notes 撰写规范
+
+Release Notes 会直接展示在更新卡片和升级后的右下角「Sip 已更新」浮窗中，面向用户而非开发者：
+
+- 控制在 **3～5 条短句**，使用动词开头、面向用户价值（避免内部函数名、文件名、重构术语）。
+- 默认正文为简体中文，**强烈建议同时传入 `--notes-en`**（英文界面用户会自动只拉取 `notes.en.md` 显示英文日志；可选 `--notes-zh-tw`）。
+
+示例：
+```sh
+# 1. Beta 抢先体验（OTA 热更）
+./scripts/release.sh ota \
+  "- 新增后台静默下载与退出时自动安装\n- 侧栏与顶部菜单栏支持一键重启更新" \
+  --notes-en "- Added silent background downloads with install-on-quit\n- Added one-click restart actions in Sidebar and macOS menu bar" \
+  --beta
+
+# 2. 正式版完整发版（App + 双架构公证 + DMG + zstd 差分 + 官网同步）
+./scripts/release.sh app 0.4.1 \
+  "- 全新零打扰自动更新系统（支持后台下载、退出静默安装与 Beta 频道）\n- 顶部原生菜单栏集成检查更新与一键重启" \
+  --notes-en "- Zero-friction auto-updater with background download, install-on-quit, and Beta channel\n- Native macOS menu bar integration for updates"
+```
+
+---
+
+## 四、环境与凭据前提
 
 执行发布前确认以下本机凭据已就绪（切勿把私钥或密码写入仓库）：
 
 1. **NSH 更新与热更新签名密钥**（`~/.config/sip-release-keys/`）：
    - `release.secret` / `release.cert`：签名 `.nshpkg` 热更新包。
    - `update.secret`：签名 `latest.json`（生成 `latest.json.sig`）。
-   - `archives/`：存放上一版本 `Sip-<ver>-macos-aarch64.tar.gz`，用于自动生成 `zstd` 差分补丁。
+   - `archives/`：存放上一版本 `Sip-<ver>-macos-*.tar.gz`，用于自动生成 `zstd` 差分补丁。
 2. **Apple Developer ID 签名证书**：本机登录钥匙串中存在 `"Developer ID Application: xiangyang qiao (BRCU3DPFH4)"`（Team `BRCU3DPFH4`）。
 3. **Apple 公证 Keychain Profile**：名称固定为 **`notary`**（与 SubCast 共用）。确认命令：
    ```sh
@@ -33,94 +85,58 @@ Sip 的正式发布与 Apple 公证（Notarization）操作手册。发布前先
    ```
 4. **GitHub CLI**：`gh auth status` 已登录 `joeseesun` 且屏幕保持解锁（确保可以无阻塞访问钥匙串签名）。
 
-## 一键发布步骤
+---
 
-### 1. 发布前测试与提交
+## 五、标准发版流程（自动化门禁）
+
+### 1. 发布前校验与干跑
 
 ```sh
 export RUSTUP_TOOLCHAIN=1.99.1
 nsh check
-SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test
+SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test tests/Updater.test.ts
+./scripts/release.sh app 0.4.1 "发布说明" --notes-en "Release notes" --dry-run
 ```
 
-确认全部通过后提交代码并推送 `main`。先执行一次干跑核对版本与产物列表：
+确认无误后提交代码并推送 `main`。
 
-```sh
-./scripts/release.sh app 0.3.1 "发布说明" --dry-run
-```
-
-### 2. 执行完整发布（自动签名 + 公证 + 装订 + 差分补丁 + 上传）
-
-```sh
-./scripts/release.sh app 0.3.1 "更新说明 Markdown"
-```
+### 2. 一键执行发布
 
 `scripts/release.sh` 在 `app` 模式下默认对 macOS 双架构（`SIP_MACOS_ARCHES="arm64 x86_64"`）严格按以下顺序执行（若证书或 `notary` profile 不可用则立即失败中止，绝不静默跳过公证）：
 
-1. 更新 `nsh.json` 的 `version` 与 `build`（若当前提交已提前递增为目标版本，则保留现有 `build`）。
-2. 运行 `nsh publish` 构建并签名 `.nshpkg` 增量热更新包。
-3. 依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）执行 `nsh package --target macos --arch <arch> --sign ...` 产出开启 Hardened Runtime 的 `.nsh/out-<arch>/Sip.app`（`strip -x` 后重签并校验二进制架构）。
-4. **公证并装订各架构 `Sip.app`**：
-   - `codesign --verify --deep --strict .nsh/out-<arch>/Sip.app`
-   - `ditto -c -k --keepParent .nsh/out-<arch>/Sip.app Sip-<arch>.zip`
-   - `xcrun notarytool submit Sip-<arch>.zip --keychain-profile "notary" --wait`
-   - `xcrun stapler staple .nsh/out-<arch>/Sip.app` + `spctl -a -t exec -vv .nsh/out-<arch>/Sip.app`
-   - **装订完成后**用 `COPYFILE_DISABLE=1 tar -czf` 生成 `Sip-<ver>-macos-aarch64.tar.gz` 与 `Sip-<ver>-macos-x86_64.tar.gz`，确保应用内自动更新与差分补丁包含已装订票据；同时将已装订的 `arm64` `Sip.app` 同步到 `.nsh/out/Sip.app` 供本机安装。
-5. **制作、签名、公证并装订双架构 DMG**：
-   - 基于各自已装订的 `Sip.app` 与 `/Applications` 软链生成 `Sip-<ver>-macos-arm64.dmg` 与 `Sip-<ver>-macos-x86_64.dmg`。
-   - `codesign --force --sign ... --timestamp` 签名 DMG。
-   - `xcrun notarytool submit` → `xcrun stapler staple` → `spctl -a -t open --context context:primary-signature -v`。
-   - 分别复制稳定直链文件名 `Sip-macos-arm64.dmg` 与 `Sip-macos-x86_64.dmg`（供对应完整版本的下载链接使用）。
-6. 结合 `~/.config/sip-release-keys/archives/` 中的旧版双架构归档运行 `nsh update-manifest`，生成 `zstd` 差分补丁、签名 `latest.json` 与 `latest.json.sig`，并在 Release 说明末尾追加 `### SHA-256`。
-7. 先提交并推送 `nsh.json` 到 `main`，再上传到 `joeseesun/sip` GitHub Release（**先上传安装包、归档和补丁，最后上传 `latest.json` 与 `latest.json.sig`**）。
+1. （仅 `ota` 模式）执行 `git diff` 护栏检查，拦截包含原生层变更的误发。
+2. 更新 `nsh.json` 的 `version` 与 `build`（`--dry-run` 不修改）。
+3. 运行 `nsh publish` 构建并签名 `.nshpkg` 增量热更新包。
+4. 依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名、**Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
+5. 基于已装订 `Sip.app` 制作、签名、公证并装订双架构 `.dmg`（同时输出稳定直链 `Sip-macos-arm64.dmg` / `Sip-macos-x86_64.dmg`）。
+6. 结合 `~/.config/sip-release-keys/archives/` 生成 `zstd` 差分补丁、多语言 `notes.*.md`、签名 `latest.json` 与 `latest.json.sig`。
+7. 先提交推送 `nsh.json`（仅正式版），再按 **「先大文件/差分包/多语言说明 → 最后 `latest.json` 与 `latest.json.sig`」** 顺序上传至 GitHub Releases。
+8. **内建线上端到端自动验真**：脚本自动对线上 `latest.json`、`latest.json.sig`、所有 `.tar.gz` / `.patch` / `.nshpkg` / `notes.*.md` 及稳定版 `.dmg` 执行 `HTTP HEAD` 校验，确认全部返回 `HTTP 200` 且 `content-length` 与清单 `size` 逐字节一致；任一不通过即报错退出。
+9. 正式版自动运行 `scripts/sync-release.py` 同步官网与 README。
 
-> 临时调试如需跳过耗时数分钟的 Apple 联网公证，可设置 `SIP_SKIP_NOTARIZE=1`，但公开发版严禁跳过。
+> 临时本地调试如需跳过耗时数分钟的 Apple 联网公证，可设置 `SIP_SKIP_NOTARIZE=1`（仅配合 `--dry-run` 调试，正式发版严禁跳过）。
 
-## 手动补公证排查（遇到中断时）
+---
 
-如果发布脚本在某一步中断，需要手动验证或重传：
+## 六、事故排查与回滚指南
 
-```sh
-# 1. 查看最近公证提交状态与失败日志
-xcrun notarytool history --keychain-profile "notary"
-xcrun notarytool log <submission-id> --keychain-profile "notary"
+1. **Apple 公证中断或复核**：
+   ```sh
+   xcrun notarytool history --keychain-profile "notary"
+   xcrun notarytool log <submission-id> --keychain-profile "notary"
+   spctl -a -t exec -vv .nsh/out/Sip.app
+   spctl -a -t open --context context:primary-signature -v .nsh/release-out/Sip-0.4.1-macos-arm64.dmg
+   ```
+   两项均应打印 `accepted` 与 `source=Notarized Developer ID`。重打已装订 `.app` 的 `.tar.gz` 后，务必删掉旧 `.patch` 重新运行 `nsh update-manifest`，再用 `gh release upload <tag> --clobber` 先覆盖大文件、最后覆盖 `latest.json` 与 `latest.json.sig`。
+2. **撤回有问题的 Beta 版本**：
+   直接删除 `beta` Prerelease（`gh release delete beta --repo joeseesun/sip --yes`），客户端会自动降级检查正式版，不会报错。
+3. **紧急修复有问题的 OTA 热更新**：
+   因 NSH 具有单调 `build` 回滚保护，**不要删除旧 Release 试图降级**；正确做法是立即修复或 `git revert` 后用更高的 `build` 号再发一次 `./scripts/release.sh ota "修复说明"` 覆盖上线。
 
-# 2. 验证本地 App / DMG 是否真正被 Gatekeeper 认可为已公证
-spctl -a -t exec -vv .nsh/out/Sip.app
-spctl -a -t open --context context:primary-signature -v .nsh/release-out/Sip-0.3.1-macos-arm64.dmg
-```
+---
 
-两项均应打印 `accepted` 与 `source=Notarized Developer ID`。重打已装订 `.app` 的 `.tar.gz` 后，务必删掉旧 `.patch` 重新运行 `nsh update-manifest`，再用 `gh release upload <tag> --clobber` 先覆盖大文件、最后覆盖 `latest.json` 与 `latest.json.sig`。
+## 七、官网与 README 同步前提
 
-## 发布后线上实测门禁（缺一不可）
-
-每次发版完成后立即执行端到端线上校验：
-
-```sh
-curl -fsSL https://github.com/joeseesun/sip/releases/latest/download/latest.json
-```
-
-确认以下全部通过才算发版完成：
-
-1. `latest.json`、`latest.json.sig`、`Sip-macos-arm64.dmg`、`Sip-macos-x86_64.dmg` 及 `latest.json` 中列出的双架构 `.tar.gz`、每个 `.patch` 和 `.nshpkg` 使用 `curl -fsSLI` 均返回 `HTTP/2 200`。
-2. `content-length` 与 `latest.json` 中的 `size` 及本地产物的字节数逐字节一致。
-3. 本机按 `GEMINI.md` 将已公证的 `.nsh/out/Sip.app` 覆盖安装到 `/Applications/Sip.app`，刷新 LaunchServices（`lsregister -f /Applications/Sip.app`）并启动验证。
-
-## 常见陷阱
-
-- **Pipefail SIGPIPE 141**：不要写 `xcrun notarytool ... | grep -q "status: Accepted"`，先用变量捕获完整输出 `out=$(xcrun notarytool ... 2>&1) || true`，再对 `$out` 做匹配。
-- **公证顺序颠倒**：必须在 `stapler staple Sip.app` 之后再打 `.tar.gz` 与 `.dmg`，否则应用内更新收到的包或镜像里的 `.app` 离线无票据。
-- **清单抢跑**：不要把 `latest.json` 放在大文件之前上传，否则在线客户端检查更新时会因为 `.tar.gz` / `.patch` 尚未就绪而 404。
-
-## 官网与 README 同步
-
-正式仓库的 app 和 ota 发布在签名清单上传后运行 scripts/sync-release.py。dry-run 和其他仓库跳过同步。
-在同级目录保留 sip-website。两仓使用 main。官网工作区和客户端 README 须干净。
-准备 Python 3.9+、Node.js 20+、npm、Chrome 与两个仓库的推送权限。保留 .nsh/release-out 直到核验完成。
-
-脚本对照 GitHub 最新正式版校验本地产物。完整版本需要双架构 DMG。热更新沿用对应完整版本的 DMG 和校验值。
-官网提交 src/release.json 和 public/og.png。部署通过后更新 README 的 sip:version、sip:notes 标记与三个位置的双架构链接。
-保留标记和截图。发布说明写入 GitHub Release，页面链接到该版本。
-
-失败后先核对 git status 和官网部署记录。推送失败时先补推本次提交。部署失败时重跑对应 Actions 任务。
-运行 `python3 scripts/sync-release.py <已发布标签>` 重试。加 `--check` 只读验证。不要重跑打包命令。
+正式仓库的 `app` 和 `ota` 发布在签名清单验真通过后自动运行 `scripts/sync-release.py`（`--dry-run`、`--beta` 和其他仓库自动跳过）。需确保：
+- 同级目录存在 `sip-website`，两仓均在 `main` 分支且工作区干净；
+- 本机具备 Python 3.9+、Node.js 20+、npm、Chrome 与两仓推送权限。

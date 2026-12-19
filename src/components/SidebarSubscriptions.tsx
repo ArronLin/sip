@@ -73,6 +73,7 @@ import {
   type SidebarMember,
 } from "../utils/sidebarOrder";
 import { resolveSocialMediaUrl } from "../utils/socialMeta";
+import { t } from "../utils/i18n";
 import { SIP_ACCENT } from "../utils/tokens";
 import { KubaiIcon } from "./KubaiIcon";
 import {
@@ -1410,7 +1411,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       {/* Minimal 2-Action Section Header: + (Add) & ··· (More: Sort / Manage / Folders / Local) */}
       <View class="flex-row items-center justify-between px-2 pb-1">
         <View class="flex-row items-center gap-1.5 min-w-0">
-          <Text class="text-[10.5px] font-semibold tracking-wider text-muted-foreground">订阅</Text>
+          <Text class="text-[10.5px] font-semibold tracking-wider text-muted-foreground">{t("nav.subscriptions")}</Text>
           <If when={sortMode() !== "manual"}>
             <View
               onPress={(e) => openMoreMenu(e.pagePosition)}
@@ -1427,8 +1428,8 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
         <View class="flex-row items-center gap-0.5">
           <View
             testID="sidebar-add-btn"
-            accessibilityLabel="添加订阅"
-            tooltip={<SipTooltip label="添加订阅" />}
+            accessibilityLabel={t("nav.addSubscription")}
+            tooltip={<SipTooltip label={() => t("nav.addSubscription")} />}
             onPress={() => openDiscoverPage()}
             onContextMenu={(e) => {
               void Menu.popup(
@@ -1449,8 +1450,8 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
           </View>
           <View
             testID="sidebar-more-btn"
-            accessibilityLabel="排序与订阅管理"
-            tooltip={<SipTooltip label="排序、分组与管理" />}
+            accessibilityLabel={t("nav.sortAndManage")}
+            tooltip={<SipTooltip label={() => t("nav.sortAndManage")} />}
             onPress={(e) => openMoreMenu(e.pagePosition)}
             role="button"
             style={{ cursor: "pointer" }}
@@ -1468,7 +1469,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       {/* Primary Entry: 全部订阅 (Cross-modal unified feed; modality filters live in StreamList) */}
       <View
         testID="sidebar-all-subs"
-        onPress={() => void selectChannel({ mode: "all", label: "全部订阅" })}
+        onPress={() => void selectChannel({ mode: "all", label: t("nav.allSubscriptions") })}
         onMouseEnter={() => allSubsHovered.set(true)}
         onMouseLeave={() => allSubsHovered.set(false)}
         onContextMenu={(e) =>
@@ -1506,7 +1507,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
                 : "line-clamp-1 text-[12.5px] leading-[18px] font-medium text-foreground/85 flex-1 min-w-0"
             }
           >
-            全部订阅
+            {t("nav.allSubscriptions")}
           </Text>
         </View>
         <If when={totalUnreadCount() > 0}>

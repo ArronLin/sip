@@ -185,7 +185,7 @@ export function MediaLinkImportDialog(props: MediaLinkImportDialogProps) {
                 props.error.set(null);
               }}
               onSubmit={props.onSubmit}
-              placeholder="粘贴 YouTube、B站、小宇宙或音频直链（https://…）"
+              placeholder="粘贴 YouTube、B站、小宇宙或音频链接…"
               class="w-full text-[13px] text-foreground"
             />
           </View>

@@ -6,7 +6,7 @@
  */
 use crate::{
     ambient_brain, book_ai, book_db, book_discovery, book_meta, book_read_along, book_tools,
-    book_webdav, cards, daily_briefing, discovery, hn, hn_discussion, kindle_sync, knowledge,
+    book_webdav, briefing_audio_export, briefing_video, cards, daily_briefing, discovery, hn, hn_discussion, kindle_sync, knowledge,
     mcp_server, media,
     obsidian_source, recommender, rss_api, rss_db::RssDb, social, state::SipState, stats,
     stream_ranker,
@@ -107,7 +107,11 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             crate::activity_history::list_history(&state, limit)?
         }
         "/activity/upsert" => crate::activity_history::upsert_from_payload(&state, &payload)?,
-        "/activity/clear-completed" => crate::activity_history::clear_completed(&state)?,
+        "/activity/dismiss" => crate::activity_history::dismiss_record(&state, &payload)?,
+        "/activity/clear-completed" => crate::activity_history::clear_completed(&state, &payload)?,
+        "/activity/export-artifact" => {
+            crate::activity_history::export_artifact_to_downloads(&payload)?
+        }
         "/activity/rescan" => {
             let limit = payload
                 .get("limit")
@@ -560,7 +564,10 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .unwrap_or("full");
             obsidian_source::export_to_obsidian_vault(&state, target_dir, query_dsl, mode)?
         }
-        "/obsidian/revision" => json!({ "revision": obsidian_source::current_vault_revision() }),
+        "/obsidian/revision" => json!({
+            "revision": obsidian_source::current_vault_revision(),
+            "pendingClip": crate::web_clipper::take_pending_clip_arrival(),
+        }),
         // ── 外部链接抓取为本地图文 Markdown（Obsidian Web Clipper 体验）──
         "/clip/folder/get" => {
             let (dir, is_default) = crate::web_clipper::resolve_clip_folder(&state);
@@ -2469,6 +2476,36 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             state
                 .rt
                 .block_on(daily_briefing::replace_briefing_deep_item(&state, dismissed_id, &exclude_ids))?
+        }
+        "/recommend/briefing/video-assets" => {
+            let date = payload
+                .get("date")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let force = payload.get("force").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .rt
+                .block_on(briefing_video::prewarm_briefing_assets(&state, date, force))?
+        }
+        "/recommend/briefing/video-state" => {
+            let date = payload
+                .get("date")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            briefing_video::get_briefing_video_state(&state, date)?
+        }
+        "/recommend/briefing/video-start" => {
+            briefing_video::start_briefing_video(&state, payload)?
+        }
+        "/recommend/briefing/video-export-cover" => {
+            briefing_video::export_briefing_cover(&payload)?
+        }
+        "/recommend/briefing/export-audio" => {
+            state
+                .rt
+                .block_on(briefing_audio_export::export_briefing_audio(&state, &payload))?
         }
 
         // ── X (Twitter) Bookmarks Sync, Tombstones, Native GraphQL & OAuth 2.0 ─

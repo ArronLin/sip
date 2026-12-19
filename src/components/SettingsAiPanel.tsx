@@ -5,6 +5,7 @@
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
+import { t } from "../utils/i18n";
 import { computed, effect, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -437,10 +438,10 @@ export function SettingsAiPanel() {
 
       <SettingsSegmentedTabs
         tabs={[
-          { id: "engines", label: "模型与 Agent" },
-          { id: "scenarios", label: "按场景分配" },
-          { id: "prompts", label: "快捷指令" },
-          { id: "automation", label: "自动生成" },
+          { id: "engines", label: t("settings.tabs.aiEngines") },
+          { id: "scenarios", label: t("settings.tabs.aiScenarios") },
+          { id: "prompts", label: t("settings.tabs.aiPrompts") },
+          { id: "automation", label: t("settings.tabs.aiAutomation") },
         ]}
         value={activeTab}
         onChange={(id) => settingsSubTab.set(id)}

@@ -18,6 +18,7 @@ import {
   updateBookAppearance,
 } from "../store/bookStore";
 import { SIP_ACCENT } from "../utils/tokens";
+import { t } from "../utils/i18n";
 import {
   ArrowLeftRight,
   BookMarked,
@@ -50,8 +51,8 @@ export function SettingsBooksSection() {
     <View class="gap-4">
       <SettingsSegmentedTabs
         tabs={[
-          { id: "library", label: "本地书库与云同步" },
-          { id: "weread", label: "微信读书" },
+          { id: "library", label: t("settings.tabs.booksLibrary") },
+          { id: "weread", label: t("settings.tabs.booksWeRead") },
         ]}
         value={activeTab}
         onChange={(id) => settingsSubTab.set(id)}

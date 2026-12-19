@@ -580,13 +580,13 @@ export function VideoPlatformHub(props: {
             placeholder={
               platform() === "youtube"
                 ? mode() === "channel"
-                  ? "搜索 YouTube 频道名称（如 Lex Fridman、Dwarkesh）"
-                  : "搜索 YouTube 单条视频，一键播放与字幕精读"
+                  ? "搜 YouTube 频道（如 Lex Fridman）"
+                  : "搜 YouTube 视频…"
                 : platform() === "ted"
-                  ? "搜索 TED 演讲关键词（如 AI、creativity、sleep），自带官方英中双语字幕"
+                  ? "搜 TED 演讲关键词…"
                   : mode() === "channel"
-                    ? "搜索 B 站 UP 主名称（如 影视飓风、何同学、硅谷101）"
-                    : "搜索 B 站视频关键词，直接播放并提取字幕精读"
+                    ? "搜 B 站 UP 主（如影视飓风）"
+                    : "搜 B 站视频…"
             }
             onChange={(e) => query.set(e.value)}
             onSubmit={() => void runSearch()}

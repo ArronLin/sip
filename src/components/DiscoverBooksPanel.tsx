@@ -365,7 +365,7 @@ export function DiscoverBooksPanel() {
               if (sourceTab() === "gutenberg") void runGutenbergSearch();
               if (sourceTab() === "qiaomu" && qmActivated()) void runQiaomuSearch();
             }}
-            placeholder="输入书名或作者（跨三源保留关键词）…"
+            placeholder="输入书名或作者…"
             width={260}
           />
           <If when={sourceTab() === "gutenberg"}>
@@ -567,7 +567,7 @@ export function DiscoverBooksPanel() {
                 免激活搜索 Project Gutenberg 70,000+ 公版电子书
               </Text>
               <Text class="text-[12px] text-muted-foreground">
-                输入英文或中文书名（如 Meditations、Pride and Prejudice、Sherlock Holmes），一键下载 EPUB 直接入架阅读。
+                输入中英文书名（如 Meditations），一键下载 EPUB 入架。
               </Text>
               <View class="flex-row flex-wrap gap-2 mt-1">
                 {[

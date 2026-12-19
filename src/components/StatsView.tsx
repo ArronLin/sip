@@ -19,6 +19,7 @@ import {
 import { openBookReader } from "../store/bookStore";
 import type { StatsHeatmapDay, StatsOverviewPayload, StatsRange, StatsTopSource } from "../types";
 import { resolveFontFamily } from "../utils/fonts";
+import { t } from "../utils/i18n";
 import { activeThemePalette, SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import {
   BarChart3,
@@ -41,11 +42,11 @@ import { SipButton } from "./SipButton";
 import { SipPixelFriend } from "./SipPixelFriend";
 import { SipTooltip } from "./SipTooltip";
 
-const RANGES: { id: StatsRange; label: string }[] = [
-  { id: "week", label: "近 7 天" },
-  { id: "month", label: "近 30 天" },
-  { id: "year", label: "近一年" },
-  { id: "all", label: "全部" },
+const RANGES: { id: StatsRange; label: () => string }[] = [
+  { id: "week", label: () => t("stats.rangeWeek") },
+  { id: "month", label: () => t("stats.rangeMonth") },
+  { id: "year", label: () => t("stats.rangeYear") },
+  { id: "all", label: () => t("stats.rangeAll") },
 ];
 
 const MODALITY_COLORS: Record<string, string> = {
@@ -227,7 +228,7 @@ export function StatsView(props: { embedded?: boolean } = {}) {
   });
 
   const activeFontFamily = computed(() => resolveFontFamily(sipSettings().fontFamily));
-  const rangeLabel = computed(() => RANGES.find((r) => r.id === range())?.label ?? "近 30 天");
+  const rangeLabel = computed(() => RANGES.find((r) => r.id === range())?.label() ?? t("stats.rangeMonth"));
 
   async function runPortrait() {
     if (portraitBusy()) return;
@@ -382,7 +383,7 @@ export function StatsView(props: { embedded?: boolean } = {}) {
                               : "text-[12px] font-medium text-muted-foreground"
                           }
                         >
-                          {r().label}
+                          {r().label()}
                         </Text>
                       </View>
                     );
@@ -483,7 +484,7 @@ export function StatsView(props: { embedded?: boolean } = {}) {
                                 : "text-[12px] text-muted-foreground"
                             }
                           >
-                            {r().label}
+                            {r().label()}
                           </Text>
                         </View>
                       );

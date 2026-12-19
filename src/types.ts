@@ -71,6 +71,7 @@ export interface WordMemoryTipsResult {
 }
 export type SipThemeId = "frost-amber" | "pure-ink" | "cloud-indigo" | "bone-seal" | "celadon-rain";
 export type SipColorMode = "system" | "light" | "dark";
+export type SipUiLanguage = "system" | "zh-CN" | "en" | "zh-TW" | "ja";
 export type SidebarSortMode = "manual" | "unread" | "name" | "recent";
 
 export interface QiaomuSource {
@@ -938,6 +939,12 @@ export interface ActivityHistoryRecord {
   artifactPath?: string | null;
   revealLabel?: string | null;
   updatedAt: number;
+  previewUrl?: string | null;
+  fileSizeBytes?: number | null;
+  durationSec?: number | null;
+  aspectRatio?: string | null;
+  hasKit?: boolean | null;
+  fileExists?: boolean | null;
 }
 
 export type StreamSortMode = "latest" | "recommended";
@@ -992,6 +999,7 @@ export interface SipSettings {
   autoFetchSubtitles?: boolean;
   themeId?: SipThemeId;
   colorMode?: SipColorMode;
+  uiLanguage?: SipUiLanguage;
   socialSidebarView?: "people" | "platform" | "group";
   socialOriginalOnly?: boolean;
   mutedSocialFeedIds?: string[];
@@ -1608,6 +1616,143 @@ export interface DailyBriefingPayload {
   briefs: BriefingQuickItem[];
   hotNews?: BriefingHotItem[];
   availableDates?: string[];
+}
+
+export type BriefingVideoFormat = "fast_vertical" | "fast_landscape" | "full_edition";
+export type BriefingVideoVisualStyle = "editorial_paper" | "editorial_ink" | "modern_news" | "auto";
+
+export interface BriefingPrewarmedImage {
+  url: string;
+  localPath: string;
+  localUrl: string;
+  width: number;
+  height: number;
+  orientation: "landscape" | "portrait" | "square" | string;
+  caption: string;
+  sourceName: string;
+}
+
+export interface BriefingPrewarmedAssets {
+  date: string;
+  issueNumber: number;
+  items: Record<string, BriefingPrewarmedImage[]>;
+  cachedCount: number;
+}
+
+export interface BriefingVideoSceneDetail {
+  id: string;
+  headline: string;
+  narration: string;
+  subtitlePrimary: string;
+  subtitleSecondary?: string;
+  shot: string;
+  startSec: number;
+  endSec: number;
+  itemId?: string | null;
+  sourceCredit?: string | null;
+  chapterLabel?: string | null;
+  imageRefs: string[];
+  thumbUrl?: string;
+}
+
+export interface BriefingVideoSocialCopy {
+  xhs?: string;
+  douyin?: string;
+  channels?: string;
+  x?: string;
+  bilibili?: string;
+  tags?: string[];
+}
+
+export interface BriefingVideoVariant {
+  key: string;
+  jobId: string;
+  format: BriefingVideoFormat | string;
+  aspectRatio: "9:16" | "3:4" | "16:9" | "1:1" | string;
+  title: string;
+  mp4Path: string;
+  mp4Url: string;
+  posterPath: string;
+  posterUrl: string;
+  kitPath: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  bilingual: boolean;
+  productionMode: string;
+  createdAt: number;
+  briefingFingerprint: string;
+  singleItemId?: string | null;
+  selectedItemIds: string[];
+  warning?: string | null;
+  scenes: BriefingVideoSceneDetail[];
+  social: BriefingVideoSocialCopy;
+  referenceList: string;
+}
+
+export interface BriefingVideoActiveJob {
+  jobId: string;
+  status: "running" | "done" | "error" | "cancelled";
+  stage: string;
+  message: string;
+  progress: number;
+  previewPath?: string | null;
+  error?: string | null;
+}
+
+export interface BriefingVideoState {
+  date: string;
+  briefingFingerprint: string;
+  isStale: boolean;
+  activeJob: BriefingVideoActiveJob | null;
+  variants: BriefingVideoVariant[];
+}
+
+export interface BriefingVideoBrandOutro {
+  enabled: boolean;
+  hostName: string;
+  slogan: string;
+  showSipColophon: boolean;
+}
+
+export interface BriefingVideoPrefs {
+  format: BriefingVideoFormat;
+  aspectRatio: "9:16" | "3:4" | "16:9" | "1:1";
+  visualStyle: BriefingVideoVisualStyle;
+  useSourceImages: boolean;
+  enableKeyArt: boolean;
+  showSourceBadge: boolean;
+  showSubtitles: boolean;
+  bilingualSubtitles: boolean;
+  ttsVoice: string;
+  autoPrebuildDaily: boolean;
+  brandOutro: BriefingVideoBrandOutro;
+}
+
+export interface StartBriefingVideoParams {
+  date?: string;
+  format?: BriefingVideoFormat;
+  aspectRatio?: "9:16" | "3:4" | "16:9" | "1:1";
+  visualStyle?: BriefingVideoVisualStyle;
+  singleItemId?: string | null;
+  selectedItemIds?: string[];
+  aiOverrideItemIds?: string[];
+  useSourceImages?: boolean;
+  enableKeyArt?: boolean;
+  showSourceBadge?: boolean;
+  showSubtitles?: boolean;
+  bilingualSubtitles?: boolean;
+  ttsVoice?: string;
+  brandOutro?: BriefingVideoBrandOutro;
+  reuseAction?: {
+    mode: "reshoot" | "reframe" | "restyle" | "refine";
+    sourceJobId: string;
+    aspectRatio?: "9:16" | "3:4" | "16:9" | "1:1";
+    sceneIndex?: number;
+    refineInstruction?: string;
+  };
 }
 
 export interface XSyncAccount {

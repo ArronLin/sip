@@ -104,7 +104,7 @@ export function YouTubeLoginDialog() {
           height={680}
           onClose={closeYouTubeLogin}
           title="登录 YouTube"
-          subtitle="登录态仅保存在本机 WebKit 沙盒内，仅在代理节点触发 YouTube 机器人验证时自动提供给播放与转写引擎。"
+          subtitle="登录态仅存本机，用于导入订阅并在触发验证时自动复用。"
           bodyClass="flex-1 flex-col overflow-hidden bg-white dark:bg-[#141311]"
           footerLeft={
             <View class="flex-row items-center gap-2">

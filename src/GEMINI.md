@@ -13,6 +13,7 @@ utils/globalClipper.ts: Jot 风格系统全局快捷键静默剪藏引擎（基�
 utils/bilingual.ts: 导出 `bilingualToggleTick` 快捷键信号、`isPredominantlyForeignArticle` 全篇语种判定与标签感知的逐行/逐段非中文自然语言切分（严禁切破跨行 HTML 标签或混入 CSS/属性碎片），并提供降级双语 HTML 合成，供 `BilingualArticleBody`、`ArticleReader` 与 `SipShell` 共用。
 utils/fonts.ts: 统一管理 5 套中文字体（含按需缓存）、英文字体搭配与字号偏移（`ENGLISH_FONT_OPTIONS`/`resolveEnglishFontFamily`/`resolveEnglishFontSize`/`resolveEffectiveBookEnglishFont`/`clampEnglishSizeOffset`）、本机已安装字体扫描缓存（`systemFonts`/`loadSystemFonts`）、导入字体原生注册（`registerCustomFontNative`/`syncCustomFontsToNative`）以及原生与 WKWebView 双端中英字体解析（`resolveFontFamily`/`resolveBookWebFont`/`resolveBookEnglishWebFont`）。
 utils/tokens.ts: 导出五套四字界面主题 `SIP_THEMES`（默认「霜银琥珀」）、`applySipAppearance`（动态切换主题与浅色/深色/跟随系统）、响应式 `SIP_ACCENT` 与 `activeThemePalette`。Unified macOS layout geometry tokens (`TITLEBAR_SAFE_H: 36`, `TOP_BAR_H: 48`, `TRAFFIC_LIGHT_SAFE_LEFT: 84`, `COLLAPSED_RAIL_W: 80`, `TOOLBAR_BTN_H: 28`) and `NSVisualEffectView` vibrancy presets (`SIP_BACKDROP`).
+utils/i18n.ts: 基于 NSH 原生 `nsh/i18n`（`locales/{zh-CN,en,zh-TW,ja}.json` 编译期类型安全词典）的多语言界面管理模块，提供 `SipUiLanguage`/`ResolvedUiLocale`、`SIP_UI_LANGUAGE_OPTIONS`（含原生自称 autonym）、macOS/Windows BCP 47 系统语种匹配（`matchBcp47ToSupported`/`resolveSystemUiLocale`）、响应式 `currentUiLanguage`/`resolvedUiLocale`、`applySipUiLanguage` 与类型安全 `t`。
 utils/sidebarOrder.ts: 纯排序与侧栏拖拽命中计算模块，提供四维排序（`manual`/`unread`/`name`/`recent`）、分组与跨模态订阅成员桶排序、以及同组重排/跨组移入/移出分组的 `resolveSidebarDrop` 解析。
 utils/textHighlights.ts: Pure TextViewDocument AST injector that paints saved user highlights directly inside article paragraphs with 4 palette colors and strips raw color tags for note cards.
 utils/difficultWords.ts: 100% 离线难词与生词本回显 AST 注入器（`applyDifficultWordsToDocument`）及 8 级英文水平配置（`ENGLISH_LEVEL_OPTIONS`）与 `knownWordsTick` 刷新信号，始终在用户手动划线之后注入以避免覆盖。
@@ -26,11 +27,13 @@ utils/youtubePlayer.ts: YouTube 内嵌播放器 URL/HTML 生成器（`strict-ori
 utils/streamingMarkdown.ts: 流式 Markdown 实时自愈纯函数（自动闭合未完成代码块、行内代码、粗体/斜体/删除线、残缺链接/图片与块级公式），供 `AiArtifactMessage` 全端流式问答复用。
 utils/scrollFollowIntent.ts: 程序滚动保护窗与垂直滚轮/拖拽意图判定工具，防止字幕跟随与流式问答抢占用户手动滚动。
 utils/auxiliaryModelHealth.ts: 后台轻量 AI 任务健康监控与熔断冷却器（区分配置错误立即熔断与运行时滑窗 3 次提醒/5 次 60s 冷却/单次成功清零，并提供 `resolveLightestEffort` 轻量思考档降级）。
-utils/videoArtifacts.ts: AI 讲解视频围栏代码块（`sip-video`）序列化/解析、画幅/时长/创意风格预设、`/视频` 意图识别与回答主动推荐芯片判定纯函数。
-utils/useChatVideoGen.ts: 文章、音视频与电子书三端共用的 AI 讲解视频任务调度、650ms 进度轮询、取消与前台轻配置响应式 Hook。
+utils/videoSource.ts: 提取文章正文、节目字幕、书籍选文和当前章。超长文跨段采样。剔除来源链接的查询令牌。
+utils/videoArtifacts.ts: 统一制作模式、导演提示、创作自由度和主副语言。隐藏字幕时关闭翻译。按次传入联网词与配图授权。解析历史作品和发布素材。
+utils/useChatVideoGen.ts: 按内容隔离后台视频与首镜预览。取消后忽略迟到响应。重试使用原任务配置。
 utils/imageArtifacts.ts: AI 问答生图围栏代码块（`sip-image`）序列化/解析、5 档画幅比例（`1:1`/`3:4`/`4:3`/`16:9`/`9:16` 含平台语义与微缩框尺寸）、自然语言比例与风格自动识别（`extractImageRatioFromText`/`extractImageStyleFromText`）、视觉风格预设及跨三端持久化偏好。
 utils/useChatImageGen.ts: 文章、音视频与电子书三端共用的后台非阻塞 AI 生图调度 Hook（按 `targetKey` 隔离任务、同步 Activity Center、自动应用自然语言识别出的比例/风格、失败内联重试且不锁对话输入）。
-utils/updater.ts: 统一更新决策与进度格式化工具（原生内核更新优先于 TSX 增量热更、不吞网络/签名异常、实时字节与百分比进度、AbortError 识别与 GitHub Releases 兜底链接）。
+utils/updater.ts: 统一更新决策、Beta 频道解析（`defaultBetaChannel`/`resolveUpdateChannel`）、传输速度/ETA 平滑测速器、版本跳过键、相对检查时间与分类错误诊断工具（原生内核更新优先于 TSX 增量热更、不吞网络/签名异常、实时字节/速率/ETA 进度、AbortError 识别与 GitHub Releases 兜底链接）。
+utils/appMenu.ts: macOS 原生顶部菜单栏（`Menu.setApplicationMenu`），响应式联动 `updaterState()` 与界面语言提供「检查更新… / 下载进度 / 立即重启更新」，同时完整保留系统标准编辑与窗口角色快捷键。
 utils/whatsNew.ts: 单一数据源内置更新日志（`CHANGELOG_ITEMS`）与更新完成后右下角浮窗决策纯函数（首次安装静默基线、`version#build` 双轨判定、OTA Release Notes 缓存优先与内置日志兜底、无说明降级 Toast）。
 store/walk.ts: 随机漫步抽取四类内容。书摘先选书再选句。保留会话历史与双向游标。
 store/appStore.ts: Reactive Solid-signal state store coordinating Readwise triage, filter-aware keyboard navigation with automatic next-page prefetch, paginated RSS/Social/Bookmarks streams (`loadOlderArticles`), live sidebar unread badge synchronization (`adjustSourceUnread`), universal channel/lifecycle reading heartbeats (`handleAppLifecycleChange`), batch subscription cleanup (`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`), SubCast Media (deep-read/guide/chat), auto-draining bilingual title translation queue, `patchArticleContentHtml` cache sync, actionable AI setup toasts, Highlights (incl. `openHighlightFromCommand` deep-quote jump), Posters, Vocab, and Settings (with 4-pillar `resolveSettingsRoute` / `navigateSettings` deep-link & sub-tab routing).
@@ -42,5 +45,6 @@ store/walkTranslation.ts: 提供查词原文。切换原文、译文或对照。
 store/firstTouch.ts: 初见细品零配置体验状态与动作（全新用户离线零网络内置张小珺《商业访谈录》完整精读/导读/章节时间锚点/示范问答，一键直达精读、Lex Fridman 双语字幕与 48 款金句海报工坊，并持久化体验进度与目标伴读 Tab 切换信号）。
 store/xBookmarks.ts: X 书签响应式状态、文件夹/忽略列表、双选删除目标与本机同步心跳监听。
 store/briefingAudio.ts: 全局常驻「今日早报」播客化口播稿编排与跨页续播状态（去机械报数、绑定每段原文 `articleId`、支持离页不中断播报与声文同步定位）。
+store/updater.ts: 全局单例自动更新状态机（后台不中断下载、每 6 小时静默检查、`installOnQuit` 退出自动安装、速度/ETA、跳过此版本与单并发防重入）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

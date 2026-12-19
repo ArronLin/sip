@@ -8,6 +8,7 @@ import { fetchWordAtlasCached, PronounceButton, vocabSource } from "./WordCard";
 import { VocabDetailDialog, vocabMasteryLabel } from "./VocabDetailDialog";
 import { VocabSpellingStage } from "./VocabSpellingStage";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
+import { t } from "../utils/i18n";
 import { Clipboard, computed, effect, Image, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
@@ -296,8 +297,8 @@ export function VocabView(props: { embedded?: boolean } = {}) {
             <View
               onPress={() => sidebarVisible.update((v) => !v)}
               role="button"
-              accessibilityLabel={sidebarVisible() ? "收起边栏" : "展开边栏"}
-              tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起边栏" : "展开边栏")} />}
+              accessibilityLabel={sidebarVisible() ? t("common.collapseSidebar") : t("common.expandSidebar")}
+              tooltip={<SipTooltip label={() => (sidebarVisible() ? t("common.collapseSidebar") : t("common.expandSidebar"))} />}
               style={{ cursor: "pointer" }}
               class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
             >
@@ -308,7 +309,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
               />
             </View>
             <Ico icon={GraduationCap} size={15} class={SIP_ACCENT.icon} />
-            <Text class="text-[14.5px] font-semibold text-foreground">生词与闪卡</Text>
+            <Text class="text-[14.5px] font-semibold text-foreground">{t("vocab.title")}</Text>
           </View>
         </View>
       </If>
@@ -336,7 +337,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                     : "text-[12px] font-medium text-muted-foreground"
                 }
               >
-                闪卡复习 ({stats().dueCount})
+                {t("vocab.tabFlashcards", { n: stats().dueCount })}
               </Text>
             </View>
             <View
@@ -357,7 +358,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                     : "text-[12px] text-muted-foreground"
                 }
               >
-                拼写练习
+                {t("vocab.tabSpelling")}
               </Text>
             </View>
             <View
@@ -378,7 +379,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                     : "text-[12px] text-muted-foreground"
                 }
               >
-                全部生词 ({stats().total})
+                {t("vocab.tabAllWords", { n: stats().total })}
               </Text>
             </View>
           </View>
@@ -386,7 +387,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
           {/* Progress Caption + Lookup Toggle + Overflow Export/Sync Menu */}
           <View class="flex-row items-center gap-2.5">
             <Text class="text-[11.5px] text-muted-foreground">
-              今日已复习 {stats().todayReviewed} · 已掌握 {stats().masteredCount}
+              {t("vocab.todayProgress", { reviewed: stats().todayReviewed, mastered: stats().masteredCount })}
             </Text>
 
             <View
@@ -409,7 +410,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                 class="text-primary-foreground"
               />
               <Text class="text-[12px] font-medium text-primary-foreground">
-                {lookupOpen() || lookupResult() !== null ? "收起查词" : "查词"}
+                {lookupOpen() || lookupResult() !== null ? t("vocab.closeLookup") : t("vocab.lookup")}
               </Text>
             </View>
 
@@ -422,7 +423,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
               class="flex-row items-center gap-1 rounded-lg border border-border/75 bg-card px-2.5 py-1.5 hover:bg-muted/60 active:opacity-75"
             >
               <Ico icon={Download} size={12.5} class="text-muted-foreground" />
-              <Text class="text-[12px] text-foreground">导出与同步</Text>
+              <Text class="text-[12px] text-foreground">{t("vocab.exportAndSync")}</Text>
               <Ico icon={ChevronDown} size={11.5} class="text-muted-foreground" />
             </View>
           </View>
@@ -443,7 +444,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
             >
               <Ico icon={RefreshCw} size={13} class={SIP_ACCENT.icon} />
               <Text class="text-[12.5px] text-foreground">
-                {ankiSyncBusy() ? "同步中…" : "同步 AnkiConnect"}
+                {ankiSyncBusy() ? t("stream.syncing") : t("vocab.syncAnki")}
               </Text>
             </View>
             <View
@@ -453,7 +454,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
               class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-muted/70 active:opacity-75"
             >
               <Ico icon={Download} size={13} class="text-muted-foreground" />
-              <Text class="text-[12.5px] text-foreground">导出 Anki (.apkg)</Text>
+              <Text class="text-[12.5px] text-foreground">{t("vocab.exportAnki")}</Text>
             </View>
             <View
               onPress={() => void handleCopyCsv()}
@@ -462,7 +463,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
               class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-muted/70 active:opacity-75"
             >
               <Ico icon={Copy} size={13} class="text-muted-foreground" />
-              <Text class="text-[12.5px] text-foreground">复制 CSV</Text>
+              <Text class="text-[12.5px] text-foreground">{t("vocab.copyCsv")}</Text>
             </View>
           </View>
         </Popup>
@@ -985,7 +986,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                           class="flex-1 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/75 dark:bg-rose-950/35 py-2.5 items-center hover:opacity-90 active:opacity-75"
                         >
                           <Text class="text-[12px] font-medium text-rose-700 dark:text-rose-300">
-                            重来
+                            {t("vocab.rateAgain")}
                           </Text>
                         </View>
                         <View
@@ -995,7 +996,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                           class="flex-1 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/75 dark:bg-amber-950/35 py-2.5 items-center hover:opacity-90 active:opacity-75"
                         >
                           <Text class="text-[12px] font-medium text-amber-800 dark:text-amber-300">
-                            困难
+                            {t("vocab.rateHard")}
                           </Text>
                         </View>
                         <View
@@ -1005,7 +1006,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                           class="flex-1 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/75 dark:bg-emerald-950/35 py-2.5 items-center hover:opacity-90 active:opacity-75"
                         >
                           <Text class="text-[12px] font-medium text-emerald-800 dark:text-emerald-300">
-                            良好
+                            {t("vocab.rateGood")}
                           </Text>
                         </View>
                         <View
@@ -1015,7 +1016,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                           class="flex-1 rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/75 dark:bg-sky-950/35 py-2.5 items-center hover:opacity-90 active:opacity-75"
                         >
                           <Text class="text-[12px] font-medium text-sky-800 dark:text-sky-300">
-                            掌握
+                            {t("vocab.rateEasy")}
                           </Text>
                         </View>
                       </View>

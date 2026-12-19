@@ -1,5 +1,5 @@
 /**
- * [INPUT]: Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，articleImages 提供文档内联图片归一化与全屏灯箱入口，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, socialMeta (incl. formatDisplaySocialHandle), textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
+ * [INPUT]: videoSource 提供原文。useChatVideoGen 隔离单次联网与视频编辑。Popup 在根层显示菜单。SelectionBar 传递原始文章、上下文和选区起点。WordCard 提供选词与语境收藏。WalkView 提供漫步返回按钮。SipTooltip 提供自定义图标悬停提示。SIP_ACCENT 提供品牌橙。bilingual 提供段落双语合成，articleImages 提供文档内联图片归一化与全屏灯箱入口，AdaptiveMediaGrid 提供自适应自然比例画廊，SocialVideoPlayer 提供行内视频播放，HnReaderPane 提供 Hacker News 原文×速读×评论双核阅读。depends on nsh primitives (AudioPlayer, Clipboard, openUrl, Overlay), TextView/Input from "nsh/base", appStore, fonts, socialMeta (incl. formatDisplaySocialHandle), textHighlights, Icons, MediaCardDeckPanel, SipPixelFriend, ReadingType
  * [OUTPUT]: 用收藏夹保存文章，非中文文章/动态与引用自动双语对照（失败或空返回时就近展示行内重试/AI 设置/仅看原文恢复条，零静默吞错），支持微博截断长文与引用按需展开（`/social/weibo-hydrate`）、行内视频播放、外链抓全文与 Hacker News 双核精读，正文/外链/问答图片点击直达全局 MediaLightbox。 exports ArticleReader with Readwise-style header, custom toolbar tooltips, persistent in-article TextView highlights, anchored selection pill, and 3-tab Inspector (AI 对话 | 卡片 | 摘录笔记)
  * [POS]: 信息流或正文加载时先显示骨架。加载结束仍未选文时显示阅读提示。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -27,6 +27,7 @@ import { Menu } from "nsh/desktop";
 import { SelectionBar,selectionAction } from "./SelectionTools";
 import { FirstTouchQuickBar } from "./FirstTouchShowcase";
 import { TtsTransportBar } from "./TtsTransportBar";
+import { t } from "../utils/i18n";
 import { resolveActiveTtsProfile } from "../utils/ttsCatalog";
 import { sipTts } from "../utils/ttsController";
 import {
@@ -46,6 +47,7 @@ import type { AmbientConnection } from "../types";
 import { xDeleteDialogTarget } from "../store/xBookmarks";
 import {
   activeArticle,
+  allLabels,
   applyHydratedArticle,
   clipExternalLinkToFolder,
   archiveAndAdvance,
@@ -84,6 +86,7 @@ import {
   returnFromPreview,
   saveArticleMeta,
   saveHighlight,
+  updateHighlightNoteById,
   sidebarVisible,
   sipSettings,
   openArticleFromCommand,
@@ -112,6 +115,7 @@ import {
   visibleArticleTextLength,
 } from "../utils/articleFulltext";
 import {
+  getPrefetchedArticle,
   getPrefetchedBilingual,
   mergePrefetchedBilingual,
 } from "../utils/articlePrefetch";
@@ -153,6 +157,12 @@ import {
   parseHighlightColor,
   stripHighlightColorTag,
 } from "../utils/textHighlights";
+import {
+  filterExistingTags,
+  hasExactTagMatch,
+  isDocNoteHighlight,
+  suggestArticleTags,
+} from "../utils/tagSuggestions";
 import { ARTICLE_PROMPTS, AiChatEmptyIntro, AiStreamCaret } from "./AiChatEmptyIntro";
 import { AmbientRecallPill, AmbientRecallSection } from "./AmbientRecallCards";
 import { AiArtifactMessage } from "./AiArtifactCard";
@@ -174,15 +184,18 @@ import {
 import { AiUserMessageBubble } from "./AiUserMessageBubble";
 import { expandSlashQuickPrompt } from "../utils/quickPrompts";
 import { useChatImageGen } from "../utils/useChatImageGen";
+import { articleVideoSource } from "../utils/videoSource";
 import { useChatVideoGen } from "../utils/useChatVideoGen";
 import type { AiImageArtifactData } from "../utils/imageArtifacts";
-import { detectVideoIntent, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
+import { type VideoAction, detectVideoIntent, extractPublicTopicHint, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
 import { ImageGenErrorCard, ImageGenProgressBar } from "./AiImageArtifactCard";
 import { VideoGenErrorCard, VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
 import { auxiliaryModelHealth } from "../utils/auxiliaryModelHealth";
 import {
   Archive,
   Bookmark,
+  BookMarked,
+  Check,
   CheckCircle2,
   ChevronUp,
   Circle,
@@ -206,6 +219,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pause,
+  PenLine,
   Play,
   Plus,
   RefreshCw,
@@ -231,7 +245,7 @@ const articleContextMenu = () => [
   { id: "openLink", label: "打开链接" },
   { id: "copyLink", label: "复制链接" },
   { id: "clipLink", label: "抓取" },
-  ...tools.filter(id=>id!=="read"&&prefs[id].enabled()).map(id=>({id,label:names[id]})),
+  ...tools.filter(id=>id!=="read"&&prefs[id].enabled()).map(id=>({id,label:t(`selection.${id}`)})),
 ];
 
 export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
@@ -252,8 +266,68 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   const selectionNoteOpen = signal(false);
   const savingSelection = signal(false);
   const docNoteDraft = signal("");
+  const docNoteEditing = signal(false);
+  const docNoteSavedAt = signal<number>(0);
+  const docNoteAutoState = signal<"idle" | "saving" | "saved">("idle");
   const savingDocNote = signal(false);
-  const labelInput = signal("");
+  const tagPickerOpen = signal(false);
+  const tagPickerAnchor = popupAnchor();
+  const tagQuery = signal("");
+  const editingHighlightId = signal<string | null>(null);
+  const editingHighlightDraft = signal("");
+  const savingHighlightNoteId = signal<string | null>(null);
+  let docNoteAutoTimer: ReturnType<typeof setTimeout> | null = null;
+  let docNoteDirtyArticleId: string | null = null;
+  let docNoteDirtyText = "";
+
+  function clearDocNoteTimer() {
+    if (docNoteAutoTimer) {
+      clearTimeout(docNoteAutoTimer);
+      docNoteAutoTimer = null;
+    }
+  }
+
+  function scheduleDocNoteAutoSave(articleId: string, nextValue: string) {
+    clearDocNoteTimer();
+    docNoteDirtyArticleId = articleId;
+    docNoteDirtyText = nextValue;
+    docNoteAutoState.set("saving");
+    docNoteAutoTimer = setTimeout(() => {
+      docNoteAutoTimer = null;
+      const targetId = docNoteDirtyArticleId;
+      const payload = docNoteDirtyText.trim();
+      if (!targetId) return;
+      void saveArticleMeta(targetId, { docNote: payload }).then((res) => {
+        if (res && docNoteDirtyArticleId === targetId && docNoteDirtyText.trim() === payload) {
+          docNoteDirtyArticleId = null;
+          docNoteAutoState.set("saved");
+          if (payload) docNoteSavedAt.set(Date.now());
+        } else if (activeArticle()?.id === targetId) {
+          docNoteAutoState.set("idle");
+        }
+      });
+    }, 800);
+  }
+
+  async function toggleArticleTag(articleId: string, currentLabels: string[], rawTag: string) {
+    const clean = rawTag.trim().replace(/^#/, "");
+    if (!clean) return;
+    const exists = currentLabels.some((t) => t.toLowerCase() === clean.toLowerCase());
+    const next = exists
+      ? currentLabels.filter((t) => t.toLowerCase() !== clean.toLowerCase())
+      : Array.from(new Set([...currentLabels, clean]));
+    await saveArticleMeta(articleId, { labels: next });
+  }
+
+  cleanup(() => {
+    clearDocNoteTimer();
+    if (docNoteDirtyArticleId) {
+      const targetId = docNoteDirtyArticleId;
+      const payload = docNoteDirtyText.trim();
+      docNoteDirtyArticleId = null;
+      void saveArticleMeta(targetId, { docNote: payload });
+    }
+  });
   const mediaBridgeBusy = signal(false);
   const previewSubBusy = signal(false);
   const bilingualMode = signal<BilingualMode>("bilingual");
@@ -416,6 +490,13 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     const art = activeArticle();
     const nextId = art?.id ?? null;
     if (nextId === lastResetArticleId) return;
+    clearDocNoteTimer();
+    if (docNoteDirtyArticleId && docNoteDirtyArticleId !== nextId) {
+      const flushId = docNoteDirtyArticleId;
+      const flushText = docNoteDirtyText.trim();
+      docNoteDirtyArticleId = null;
+      void saveArticleMeta(flushId, { docNote: flushText });
+    }
     lastResetArticleId = nextId;
     readProgress.set(0);
     selectedText.set("");
@@ -423,7 +504,14 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     selectionNoteOpen.set(false);
     savingSelection.set(false);
     docNoteDraft.set(art?.docNote ?? "");
-    labelInput.set("");
+    docNoteEditing.set(false);
+    docNoteSavedAt.set(0);
+    docNoteAutoState.set("idle");
+    tagPickerOpen.set(false);
+    tagQuery.set("");
+    editingHighlightId.set(null);
+    editingHighlightDraft.set("");
+    savingHighlightNoteId.set(null);
     offlineArchiveUrl.set(null);
     ambientConnections.set([]);
     expandedQuoteId.set(null);
@@ -450,14 +538,6 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
           }
         })
         .catch(() => {});
-      void sipApi
-        .getAmbientConnections({ articleId: targetId, limit: 5 })
-        .then((res) => {
-          if (activeArticle()?.id === targetId) {
-            ambientConnections.set(res.connections ?? []);
-          }
-        })
-        .catch(() => {});
     }
     stopTts();
     const url = art?.audioUrl ?? "";
@@ -474,6 +554,38 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
       audioTime.set(0);
       audioDur.set(0);
     }
+  });
+
+  // Re-query Ambient Connections both when opening an article and once its full text hydrates
+  // (rewriteBody / translationMd / contentHtml), avoiding stale stub-only recommendations.
+  let ambientReqId = 0;
+  let lastAmbientKey = "";
+  effect(() => {
+    const art = activeArticle();
+    const id = art?.id ?? "";
+    if (!id) {
+      lastAmbientKey = "";
+      ambientReqId++;
+      ambientConnections.set([]);
+      return;
+    }
+    const hydrated = Boolean(
+      art?.rewriteBody?.trim() ||
+        art?.translationMd?.trim() ||
+        (art?.contentHtml && art.contentHtml.length > 120),
+    );
+    const key = `${id}|${hydrated ? 1 : 0}`;
+    if (key === lastAmbientKey) return;
+    lastAmbientKey = key;
+    const reqId = ++ambientReqId;
+    void sipApi
+      .getAmbientConnections({ articleId: id, limit: 5 })
+      .then((res) => {
+        if (reqId === ambientReqId && activeArticle()?.id === id) {
+          ambientConnections.set(res.connections ?? []);
+        }
+      })
+      .catch(() => {});
   });
 
   function startArticleReadAloud(opts: { selectionText?: string; fromStart?: boolean } = {}) {
@@ -649,8 +761,12 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   const articleHighlights = computed(() => {
     const art = activeArticle();
     if (!art) return [];
-    return highlights().filter((h) => h.sourceId === art.id);
+    return highlights().filter((h) => h.sourceId === art.id && !isDocNoteHighlight(h));
   });
+
+  const articleNoteCount = computed(
+    () => articleHighlights().length + (activeArticle()?.docNote?.trim() ? 1 : 0)
+  );
 
   const socialMeta = computed(() => parseSocialMeta(activeArticle()?.socialMetaJson));
   const isSocialArticle = computed(
@@ -969,30 +1085,38 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   async function runArticleVideoGen(
     promptText: string,
     displayUserLabel?: string,
-    extra?: { mode?: "create" | "restyle" | "refine"; sourceJobId?: string; refineInstruction?: string }
+    action?: VideoAction
   ) {
     const cleanPrompt = promptText.trim() || `请将《${displayTitle()}》做成一条通俗有洞见的知识讲解短视频`;
     if (articleVideoGen.busy()) return;
     const art = activeArticle();
-    const originArticleId = art?.id ?? "";
+    if (!art) return;
+    const originArticleId = art.id;
     const targetKey = `article:${originArticleId}`;
     appendPersistedArticleTurn(originArticleId, {
       role: "user",
       content: displayUserLabel || `/视频 ${cleanPrompt}`,
     });
     const images: Array<{ url: string; caption?: string }> = [];
-    if (art?.image) images.push({ url: art.image, caption: displayTitle() });
+    if (art.image) images.push({ url: art.image, caption: displayTitle() });
+    const socialBody = isSocialArticle() ? socialPrepared()?.plainBody : undefined;
     await articleVideoGen.start({
       targetKey,
       prompt: cleanPrompt,
       title: displayTitle(),
-      sourceText: (art?.rewriteBody || art?.summary || "").slice(0, 12000),
-      sourceHtml: art?.contentHtml || "",
+      source: async () => {
+        // 复用阅读页已经发出的全文请求，避免把刚打开时的占位摘要当作正文。
+        const until = Date.now() + 5000;
+        while (fulltextLoadingArticleId() === originArticleId && Date.now() < until) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const current = activeArticle();
+        const latest = current?.id === originArticleId ? current : getPrefetchedArticle(originArticleId)?.article;
+        return articleVideoSource(latest ?? art, socialBody);
+      },
       contentKind: "article",
       images,
-      mode: extra?.mode,
-      sourceJobId: extra?.sourceJobId,
-      refineInstruction: extra?.refineInstruction,
+      action,
       onOpen: () => {
         if (originArticleId) requestChatFocus(`article:${originArticleId}`);
         inspectorVisible.set(true);
@@ -1172,7 +1296,12 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
     );
   }
 
-  function InspectorTabBtn(props: { id: "ai" | "cards" | "notes"; label: string; icon: string }) {
+  function InspectorTabBtn(props: {
+    id: "ai" | "cards" | "notes";
+    label: string;
+    icon: string;
+    badge?: () => number;
+  }) {
     const active = () => inspectorTab() === props.id;
     return (
       <View
@@ -1203,6 +1332,11 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
         >
           {props.label}
         </Text>
+        <If when={(props.badge?.() ?? 0) > 0}>
+          <Text class="text-[10.5px] tabular-nums text-muted-foreground/85">
+            {props.badge?.()}
+          </Text>
+        </If>
       </View>
     );
   }
@@ -1433,12 +1567,12 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
           <If when={hasMultipleVersions()}>
             <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
               <If when={Boolean(activeArticle()?.rewriteBody)}>
-                <VersionChip id="rewrite" label="乔木改写" />
+                <VersionChip id="rewrite" label={t("reader.versionRewrite")} />
               </If>
               <If when={Boolean(activeArticle()?.translationMd)}>
-                <VersionChip id="translation" label="中文翻译" />
+                <VersionChip id="translation" label={t("reader.versionTranslation")} />
               </If>
-              <VersionChip id="original" label="原文" />
+              <VersionChip id="original" label={t("reader.versionOriginal")} />
             </View>
           </If>
 
@@ -1450,7 +1584,12 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
             >
               {(["bilingual", "zh", "orig"] as BilingualMode[]).map((mode) => {
                 const active = () => bilingualMode() === mode;
-                const label = mode === "bilingual" ? "双语" : mode === "zh" ? "中文" : "原文";
+                const label = () =>
+                  mode === "bilingual"
+                    ? t("reader.modeBilingual")
+                    : mode === "zh"
+                      ? t("reader.modeZh")
+                      : t("reader.modeOriginal");
                 return (
                   <View
                     testID={`bilingual-mode-${mode}`}
@@ -1473,7 +1612,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                           : "text-[11.5px] text-muted-foreground"
                       }
                     >
-                      {label}
+                      {label()}
                     </Text>
                   </View>
                 );
@@ -1503,7 +1642,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
               <View
                 onPress={() => void toggleReadAloud()}
                 role="button"
-                tooltip={<SipTooltip label={() => (ttsPlaying() ? "停止朗读" : "朗读正文")} shortcut="R" />}
+                tooltip={<SipTooltip label={() => (ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloudTooltip"))} shortcut="R" />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class={
                   ttsPlaying() || ttsLoading()
@@ -1537,7 +1676,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                       : "text-[11.5px] text-muted-foreground"
                   }
                 >
-                  {ttsLoading() ? "合成中…" : ttsPlaying() ? "停止朗读" : "朗读"}
+                  {ttsLoading() ? t("reader.synthesizing") : ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloud")}
                 </Text>
               </View>
 
@@ -1548,7 +1687,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   typoOpen.update((v) => !v);
                 }}
                 role="button"
-                tooltip={<SipTooltip label="排版与双语设置" disabled={typoOpen} />}
+                tooltip={<SipTooltip label={() => t("reader.typographyTooltip")} disabled={typoOpen} />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class={
                   typoOpen()
@@ -3049,7 +3188,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
             <View class="flex-row items-center gap-1 flex-1 min-w-0 overflow-hidden">
               <InspectorTabBtn id="ai" label="AI 对话" icon={Feather} />
               <InspectorTabBtn id="cards" label="卡片" icon={Layers} />
-              <InspectorTabBtn id="notes" label="笔记" icon={Highlighter} />
+              <InspectorTabBtn id="notes" label="笔记" icon={Highlighter} badge={articleNoteCount} />
             </View>
             <View class="flex-row items-center gap-0.5" style={{ flexShrink: 0 }}>
               <View ref={inspectorAaOpenAnchor.ref}
@@ -3090,7 +3229,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                 <View class="flex-row items-center justify-between pb-1 border-b border-border">
                   <View class="flex-row items-center gap-1.5">
                     <Text class="text-[11.5px] font-semibold text-foreground">
-                      AI 问答排版
+                      伴读栏排版
                     </Text>
                     <Text class="text-[10px] text-muted-foreground">独立于正文</Text>
                   </View>
@@ -3132,7 +3271,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                     <View
                       onPress={() =>
                         void updateCompanionPrefs({
-                          chatFontSize: Math.min(18, companionPrefs().chatFontSize + 1),
+                          chatFontSize: Math.min(20, companionPrefs().chatFontSize + 1),
                         })
                       }
                       role="button"
@@ -3334,23 +3473,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                               <View class="gap-1.5">
                                 <AiArtifactMessage
                                   markdown={() => turn().content}
-                                  onRegenerateVideo={(p) =>
-                                    void runArticleVideoGen(p, "换一种全新创意重做讲解视频")
-                                  }
-                                  onRestyleVideo={(v) =>
-                                    void runArticleVideoGen(
-                                      v.prompt || v.title,
-                                      "换一套视觉风格重绘讲解视频（复用原配音）",
-                                      { mode: "restyle", sourceJobId: v.id }
-                                    )
-                                  }
-                                  onRefineVideo={(v, instr) =>
-                                    void runArticleVideoGen(
-                                      v.prompt || v.title,
-                                      `精修讲解视频：${instr}`,
-                                      { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
-                                    )
-                                  }
+                                  onEditVideo={runArticleVideoGen}
                                   onRedrawImage={handleRedrawArticleImage}
                                   onImageToVideo={handleArticleImageToVideo}
                                   onImagePress={({ image }) =>
@@ -3510,7 +3633,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   <If when={articleVideoGen.busy()}>
                     <VideoGenProgressBar
                       message={() => articleVideoGen.stageMessage()}
-                      progress={() => articleVideoGen.progress()}
+                      progress={articleVideoGen.progress}
+                      previewPath={articleVideoGen.previewPath}
                       onCancel={() => void articleVideoGen.cancel()}
                     />
                   </If>
@@ -3538,11 +3662,16 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                     onChange={(patch) => articleVideoGen.updateOptions(patch)}
                     busy={() => articleVideoGen.busy()}
                     onClose={() => articleVideoGen.popoverOpen.set(false)}
-                    onGenerate={() =>
+                    sourceLabel={() => activeArticle()?.contentHtml ? "当前正文" : "摘要或改写稿"}
+                    suggestedQuery={() => extractPublicTopicHint(displayTitle())}
+                    registerSubmit={articleVideoGen.registerSubmit}
+                    onGenerate={(action) => {
                       void runArticleVideoGen(
-                        aiQuestion().trim() || `请将《${displayTitle()}》提炼为一条有创意的知识讲解短视频`
-                      )
-                    }
+                        aiQuestion().trim() || `请将《${displayTitle()}》提炼为一条有创意的知识讲解短视频`,
+                        undefined, action
+                      );
+                      aiQuestion.set("");
+                    }}
                   />
                 </If>
 
@@ -3551,11 +3680,11 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   scope="article"
                   value={() => aiQuestion()}
                   onChange={(v) => aiQuestion.set(v)}
-                  onSubmit={() => void submitAiQuestion()}
-                  placeholder={() => "就这篇文章提问，或直接说「画一张 16:9 / 小红书图解」…"}
+                  onSubmit={() => articleVideoGen.submitComposer(() => void submitAiQuestion())}
+                  placeholder={() => "就这篇文章提问，或让 AI 画图解…"}
                   busy={() => articleChatBusy()}
                   mode={() => aiChatMode()}
-                  onModeChange={(m) => aiChatMode.set(m)}
+                  onModeChange={(m) => { aiChatMode.set(m); if (m !== "video") articleVideoGen.popoverOpen.set(false); }}
                   ratio={() => articleImageGen.ratio()}
                   onRatioChange={(r) => articleImageGen.setRatio(r)}
                   imageStyle={() => articleImageGen.style()}
@@ -3579,251 +3708,710 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
               />
             </If>
 
-            {/* Tab 3: 摘录笔记 (color-coded highlights synced live with article body) */}
+            {/* Tab 3: 笔记 (Readwise Reader / Matter-style 3-state Document Note + Lazy Tag Picker + Inline Highlight Marginalia + Ambient Recall) */}
             <If when={inspectorTab() === "notes"}>
-              <Scroll class="flex-1" contentClass="p-3.5 gap-3">
-                {/* Omnivore-Style Labels & Document-Level Reflection Note */}
-                <If when={activeArticle()}>
-                  {(art) => (
-                    <View class="rounded-xl border border-border bg-card p-3 gap-2.5">
-                      <View class="flex-row items-center justify-between gap-2">
-                        <View class="flex-row items-center gap-1.5">
-                          <Ico icon={Tag} size={12} class="text-muted-foreground" />
-                          <Text class="text-[11.5px] font-semibold text-[#3D3A35] dark:text-[#D5D1C8]">
-                            标签与整篇笔记
-                          </Text>
-                        </View>
-                        <If when={Boolean(art().localPath)}>
-                          <View
-                            onPress={() =>
-                              void openUrl(
-                                `obsidian://open?path=${encodeURIComponent(art().localPath!)}`
-                              )
-                            }
-                            role="button"
-                            style={{ cursor: "pointer" }}
-                            class="flex-row items-center gap-1 rounded-md bg-card border border-border hover:bg-accent px-2 py-0.5 active:opacity-75"
-                          >
-                            <Ico icon={FolderSync} size={10.5} class={SIP_ACCENT.icon} />
-                            <Text class="text-[10.5px] font-medium text-muted-foreground">
-                              Obsidian 打开
-                            </Text>
-                          </View>
-                        </If>
-                      </View>
+              {(() => {
+                const panelFs = () => companionPrefs().chatFontSize;
+                const panelFont = () => resolveFontFamily(companionPrefs().chatFont);
+                const panelLh = () => Math.round(panelFs() * 1.58);
+                const metaFs = () => Math.max(11, panelFs() - 2);
+                return (
+                  <Scroll class="flex-1" contentClass="p-3.5 gap-3">
+                    {/* Calm 3-State Document Note + Lazy Tag Picker */}
+                    <If when={activeArticle()}>
+                      {(art) => {
+                        const savedNote = () => (art().docNote ?? "").trim();
+                        const isEmptyIdle = () => !docNoteEditing() && !savedNote();
+                        const isDoneView = () => !docNoteEditing() && Boolean(savedNote());
+                        const suggestedTags = computed(() =>
+                          suggestArticleTags(art(), allLabels(), 3)
+                        );
+                        const filteredTags = computed(() =>
+                          filterExistingTags(allLabels(), art().labels ?? [], tagQuery(), 16)
+                        );
+                        const exactTagExists = computed(() =>
+                          hasExactTagMatch(allLabels(), art().labels ?? [], tagQuery())
+                        );
+                        const savedReceipt = () => {
+                          const ts = docNoteSavedAt();
+                          if (!ts) return "已记入知识本";
+                          return `已记入知识本 · ${Date.now() - ts < 60_000 ? "刚刚" : formatRelativeTime(ts)}`;
+                        };
 
-                      {/* Labels Chips + Inline Adder */}
-                      <View class="flex-row flex-wrap items-center gap-1.5">
-                        <Each of={art().labels ?? []}>
-                          {(lb) => (
-                            <View class="flex-row items-center gap-1 rounded-md bg-white dark:bg-[#24231F] border border-border px-2 py-0.5">
-                              <Text class="text-[11px] text-muted-foreground">
-                                #{lb()}
+                        const tagsRow = () => (
+                          <View class="flex-row flex-wrap items-center gap-1.5">
+                            <Each of={art().labels ?? []}>
+                              {(lb) => (
+                                <View class="flex-row items-center gap-1 rounded-md bg-secondary/80 px-2 py-0.5">
+                                  <Text class="text-muted-foreground" style={{ fontSize: metaFs() }}>
+                                    #{lb()}
+                                  </Text>
+                                  <View
+                                    onPress={() =>
+                                      void toggleArticleTag(art().id, art().labels ?? [], lb())
+                                    }
+                                    role="button"
+                                    accessibilityLabel={`移除标签 ${lb()}`}
+                                    style={{ cursor: "pointer" }}
+                                    class="hover:opacity-70 active:opacity-50"
+                                  >
+                                    <Ico icon={X} size={10} class="text-muted-foreground" />
+                                  </View>
+                                </View>
+                              )}
+                            </Each>
+                            <View
+                              ref={tagPickerAnchor.ref}
+                              testID="doc-note-tag-picker-btn"
+                              onPress={() => {
+                                tagQuery.set("");
+                                tagPickerOpen.update((v) => !v);
+                              }}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class="flex-row items-center gap-1 rounded-md border border-border/75 bg-background px-2 py-0.5 hover:bg-accent active:opacity-75"
+                            >
+                              <Ico icon={Tag} size={10.5} class="text-muted-foreground" />
+                              <Text class="text-muted-foreground" style={{ fontSize: metaFs() }}>
+                                + 标签
                               </Text>
-                              <View
-                                onPress={() => {
-                                  const next = (art().labels ?? []).filter((x) => x !== lb());
-                                  void saveArticleMeta(art().id, { labels: next });
-                                }}
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                              >
-                                <Ico icon={X} size={10} class="text-muted-foreground" />
-                              </View>
                             </View>
-                          )}
-                        </Each>
-                        <View class="rounded-md border border-border bg-white dark:bg-[#1D1C19] px-2 py-0.5" style={{ minWidth: 88 }}>
-                          <Input
-                            value={labelInput()}
-                            placeholder="+ 标签，回车"
-                            onChange={(e) => labelInput.set(e.value)}
-                            onSubmit={async () => {
-                              const clean = labelInput().trim().replace(/^#/, "");
-                              if (!clean) return;
-                              const next = Array.from(new Set([...(art().labels ?? []), clean]));
-                              labelInput.set("");
-                              await saveArticleMeta(art().id, { labels: next });
-                            }}
-                            class="text-[11px] text-foreground"
-                          />
-                        </View>
-                      </View>
-
-                      {/* Document-Level Reflection Note */}
-                      <View class="rounded-lg border border-border bg-background px-2.5 py-2 gap-1.5">
-                        <Input
-                          value={docNoteDraft()}
-                          multiline
-                          placeholder="写下你的想法…"
-                          onChange={(e) => docNoteDraft.set(e.value)}
-                          style={{ minHeight: 54 }}
-                          class="text-[12px] leading-[18px] text-foreground"
-                        />
-                        <View class="flex-row items-center justify-end">
-                          <SipButton
-                            label={() =>
-                              "保存笔记"
-                            }
-                            loadingLabel="保存中…"
-                            loading={() => savingDocNote()}
-                            variant="secondary"
-                            size="xs"
-                            onPress={async () => {
-                              savingDocNote.set(true);
-                              try {
-                                await saveArticleMeta(art().id, { docNote: docNoteDraft().trim() });
-                                notify("笔记已保存");
-                              } finally {
-                                savingDocNote.set(false);
-                              }
-                            }}
-                          />
-                        </View>
-                      </View>
-                    </View>
-                  )}
-                </If>
-
-                <If
-                  when={articleHighlights().length > 0}
-                  else={
-                    <Text class="text-[12px] text-muted-foreground leading-[19px]">
-                      在左侧正文划选任意句子，点击色点即可原地高亮并自动同步到这里。
-                    </Text>
-                  }
-                >
-                  <Each of={articleHighlights()}>
-                    {(h) => {
-                      const col = () => parseHighlightColor(h().color, h().note || "");
-                      const cleanNote = () => stripHighlightColorTag(h().note || "");
-                      return (
-                        <View class="rounded-xl border border-border bg-card p-3 gap-2">
-                          <View class={`rounded-lg px-3 py-2 ${col().cardClass}`}>
-                            <Text class="text-[12px] leading-[19px] text-foreground">
-                              {h().quoteOrig}
-                            </Text>
                           </View>
-                          <If when={cleanNote() !== ""}>
-                            <Text class="text-[11.5px] leading-[18px] text-muted-foreground">
-                              {cleanNote()}
-                            </Text>
-                          </If>
-                          <View class="flex-row items-center justify-between pt-0.5">
-                            <View class="flex-row items-center gap-1.5">
+                        );
+
+                        return (
+                          <View class="gap-2">
+                            {/* State 1: Empty & Idle — single quiet prompt row */}
+                            <If when={isEmptyIdle()}>
                               <View
-                                style={{
-                                  width: 8,
-                                  height: 8,
-                                  borderRadius: 4,
-                                  backgroundColor: col().dot,
-                                }}
-                              />
-                              <Text class="text-[10.5px] text-muted-foreground">{col().label}</Text>
-                            </View>
-                            <View class="flex-row items-center gap-1.5">
-                              <View
-                                onPress={() =>
-                                  openPosterForQuote({
-                                    quoteOrig: h().quoteOrig,
-                                    quoteZh: h().quoteZh,
-                                    showTitle: h().sourceAuthor,
-                                    episodeTitle: h().sourceTitle,
-                                    timeLabel: h().timeLabel,
-                                    shareUrl: h().sourceUrl,
-                                  })
-                                }
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                                class="flex-row items-center gap-1 rounded px-2 py-0.5 hover:bg-accent active:opacity-75"
+                                testID="doc-note-empty-trigger"
+                                class="rounded-xl border border-border bg-card px-3.5 py-2.5 gap-2"
                               >
-                                <Ico
-                                  icon={ImageIcon}
-                                  size={11}
-                                  class={SIP_ACCENT.text}
+                                <View class="flex-row items-center justify-between gap-2">
+                                  <View
+                                    onPress={() => {
+                                      docNoteDraft.set("");
+                                      docNoteAutoState.set("idle");
+                                      docNoteEditing.set(true);
+                                    }}
+                                    role="button"
+                                    style={{ cursor: "pointer" }}
+                                    class="flex-1 flex-row items-center gap-2 py-0.5 hover:opacity-80 active:opacity-65"
+                                  >
+                                    <Ico icon={PenLine} size={13} class="text-muted-foreground" />
+                                    <Text
+                                      class="text-muted-foreground"
+                                      style={{ fontSize: Math.max(12.5, panelFs() - 1) }}
+                                    >
+                                      写下本篇笔记或读后感…
+                                    </Text>
+                                  </View>
+                                  <If when={Boolean(art().localPath)}>
+                                    <View
+                                      onPress={() =>
+                                        void openUrl(
+                                          `obsidian://open?path=${encodeURIComponent(art().localPath!)}`
+                                        )
+                                      }
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="flex-row items-center gap-1 rounded-md bg-secondary px-2 py-0.5 hover:bg-muted active:opacity-75"
+                                    >
+                                      <Ico icon={FolderSync} size={10.5} class={SIP_ACCENT.icon} />
+                                      <Text class="text-[10.5px] font-medium text-muted-foreground">
+                                        Obsidian
+                                      </Text>
+                                    </View>
+                                  </If>
+                                </View>
+                                {tagsRow()}
+                              </View>
+                            </If>
+
+                            {/* State 2: Editing — auto-saving draft + explicit 完成 */}
+                            <If when={docNoteEditing()}>
+                              <View class="rounded-xl border border-sip-dot/60 bg-card p-3 gap-2.5">
+                                <View class="rounded-lg bg-background px-2.5 py-2">
+                                  <Input
+                                    testID="doc-note-editor-input"
+                                    value={docNoteDraft()}
+                                    multiline
+                                    autoFocus
+                                    placeholder="写下笔记，支持 Markdown…"
+                                    onChange={(e) => {
+                                      docNoteDraft.set(e.value);
+                                      scheduleDocNoteAutoSave(art().id, e.value);
+                                    }}
+                                    style={{
+                                      minHeight: 88,
+                                      fontSize: panelFs(),
+                                      lineHeight: panelLh(),
+                                      fontFamily: panelFont(),
+                                    }}
+                                    class="text-foreground"
+                                  />
+                                </View>
+                                {tagsRow()}
+                                <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border/60">
+                                  <Text
+                                    class="text-muted-foreground"
+                                    style={{ fontSize: metaFs() }}
+                                  >
+                                    {docNoteAutoState() === "saving"
+                                      ? "自动保存中…"
+                                      : docNoteAutoState() === "saved"
+                                        ? "已自动保存草稿"
+                                        : "支持 Markdown"}
+                                  </Text>
+                                  <View class="flex-row items-center gap-1.5">
+                                    <View
+                                      onPress={() => {
+                                        clearDocNoteTimer();
+                                        docNoteDirtyArticleId = null;
+                                        docNoteDraft.set(art().docNote ?? "");
+                                        docNoteAutoState.set("idle");
+                                        docNoteEditing.set(false);
+                                      }}
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="rounded-md px-2.5 py-1 hover:bg-accent active:opacity-75"
+                                    >
+                                      <Text class="text-muted-foreground" style={{ fontSize: metaFs() }}>
+                                        取消
+                                      </Text>
+                                    </View>
+                                    <SipButton
+                                      testID="doc-note-done-btn"
+                                      label="完成"
+                                      loadingLabel="保存中…"
+                                      loading={() => savingDocNote()}
+                                      variant="primary"
+                                      size="xs"
+                                      onPress={async () => {
+                                        clearDocNoteTimer();
+                                        docNoteDirtyArticleId = null;
+                                        const trimmed = docNoteDraft().trim();
+                                        savingDocNote.set(true);
+                                        try {
+                                          await saveArticleMeta(art().id, { docNote: trimmed });
+                                          docNoteDraft.set(trimmed);
+                                          docNoteAutoState.set("idle");
+                                          docNoteEditing.set(false);
+                                          if (trimmed) {
+                                            docNoteSavedAt.set(Date.now());
+                                            notify("已记入知识本");
+                                          }
+                                        } finally {
+                                          savingDocNote.set(false);
+                                        }
+                                      }}
+                                    />
+                                  </View>
+                                </View>
+                              </View>
+                            </If>
+
+                            {/* State 3: Done / View — calm Markdown card + proximity receipt + destination link */}
+                            <If when={isDoneView()}>
+                              <View
+                                testID="doc-note-card"
+                                class="rounded-xl border border-border bg-card p-3.5 gap-2.5"
+                              >
+                                <View class="flex-row items-center justify-between gap-2">
+                                  <View class="flex-row items-center gap-1.5">
+                                    <Ico icon={Check} size={12.5} class={SIP_ACCENT.text} />
+                                    <Text
+                                      class={`font-medium ${SIP_ACCENT.text}`}
+                                      style={{ fontSize: metaFs() }}
+                                    >
+                                      {savedReceipt()}
+                                    </Text>
+                                  </View>
+                                  <If when={Boolean(art().localPath)}>
+                                    <View
+                                      onPress={() =>
+                                        void openUrl(
+                                          `obsidian://open?path=${encodeURIComponent(art().localPath!)}`
+                                        )
+                                      }
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="flex-row items-center gap-1 rounded-md bg-secondary px-2 py-0.5 hover:bg-muted active:opacity-75"
+                                    >
+                                      <Ico icon={FolderSync} size={10.5} class={SIP_ACCENT.icon} />
+                                      <Text class="text-[10.5px] font-medium text-muted-foreground">
+                                        Obsidian
+                                      </Text>
+                                    </View>
+                                  </If>
+                                </View>
+
+                                <TextView
+                                  markdown={savedNote()}
+                                  selectable
+                                  styles={{
+                                    root: {
+                                      fontSize: panelFs(),
+                                      lineHeight: panelLh(),
+                                      fontFamily: panelFont(),
+                                    },
+                                    paragraph: {
+                                      marginBottom: Math.max(4, Math.round(panelFs() * 0.45)),
+                                    },
+                                  }}
+                                  class="text-foreground"
                                 />
-                                <Text class="text-[11px] text-sip-accent">
-                                  做海报
+
+                                {tagsRow()}
+
+                                <View class="flex-row items-center justify-between gap-1.5 pt-2 border-t border-border/60">
+                                  <View class="flex-row items-center gap-1">
+                                    <View
+                                      onPress={() => {
+                                        docNoteDraft.set(savedNote());
+                                        docNoteAutoState.set("idle");
+                                        docNoteEditing.set(true);
+                                      }}
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-accent active:opacity-75"
+                                    >
+                                      <Ico icon={PenLine} size={11} class="text-muted-foreground" />
+                                      <Text class="text-foreground" style={{ fontSize: metaFs() }}>
+                                        编辑
+                                      </Text>
+                                    </View>
+                                    <View
+                                      testID="doc-note-open-knowledge-btn"
+                                      onPress={() =>
+                                        void openHighlightFromCommand(`docnote:${art().id}`)
+                                      }
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-accent active:opacity-75"
+                                    >
+                                      <Ico icon={BookMarked} size={11} class={SIP_ACCENT.text} />
+                                      <Text class={SIP_ACCENT.text} style={{ fontSize: metaFs() }}>
+                                        在知识本查看
+                                      </Text>
+                                    </View>
+                                  </View>
+                                  <View
+                                    onPress={() => {
+                                      void Clipboard.write({ text: savedNote() });
+                                      notify("已复制笔记");
+                                    }}
+                                    role="button"
+                                    accessibilityLabel="复制整篇笔记"
+                                    tooltip={<SipTooltip label="复制 Markdown 笔记" />}
+                                    style={{ cursor: "pointer" }}
+                                    class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
+                                  >
+                                    <Ico icon={Copy} size={12} class="text-muted-foreground" />
+                                  </View>
+                                </View>
+                              </View>
+                            </If>
+
+                            {/* Lazy-User Tag Picker Popup (Picker-First) */}
+                            <If when={tagPickerOpen()}>
+                              <Popup
+                                anchor={tagPickerAnchor}
+                                close={() => tagPickerOpen.set(false)}
+                              >
+                                <View
+                                  testID="tag-picker-popup"
+                                  class="rounded-xl border border-border bg-card p-3 gap-2.5 shadow-lg"
+                                  style={{ width: 264 }}
+                                >
+                                  <View class="rounded-lg border border-border bg-background px-2.5 py-1.5">
+                                    <Input
+                                      value={tagQuery()}
+                                      autoFocus
+                                      placeholder="搜索已有标签或回车新建…"
+                                      onChange={(e) => tagQuery.set(e.value)}
+                                      onSubmit={async () => {
+                                        const clean = tagQuery().trim().replace(/^#/, "");
+                                        if (!clean) return;
+                                        tagQuery.set("");
+                                        await toggleArticleTag(
+                                          art().id,
+                                          art().labels ?? [],
+                                          clean
+                                        );
+                                      }}
+                                      class="text-[12px] text-foreground"
+                                    />
+                                  </View>
+
+                                  <If when={!tagQuery().trim() && suggestedTags().length > 0}>
+                                    <View class="gap-1.5">
+                                      <Text class="text-[10.5px] font-medium text-muted-foreground">
+                                        推荐标签
+                                      </Text>
+                                      <View class="flex-row flex-wrap gap-1.5">
+                                        <Each of={suggestedTags()}>
+                                          {(tg) => (
+                                            <View
+                                              onPress={() =>
+                                                void toggleArticleTag(
+                                                  art().id,
+                                                  art().labels ?? [],
+                                                  tg()
+                                                )
+                                              }
+                                              role="button"
+                                              style={{ cursor: "pointer" }}
+                                              class="flex-row items-center gap-1 rounded-md bg-sip-dot/12 px-2 py-1 hover:bg-sip-dot/20 active:opacity-75"
+                                            >
+                                              <Ico icon={Plus} size={10} class={SIP_ACCENT.text} />
+                                              <Text class={`text-[11.5px] font-medium ${SIP_ACCENT.text}`}>
+                                                {tg()}
+                                              </Text>
+                                            </View>
+                                          )}
+                                        </Each>
+                                      </View>
+                                    </View>
+                                  </If>
+
+                                  <If when={filteredTags().length > 0}>
+                                    <View class="gap-1.5">
+                                      <Text class="text-[10.5px] font-medium text-muted-foreground">
+                                        {tagQuery().trim() ? "匹配标签" : "常用已有标签"}
+                                      </Text>
+                                      <View class="flex-row flex-wrap gap-1.5">
+                                        <Each of={filteredTags()}>
+                                          {(tg) => {
+                                            const active = () =>
+                                              (art().labels ?? []).some(
+                                                (x) => x.toLowerCase() === tg().toLowerCase()
+                                              );
+                                            return (
+                                              <View
+                                                onPress={() =>
+                                                  void toggleArticleTag(
+                                                    art().id,
+                                                    art().labels ?? [],
+                                                    tg()
+                                                  )
+                                                }
+                                                role="button"
+                                                style={{ cursor: "pointer" }}
+                                                class={
+                                                  active()
+                                                    ? "flex-row items-center gap-1 rounded-md bg-foreground/10 px-2 py-1 active:opacity-75"
+                                                    : "flex-row items-center gap-1 rounded-md bg-secondary px-2 py-1 hover:bg-muted active:opacity-75"
+                                                }
+                                              >
+                                                <Text class="text-[11.5px] text-foreground">
+                                                  #{tg()}
+                                                </Text>
+                                                <If when={active()}>
+                                                  <Ico
+                                                    icon={Check}
+                                                    size={10}
+                                                    class={SIP_ACCENT.text}
+                                                  />
+                                                </If>
+                                              </View>
+                                            );
+                                          }}
+                                        </Each>
+                                      </View>
+                                    </View>
+                                  </If>
+
+                                  <If when={Boolean(tagQuery().trim()) && !exactTagExists()}>
+                                    <View
+                                      onPress={async () => {
+                                        const clean = tagQuery().trim().replace(/^#/, "");
+                                        if (!clean) return;
+                                        tagQuery.set("");
+                                        await toggleArticleTag(
+                                          art().id,
+                                          art().labels ?? [],
+                                          clean
+                                        );
+                                      }}
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="flex-row items-center gap-1.5 rounded-lg bg-secondary px-2.5 py-1.5 hover:bg-muted active:opacity-75"
+                                    >
+                                      <Ico icon={Plus} size={11.5} class={SIP_ACCENT.text} />
+                                      <Text class="text-[12px] text-foreground">
+                                        新建标签「{tagQuery().trim().replace(/^#/, "")}」
+                                      </Text>
+                                    </View>
+                                  </If>
+
+                                  <If
+                                    when={
+                                      !tagQuery().trim() &&
+                                      suggestedTags().length === 0 &&
+                                      filteredTags().length === 0
+                                    }
+                                  >
+                                    <Text class="text-[11.5px] text-muted-foreground">
+                                      输入关键词回车即可创建第一个标签
+                                    </Text>
+                                  </If>
+                                </View>
+                              </Popup>
+                            </If>
+                          </View>
+                        );
+                      }}
+                    </If>
+
+                    <If
+                      when={articleHighlights().length > 0}
+                      else={
+                        <Text
+                          class="text-muted-foreground"
+                          style={{
+                            fontSize: Math.max(12, panelFs() - 1),
+                            lineHeight: Math.round(Math.max(12, panelFs() - 1) * 1.55),
+                          }}
+                        >
+                          在左侧正文划选任意句子，点击色点即可原地高亮并自动同步到这里。
+                        </Text>
+                      }
+                    >
+                      <Each of={articleHighlights()}>
+                        {(h) => {
+                          const col = () => parseHighlightColor(h().color, h().note || "");
+                          const cleanNote = () => stripHighlightColorTag(h().note || "");
+                          const isEditing = () => editingHighlightId() === h().id;
+                          return (
+                            <View class="rounded-xl border border-border bg-card p-3.5 gap-2.5">
+                              <View class={`rounded-lg px-3 py-2 ${col().cardClass}`}>
+                                <Text
+                                  class="text-foreground"
+                                  style={{
+                                    fontSize: panelFs(),
+                                    lineHeight: panelLh(),
+                                    fontFamily: panelFont(),
+                                  }}
+                                >
+                                  {h().quoteOrig}
                                 </Text>
                               </View>
-                              <View
-                                onPress={() => void deleteHighlightById(h().id)}
-                                role="button"
-                                style={{ cursor: "pointer" }}
-                                class="p-1 rounded hover:bg-[#FEE2E2] dark:hover:bg-[#3B1818] active:opacity-75"
+
+                              {/* Readwise / Matter inline marginalia editor */}
+                              <If
+                                when={isEditing()}
+                                else={
+                                  <If when={cleanNote() !== ""}>
+                                    <View
+                                      onPress={() => {
+                                        editingHighlightDraft.set(cleanNote());
+                                        editingHighlightId.set(h().id);
+                                      }}
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="rounded-lg bg-secondary/75 px-3 py-2 hover:bg-secondary active:opacity-80"
+                                    >
+                                      <Text
+                                        class="text-foreground/90"
+                                        style={{
+                                          fontSize: Math.max(12, panelFs() - 1),
+                                          lineHeight: Math.round(Math.max(12, panelFs() - 1) * 1.52),
+                                        }}
+                                      >
+                                        {cleanNote()}
+                                      </Text>
+                                    </View>
+                                  </If>
+                                }
                               >
-                                <Ico icon={Trash2} size={11} class="text-muted-foreground" />
+                                <View class="rounded-lg border border-sip-dot/50 bg-background px-2.5 py-2 gap-2">
+                                  <Input
+                                    value={editingHighlightDraft()}
+                                    multiline
+                                    autoFocus
+                                    placeholder="写下你对这句话的想法…"
+                                    onChange={(e) => editingHighlightDraft.set(e.value)}
+                                    style={{
+                                      minHeight: 48,
+                                      fontSize: Math.max(12, panelFs() - 1),
+                                      lineHeight: Math.round(Math.max(12, panelFs() - 1) * 1.52),
+                                    }}
+                                    class="text-foreground"
+                                  />
+                                  <View class="flex-row items-center justify-end gap-1.5">
+                                    <View
+                                      onPress={() => editingHighlightId.set(null)}
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="rounded-md px-2 py-0.5 hover:bg-accent active:opacity-75"
+                                    >
+                                      <Text class="text-muted-foreground" style={{ fontSize: metaFs() }}>
+                                        取消
+                                      </Text>
+                                    </View>
+                                    <SipButton
+                                      label="完成"
+                                      loadingLabel="保存中…"
+                                      loading={() => savingHighlightNoteId() === h().id}
+                                      variant="primary"
+                                      size="xs"
+                                      onPress={async () => {
+                                        savingHighlightNoteId.set(h().id);
+                                        try {
+                                          const ok = await updateHighlightNoteById(
+                                            h().id,
+                                            editingHighlightDraft()
+                                          );
+                                          if (ok) editingHighlightId.set(null);
+                                        } finally {
+                                          savingHighlightNoteId.set(null);
+                                        }
+                                      }}
+                                    />
+                                  </View>
+                                </View>
+                              </If>
+
+                              <View class="flex-row items-center justify-between pt-0.5">
+                                <View class="flex-row items-center gap-1.5">
+                                  <View
+                                    style={{
+                                      width: 8,
+                                      height: 8,
+                                      borderRadius: 4,
+                                      backgroundColor: col().dot,
+                                    }}
+                                  />
+                                  <Text class="text-muted-foreground" style={{ fontSize: metaFs() }}>
+                                    {col().label}
+                                  </Text>
+                                </View>
+                                <View class="flex-row items-center gap-1">
+                                  <If when={!isEditing()}>
+                                    <View
+                                      onPress={() => {
+                                        editingHighlightDraft.set(cleanNote());
+                                        editingHighlightId.set(h().id);
+                                      }}
+                                      role="button"
+                                      style={{ cursor: "pointer" }}
+                                      class="flex-row items-center gap-1 rounded px-2 py-0.5 hover:bg-accent active:opacity-75"
+                                    >
+                                      <Ico icon={PenLine} size={11} class="text-muted-foreground" />
+                                      <Text class="text-muted-foreground" style={{ fontSize: metaFs() }}>
+                                        {cleanNote() ? "改想法" : "写想法"}
+                                      </Text>
+                                    </View>
+                                  </If>
+                                  <View
+                                    onPress={() =>
+                                      openPosterForQuote({
+                                        quoteOrig: h().quoteOrig,
+                                        quoteZh: h().quoteZh,
+                                        showTitle: h().sourceAuthor,
+                                        episodeTitle: h().sourceTitle,
+                                        timeLabel: h().timeLabel,
+                                        shareUrl: h().sourceUrl,
+                                      })
+                                    }
+                                    role="button"
+                                    style={{ cursor: "pointer" }}
+                                    class="flex-row items-center gap-1 rounded px-2 py-0.5 hover:bg-accent active:opacity-75"
+                                  >
+                                    <Ico icon={ImageIcon} size={11} class={SIP_ACCENT.text} />
+                                    <Text class="text-sip-accent" style={{ fontSize: metaFs() }}>
+                                      做海报
+                                    </Text>
+                                  </View>
+                                  <View
+                                    onPress={() => void deleteHighlightById(h().id)}
+                                    role="button"
+                                    style={{ cursor: "pointer" }}
+                                    class="p-1 rounded hover:bg-[#FEE2E2] dark:hover:bg-[#3B1818] active:opacity-75"
+                                  >
+                                    <Ico icon={Trash2} size={11.5} class="text-muted-foreground" />
+                                  </View>
+                                </View>
                               </View>
                             </View>
+                          );
+                        }}
+                      </Each>
+                    </If>
+
+                    {/* Ambient Connections: Active Recall ("记忆闪电") */}
+                    <AmbientRecallSection
+                      connections={ambientConnections}
+                      onOpenSource={openAmbientSource}
+                      onCompareWithAi={compareAmbientWithAi}
+                      onCopied={() => notify("已带出处复制历史笔记")}
+                      fontSize={panelFs}
+                      fontFamily={panelFont}
+                    />
+
+                    <If
+                      when={noteComposerOpen()}
+                      else={
+                        <View
+                          onPress={() => noteComposerOpen.set(true)}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="flex-row items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#D5D1C7] dark:border-[#33312C] py-2.5 hover:bg-muted/60 active:bg-muted"
+                        >
+                          <Ico icon={Plus} size={13} class="text-muted-foreground" />
+                          <Text class="text-muted-foreground" style={{ fontSize: Math.max(12, panelFs() - 1) }}>
+                            记录新摘录
+                          </Text>
+                        </View>
+                      }
+                    >
+                      <View class="rounded-xl border border-border bg-card p-3 gap-2">
+                        <View class="rounded-lg border border-border bg-background px-2.5 py-1.5">
+                          <Input
+                            value={quoteInput()}
+                            multiline
+                            autoFocus
+                            placeholder="粘贴你划选的关键段落…"
+                            onChange={(e) => quoteInput.set(e.value)}
+                            style={{ height: 68, fontSize: panelFs() }}
+                            class="text-foreground"
+                          />
+                        </View>
+                        <View class="rounded-lg border border-border bg-background px-2.5 py-1.5">
+                          <Input
+                            value={noteInput()}
+                            placeholder="写一句思考批注（可选）…"
+                            onChange={(e) => noteInput.set(e.value)}
+                            style={{ fontSize: Math.max(12, panelFs() - 1) }}
+                            class="text-foreground"
+                          />
+                        </View>
+                        <View class="flex-row justify-end gap-2">
+                          <View
+                            onPress={() => noteComposerOpen.set(false)}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="rounded-md px-2.5 py-1 hover:bg-accent"
+                          >
+                            <Text class="text-[11px] text-muted-foreground">取消</Text>
+                          </View>
+                          <View
+                            onPress={() => void handleSaveArticleHighlight()}
+                            role="button"
+                            style={{ cursor: "pointer" }}
+                            class="rounded-md bg-primary px-3 py-1 hover:opacity-90"
+                          >
+                            <Text class="text-[11px] font-medium text-primary-foreground">
+                              存入知识本
+                            </Text>
                           </View>
                         </View>
-                      );
-                    }}
-                  </Each>
-                </If>
-
-                {/* Ambient Connections: Active Recall ("记忆闪电") */}
-                <AmbientRecallSection
-                  connections={ambientConnections}
-                  onOpenSource={openAmbientSource}
-                  onCompareWithAi={compareAmbientWithAi}
-                  onCopied={() => notify("已带出处复制历史摘录")}
-                />
-
-                <If
-                  when={noteComposerOpen()}
-                  else={
-                    <View
-                      onPress={() => noteComposerOpen.set(true)}
-                      role="button"
-                      class="flex-row items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#D5D1C7] dark:border-[#33312C] py-2.5 active:bg-muted"
-                    >
-                      <Ico icon={Plus} size={13} class="text-muted-foreground" />
-                      <Text class="text-[12px] text-muted-foreground">记录新摘录</Text>
-                    </View>
-                  }
-                >
-                  <View class="rounded-xl border border-border bg-card p-3 gap-2">
-                    <View class="rounded-lg border border-border bg-background px-2.5 py-1.5">
-                      <Input
-                        value={quoteInput()}
-                        multiline
-                        autoFocus
-                        placeholder="粘贴你划选的金句或关键段落…"
-                        onChange={(e) => quoteInput.set(e.value)}
-                        style={{ height: 68 }}
-                        class="text-[12px] text-foreground"
-                      />
-                    </View>
-                    <View class="rounded-lg border border-border bg-background px-2.5 py-1.5">
-                      <Input
-                        value={noteInput()}
-                        placeholder="写一句思考批注（可选）…"
-                        onChange={(e) => noteInput.set(e.value)}
-                        class="text-[12px] text-foreground"
-                      />
-                    </View>
-                    <View class="flex-row justify-end gap-2">
-                      <View
-                        onPress={() => noteComposerOpen.set(false)}
-                        role="button"
-                        class="rounded-md px-2.5 py-1"
-                      >
-                        <Text class="text-[11px] text-muted-foreground">取消</Text>
                       </View>
-                      <View
-                        onPress={() => void handleSaveArticleHighlight()}
-                        role="button"
-                        class="rounded-md bg-primary px-3 py-1"
-                      >
-                        <Text class="text-[11px] font-medium text-primary-foreground">
-                          存入笔记库
-                        </Text>
-                      </View>
-                    </View>
-                  </View>
-                </If>
-              </Scroll>
+                    </If>
+                  </Scroll>
+                );
+              })()}
             </If>
           </View>
         </If>

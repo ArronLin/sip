@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on tokio::net::TcpListener, tokio::io, serde_json, state::SipState, capabilities, book_db::sha256_bytes, diagnostics::SipErrorCode, x_bookmarks, x_sync_sources
- * [OUTPUT]: exports embedded local MCP (Model Context Protocol 2025-03-26 JSON-RPC 2.0 Streamable HTTP) server on 127.0.0.1:41937 backed by the unified capability registry, persistent read/write token separation, plus Bearer-authenticated local X Bookmarks sync endpoints (`/api/x-bookmarks/`) for Qiaomu Clipper
+ * [OUTPUT]: exports embedded local MCP (Model Context Protocol 2025-03-26 JSON-RPC 2.0 Streamable HTTP) server on 127.0.0.1:41937 backed by the unified capability registry, persistent read/write token separation, plus Bearer-authenticated local X Bookmarks sync (`/api/x-bookmarks/`) and Web Clipper ingestion (`/api/clip/`) endpoints for Qiaomu Clipper
  * [POS]: Local AI Agent brain gateway and Clipper/CLI ingestion HTTP server turning Sip's SQLite library into a zero-latency hub
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -18,6 +18,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const PREFERRED_MCP_PORT: u16 = 41937;
+const OFFICIAL_QIAOMU_CLIPPER_ORIGIN: &str = "chrome-extension://jniolfihillilkoajpnonlbkhfkiicoo";
+
+fn is_official_clipper_autopair(origin: &str, clipper_hdr: &str) -> bool {
+    origin.trim() == OFFICIAL_QIAOMU_CLIPPER_ORIGIN && clipper_hdr.trim() == "1"
+}
 
 #[derive(Clone, Debug)]
 pub struct McpServerInfo {
@@ -303,7 +308,7 @@ async fn write_json_response(
 ) -> Result<()> {
     let out = serde_json::to_string(payload)?;
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Qiaomu-Clipper\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
         out.len()
     );
     stream.write_all(resp.as_bytes()).await?;
@@ -383,12 +388,15 @@ async fn handle_mcp_conn(
 
     let mut auth_header = "";
     let mut req_origin = "";
+    let mut clipper_hdr = "";
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("authorization") {
                 auth_header = v.trim();
             } else if k.eq_ignore_ascii_case("origin") {
                 req_origin = v.trim();
+            } else if k.eq_ignore_ascii_case("x-qiaomu-clipper") {
+                clipper_hdr = v.trim();
             }
         }
     }
@@ -396,7 +404,7 @@ async fn handle_mcp_conn(
 
     if method == "OPTIONS" {
         let resp = format!(
-            "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Max-Age: 600\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {cors_origin}\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Qiaomu-Clipper\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Max-Age: 600\r\nConnection: close\r\n\r\n"
         );
         stream.write_all(resp.as_bytes()).await?;
         return Ok(());
@@ -410,6 +418,41 @@ async fn handle_mcp_conn(
             "200 OK",
             cors_origin,
             &json!({ "ok": true, "server": "sip-mcp" }),
+        )
+        .await?;
+        return Ok(());
+    }
+
+    // Zero-copy auto-pairing strictly allowlisted to the official Qiaomu Clipper Chrome extension ID.
+    if method == "POST" && path_only == "/api/clip/auto-pair" {
+        if !is_official_clipper_autopair(req_origin, clipper_hdr) {
+            write_json_response(
+                &mut stream,
+                "403 Forbidden",
+                "http://127.0.0.1",
+                &json!({
+                    "ok": false,
+                    "error": "Forbidden: auto-pair is restricted to official Qiaomu Clipper"
+                }),
+            )
+            .await?;
+            return Ok(());
+        }
+        let (_clip_dir, clip_name) = crate::web_clipper::clip_folder_display_name(&state);
+        let port = get_mcp_info().map(|i| i.port).unwrap_or(PREFERRED_MCP_PORT);
+        write_json_response(
+            &mut stream,
+            "200 OK",
+            OFFICIAL_QIAOMU_CLIPPER_ORIGIN,
+            &json!({
+                "ok": true,
+                "app": "Sip",
+                "url": format!("http://127.0.0.1:{port}"),
+                "token": write_token,
+                "protocolVersion": 1,
+                "supportsClip": true,
+                "clipFolderName": clip_name,
+            }),
         )
         .await?;
         return Ok(());
@@ -443,7 +486,9 @@ async fn handle_mcp_conn(
         return Ok(());
     }
 
-    if path_only.starts_with("/api/x-bookmarks/") && scope != McpAuthScope::ReadWrite {
+    if (path_only.starts_with("/api/x-bookmarks/") || path_only.starts_with("/api/clip/"))
+        && scope != McpAuthScope::ReadWrite
+    {
         write_json_response(
             &mut stream,
             "403 Forbidden",
@@ -457,13 +502,49 @@ async fn handle_mcp_conn(
         return Ok(());
     }
 
+    // ── Local Web Clipper Ingestion Gateway (for Qiaomu Clipper Chrome extension) ──
+    if method == "GET" && path_only == "/api/clip/handshake" {
+        let (clip_dir, clip_name) = crate::web_clipper::clip_folder_display_name(&state);
+        write_json_response(
+            &mut stream,
+            "200 OK",
+            cors_origin,
+            &json!({
+                "ok": true,
+                "app": "Sip",
+                "protocolVersion": 1,
+                "supportsClip": true,
+                "clipFolderName": clip_name,
+                "clipFolderPath": clip_dir.to_string_lossy(),
+            }),
+        )
+        .await?;
+        return Ok(());
+    }
+
+    if method == "POST" && path_only == "/api/clip/ingest" {
+        let body_bytes = &buf[he..buf.len().min(he + content_len)];
+        let (status, reply) = match serde_json::from_slice::<Value>(body_bytes) {
+            Ok(v) => match crate::web_clipper::ingest_clipped_document(&state, &v).await {
+                Ok(res) => ("200 OK", res),
+                Err(e) => ("400 Bad Request", json!({ "ok": false, "error": e.to_string() })),
+            },
+            Err(e) => ("400 Bad Request", json!({ "ok": false, "error": format!("JSON 解析失败：{e}") })),
+        };
+        write_json_response(&mut stream, status, cors_origin, &reply).await?;
+        return Ok(());
+    }
+
     // ── Local X Bookmarks Sync Gateway (for Qiaomu Clipper / local scripts) ──
     if method == "GET" && path_only == "/api/x-bookmarks/handshake" {
+        let (_clip_dir, clip_name) = crate::web_clipper::clip_folder_display_name(&state);
         let reply = match crate::x_bookmarks::get_extension_sync_state(&state, None) {
             Ok(st) => json!({
                 "ok": true,
                 "app": "Sip",
                 "protocolVersion": 1,
+                "supportsClip": true,
+                "clipFolderName": clip_name,
                 "total": st["total"],
                 "pendingUnbookmarksCount": st["pendingUnbookmarks"].as_array().map(|a| a.len()).unwrap_or(0),
                 "allowRemoteUnbookmark": st["allowRemoteUnbookmark"],
@@ -589,4 +670,35 @@ fn auth_scope_separates_read_and_write_tokens() {
         resolve_auth_scope("Bearer wrong", "", "rw_tok", "ro_tok", "leg_tok"),
         None
     );
+}
+
+#[test]
+fn clip_endpoints_require_write_scope() {
+    let requires_write = |path: &str| {
+        path.starts_with("/api/x-bookmarks/") || path.starts_with("/api/clip/")
+    };
+    assert!(requires_write("/api/clip/handshake"));
+    assert!(requires_write("/api/clip/ingest"));
+    assert!(requires_write("/api/x-bookmarks/ingest"));
+    assert!(!requires_write("/health"));
+}
+
+#[test]
+fn auto_pair_allows_only_official_clipper_origin() {
+    assert!(is_official_clipper_autopair(
+        "chrome-extension://jniolfihillilkoajpnonlbkhfkiicoo",
+        "1"
+    ));
+    assert!(!is_official_clipper_autopair(
+        "chrome-extension://jniolfihillilkoajpnonlbkhfkiicoo",
+        ""
+    ));
+    assert!(!is_official_clipper_autopair(
+        "https://evil.example.com",
+        "1"
+    ));
+    assert!(!is_official_clipper_autopair(
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1"
+    ));
 }

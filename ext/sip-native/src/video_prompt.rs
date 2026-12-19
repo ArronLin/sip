@@ -1,16 +1,14 @@
 /**
- * [INPUT]: depends on crate::video_stage_runtime, serde, serde_json
- * [OUTPUT]: exports VideoSubBeat, VideoScene, VideoDirectorPlan, VideoAssetMeta, VideoStyleRecord, compute_hero_poster_time_sec, resolve_scene_pause_sec, compute_scene_sub_beats, build_director_prompts, build_stage_prompts, build_stage_repair_prompts, build_stage_restyle_prompts, build_stage_refine_prompts, build_vlm_critique_prompt, extract_json_object, extract_html_document, and re-exports wrap_stage_html_with_runtime & build_fallback_stage_html
- * [POS]: Astra 6.3 + HyperFrames creative director prompt engineering, 6 curated editorial palettes, narrative archetype diversity, and self-healing repair prompts for ext/sip-native/src/video_gen.rs
+ * [INPUT]: serde 读写分镜。video_stage_runtime 封装离线舞台。
+ * [OUTPUT]: 定义素材、分镜和时序。生成导演创意指引及舞台修订提示。
+ * [POS]: 两种渲染器共用导演方案。单镜 design 可覆盖全片 colorScript。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-pub use crate::video_stage_runtime::{
-    build_fallback_stage_html, wrap_stage_html_with_runtime,
-};
+pub use crate::video_stage_runtime::{build_fallback_stage_html, wrap_stage_html_with_runtime};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoAssetMeta {
     pub id: String,
@@ -19,9 +17,13 @@ pub struct VideoAssetMeta {
     pub height: u32,
     pub orientation: String,
     pub caption: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoSubBeat {
     #[serde(default)]
@@ -32,9 +34,24 @@ pub struct VideoSubBeat {
     pub at_sec: f64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoScene {
+    #[serde(default)]
+    pub shot: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub values: Vec<f64>,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub art: Value,
+    #[serde(default)]
+    pub design: Value,
+    #[serde(default)]
+    pub sources: Vec<String>,
+
     pub id: String,
     #[serde(default)]
     pub headline: String,
@@ -68,15 +85,60 @@ pub struct VideoScene {
     pub start_sec: f64,
     #[serde(default)]
     pub end_sec: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_credit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_label: Option<String>,
+}
+
+impl VideoScene {
+    // 不同模型会把矢量图放在镜头下或设计对象里。先归一再执行，兼容旧分镜。
+    pub fn normalize_art(&mut self) {
+        let nested = self
+            .design
+            .as_object_mut()
+            .and_then(|obj| obj.remove("art"));
+        if self.art.as_array().is_none_or(Vec::is_empty) {
+            if let Some(v) = nested.filter(Value::is_array) {
+                self.art = v;
+            }
+        }
+        if let Some(shapes) = self.art.as_array_mut() {
+            shapes.truncate(32);
+        }
+    }
+    pub fn resolve_design(&mut self, script: &Value) {
+        self.normalize_art();
+        let Some(colors) = script.as_object() else {
+            return;
+        };
+        if !self.design.is_object() {
+            self.design = serde_json::json!({});
+        }
+        for k in ["bg", "fg", "accent", "second", "finish", "font"] {
+            if self.design[k].is_null() && colors.get(k).is_some_and(Value::is_string) {
+                self.design[k] = colors[k].clone();
+            }
+        }
+    }
 }
 
 fn default_est_sec() -> f64 {
     6.0
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoDirectorPlan {
+    #[serde(default)]
+    pub insight: String,
+    #[serde(default)]
+    pub concepts: Vec<String>,
+    #[serde(default)]
+    pub social: Value,
+
     pub title: String,
     #[serde(default)]
     pub archetype: String,
@@ -85,6 +147,8 @@ pub struct VideoDirectorPlan {
     #[serde(default)]
     pub color_mood: String,
     #[serde(default)]
+    pub color_script: Value,
+    #[serde(default)]
     pub layout_metaphor: String,
     #[serde(default)]
     pub visual_direction: String,
@@ -92,10 +156,12 @@ pub struct VideoDirectorPlan {
     pub hero_scene_id: String,
     #[serde(default)]
     pub audio_mood: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_tag: Option<String>,
     pub scenes: Vec<VideoScene>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoStyleRecord {
     pub id: String,
@@ -120,9 +186,7 @@ pub fn compute_hero_poster_time_sec(plan: &VideoDirectorPlan, total_duration: f6
     .or_else(|| plan.scenes.first());
 
     let raw = match chosen {
-        Some(s) if s.end_sec > s.start_sec + 0.4 => {
-            s.start_sec + (s.end_sec - s.start_sec) * 0.55
-        }
+        Some(s) if s.end_sec > s.start_sec + 0.4 => s.start_sec + (s.end_sec - s.start_sec) * 0.55,
         _ => total_duration * 0.22,
     };
     raw.clamp(0.4, (total_duration - 0.25).max(0.4))
@@ -154,11 +218,7 @@ pub fn compute_scene_sub_beats(scenes: &mut [VideoScene]) {
         let beat_count = scene.beats.len();
 
         for (i, beat) in scene.beats.iter_mut().enumerate() {
-            let clean_phrase: String = beat
-                .phrase
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
+            let clean_phrase: String = beat.phrase.chars().filter(|c| !c.is_whitespace()).collect();
             let ratio = if !clean_phrase.is_empty() {
                 if let Some(byte_pos) = clean_narration.find(&clean_phrase) {
                     let char_idx = clean_narration[..byte_pos].chars().count();
@@ -175,62 +235,12 @@ pub fn compute_scene_sub_beats(scenes: &mut [VideoScene]) {
     }
 }
 
-fn describe_duration_pacing(target_secs: u32) -> (String, String, f64) {
-    if target_secs == 0 {
-        return (
-            "不限定固定时长，由你根据原文的信息密度与故事弧线自由决定最舒服的片长与分镜数（精炼内容自然 25–45 秒、深度长文自然 60–110 秒，通常 4–10 个分镜；讲透核心洞见即自然收尾，绝不为凑时长注水，也不为压缩砍掉精彩细节）".to_string(),
-            "自然口语解说词（按这一镜需要讲清的事实/案例自由控制长度，不必拘泥字数，与 estSec 匹配）".to_string(),
-            7.5,
-        );
-    }
-
-    let (scene_min, scene_max) = match target_secs {
-        0..=35 => (4u32, 5u32),
-        36..=55 => (5, 7),
-        56..=85 => (7, 9),
-        _ => (8, 11),
-    };
-    let avg_scenes = (scene_min + scene_max) as f64 / 2.0;
-    let avg_sec = (target_secs as f64 / avg_scenes).clamp(5.0, 11.5);
-    let total_min_chars = ((target_secs as f64) * 3.8).round() as u32;
-    let total_max_chars = ((target_secs as f64) * 4.7).round() as u32;
-    let per_min_chars = ((total_min_chars as f64) / (scene_max as f64)).round().max(18.0) as u32;
-    let per_max_chars = ((total_max_chars as f64) / (scene_min as f64)).round().max(32.0) as u32;
-    let depth_note = if target_secs >= 65 {
-        "这是深度拆解档位：请充分展开原文的因果机制、关键数据、具体案例与反直觉细节，不要草草几句带过"
-    } else if target_secs <= 35 {
-        "这是快节奏速览档位：请直击最锋利的一个核心洞见，删繁就简、干脆利落"
-    } else {
-        "这是精讲档位：兼顾节奏紧凑与逻辑完整，讲清“是什么—为什么—意味着什么”"
-    };
-
-    let task_desc = format!(
-        "约 {target_secs} 秒的短视频（参考 {scene_min}–{scene_max} 个分镜，全片旁白参考总字数约 {total_min_chars}–{total_max_chars} 字；{depth_note}。注：时长按配音自然展开，若原文素材本身很精炼，讲透即可收尾，不必强行注水）"
-    );
-    let narration_hint = format!(
-        "口语解说词（本档位每镜参考约 {per_min_chars}–{per_max_chars} 字，匹配 estSec 时长）"
-    );
-    let sample_est = (avg_sec * 10.0).round() / 10.0;
-    (task_desc, narration_hint, sample_est)
-}
-
-pub fn build_director_prompts(
+pub fn build_director_guidance(
     content_kind: &str,
     aspect_ratio: &str,
-    target_secs: u32,
-    bilingual: bool,
-    secondary_lang: &str,
     creative_hint: &str,
     recent_styles: &[VideoStyleRecord],
-    allow_key_art: bool,
-) -> (String, String) {
-    let (duration_task_desc, narration_hint, sample_est_sec) = describe_duration_pacing(target_secs);
-    let key_art_rule = if allow_key_art {
-        "5. 原创主视觉插画（可选，最多 1–2 镜，优先封面镜 `heroSceneId`）：当原文缺配图或需要强烈视觉隐喻时，可在 `visualPrompt` 写一句精准英文插画提示词（明确艺术风格、构图主体与配色氛围，禁止画面里出现文字）；其余镜留空 `\"\"`。"
-    } else {
-        "5. `visualPrompt` 全部留空 `\"\"`。"
-    };
-
+) -> String {
     let avoid_block = if recent_styles.is_empty() {
         String::from("暂无历史记录，请大胆创造一个眼前一亮的视觉隐喻与叙事节奏。")
     } else {
@@ -245,78 +255,30 @@ pub fn build_director_prompts(
             })
             .collect();
         format!(
-            "最近已用过的创意结构（本次必须刻意避开相同的叙事原型、色板情绪和构图隐喻，给出耳目一新的设计）：\n{}",
+            "最近已用过的创意结构（用于参考，可延续好设计，优先探索新方向）：\n{}",
             lines.join("\n")
         )
     };
 
     let hint_block = if creative_hint.trim().is_empty() || creative_hint.trim() == "auto" {
-        String::from("用户未限定风格：请你根据内容本身的特质，自由选择最打动人的叙事结构和视觉语言。")
+        String::from(
+            "用户未限定风格：请你根据内容本身的特质，自由选择最打动人的叙事结构和视觉语言。",
+        )
     } else {
         format!("用户本次特别期待的创意方向：{}", creative_hint.trim())
     };
 
-    let bilingual_rule = if bilingual {
-        format!(
-            "subtitlePrimary 为简练有力的中文单句字幕（每句 <= 22 字），subtitleSecondary 为地道自然的 {} 翻译字幕。",
-            if secondary_lang.trim().is_empty() { "English" } else { secondary_lang.trim() }
-        )
+    let briefing_block = if content_kind == "daily_briefing" {
+        "\n\n【今日细品 · 期刊编辑部特别要求】\n\
+        - 开场（Cold Open 0–2.5s）必须紧扣本期总标题/副标题的共同张力切入，禁止念“大家好欢迎收看今日新闻/第一条/第二条”等机械报菜名。\n\
+        - 交替使用实拍新闻画框镜（`photo`/`spotlight`）、高对比观点/数据动态板（`metric`/`bars`/`compare`/`quote`）与统一美术风格的原创概念插画镜，营造 Monocle / 精品电视杂志质感。\n\
+        - 每条新闻镜头必须填写准确的 `itemId`（与素材清单及原文条目 `itemId` 一致）和简短 `chapterLabel`（如“今日头条”、“深度 02”、“行业速览”）。\n\
+        - **严格图文隔离**：讲某条新闻时，`imageRefs` 只能引用同一 `itemId` 的真实素材，绝不可跨新闻混用图片！缺图条目请留空 `imageRefs` 并填风格统一的英文 `visualPrompt` 或设计信息图。"
     } else {
-        "subtitlePrimary 为简练有力的中文单句字幕（每句 <= 22 字），subtitleSecondary 留空字符串 \"\"。".to_string()
+        ""
     };
 
-    let system = format!(
-        r#"你是世界一流的知识短视频总导演与视觉艺术家（兼具 Kurzgesagt 的叙事魔力、Yukai Du 的插画审美、Ordinary Folk 的丝滑动效与 Vox 纪录片的锐利证据感）。
-
-【你的核心创作任务】
-把这篇内容变成一条让人看完忍不住想转发的{duration_task_desc}。具体怎么画、用什么色调、什么隐喻、什么镜头语言，**完全交给你根据题材自由发挥，做到你能力允许的最高艺术水准**：
-- **前 3 秒黄金钩子（铁律）**：第 1 镜禁止“今天我们来聊聊/本文将介绍/大家好”这类水词，必须直接抛出一个反直觉冲突、具象悬念问题或震撼对比数字抓住注意力；最后一镜回扣开场意象（Callback），让观众亲眼看到洞见如何改变了原本的认知。
-- 每一镜的视觉道具必须长在原文的真实事实、数字、金句或原图上，绝不敷衍成千篇一律的“要点123”PPT。
-- 选出全片最精彩、最能当封面的一镜填入 `heroSceneId`。
-- **节奏与呼吸感**：用 `pauseAfter` 控制句间气口（`tight` 0.12s 快切、`normal` 0.24s 自然呼吸、`dramatic` 0.48s 悬念/反转前黄金停顿）；用 `beats` 标出每镜 1–2 个必须声画精准卡点的关键词（如关键数字、转折词）和触发动效意图（如 `counter-pop` / `highlight` / `flip` / `zoom`）。
-- 声音克制：绝大多数分镜切换靠旁白呼吸自然过渡即可，`sfxCue` 默认留空 `""`；整片仅在真正的高潮或大反转处最多点缀 1–2 次（可选 `impact` / `highlight` / `chime` / `whoosh` / `pop`）。
-
-【唯一硬性契约（JSON 结构）】
-1. 若引用原文配图，请在 `imageRefs` 填入清单中的真实 id（如 `["img_1"]`），严禁编造。
-2. `narration` 须像聪明朋友聊天一样口语化、有呼吸感；{bilingual_rule}
-3. `palettePreset` 建议从 `warm-editorial` / `deep-indigo` / `swiss-kinetic` / `noir-cinema` / `ink-jade` / `precision-tech` 中选最贴合的一套，或自定义。
-4. 仅输出纯 JSON 对象：
-{key_art_rule}
-{{
-  "title": "吸睛但不标题党的视频标题（<=18字）",
-  "archetype": "本次独创的叙事风格名称",
-  "palettePreset": "warm-editorial | deep-indigo | swiss-kinetic | noir-cinema | ink-jade | precision-tech",
-  "colorMood": "你为本题材量身定制的色板与情绪氛围（不限风格，大胆审美）",
-  "layoutMetaphor": "你构思的独特视觉世界与镜头隐喻",
-  "visualDirection": "写给前端视觉工程师的艺术指导：构图纵深、画风质感、动效气质（60-140字）",
-  "heroSceneId": "最精彩、最适合当封面的分镜 id",
-  "audioMood": "warm-ambient | editorial-pulse | cinematic-deep | crisp-tech | none",
-  "scenes": [
-    {{
-      "id": "s1",
-      "headline": "画面核心大字（<=12字）",
-      "narration": "{narration_hint}",
-      "subtitlePrimary": "主字幕",
-      "subtitleSecondary": "副语言字幕或空字符串",
-      "visualBeat": "自由描述这一镜的画面构图、空间层次、定制插画/Canvas动效、原图运镜与转场创意",
-      "imageRefs": ["img_1"],
-      "transitionToNext": "自然衔接方式描述",
-      "sfxCue": "",
-      "pauseAfter": "normal",
-      "visualPrompt": "",
-      "beats": [{{"phrase": "旁白中的关键短语或数字", "cue": "counter-pop"}}],
-      "quoteExcerpt": "可选：想做微距纸面高亮的原文真实短句（无则留空）",
-      "highlightPhrase": "可选：荧光笔重点词（无则留空）",
-      "estSec": {sample_est_sec}
-    }}
-  ]
-}}"#
-    );
-
-    let guidance = format!(
-        "内容类型：{content_kind}\n目标画幅：{aspect_ratio}\n{hint_block}\n\n{avoid_block}"
-    );
-    (system, guidance)
+    format!("内容类型：{content_kind}\n目标画幅：{aspect_ratio}\n{hint_block}{briefing_block}\n\n{avoid_block}")
 }
 
 pub fn build_stage_prompts(
@@ -354,8 +316,10 @@ pub fn build_stage_prompts(
         "本片为无声模式，请让画面大字与视觉动效本身完整讲清故事。"
     };
 
+    let craft = crate::video_editor::CRAFT;
     let system = format!(
-        r#"你是顶级动态图形艺术家（对标 Kurzgesagt × Yukai Du × Ordinary Folk × Vox）与 HTML5/SVG/Canvas 创意工程师。
+        r#"{craft}
+你使用 HTML5/SVG/Canvas 实现导演选定的 visualDirection 与 colorScript。让相邻镜头有视觉联系，按内容选择切点。
 
 【目标】
 把导演方案实现为一个**令人惊艳、完全离线自包含、像素级精准的 HTML5 动画舞台**（用于 macOS 离屏逐帧渲染成 MP4）。
@@ -504,7 +468,14 @@ pub fn build_vlm_critique_prompt(
         .scenes
         .iter()
         .enumerate()
-        .map(|(i, s)| format!("#{} ({:.1}s): {}", i + 1, (s.start_sec + s.end_sec) * 0.5, s.headline))
+        .map(|(i, s)| {
+            format!(
+                "#{} ({:.1}s): {}",
+                i + 1,
+                (s.start_sec + s.end_sec) * 0.5,
+                s.headline
+            )
+        })
         .collect();
     format!(
         "你是严苛的动态视觉艺术总监，正在对一条 {width}×{height} 讲解视频的离屏渲染接触表（Contact Sheet，按 #1..#N 排列各分镜中点画面）做上线前质检。\n\
@@ -556,10 +527,18 @@ pub fn extract_html_document(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let candidate = if let Some(idx) = trimmed.find("```html") {
         let after = &trimmed[idx + 7..];
-        after.find("```").map(|end| &after[..end]).unwrap_or(after).trim()
+        after
+            .find("```")
+            .map(|end| &after[..end])
+            .unwrap_or(after)
+            .trim()
     } else if let Some(idx) = trimmed.find("```") {
         let after = &trimmed[idx + 3..];
-        after.find("```").map(|end| &after[..end]).unwrap_or(after).trim()
+        after
+            .find("```")
+            .map(|end| &after[..end])
+            .unwrap_or(after)
+            .trim()
     } else {
         trimmed
     };
@@ -587,24 +566,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_duration_prompt_does_not_force_fixed_seconds() {
-        let (sys, _) =
-            build_director_prompts("article", "9:16", 0, true, "English", "auto", &[], false);
-        assert!(sys.contains("不限定固定时长"));
-        assert!(sys.contains("绝不为凑时长注水"));
-        assert!(sys.contains("前 3 秒黄金钩子"));
-        assert!(!sys.contains("约15-40字"));
+    fn director_brief_preserves_style_and_language() {
+        let hint = build_director_guidance("article", "9:16", "火柴人，邻近色", &[]);
+        assert!(hint.contains("火柴人，邻近色"));
+        let auto = crate::video_editor::brief("English", "简体中文", "bold", true, true, 0, false);
+        assert!(
+            auto.contains("按信息密度自然收尾")
+                && auto.contains("主语言 English")
+                && auto.contains("colorScript")
+        );
+        assert!(!auto.contains("palettePreset"));
+        let deep = crate::video_editor::brief("简体中文", "English", "auto", true, true, 75, true);
+        assert!(deep.contains("约75秒") && deep.contains("300字") && deep.contains("visualPrompt"));
     }
 
     #[test]
-    fn deep_75s_prompt_scales_word_budget_without_15_40_cap() {
-        let (sys, _) =
-            build_director_prompts("article", "9:16", 75, true, "English", "auto", &[], true);
-        assert!(sys.contains("约 75 秒"));
-        assert!(sys.contains("深度拆解档位"));
-        assert!(sys.contains("285–353 字"));
-        assert!(sys.contains("visualPrompt"));
-        assert!(!sys.contains("约15-40字"));
+    fn inherits_direction_and_recovers_nested_art() {
+        let mut scene: VideoScene = serde_json::from_value(
+            serde_json::json!({"id":"a","design":{"bg":"#fafafa","art":[{"kind":"line"}]}}),
+        )
+        .unwrap();
+        scene.resolve_design(&serde_json::json!({"bg":"#000000","second":"#cccccc","finish":"flat","font":"hand","camera":"push"}));
+        assert_eq!(scene.design["bg"], "#fafafa");
+        assert_eq!(scene.design["second"], "#cccccc");
+        assert_eq!(scene.design["font"], "hand");
+        assert!(scene.design["camera"].is_null());
+        assert_eq!(scene.art[0]["kind"], "line");
+        assert!(scene.design["art"].is_null());
     }
 
     #[test]
@@ -635,6 +623,7 @@ mod tests {
             est_sec: 6.0,
             start_sec: 2.0,
             end_sec: 8.48,
+            ..Default::default()
         }];
         compute_scene_sub_beats(&mut scenes);
         let at = scenes[0].beats[0].at_sec;

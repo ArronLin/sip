@@ -1,5 +1,5 @@
 /**
- * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input/TextView from "nsh/base", sipApi, appStore, bookStore.bookNotes, fonts, ChatModelPicker, AiChatEmptyIntro, textHighlights, Icons, SipButton
+ * [INPUT]: videoSource 提供原文。useChatVideoGen 隔离单次联网与视频编辑。SIP_ACCENT 提供品牌橙。depends on nsh primitives, Input/TextView from "nsh/base", sipApi, appStore, bookStore.bookNotes, fonts, ChatModelPicker, AiChatEmptyIntro, textHighlights, Icons, SipButton
  * [OUTPUT]: exports BookReaderInspector 4-tab right reading companion (AI 伴读 with full Markdown TextView rendering + 20 custom prompts + slash menu + drafts + save-as-note | 目录与书签与书内搜索 | 本书笔记 | 遵循 `cardsProvider`/`defaultProvider` 场景路由的知识卡片)
  * [POS]: Right resizable inspector column paired with BookReaderWorkspace
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -41,8 +41,9 @@ import type {
 import { HIGHLIGHT_PALETTE, parseHighlightColor, stripHighlightColorTag } from "../utils/textHighlights";
 import { AiChatEmptyIntro, AiStreamCaret } from "./AiChatEmptyIntro";
 import { AiArtifactMessage } from "./AiArtifactCard";
+import { bookVideoSource } from "../utils/videoSource";
 import { useChatVideoGen } from "../utils/useChatVideoGen";
-import { detectVideoIntent, shouldSuggestVideoForAnswer } from "../utils/videoArtifacts";
+import { type VideoAction, detectVideoIntent, extractPublicTopicHint, shouldSuggestVideoForAnswer } from "../utils/videoArtifacts";
 import { VideoGenErrorCard, VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
 import {
   buildMindMapPrompt,
@@ -133,6 +134,7 @@ export interface BookReaderInspectorProps {
   onJumpTo: (opts: { cfi?: string; href?: string; page?: number; quote?: string; saveReturnPoint?: boolean }) => void;
   onBookmarksChanged: (list: BookBookmark[]) => void;
   onChatsChanged: (list: BookChatSession[]) => void;
+  onRequestVideoChapter: () => Promise<string>;
   onRequestChapterText: () => Promise<string>;
 }
 
@@ -202,7 +204,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   async function runBookVideoGen(
     promptText: string,
     displayUserLabel?: string,
-    extra?: { mode?: "create" | "restyle" | "refine"; sourceJobId?: string; refineInstruction?: string }
+    action?: VideoAction
   ) {
     const book = props.book();
     const originSessionId = activeSessionId() || undefined;
@@ -225,16 +227,22 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
       });
     }
     const ctx = props.aiContext();
+    const isPdf = book.format.toLowerCase() === "pdf";
+    const attached = ctx?.kind === "page" && !isPdf ? undefined : ctx?.text;
+    const readChapter = isPdf ? props.onRequestChapterText : props.onRequestVideoChapter;
     await bookVideoGen.start({
       targetKey: `book:${book.id}`,
       prompt: cleanPrompt,
       title: `${book.title}${props.currentChapter() ? ` · ${props.currentChapter()}` : ""}`,
-      sourceText: (ctx?.text || "").slice(0, 12000),
+      source: async () => {
+        if (props.book().id !== book.id) throw new Error("请返回原书再生成视频");
+        const source = await bookVideoSource(attached, readChapter);
+        if (props.book().id !== book.id) throw new Error("阅读位置已变更，请回原书重试");
+        return source;
+      },
       contentKind: "book",
       images,
-      mode: extra?.mode,
-      sourceJobId: extra?.sourceJobId,
-      refineInstruction: extra?.refineInstruction,
+      action,
       onOpen: () => {
         requestChatFocus(`book:${book.id}`);
         void openBookReader(book.id);
@@ -931,23 +939,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                           />
                           <AiArtifactMessage
                             markdown={() => splitThinkingAndBody(turn().content).body || turn().content}
-                            onRegenerateVideo={(p) =>
-                              void runBookVideoGen(p, "换一种全新创意重做讲解视频")
-                            }
-                            onRestyleVideo={(v) =>
-                              void runBookVideoGen(
-                                v.prompt || v.title,
-                                "换一套视觉风格重绘讲解视频（复用原配音）",
-                                { mode: "restyle", sourceJobId: v.id }
-                              )
-                            }
-                            onRefineVideo={(v, instr) =>
-                              void runBookVideoGen(
-                                v.prompt || v.title,
-                                `精修讲解视频：${instr}`,
-                                { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
-                              )
-                            }
+                            onEditVideo={runBookVideoGen}
                             onRedrawImage={handleRedrawBookImage}
                             onImageToVideo={handleBookImageToVideo}
                             onImagePress={({ image }) =>
@@ -1062,23 +1054,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                       <View class="gap-1.5">
                         <AiArtifactMessage
                           markdown={() => imgTurn().content}
-                          onRegenerateVideo={(p) =>
-                            void runBookVideoGen(p, "换一种全新创意重做讲解视频")
-                          }
-                          onRestyleVideo={(v) =>
-                            void runBookVideoGen(
-                              v.prompt || v.title,
-                              "换一套视觉风格重绘讲解视频（复用原配音）",
-                              { mode: "restyle", sourceJobId: v.id }
-                            )
-                          }
-                          onRefineVideo={(v, instr) =>
-                            void runBookVideoGen(
-                              v.prompt || v.title,
-                              `精修讲解视频：${instr}`,
-                              { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
-                            )
-                          }
+                          onEditVideo={runBookVideoGen}
                           onRedrawImage={handleRedrawBookImage}
                           onImageToVideo={handleBookImageToVideo}
                           onImagePress={({ image }) =>
@@ -1288,7 +1264,8 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             <View class="px-3">
               <VideoGenProgressBar
                 message={() => bookVideoGen.stageMessage()}
-                progress={() => bookVideoGen.progress()}
+                progress={bookVideoGen.progress}
+                previewPath={bookVideoGen.previewPath}
                 onCancel={() => void bookVideoGen.cancel()}
               />
             </View>
@@ -1310,11 +1287,16 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
               onChange={(patch) => bookVideoGen.updateOptions(patch)}
               busy={() => bookVideoGen.busy()}
               onClose={() => bookVideoGen.popoverOpen.set(false)}
-              onGenerate={() =>
+              sourceLabel={() => props.aiContext()?.label || "当前章或书页"}
+              suggestedQuery={() => extractPublicTopicHint(props.book().title)}
+              registerSubmit={bookVideoGen.registerSubmit}
+              onGenerate={(action) => {
                 void runBookVideoGen(
-                  draft().trim() || `请将《${props.book().title}》核心洞见做成一条有创意的讲解短视频`
-                )
-              }
+                  draft().trim() || `请将《${props.book().title}》核心洞见做成一条有创意的讲解短视频`,
+                  undefined, action
+                );
+                onDraftChange("");
+              }}
             />
           </If>
 
@@ -1323,11 +1305,11 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             scope="book"
             value={() => draft()}
             onChange={(v) => onDraftChange(v)}
-            onSubmit={() => void sendQuestion()}
-            placeholder={() => "围绕本书提问，或直接说「画一张 16:9 / 小红书图解」…"}
+            onSubmit={() => bookVideoGen.submitComposer(() => void sendQuestion())}
+            placeholder={() => "围绕本书提问，或让 AI 画图解…"}
             busy={() => sending()}
             mode={() => aiChatMode()}
-            onModeChange={(m) => aiChatMode.set(m)}
+            onModeChange={(m) => { aiChatMode.set(m); if (m !== "video") bookVideoGen.popoverOpen.set(false); }}
             ratio={() => bookImageGen.ratio()}
             onRatioChange={(r) => bookImageGen.setRatio(r)}
             imageStyle={() => bookImageGen.style()}
@@ -1456,7 +1438,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             </View>
             <Scroll class="flex-1" contentStyle={{ padding: 10, gap: 8 }}>
               <If when={props.searchHits().length === 0 && !props.searchBusy()}>
-                <Text class="p-3 text-[12px] text-muted-foreground">输入关键词回车检索全书，跳转后底部将保留「返回原阅读点」。</Text>
+                <Text class="p-3 text-[12px] text-muted-foreground">输入关键词回车搜全书，跳转后可一键返回</Text>
               </If>
               <Each of={props.searchHits()}>
                 {(hit) => (
@@ -1871,7 +1853,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
             <Input
               value={savingNoteTitle()}
               onChange={(e) => { const v = e.value; savingNoteTitle.set(v) }}
-              placeholder="笔记标题（已本地自动提取，可修改）"
+              placeholder="笔记标题"
               class="h-8 rounded-lg border border-border bg-muted px-2.5 text-[12.5px] text-foreground"
             />
             <View class="flex-row justify-end gap-2">

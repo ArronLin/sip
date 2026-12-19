@@ -101,33 +101,33 @@ export function scopeSupportsContent(scope: DiscoverSearchScope): boolean {
 export function scopePlaceholder(scope: DiscoverSearchScope, showSocial: boolean): string {
   switch (scope) {
     case "x":
-      return "在 X (Twitter) 中搜索博主中文昵称或 @handle，或粘贴推文链接…";
+      return "搜 X 博主或粘贴推文链接…";
     case "weibo":
-      return "在微博中搜索博主、超话或 UID，或粘贴微博链接…";
+      return "搜微博博主、超话或粘贴链接…";
     case "jike":
-      return "在即刻中搜索即友昵称或圈子名称…";
+      return "搜即友昵称或圈子…";
     case "zhihu":
-      return "在知乎中搜索答主、专栏名称…";
+      return "搜知乎答主或专栏…";
     case "wechat":
-      return "在微信公众号中搜索号名、文章关键词，或粘贴公众号文章链接…";
+      return "搜公众号、文章或粘贴链接…";
     case "bilibili":
-      return "在 B 站搜索 UP 主或视频（支持切换「账号 / 内容」）…";
+      return "搜 B 站 UP 主或视频…";
     case "youtube":
-      return "在 YouTube 搜索频道或单条视频（支持切换「账号 / 内容」）…";
+      return "搜 YouTube 频道或视频…";
     case "ted":
-      return "在 TED 搜索演讲关键词（自带官方英中双语字幕），或粘贴 ted.com/talks/... 链接…";
+      return "搜 TED 演讲或粘贴链接…";
     case "reddit":
-      return "在 Reddit 搜索社区 (r/...) 或帖子讨论…";
+      return "搜 Reddit 社区 (r/...) 或帖子…";
     case "github":
-      return "在 GitHub 搜索开源仓库（订阅 Releases 发版动态）…";
+      return "搜 GitHub 开源仓库…";
     case "hn":
-      return "在 Hacker News 搜索热门讨论与科技文章…";
+      return "搜 Hacker News 讨论与文章…";
     case "bluesky":
-      return "在 Bluesky 搜索账号或帖子（免登录直连）…";
+      return "搜 Bluesky 账号或帖子…";
     case "xiaohongshu":
-      return "在小红书搜索博主昵称…";
+      return "搜小红书博主…";
     case "blogs":
-      return "在 1,342 个中文独立博客中按名称、作者或话题检索…";
+      return "搜中文独立博客…";
     default:
       return showSocial
         ? "搜博主、频道、文章，或粘贴链接…"
@@ -484,7 +484,7 @@ export function DiscoverScopeBar(props: {
 
                 <View class="border-t border-border mt-1 pt-1.5 flex-col gap-1">
                   <Text class="px-2 text-[10.5px] text-muted-foreground">
-                    提示：输入 x: / zhihu: / bili: / gh: 可快捷限定范围
+                    输入 x: / bili: / gh: 可限定范围
                   </Text>
                   <If when={Boolean(props.onOpenSettings)}>
                     <View

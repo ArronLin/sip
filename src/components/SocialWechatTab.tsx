@@ -96,8 +96,8 @@ export function SocialWechatTab(props: {
             onChange={(e) => dajialaKey.set(e.value)}
             placeholder={
               dajialaConfigured()
-                ? "已保存 API Key（输入新 Key 可覆盖，留空点击清除可移除）"
-                : "粘贴极致了 API Key（如 JZL...）"
+                ? "已保存 Key（输入新值覆盖）"
+                : "粘贴极致了 API Key…"
             }
             onSubmit={() => {
               if (!dajialaKey().trim()) return;
@@ -322,7 +322,7 @@ export function SocialWechatTab(props: {
               touched.set(true);
               bridgeUrl.set(e.value);
             }}
-            placeholder="例如：http://127.0.0.1:8001 或 https://your-rss.example.com"
+            placeholder="如 http://127.0.0.1:8001"
             onSubmit={() =>
               void props.onSavePatch(
                 { wechatBridgeBaseUrl: bridgeUrl().trim() },

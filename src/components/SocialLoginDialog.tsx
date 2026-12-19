@@ -266,7 +266,7 @@ export function SocialLoginDialog(props: {
     nativeWindowActive.set(false);
     statusText.set(
       p === "x"
-        ? "等待登录完成，成功后将自动读取并关闭（建议用账号密码登录小号）"
+        ? "登录完成后自动读取并关闭。"
         : "等待登录完成，成功后将自动读取并关闭"
     );
     if (!p) {

@@ -15,6 +15,7 @@ import {
 } from "../store/appStore";
 import { COHERE_ID, recognition } from "../store/transcription";
 import { SIP_ACCENT } from "../utils/tokens";
+import { t } from "../utils/i18n";
 import {
   persistTtsProfile,
   TTS_VOICE_CATALOG,
@@ -827,8 +828,8 @@ export function SettingsVoicePanel() {
     <View class="gap-4">
       <SettingsSegmentedTabs
         tabs={[
-          { id: "asr", label: "语音识别（转写）" },
-          { id: "tts", label: "朗读与音色（TTS）" },
+          { id: "asr", label: t("settings.tabs.voiceAsr") },
+          { id: "tts", label: t("settings.tabs.voiceTts") },
         ]}
         value={activeTab}
         onChange={(id) => settingsSubTab.set(id)}

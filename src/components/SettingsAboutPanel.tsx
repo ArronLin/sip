@@ -1,43 +1,42 @@
 /**
- * [INPUT]: SIP_ACCENT 提供品牌橙。depends on ArtControls, nsh primitives (cleanup, effect, Image, openUrl, signal, Text, View), Input from "nsh/base", nsh/updater (checkForPackage, downloadPackage, restartToPackage, checkForUpdate, downloadUpdate, installAndRestart, runningPackage, shellInfo), utils/updater (resolveAvailableUpdate, formatUpdateBytes, formatUpdateProgressText, isAbortError, SIP_RELEASES_URL), bundled QR assets (about-wechat-qr.jpg, about-reward-qr.png), sipApi, appStore, Icons
- * [OUTPUT]: 分类查看和清理磁盘缓存。列出阅读与播放快捷键。 关于页提供使用指南入口与原生内核优先的增量自动更新（实时字节进度条、禁 45s 假超时、防重入、可取消与 GitHub 手动下载兜底）。exports SettingsGeneralSection (海报偏好, proxy, RSS origin, network check, shortcuts, data paths) and SettingsAboutSection (incremental auto-updater, changelog, WeChat Official Account QR, Coffee Reward QR, author links)
+ * [INPUT]: SIP_ACCENT 提供品牌橙。depends on ArtControls, nsh primitives (effect, Image, openUrl, signal, Text, View), Input from "nsh/base", store/updater (global auto-updater singleton with background download, installOnQuit, skip-version, and speed/ETA telemetry), utils/updater (formatUpdateBytes, formatLastChecked), SettingsPrimitives (SettingsSwitchRow), bundled QR assets (about-wechat-qr.jpg, about-reward-qr.png), sipApi, appStore, Icons
+ * [OUTPUT]: 分类查看和清理磁盘缓存。列出阅读与播放快捷键。关于页提供使用指南入口与全局后台增量自动更新（支持自动静默下载与退出时安装、实时速度/ETA进度条、离开页面不中断、可取消、跳过此版本、智能错误诊断与断点续传重试、GitHub 手动下载兜底）。exports SettingsGeneralSection and SettingsAboutSection
  * [POS]: Network/General and About/Update sections inside standalone SettingsView
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { SIP_ACCENT } from "../utils/tokens";
-import { cleanup, effect, Image, openUrl, signal, Text, View } from "nsh";
+import { effect, Image, openUrl, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import { platform } from "os";
-import {
-  checkForPackage,
-  checkForUpdate,
-  downloadPackage,
-  downloadUpdate,
-  installAndRestart,
-  restartToPackage,
-  runningPackage,
-  shellInfo,
-} from "nsh/updater";
 import rewardQr from "../../assets/about-reward-qr.png";
 import wechatQr from "../../assets/about-wechat-qr.jpg";
 import { clearWalkPopular } from "../store/walk";
 import { sipApi } from "../api/client";
 import {
-  availableUpdate,
-  cachePendingUpdateNotice,
   notify,
   openCurrentVersionWhatsNew,
   openReadingGuide,
   unifiedSettings,
 } from "../store/appStore";
-import { CHANGELOG_ITEMS } from "../utils/whatsNew";
 import {
-  formatUpdateBytes,
-  formatUpdateProgressText,
-  isAbortError,
-  resolveAvailableUpdate,
-  SIP_RELEASES_URL,
-} from "../utils/updater";
+  autoDownloadUpdates,
+  betaChannelEnabled,
+  cancelUpdateDownload,
+  checkForUpdatesNow,
+  downloadActiveUpdate,
+  lastUpdateCheckedAt,
+  openUpdateDownloadPage,
+  restartToApplyUpdate,
+  scheduleInstallOnQuit,
+  setAutoDownloadUpdates,
+  setBetaChannelEnabled,
+  skipCurrentUpdate,
+  updaterRunningPkg,
+  updaterShellInfo,
+  updaterState,
+} from "../store/updater";
+import { CHANGELOG_ITEMS } from "../utils/whatsNew";
+import { formatLastChecked, formatUpdateBytes } from "../utils/updater";
+import { SettingsSwitchRow } from "./SettingsPrimitives";
 import type { NetworkCheckItem } from "../types";
 import {
   BookOpen,
@@ -342,7 +341,7 @@ export function SettingsGeneralSection() {
               </If>
             </View>
             <Text class="text-[12px] leading-[18px] text-muted-foreground">
-              登录后可在「发现 → 视频与播客」一键导入已订阅频道、搜索频道与单条视频，并在代理节点触发机器人验证时自动复用会话。凭证仅保存在本机。
+              登录后可导入订阅频道、搜索视频，并自动复用会话。凭证仅存本机。
             </Text>
           </View>
           <If
@@ -401,7 +400,7 @@ export function SettingsGeneralSection() {
               </If>
             </View>
             <Text class="text-[12px] leading-[18px] text-muted-foreground">
-              登录后可在「发现 → 视频与播客」搜索 UP 主与视频、一键导入关注列表，并解锁 B 站高清播放流与官方/AI 字幕。凭证仅保存在本机 WebKit 沙盒内。
+              登录后可搜 UP 主与视频、导入关注，并解锁高清流与字幕。凭证仅存本机。
             </Text>
           </View>
           <If
@@ -503,244 +502,35 @@ export function SettingsGeneralSection() {
   );
 }
 
-type UpdateBannerState =
-  | { kind: "idle" }
-  | { kind: "latest"; msg: string }
-  | {
-      kind: "pkg";
-      version: string;
-      build: number;
-      notes?: string | null;
-      size?: number | null;
-      downloading?: boolean;
-      pct?: number;
-      progressText?: string;
-      ready?: boolean;
-    }
-  | {
-      kind: "app";
-      version: string;
-      notes?: string | null;
-      url: string;
-      canInstall: boolean;
-      shell?: boolean;
-      downloading?: boolean;
-      pct?: number;
-      progressText?: string;
-      ready?: boolean;
-    }
-  | { kind: "error"; msg: string };
-
 export function SettingsAboutSection() {
-  const checking = signal(false);
-  const updateState = signal<UpdateBannerState>({ kind: "idle" });
   const changelogOpen = signal(false);
-  let activeDownloadAbort: AbortController | null = null;
-  cleanup(() => {
-    activeDownloadAbort?.abort();
-    activeDownloadAbort = null;
-  });
+  const shell = updaterShellInfo();
+  const pkg = updaterRunningPkg();
 
-  const shell = (() => {
-    try {
-      return shellInfo();
-    } catch {
-      return { version: "0.2.0", build: 4, nshVersion: "0.9.0", packages: false };
-    }
-  })();
+  const checking = () => updaterState().phase === "checking";
+  const hasActionableUpdate = () => {
+    const st = updaterState();
+    return (
+      Boolean(st.update) &&
+      (st.phase === "available" ||
+        st.phase === "downloading" ||
+        st.phase === "ready" ||
+        st.phase === "scheduled")
+    );
+  };
 
-  const pkg = (() => {
-    try {
-      return runningPackage();
-    } catch {
-      return null;
-    }
-  })();
-
-  // When the user opens About via the sidebar "有更新" badge, hydrate immediately.
-  if (availableUpdate() && updateState().kind === "idle") {
-    const pre = availableUpdate();
-    if (pre?.kind === "app") {
-      updateState.set({
-        kind: "app",
-        version: pre.version,
-        notes: pre.notes,
-        url: pre.url,
-        canInstall: pre.canInstall,
-        shell: pre.shell,
-      });
-    } else if (pre?.kind === "pkg") {
-      updateState.set({
-        kind: "pkg",
-        version: pre.version,
-        build: pre.build,
-        notes: pre.notes,
-        size: pre.size,
-      });
-    }
-  }
-
-  async function handleCheckIncrementalUpdate() {
-    if (checking()) return;
-    if (platform() === "windows") {
-      updateState.set({
-        kind: "latest",
-        msg: "Windows 版请从 GitHub Releases 下载最新安装包，暂不支持在线增量更新。",
-      });
+  function handlePrimaryUpdateAction() {
+    const st = updaterState();
+    if (!st.update) return;
+    if (st.phase === "ready" || st.phase === "scheduled") {
+      void restartToApplyUpdate();
       return;
     }
-    checking.set(true);
-    updateState.set({ kind: "idle" });
-    try {
-      const found = await resolveAvailableUpdate({
-        checkApp: () => checkForUpdate({ locale: "zh-CN" }),
-        checkPkg: () => checkForPackage({ locale: "zh-CN" }),
-      });
-      availableUpdate.set(found);
-      if (found?.kind === "app") {
-        updateState.set({
-          kind: "app",
-          version: found.version,
-          notes: found.notes,
-          url: found.url,
-          canInstall: found.canInstall,
-          shell: found.shell,
-        });
-        return;
-      }
-      if (found?.kind === "pkg") {
-        updateState.set({
-          kind: "pkg",
-          version: found.version,
-          build: found.build,
-          notes: found.notes,
-          size: found.size,
-        });
-        return;
-      }
-      updateState.set({
-        kind: "latest",
-        msg: shell.packages
-          ? "当前已是最新版本。"
-          : "本地开发模式下请使用安装版检查更新。",
-      });
-    } catch (e) {
-      updateState.set({ kind: "error", msg: String(e) });
-    } finally {
-      checking.set(false);
+    if (st.update.kind === "app" && !st.update.canInstall) {
+      openUpdateDownloadPage();
+      return;
     }
-  }
-
-  function cancelActiveDownload() {
-    if (!activeDownloadAbort) return;
-    activeDownloadAbort.abort();
-    activeDownloadAbort = null;
-  }
-
-  async function applyUpdate() {
-    const st = updateState();
-    if ((st.kind === "pkg" || st.kind === "app") && st.downloading) return;
-    if (st.kind === "pkg") {
-      if (st.ready) {
-        await cachePendingUpdateNotice({
-          version: st.version,
-          build: st.build,
-          kind: "pkg",
-          notes: st.notes,
-        });
-        await restartToPackage();
-        return;
-      }
-      updateState.set({
-        ...st,
-        downloading: true,
-        pct: 0,
-        progressText: formatUpdateProgressText(0, st.size).text,
-      });
-      try {
-        await downloadPackage((p) => {
-          const { pct, text } = formatUpdateProgressText(p.received, p.total ?? st.size);
-          updateState.set({ ...st, downloading: true, pct, progressText: text });
-        });
-        await cachePendingUpdateNotice({
-          version: st.version,
-          build: st.build,
-          kind: "pkg",
-          notes: st.notes,
-        });
-        updateState.set({
-          ...st,
-          downloading: false,
-          pct: 100,
-          progressText: "已准备就绪，重启后立即生效",
-          ready: true,
-        });
-        notify("增量更新包已下载并校验签名，点击「立即重启生效」即刻生效");
-      } catch (e) {
-        updateState.set({ kind: "error", msg: `下载增量包失败：${String(e)}` });
-      }
-    } else if (st.kind === "app") {
-      if (!st.canInstall) {
-        void openUrl(st.url || SIP_RELEASES_URL);
-        return;
-      }
-      if (st.ready) {
-        await cachePendingUpdateNotice({
-          version: st.version,
-          kind: "app",
-          notes: st.notes,
-          url: st.url,
-        });
-        await installAndRestart();
-        return;
-      }
-      const controller = new AbortController();
-      activeDownloadAbort = controller;
-      updateState.set({
-        ...st,
-        downloading: true,
-        pct: 0,
-        progressText: formatUpdateProgressText(0).text,
-      });
-      try {
-        await downloadUpdate(
-          (p) => {
-            const { pct, text } = formatUpdateProgressText(p.received, p.total);
-            updateState.set({ ...st, downloading: true, pct, progressText: text });
-          },
-          { signal: controller.signal },
-        );
-        activeDownloadAbort = null;
-        await cachePendingUpdateNotice({
-          version: st.version,
-          kind: "app",
-          notes: st.notes,
-          url: st.url,
-        });
-        updateState.set({
-          ...st,
-          downloading: false,
-          pct: 100,
-          progressText: "新版安装包已就绪，点击「立即重启生效」完成升级",
-          ready: true,
-        });
-        notify("新版安装包已就绪，点击「立即重启生效」完成升级");
-      } catch (e) {
-        activeDownloadAbort = null;
-        if (isAbortError(e)) {
-          updateState.set({
-            ...st,
-            downloading: false,
-            pct: 0,
-            progressText: undefined,
-            ready: false,
-          });
-          notify("已取消更新下载");
-          return;
-        }
-        updateState.set({ kind: "error", msg: `下载更新失败：${String(e)}` });
-      }
-    }
+    void downloadActiveUpdate({ silent: false });
   }
 
   const AUTHOR_LINKS = [
@@ -809,151 +599,221 @@ export function SettingsAboutSection() {
         </View>
 
         {/* Incremental Auto-Update Action Bar */}
-        <View class="flex-row flex-wrap items-center gap-2 pt-1">
-          <SipButton
-            label="检查增量更新"
-            loadingLabel="检查增量更新中…"
-            icon={RefreshCw}
-            size="md"
-            variant="primary"
-            loading={checking}
-            onPress={handleCheckIncrementalUpdate}
+        <View class="flex-row flex-wrap items-center justify-between gap-2 pt-1">
+          <View class="flex-row flex-wrap items-center gap-2">
+            <SipButton
+              testID="about-check-update-btn"
+              label="检查更新"
+              loadingLabel="检查更新中…"
+              icon={RefreshCw}
+              size="md"
+              variant="primary"
+              loading={checking}
+              onPress={() => void checkForUpdatesNow({ quiet: false })}
+            />
+            <SipButton
+              label={() => (changelogOpen() ? "收起更新日志" : "更新日志")}
+              icon={History}
+              size="md"
+              variant="secondary"
+              onPress={() => changelogOpen.update((v) => !v)}
+            />
+            <SipButton
+              label="乔木博客"
+              icon={ExternalLink}
+              size="md"
+              variant="secondary"
+              onPress={() => openUrl("https://blog.qiaomu.ai")}
+            />
+            <SipButton
+              testID="about-replay-onboarding-btn"
+              label="使用指南"
+              icon={BookOpen}
+              size="md"
+              variant="secondary"
+              onPress={() => void openReadingGuide()}
+            />
+          </View>
+          <Text class="text-[11px] text-muted-foreground">
+            {() => `上次检查：${formatLastChecked(lastUpdateCheckedAt())}`}
+          </Text>
+        </View>
+
+        {/* Zero-Friction Background Auto-Update & Channel Preferences */}
+        <View class="rounded-xl border border-border bg-sidebar/60 overflow-hidden">
+          <SettingsSwitchRow
+            testID="about-auto-download-switch"
+            title="自动后台下载并在退出时安装更新"
+            desc="每 6 小时静默检查并下载差分包，退出时无感升级。"
+            checked={autoDownloadUpdates}
+            onToggle={() => setAutoDownloadUpdates(!autoDownloadUpdates())}
           />
-          <SipButton
-            label={() => (changelogOpen() ? "收起更新日志" : "更新日志")}
-            icon={History}
-            size="md"
-            variant="secondary"
-            onPress={() => changelogOpen.update((v) => !v)}
-          />
-          <SipButton
-            label="乔木博客"
-            icon={ExternalLink}
-            size="md"
-            variant="secondary"
-            onPress={() => openUrl("https://blog.qiaomu.ai")}
-          />
-          <SipButton
-            testID="about-replay-onboarding-btn"
-            label="使用指南"
-            icon={BookOpen}
-            size="md"
-            variant="secondary"
-            onPress={() => void openReadingGuide()}
+          <SettingsSwitchRow
+            testID="about-beta-channel-switch"
+            borderedTop
+            title="加入抢先体验频道（Beta）"
+            desc="抢先体验测试版（仍经签名校验），随时可切回正式版。"
+            checked={betaChannelEnabled}
+            onToggle={() => setBetaChannelEnabled(!betaChannelEnabled())}
           />
         </View>
 
-        {/* Update Status Banner */}
-        <If when={updateState().kind === "latest"}>
+        {/* Update Status Banner: Up to Date */}
+        <If when={updaterState().phase === "up_to_date"}>
           <View class="flex-row items-center gap-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 px-3.5 py-2.5">
             <Ico icon={Check} size={13} class="text-emerald-700 dark:text-emerald-400" />
             <Text class="text-[12px] text-emerald-800 dark:text-emerald-300 flex-1">
-              {(updateState() as { kind: "latest"; msg: string }).msg}
+              {updaterState().upToDateMessage}
             </Text>
           </View>
         </If>
 
-        <If when={updateState().kind === "pkg" || updateState().kind === "app"}>
-          <View class="rounded-xl bg-sip-dot/10 border border-[#E5D6C0] dark:border-[#3D3124] px-4 py-3 gap-2.5">
-            <View class="flex-row items-center justify-between gap-3">
-              <View class="flex-1 gap-1">
-                <Text class="text-[13px] font-semibold text-foreground">
-                  {(() => {
-                    const st = updateState();
-                    if (st.kind === "pkg") {
-                      const sizeTag = st.size ? ` · ${formatUpdateBytes(st.size)}` : "";
-                      return `发现新版本 v${st.version}（轻量增量热更新 #${st.build}${sizeTag}）`;
-                    }
-                    if (st.kind === "app") {
-                      return st.shell
-                        ? `发现原生内核更新 v${st.version}（支持 zstd 差分增量更新）`
-                        : `发现新版本 v${st.version}（支持 zstd 差分增量更新）`;
-                    }
-                    return "";
-                  })()}
-                </Text>
+        {/* Update Status Banner: Available / Downloading / Ready / Scheduled */}
+        <If when={hasActionableUpdate()}>
+          <View class="rounded-xl bg-sip-dot/10 border border-[#E5D6C0] dark:border-[#3D3124] px-4 py-3.5 gap-3">
+            <View class="flex-row items-start justify-between gap-3">
+              <View class="flex-1 min-w-0 gap-1">
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Text class="text-[13.5px] font-semibold text-foreground">
+                    {(() => {
+                      const st = updaterState();
+                      const u = st.update;
+                      if (!u) return "";
+                      if (st.phase === "ready" || st.phase === "scheduled") {
+                        return `Sip v${u.version} 已准备就绪`;
+                      }
+                      if (u.kind === "pkg") {
+                        return `发现新版本 v${u.version}`;
+                      }
+                      return u.shell ? `发现原生内核更新 v${u.version}` : `发现新版本 v${u.version}`;
+                    })()}
+                  </Text>
+                  <View class="rounded-full bg-card/85 border border-border/70 px-2 py-0.5">
+                    <Text class="text-[10.5px] font-mono text-muted-foreground">
+                      {(() => {
+                        const u = updaterState().update;
+                        if (!u) return "";
+                        if (u.kind === "pkg") {
+                          const sizeTag = u.size ? ` · ${formatUpdateBytes(u.size)}` : "";
+                          return `轻量热更新 #${u.build}${sizeTag}`;
+                        }
+                        return "原生内核 · zstd 差分";
+                      })()}
+                    </Text>
+                  </View>
+                  <If when={updaterState().phase === "scheduled"}>
+                    <View class="flex-row items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5">
+                      <Ico icon={Check} size={10} class="text-emerald-600 dark:text-emerald-400" />
+                      <Text class="text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400">
+                        退出时自动安装
+                      </Text>
+                    </View>
+                  </If>
+                </View>
+
                 <If
                   when={(() => {
-                    const st = updateState();
-                    return st.kind === "app" && !st.canInstall;
+                    const u = updaterState().update;
+                    return Boolean(u && u.kind === "app" && !u.canInstall);
                   })()}
                 >
                   <Text class="text-[11.5px] text-muted-foreground">
-                    当前应用位于只读目录，无法直接原地覆盖升级；请将 Sip 移至「应用程序」文件夹或前往 GitHub 下载。
+                    请先将 Sip 拖入「应用程序」文件夹，再执行应用内更新。
                   </Text>
                 </If>
-                <If when={Boolean((updateState() as { downloading?: boolean; ready?: boolean }).downloading || (updateState() as { ready?: boolean }).ready)}>
-                  <Text class="text-[11.5px] text-muted-foreground">
-                    {(() => {
-                      const st = updateState() as { downloading?: boolean; pct?: number; progressText?: string };
-                      if (st.downloading) {
-                        return st.progressText || `正在下载并验证签名… ${st.pct ?? 0}%`;
-                      }
-                      return st.progressText || "已准备就绪，重启后立即生效";
-                    })()}
+
+                <If
+                  when={(() => {
+                    const ph = updaterState().phase;
+                    return ph === "downloading" || ph === "ready" || ph === "scheduled";
+                  })()}
+                >
+                  <Text class="text-[11.5px] tabular-nums text-muted-foreground">
+                    {() => updaterState().progressText || "已准备就绪，重启后立即生效"}
                   </Text>
                 </If>
               </View>
-              <View class="flex-row items-center gap-2">
+
+              <View class="flex-row items-center gap-2 shrink-0">
+                <If when={updaterState().phase === "available"}>
+                  <SipButton
+                    testID="about-skip-update-btn"
+                    size="sm"
+                    variant="ghost"
+                    label="跳过此版本"
+                    onPress={() => skipCurrentUpdate()}
+                  />
+                </If>
                 <If
                   when={(() => {
-                    const st = updateState();
-                    return st.kind === "app" && Boolean(st.downloading);
+                    const st = updaterState();
+                    return st.phase === "downloading" && st.update?.kind === "app";
                   })()}
                 >
                   <SipButton
                     size="sm"
                     variant="secondary"
                     label="取消下载"
-                    onPress={cancelActiveDownload}
+                    onPress={() => cancelUpdateDownload()}
+                  />
+                </If>
+                <If when={updaterState().phase === "ready"}>
+                  <SipButton
+                    testID="about-install-on-quit-btn"
+                    size="sm"
+                    variant="secondary"
+                    label="退出时安装"
+                    onPress={() => void scheduleInstallOnQuit()}
                   />
                 </If>
                 <SipButton
+                  testID="about-apply-update-btn"
                   size="sm"
                   variant="primary"
                   safetyTimeoutMs={0}
                   slowThresholdMs={0}
-                  loading={() => Boolean((updateState() as { downloading?: boolean }).downloading)}
-                  loadingLabel="下载更新中…"
+                  loading={() => updaterState().phase === "downloading"}
+                  loadingLabel="后台下载中…"
                   label={() => {
-                    const st = updateState();
-                    if (st.kind === "app" && !st.canInstall) return "前往 GitHub 下载";
-                    return (st as { ready?: boolean }).ready ? "立即重启生效" : "下载并更新";
+                    const st = updaterState();
+                    if (st.update?.kind === "app" && !st.update.canInstall) return "前往 GitHub 下载";
+                    if (st.phase === "ready" || st.phase === "scheduled") return "立即重启生效";
+                    return "下载并更新";
                   }}
-                  onPress={() => void applyUpdate()}
+                  onPress={handlePrimaryUpdateAction}
                 />
               </View>
             </View>
-            <If when={Boolean((updateState() as { downloading?: boolean }).downloading)}>
+
+            <If when={updaterState().phase === "downloading"}>
               <View class="h-1.5 w-full rounded-full bg-border/70 overflow-hidden">
                 <View
                   class="h-full rounded-full bg-sip-accent"
                   style={{
-                    width: `${Math.max(4, Math.min(100, (updateState() as { pct?: number }).pct ?? 0))}%`,
+                    width: `${Math.max(4, Math.min(100, updaterState().pct))}%`,
                   }}
                 />
               </View>
             </If>
-            <If when={Boolean((updateState() as { notes?: string | null }).notes)}>
+
+            <If when={Boolean(updaterState().update?.notes)}>
               <View class="rounded-lg bg-card/80 border border-border/70 px-3 py-2 gap-1">
                 <Text class="text-[11px] font-semibold text-muted-foreground">本次更新日志</Text>
                 <Text class="text-[11.5px] leading-[18px] text-foreground">
-                  {String((updateState() as { notes?: string | null }).notes || "").trim()}
+                  {() => String(updaterState().update?.notes || "").trim()}
                 </Text>
               </View>
             </If>
+
             <View class="flex-row items-center justify-between pt-0.5">
               <Text class="text-[11px] text-muted-foreground">
-                更新包来自 GitHub Releases，支持断点续传；若网络较慢可手动下载。
+                支持签名校验与断点续传，离开此页仍会后台下载。
               </Text>
               <View
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-md px-2 py-0.5 hover:bg-card/80 active:opacity-75"
-                onPress={() => {
-                  const st = updateState();
-                  void openUrl(st.kind === "app" && st.url ? st.url : SIP_RELEASES_URL);
-                }}
+                class="rounded-md px-2 py-0.5 hover:bg-card/80 active:opacity-75 shrink-0"
+                onPress={() => openUpdateDownloadPage()}
               >
                 <Text class="text-[11px] font-medium text-sip-accent">前往 GitHub 下载</Text>
               </View>
@@ -961,21 +821,43 @@ export function SettingsAboutSection() {
           </View>
         </If>
 
-        <If when={updateState().kind === "error"}>
-          <View class="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-3.5 py-2.5 gap-2">
-            <Text class="text-[12px] text-red-700 dark:text-red-300">
-              更新失败：{(updateState() as { kind: "error"; msg: string }).msg}
+        {/* Update Status Banner: Categorized Error Diagnosis + One-Click Resume Retry */}
+        <If when={updaterState().phase === "error" && Boolean(updaterState().error)}>
+          <View class="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-4 py-3 gap-2">
+            <Text class="text-[12.5px] font-semibold text-red-700 dark:text-red-300">
+              {() => updaterState().error?.title || "更新失败"}
             </Text>
-            <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[11px] text-red-600/80 dark:text-red-300/80">
-                可检查「网络与通用」代理设置后重试（支持断点续传），或直接手动安装。
+            <Text class="text-[11.5px] leading-[17px] text-red-700/85 dark:text-red-300/85">
+              {() => updaterState().error?.hint || ""}
+            </Text>
+            <If when={Boolean(updaterState().error?.raw)}>
+              <Text class="text-[10.5px] font-mono text-red-600/70 dark:text-red-300/70 line-clamp-2">
+                {() => updaterState().error?.raw || ""}
               </Text>
+            </If>
+            <View class="flex-row items-center justify-end gap-2 pt-0.5">
+              <If when={Boolean(updaterState().error?.canRetry)}>
+                <SipButton
+                  testID="about-retry-update-btn"
+                  size="xs"
+                  variant="primary"
+                  icon={RefreshCw}
+                  label={() => (updaterState().update ? "重试下载（断点续传）" : "重新检查")}
+                  onPress={() => {
+                    if (updaterState().update) {
+                      void downloadActiveUpdate({ silent: false });
+                    } else {
+                      void checkForUpdatesNow({ quiet: false });
+                    }
+                  }}
+                />
+              </If>
               <SipButton
                 size="xs"
                 variant="secondary"
                 icon={ExternalLink}
                 label="前往 GitHub 下载"
-                onPress={() => void openUrl(SIP_RELEASES_URL)}
+                onPress={() => openUpdateDownloadPage()}
               />
             </View>
           </View>

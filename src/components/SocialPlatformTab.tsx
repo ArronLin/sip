@@ -97,7 +97,7 @@ const PLATFORM_COPY: Record<ManagedSocialPlatform, PlatformSpecCopy> = {
   },
   reddit: {
     name: "Reddit",
-    desc: "一键登录后直连 Reddit OAuth 接口，可一键导入你在 Reddit 已加入的社区（Subreddits）或粘贴任意社区/用户链接双语精读。",
+    desc: "一键登录后可导入已加入社区，或粘贴链接双语精读。",
     loginLabel: "登录 Reddit",
     disconnectedBadge: "未登录",
     supportsImport: true,

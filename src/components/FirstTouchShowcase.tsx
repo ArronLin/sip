@@ -147,7 +147,7 @@ export function FirstTouchShowcase(props: FirstTouchShowcaseProps) {
             <Text class={`text-[11.5px] font-semibold ${SIP_ACCENT.text}`}>初见细品</Text>
             <Text class="text-[11px] text-muted-foreground">·</Text>
             <Text class="text-[12px] text-foreground/85">
-              无需配置 Key 与登录账号，免费翻译、Edge 神经朗读与以下能力开箱即用
+              免配置开箱即用，试试这些高频体验
             </Text>
             <If when={completedShowcaseCount() > 0}>
               <View class="rounded-full bg-secondary px-2 py-0.5">
@@ -176,7 +176,7 @@ export function FirstTouchShowcase(props: FirstTouchShowcaseProps) {
             id: "zhangxiaojun",
             tag: "中文播客 · 零等待精读",
             title: "张小珺最新一期 · 5 分钟精读",
-            subtitle: "2–6 小时深度访谈直出中文精读，点时间码秒跳原声",
+            subtitle: "长访谈直出中文精读，点时间码跳原声",
             icon: Headphones,
             loadingLabel: "正在打开最新一期…",
             onPress: () => void openShowcasePodcast("zhangxiaojun"),
@@ -185,7 +185,7 @@ export function FirstTouchShowcase(props: FirstTouchShowcaseProps) {
             id: "lex",
             tag: "英文视频 · 双语点词",
             title: "Lex Fridman · 画面点词精听",
-            subtitle: "视频叠加双语字幕，点英文词秒弹词光插画词卡",
+            subtitle: "双语字幕叠加，点词秒弹插画词卡",
             icon: Subtitles,
             loadingLabel: "正在打开最新一期…",
             onPress: () => void openShowcasePodcast("lex"),
@@ -194,7 +194,7 @@ export function FirstTouchShowcase(props: FirstTouchShowcaseProps) {
             id: "briefing_audio",
             tag: "每日语音 · 即点即听",
             title: "听 1 分钟今日细品早报",
-            subtitle: "把今天最值得读的 3 篇精读和 10 条速览念给你听",
+            subtitle: "听今日 3 篇精读 + 10 条速览",
             icon: Volume2,
             active: props.isSpeakingBriefing,
             onPress: handleAudioPress,
@@ -203,7 +203,7 @@ export function FirstTouchShowcase(props: FirstTouchShowcaseProps) {
             id: "poster",
             tag: "知识出片 · 48 款模板",
             title: "金句海报工坊",
-            subtitle: "选一句打动你的话，一秒生成 3:4 杂志感分享海报",
+            subtitle: "选一句金句，一键出 3:4 杂志海报",
             icon: Layers,
             onPress: () => openShowcasePoster(),
           })}
@@ -220,7 +220,7 @@ export function FirstTouchShowcase(props: FirstTouchShowcaseProps) {
           >
             <Ico icon={CommandIcon} size={11.5} class="text-muted-foreground" />
             <Text class="text-[11.5px] text-muted-foreground">
-              小技巧：按 ⌘K 粘贴任意公众号 / X / YouTube / 小宇宙 / 博客链接，即可立即精读
+              按 ⌘K 粘贴任意链接即可精读
             </Text>
           </View>
         </View>
@@ -245,7 +245,7 @@ export function FirstTouchQuickBar() {
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <Ico icon={Headphones} size={13} class={SIP_ACCENT.text} />
           <Text class="text-[12px] text-foreground/85 flex-1 truncate">
-            初见 Sip？零配置直接精读张小珺最新一期播客、体验英文视频点词，或听今日细品早报
+            初见细品？零配置试读播客、英文点词或听今日早报
           </Text>
         </View>
 

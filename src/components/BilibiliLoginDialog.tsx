@@ -126,7 +126,7 @@ export function BilibiliLoginDialog() {
           height={680}
           onClose={closeBilibiliLogin}
           title="登录 B 站"
-          subtitle="登录态仅保存在本机 WebKit 沙盒内，用于搜索 UP 主与视频、导入关注列表、解锁高清播放流及拉取 B 站官方/AI 字幕。"
+          subtitle="登录态仅存本机，用于导入关注、高清播放与字幕拉取。"
           bodyClass="flex-1 flex-col overflow-hidden bg-white dark:bg-[#141311]"
           footerLeft={
             <View class="flex-row items-center gap-2">

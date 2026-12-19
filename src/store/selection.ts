@@ -8,12 +8,16 @@ import {signal,Storage} from "nsh";
 import type {BookItem,EpisodeDetail,RssArticle} from "../types";
 import type {sipApi} from "../api/client";
 import {formatClock} from "../utils/format";
+import {t} from "../utils/i18n";
 import {playbackTime} from "./study";
 import {notify} from "./appStore";
 
 export type Place="bar"|"more"|"off";
 export const names={color:"划线",translate:"翻译",analyze:"析句",quote:"收金句",lookup:"查词",note:"记笔记",ask:"问 AI",poster:"海报",read:"朗读",copy:"复制"};
 export type Tool=keyof typeof names;
+export function toolLabel(id:Tool):string{
+  return t(`selection.${id}`);
+}
 export const tools=Object.keys(names) as Tool[];
 const legacy:Partial<Record<Tool,string>>={translate:"reading.selectionTranslation",poster:"reading.selectionPoster",lookup:"reading.wordCards"};
 export function defaultPlace(id:Tool):Place{

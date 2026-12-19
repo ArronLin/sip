@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on foliate-js, pdfjs-dist/legacy, marked, qiaomu-reader PDF CMaps/WASM & text-book logic
- * [OUTPUT]: self-contained offline book canvas engine communicating with Sip NSH host via window.nsh.postMessage
+ * [OUTPUT]: videoChapterReady 只向视频任务返回当前章，独立于普通问答的长度预算。self-contained offline book canvas engine communicating with Sip NSH host via window.nsh.postMessage
  * [POS]: Embedded WKWebView rendering core supporting EPUB, PDF, MOBI, AZW3, FB2, CBZ, Markdown, TXT, and HTML
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -2206,7 +2206,7 @@ class SipBookController {
     }
   }
 
-  async extractAiContext(mode = "auto") {
+  async extractAiContext(mode = "auto", requestId) {
     if (this.mode === "pdf" && this.pdfDoc) {
       const targetBookId = this.bookId;
       if (mode === "page") {
@@ -2280,15 +2280,24 @@ class SipBookController {
       const currentText = contents
         .map((c) => (c.doc?.body?.innerText || c.doc?.body?.textContent || "").replace(/\s+/g, " ").trim())
         .filter(Boolean)
-        .join("\n\n")
-        .slice(0, 24000);
+        .join("\n\n");
+      if (mode === "videoChapter") {
+        // 超长章节保留开头、中段和结论，避免桥接载荷无上限。
+        const text = currentText.length <= 240000 ? currentText : [0, 0.5, 1].map((part) => {
+          const start = Math.round(part * (currentText.length - 80000));
+          return currentText.slice(start, start + 80000).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "");
+        }).join("\n[…原文中段省略…]\n");
+        postToHost("videoChapterReady", { requestId, bookId: this.bookId, text });
+        return;
+      }
+      const pageText = currentText.slice(0, 24000);
       const loc = this.foliateView.lastLocation || {};
       postToHost("aiContextReady", {
         kind: "page",
         label: loc.tocItem?.label ? `当前章 · ${loc.tocItem.label}` : "当前页",
-        text: currentText,
+        text: pageText,
         pageCount: 1,
-        sourceChars: currentText.length,
+        sourceChars: pageText.length,
         truncated: false,
         cfi: loc.cfi || "",
         page: (loc.index ?? 0) + 1,
@@ -2662,7 +2671,7 @@ class SipBookController {
         this.foliateView?.clearSearch?.();
         break;
       case "extractAiContext":
-        void this.extractAiContext(msg.mode || "auto");
+        void this.extractAiContext(msg.mode || "auto", msg.requestId);
         break;
       case "ttsExtract":
         void this.extractTtsItems(msg.scope || "currentPage");

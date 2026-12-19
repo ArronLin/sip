@@ -8,7 +8,8 @@ import {Clipboard,cleanup,computed,effect,Scroll,signal,Text,View} from "nsh";
 import {Input} from "nsh/base";
 import {sipApi} from "../api/client";
 import {hasAiReady,highlights,notify,openPosterForQuote,saveHighlight,unifiedSettings,vocabBook} from "../store/appStore";
-import {configuringTools,names,prefs,resetTools,tools,wordSource,type Passage,type Place,type Tool} from "../store/selection";
+import {configuringTools,names,prefs,resetTools,toolLabel,tools,wordSource,type Passage,type Place,type Tool} from "../store/selection";
+import {t} from "../utils/i18n";
 import {englishTerm,openWordCard} from "./WordCard";
 import {isAnalyzableEnglishSentence,openSentenceAnalysis} from "./SentenceAnalysisDialog";
 import {SipButton} from "./SipButton";
@@ -35,11 +36,11 @@ export function SelectionSettings(props:{embedded?:boolean}={}){
         <SipButton label="恢复默认" size="xs" variant="ghost" testID="tools-reset" onPress={resetTools}/>
       </View>
     </If>
-    <Text class={muted}>常用工具直接显示，其他工具收进「…」。各页面只显示可用的操作。</Text>
+    <Text class={muted}>常用工具直接显示，其余收进「…」。</Text>
     <Each of={tools}>{id=>
       <View class="flex-row items-center gap-2">
         <Ico icon={icons[id()]} size={15} class={ink}/>
-        <Text class={"text-[13px] flex-1 "+ink}>{names[id()]}{id()==="read"?" · 电子书":""}</Text>
+        <Text class={"text-[13px] flex-1 "+ink}>{toolLabel(id())}{id()==="read"?" · EPUB":""}</Text>
         <View class="flex-row items-center rounded-lg p-0.5 bg-[#F4F2EE] dark:bg-[#343330]">
           <Each of={places}>{loc=>{
             const active=()=>prefs[id()].place()===loc();
@@ -95,11 +96,11 @@ async function collect(p:Passage,kind:"quote"|"note"|"color",color="amber",note=
   const duplicate=kind==="quote"&&highlights().some(h=>h.sourceKind===q.sourceKind&&h.sourceId===q.sourceId&&
     h.quoteOrig===q.quoteOrig&&h.sourceUrl===q.sourceUrl&&(h.positionOrder??0)===(q.positionOrder??0)&&
     (!q.quoteZh||h.quoteZh===q.quoteZh));
-  if(duplicate){notify("已在金句中");return true;}
+  if(duplicate){notify("已在笔记中");return true;}
   saving.add(key);
   try{
     const item=await saveHighlight({...q,color,note,tags:kind==="quote"?["金句"]:[]},
-      kind==="quote"?"已收藏到金句":kind==="note"?"已保存笔记":"已保存划线");
+      kind==="quote"?"已收入笔记":kind==="note"?"已保存想法":"已保存划线");
     if(item)p.onSaved?.();
     return !!item;
   }finally{saving.delete(key);}
@@ -178,12 +179,12 @@ export function SelectionBar(p:Actions&{prefix:string;canLookup:boolean;inline?:
   function item(id:Tool,more=false){
     const active=()=>panel()===id;
     const tint=()=>id==="quote"||active()?accent:ink;
-    return <View role="button" accessibilityLabel={names[id]} testID={p.prefix+"-"+id}
+    return <View role="button" accessibilityLabel={toolLabel(id)} testID={p.prefix+"-"+id}
       style={{cursor:"pointer",minHeight:32,...(more?{width:134}:{})}}
       class={"flex-row items-center gap-1.5 px-2 "+hover+(active()?" bg-sip-dot/12":"")}
       onPress={()=>run(id)}>
       <Ico icon={icons[id]} size={15} class={tint()}/>
-      <Text class={"font-medium text-[12.5px] "+tint()}>{names[id]}</Text>
+      <Text class={"font-medium text-[12.5px] "+tint()}>{toolLabel(id)}</Text>
     </View>;
   }
   return <View testID={p.prefix+"-bar"} class={surface+" rounded-xl p-1 "+(p.inline?"":"shadow-lg")} style={{maxWidth:p.inline?"100%":620}}>
@@ -289,7 +290,7 @@ export function SelectionTranslation(){
       const close=()=>{resetCopied();closeTranslation();};
       return <SipDialog
         size="md"
-        title="选文翻译"
+        title={t("selection.translateDialogTitle")}
         titleIcon={Languages}
         testID="selection-translation"
         closeTestID="translation-close"
@@ -320,9 +321,9 @@ export function SelectionTranslation(){
                 variant="ghost"
                 testID="translation-copy"
                 icon={translation()?Copy:RefreshCw}
-                label={()=>translation()?"复制译文":"重试"}
+                label={()=>translation()?t("selection.copyTranslation"):t("selection.retry")}
                 done={copied}
-                doneLabel="已复制"
+                doneLabel={t("common.copied")}
                 onPress={async()=>{
                   if(!translation())return translate(snapshot());
                   try{
@@ -380,7 +381,7 @@ export function SelectionTranslation(){
                 size="sm"
                 variant="primary"
                 icon={Bookmark}
-                label="收金句"
+                label={t("selection.quote")}
                 testID="translation-quote"
                 loading={savingQuote}
                 loadingLabel="收藏中…"

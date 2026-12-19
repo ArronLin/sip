@@ -175,6 +175,15 @@ export class SipTtsController {
     return promise;
   }
 
+  /**
+   * Ensures a TTS segment is synthesized and cached on disk without affecting active playback.
+   * Returns the raw local filesystem path (without `file://`).
+   */
+  async ensureSegmentFile(profile: TtsProfile, text: string): Promise<string> {
+    const url = await this.synthesizeOne(profile, text);
+    return url.startsWith("file://") ? url.slice("file://".length) : url;
+  }
+
   private recordProgress(idx: number, ended = false, immediate = false): void {
     if (this.ownerId() === PREVIEW_OWNER_ID) return;
     if (!this.progressKey || !this.fingerprint || this.selectionOnly) return;

@@ -601,7 +601,7 @@ export function SettingsReadingSection() {
 
         <View class="pt-2 border-t border-border gap-2">
           <View class="gap-0.5">
-            <Text class="text-[12.5px] text-muted-foreground">英文难词标注与生词回显（100% 离线本地词典）</Text>
+            <Text class="text-[12.5px] text-muted-foreground">英文难词标注与生词回显（离线词典）</Text>
             <Text class="text-[11px] text-muted-foreground/80">
               {ENGLISH_LEVEL_OPTIONS.find((o) => o.id === (s().englishLevel ?? "off"))?.desc ?? ""}
             </Text>
@@ -804,7 +804,7 @@ export function SettingsReadingSection() {
                 <Input
                   testID="settings-card-brand-input"
                   value={cardBrandText()}
-                  placeholder="输入自定义底部品牌名（如 @向阳乔木 或 细品 · Sip）"
+                  placeholder="自定义底部品牌名（如 @向阳乔木）"
                   onChange={(e) => cardBrandText.set(e.value)}
                   class="text-[12px] text-foreground"
                 />
@@ -949,7 +949,7 @@ export function SettingsReadingSection() {
         <View class="gap-0.5">
           <Text class="text-[13.5px] font-semibold text-foreground">心流加速与全局剪藏</Text>
           <Text class="text-[11.5px] text-muted-foreground">
-            静默预热下两篇正文与双语，随时按快捷键后台收集剪贴板内容
+            预热下两篇正文与双语，按快捷键静默剪藏
           </Text>
         </View>
 
@@ -961,7 +961,7 @@ export function SettingsReadingSection() {
             change={(v) => void updateSipTypography({ prefetchEnabled: v })}
           />
           <Text class="text-[11px] text-muted-foreground">
-            停留当前篇时后台预取下 2 篇全文与首屏双语译文
+            停留时后台预取下 2 篇全文与首屏译文
           </Text>
         </View>
 
@@ -975,7 +975,7 @@ export function SettingsReadingSection() {
             change={(v) => void updateSipTypography({ globalClipEnabled: v })}
           />
           <Text class="text-[11px] text-muted-foreground">
-            复制任意网页、音视频或文本，在任意应用按快捷键后台收入 Sip
+            复制链接或文本后，按快捷键后台收入 Sip
           </Text>
         </View>
 

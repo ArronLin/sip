@@ -84,6 +84,9 @@
   "updater": {
     "github": "joeseesun/sip",
     "publicKey": "fYkd6jSYWSSATKf9swnoylGkVEO5biDGcZ4E6SjXcR0=",
+    "channels": {
+      "beta": "https://github.com/joeseesun/sip/releases/download/beta/latest.json"
+    },
     "packages": {
       "roots": [
         "1RGc1XfL+tH1GG5Wqf03uKZMzCtGL5Z7Dh23WtpbfRo="

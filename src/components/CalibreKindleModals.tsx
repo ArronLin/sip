@@ -108,7 +108,7 @@ export function CalibreImportModal() {
                 <Input
                   value={libPath()}
                   onChange={(e) => { const v = e.value; libPath.set(v) }}
-                  placeholder="本机 Calibre 书库路径（如 ~/Calibre Library）"
+                  placeholder="Calibre 书库路径（如 ~/Calibre Library）"
                   class="h-8 rounded-lg border border-border bg-card px-3 text-[12px] text-foreground"
                 />
               </View>
@@ -126,7 +126,7 @@ export function CalibreImportModal() {
                   value={query()}
                   onChange={(e) => { const v = e.value; query.set(v) }}
                   onSubmit={() => void runSearch()}
-                  placeholder="搜书名、作者或语法 title: / author: / tag: / format: …"
+                  placeholder="搜书名、作者或标签…"
                   class="h-8 rounded-lg border border-border bg-card px-3 text-[12.5px] text-foreground"
                 />
               </View>
@@ -290,7 +290,7 @@ export function KindleSendModal() {
         width={580}
         height={620}
         maxWidth="92%"
-        title="Kindle / KOReader 无线传书与双向同步"
+        title="Kindle 无线传书与同步"
         bodyClass="p-0 flex-1 flex-col overflow-hidden"
         closeDisabled={kindleBusy}
         onClose={() => kindleModalBookId.set(null)}
@@ -416,7 +416,7 @@ export function KindleSendModal() {
                 <Input
                   value={cfg().host}
                   onChange={(e) => { const v = e.value; cfg.update((c) => ({ ...c, host: v })) }}
-                  placeholder="Kindle 局域网 IP（如 192.168.1.88）"
+                  placeholder="Kindle IP（如 192.168.1.88）"
                   class="h-9 rounded-lg border border-border bg-sidebar px-3 text-[12.5px] text-foreground"
                 />
               </View>
@@ -545,7 +545,7 @@ export function KindleSendModal() {
                     const v = e.value;
                     clippingsPath.set(v);
                   }}
-                  placeholder="或粘贴本机 My Clippings.txt 路径直接导入划线…"
+                  placeholder="粘贴 My Clippings.txt 路径…"
                   class="h-8 rounded-lg border border-border bg-card px-2.5 text-[11.5px] text-foreground"
                 />
               </View>

@@ -428,10 +428,10 @@ export function SocialVideoTab(props: { platform: ManagedVideoPlatform }) {
               value={addInput()}
               placeholder={
                 isYt()
-                  ? "粘贴 YouTube 频道链接或单条视频链接，如 https://www.youtube.com/@lexfridman"
+                  ? "粘贴 YouTube 频道或视频链接…"
                   : isTed()
-                    ? "粘贴 TED 演讲链接或主题链接，如 https://www.ted.com/talks/..."
-                    : "粘贴 B 站 UP 主主页链接或 BV 视频链接，如 https://space.bilibili.com/946974"
+                    ? "粘贴 TED 演讲或主题链接…"
+                    : "粘贴 B 站 UP 主或 BV 视频链接…"
               }
               onChange={(e) => addInput.set(e.value)}
               onSubmit={() => void handleQuickAdd()}

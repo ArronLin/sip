@@ -50,6 +50,7 @@ import {
   normalizePastedUrl,
 } from "../utils/format";
 import { platformBadgeMeta } from "../utils/socialMeta";
+import { t } from "../utils/i18n";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { bilibiliAuth, refreshBilibiliAuthStatus } from "./BilibiliLoginDialog";
 import { DiscoverBooksPanel } from "./DiscoverBooksPanel";
@@ -1511,20 +1512,20 @@ export function DiscoverView() {
 
                 <If when={trimmedQuery() === "" || isPastedLink()}>
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <TabChip id="overview" label="精选推荐" />
-                    <TabChip id="books" label="发现图书" />
-                    <TabChip id="media" label="视频与播客" />
+                    <TabChip id="overview" label={t("discover.tabFeatured")} />
+                    <TabChip id="books" label={t("discover.tabBooks")} />
+                    <TabChip id="media" label={t("discover.tabMedia")} />
                     <If when={sipSettings().showSocial !== false}>
-                      <TabChip id="social" label="社交动态" />
+                      <TabChip id="social" label={t("discover.tabSocial")} />
                     </If>
                     <TabChip
                       id="qiaomu"
-                      label={`乔木精选${qiaomuSources().length > 0 ? ` (${qiaomuSources().length})` : ""}`}
+                      label={`${t("nav.featured")}${qiaomuSources().length > 0 ? ` (${qiaomuSources().length})` : ""}`}
                     />
-                    <TabChip id="wechat" label="微信公众号" />
+                    <TabChip id="wechat" label={t("discover.tabWechat")} />
                     <TabChip
                       id="blogs"
-                      label={`独立博客${blogTotal() > 0 ? ` (${blogTotal()})` : ""}`}
+                      label={`${t("discover.tabBlogs")}${blogTotal() > 0 ? ` (${blogTotal()})` : ""}`}
                     />
                   </View>
                 </If>
@@ -2085,7 +2086,7 @@ export function DiscoverView() {
                         <View class="flex-1 rounded-lg border border-border bg-card px-3 py-1.5">
                           <Input
                             value={localFilePath()}
-                            placeholder="粘贴音视频文件路径（可从 Finder 复制路径）"
+                            placeholder="粘贴本地音视频文件路径…"
                             onChange={(e) => localFilePath.set(e.value)}
                             onSubmit={() => void handleStartLocalFile()}
                             class="w-full text-[12.5px] text-foreground"

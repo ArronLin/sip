@@ -1,5 +1,5 @@
 /**
- * [INPUT]: FontChipStrip 提供字幕/精读/问答本机与内置字体切换。SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。articleImages 提供 Markdown 图片点击直达全局灯箱。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
+ * [INPUT]: videoSource 提供原文。useChatVideoGen 隔离单次联网与视频编辑。FontChipStrip 提供字幕/精读/问答本机与内置字体切换。SelectionBar 按精读、导读与问答记录选文。study 核对时间引用并定位原声。DeepReader 负责逐句朗读。Popup 在根层显示菜单。SIP_ACCENT 提供品牌橙。articleImages 提供 Markdown 图片点击直达全局灯箱。depends on nsh primitives (TextView, Input, Scroll), appStore, MediaTranscriptBody, Icons, SipPixelFriend
  * [OUTPUT]: 精读正文与朗读模式互切，Markdown 正文图片支持点击灯箱放大。exports MediaCompanionPanel SubCast-style right panel (.ep-right) with clean underline tabs (字幕/导读/问答), Aa popover, and collapse toggle
  * [POS]: Resizable right companion column of MediaWorkspace paired with MediaWorkspace's left player stage via Splitter
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -11,6 +11,7 @@ import {SelectionBar} from "./SelectionTools";
 import {companionPassage,type Passage} from "../store/selection";
 import {sentenceFor} from "./WordCard";
 import { activeThemePalette, SIP_ACCENT } from "../utils/tokens";
+import { t } from "../utils/i18n";
 import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { citeTimes,hasCue,playbackTime,showCiteStamps } from "../store/study";
 import { sipApi } from "../api/client";
@@ -89,9 +90,10 @@ import { AiUserMessageBubble } from "./AiUserMessageBubble";
 import { AsrQuickPickerPill } from "./AsrQuickPickerPill";
 import { expandSlashQuickPrompt } from "../utils/quickPrompts";
 import { useChatImageGen } from "../utils/useChatImageGen";
+import { mediaVideoSource } from "../utils/videoSource";
 import { useChatVideoGen } from "../utils/useChatVideoGen";
 import type { AiImageArtifactData } from "../utils/imageArtifacts";
-import { detectVideoIntent, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
+import { type VideoAction, detectVideoIntent, extractPublicTopicHint, shouldSuggestVideoForAnswer, type VideoAspectRatio } from "../utils/videoArtifacts";
 import { ImageGenErrorCard, ImageGenProgressBar } from "./AiImageArtifactCard";
 import { VideoGenErrorCard, VideoGenPopover, VideoGenProgressBar } from "./VideoGenPopover";
 import { FontChipStrip } from "./FontPicker";
@@ -186,7 +188,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   async function runMediaVideoGen(
     promptText: string,
     displayUserLabel?: string,
-    extra?: { mode?: "create" | "restyle" | "refine"; sourceJobId?: string; refineInstruction?: string }
+    action?: VideoAction
   ) {
     const ep = props.detail().episode;
     const cleanPrompt =
@@ -199,22 +201,14 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
     const images: Array<{ url: string; caption?: string }> = [];
     const cover = ep.cover || props.detail().show?.cover;
     if (cover) images.push({ url: cover, caption: ep.title });
-    const guideText =
-      props.detail().guide ||
-      props.detail().deepArticle ||
-      props.detail().transcript?.segments?.slice(0, 80).map((c) => c.text).join(" ") ||
-      ep.notes ||
-      "";
     await mediaVideoGen.start({
       targetKey: `media:${ep.id}`,
       prompt: cleanPrompt,
       title: ep.title,
-      sourceText: guideText.slice(0, 12000),
+      source: mediaVideoSource(props.detail()),
       contentKind: "media",
       images,
-      mode: extra?.mode,
-      sourceJobId: extra?.sourceJobId,
-      refineInstruction: extra?.refineInstruction,
+      action,
       onOpen: () => {
         requestChatFocus(`media:${ep.id}`);
         void openEpisode(ep.id);
@@ -725,12 +719,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
       >
         <View class="flex-row items-center gap-0.5 h-full flex-1 min-w-0 overflow-hidden">
           <If when={isSideLayout()}>
-            <UnderlineTab id="transcript" label="字幕" icon={Subtitles} />
+            <UnderlineTab id="transcript" label={t("media.tabTranscript")} icon={Subtitles} />
           </If>
-          <UnderlineTab id="deep" label="精读" icon={BookOpen} />
-          <UnderlineTab id="cards" label="卡片" icon={Layers} />
-          <UnderlineTab id="guide" label="导读" icon={Feather} />
-          <UnderlineTab id="chat" label="问答" icon={MessageSquare} />
+          <UnderlineTab id="deep" label={t("media.tabDeep")} icon={BookOpen} />
+          <UnderlineTab id="cards" label={t("media.tabCards")} icon={Layers} />
+          <UnderlineTab id="guide" label={t("media.tabGuide")} icon={Feather} />
+          <UnderlineTab id="chat" label={t("media.tabChat")} icon={MessageSquare} />
         </View>
 
         <View class="flex-row items-center gap-1" style={{ flexShrink: 0 }}>
@@ -779,9 +773,9 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                 <View class="flex-row items-center justify-between pb-1 border-b border-border">
                   <View class="flex-row items-center gap-1.5">
                     <Text class="text-[11.5px] font-semibold text-foreground">
-                      字幕排版
+                      {t("media.subtitleTypography")}
                     </Text>
-                    <Text class="text-[10px] text-muted-foreground">仅作用于字幕</Text>
+                    <Text class="text-[10px] text-muted-foreground">{t("media.subtitleOnlyHint")}</Text>
                   </View>
                   <View
                     onPress={() => void resetTypographyScope("subtitle")}
@@ -793,7 +787,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   </View>
                 </View>
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[11px] font-medium text-muted-foreground">画面叠加双语字幕</Text>
+                  <Text class="text-[11px] font-medium text-muted-foreground">{t("media.videoOverlayToggle")}</Text>
                   <View
                     onPress={() =>
                       void updateSipTypography({ videoSubtitleOverlay: !videoOverlayOn() })
@@ -820,13 +814,13 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                 </View>
 
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[11px] font-medium text-muted-foreground">字幕语言</Text>
+                  <Text class="text-[11px] font-medium text-muted-foreground">{t("media.subtitleLanguage")}</Text>
                   <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
                     <Each
                       of={[
-                        { id: "bilingual" as const, label: "双语" },
-                        { id: "zh" as const, label: "中文" },
-                        { id: "en" as const, label: "原文" },
+                        { id: "bilingual" as const, label: () => t("reader.modeBilingual") },
+                        { id: "zh" as const, label: () => t("reader.modeZh") },
+                        { id: "en" as const, label: () => t("reader.modeOriginal") },
                       ]}
                     >
                       {(m) => (
@@ -840,7 +834,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                               : "rounded-md px-2.5 py-0.5"
                           }
                         >
-                          <Text class="text-[11px] text-foreground">{m().label}</Text>
+                          <Text class="text-[11px] text-foreground">{m().label()}</Text>
                         </View>
                       )}
                     </Each>
@@ -848,7 +842,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                 </View>
 
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[11px] font-medium text-muted-foreground">双语顺序</Text>
+                  <Text class="text-[11px] font-medium text-muted-foreground">{t("media.bilingualOrder")}</Text>
                   <View class="flex-row items-center gap-0.5 rounded-lg bg-muted p-0.5">
                     <View
                       onPress={() => void updateSipTypography({ subtitleOrder: "zh-first" })}
@@ -860,7 +854,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           : "rounded-md px-2.5 py-0.5"
                       }
                     >
-                      <Text class="text-[11px] text-foreground">中文在上</Text>
+                      <Text class="text-[11px] text-foreground">{t("media.zhFirst")}</Text>
                     </View>
                     <View
                       onPress={() => void updateSipTypography({ subtitleOrder: "orig-first" })}
@@ -872,7 +866,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           : "rounded-md px-2.5 py-0.5"
                       }
                     >
-                      <Text class="text-[11px] text-foreground">原文在上</Text>
+                      <Text class="text-[11px] text-foreground">{t("media.origFirst")}</Text>
                     </View>
                   </View>
                 </View>
@@ -1863,23 +1857,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           }
                           onLinkPress={jumpToCue}
                           onSeekSeconds={props.onSeek}
-                          onRegenerateVideo={(p) =>
-                            void runMediaVideoGen(p, "换一种全新创意重做讲解视频")
-                          }
-                          onRestyleVideo={(v) =>
-                            void runMediaVideoGen(
-                              v.prompt || v.title,
-                              "换一套视觉风格重绘讲解视频（复用原配音）",
-                              { mode: "restyle", sourceJobId: v.id }
-                            )
-                          }
-                          onRefineVideo={(v, instr) =>
-                            void runMediaVideoGen(
-                              v.prompt || v.title,
-                              `精修讲解视频：${instr}`,
-                              { mode: "refine", sourceJobId: v.id, refineInstruction: instr }
-                            )
-                          }
+                          onEditVideo={runMediaVideoGen}
                           onRedrawImage={handleRedrawMediaImage}
                           onImageToVideo={handleMediaImageToVideo}
                           onImagePress={({ image }) =>
@@ -2035,7 +2013,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             <If when={mediaVideoGen.busy()}>
               <VideoGenProgressBar
                 message={() => mediaVideoGen.stageMessage()}
-                progress={() => mediaVideoGen.progress()}
+                progress={mediaVideoGen.progress}
+                previewPath={mediaVideoGen.previewPath}
                 onCancel={() => void mediaVideoGen.cancel()}
               />
             </If>
@@ -2062,12 +2041,17 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
               onChange={(patch) => mediaVideoGen.updateOptions(patch)}
               busy={() => mediaVideoGen.busy()}
               onClose={() => mediaVideoGen.popoverOpen.set(false)}
-              onGenerate={() =>
+              sourceLabel={() => hasTranscript() ? "节目字幕" : "现有节目资料（暂无字幕）"}
+              suggestedQuery={() => extractPublicTopicHint(props.detail().episode.title)}
+              registerSubmit={mediaVideoGen.registerSubmit}
+              onGenerate={(action) => {
                 void runMediaVideoGen(
                   questionInput().trim() ||
-                    `请将这期节目《${props.detail().episode.title}》做成一条有洞见的讲解短视频`
-                )
-              }
+                    `请将这期节目《${props.detail().episode.title}》做成一条有洞见的讲解短视频`,
+                  undefined, action
+                );
+                questionInput.set("");
+              }}
             />
           </If>
 
@@ -2076,11 +2060,11 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             scope="media"
             value={() => questionInput()}
             onChange={(v) => questionInput.set(v)}
-            onSubmit={() => submitMediaQuestion()}
-            placeholder={() => "向这期节目提问，或直接说「画一张 16:9 / 小红书图解」…"}
+            onSubmit={() => mediaVideoGen.submitComposer(() => submitMediaQuestion())}
+            placeholder={() => "就这期节目提问，或让 AI 画图解…"}
             busy={() => Boolean(liveChatStream() || liveChatPrep())}
             mode={() => aiChatMode()}
-            onModeChange={(m) => aiChatMode.set(m)}
+            onModeChange={(m) => { aiChatMode.set(m); if (m !== "video") mediaVideoGen.popoverOpen.set(false); }}
             ratio={() => mediaImageGen.ratio()}
             onRatioChange={(r) => mediaImageGen.setRatio(r)}
             imageStyle={() => mediaImageGen.style()}

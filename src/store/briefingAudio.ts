@@ -1,18 +1,23 @@
 /**
- * [INPUT]: depends on computed, signal from "nsh", DailyBriefingPayload from ../types, and sipTts from ../utils/ttsController
- * [OUTPUT]: exports BRIEFING_TTS_OWNER, BriefingAudioSegment, activeBriefingPayload, briefingAudioSegments, isBriefingAudioActive, isBriefingAudioPlaying, currentBriefingSegment, buildNaturalBriefingScript, startBriefingAudio, toggleBriefingAudio, togglePauseBriefingAudio, prevBriefingSegment, nextBriefingSegment, stopBriefingAudio
+ * [INPUT]: depends on computed, signal from "nsh", sipApi from ../api/client, notify/notifyFileSaved from ./appStore, DailyBriefingPayload from ../types, resolveActiveTtsProfile from ../utils/ttsCatalog, and sipTts from ../utils/ttsController
+ * [OUTPUT]: exports BRIEFING_TTS_OWNER, BriefingAudioSegment, activeBriefingPayload, briefingAudioSegments, isBriefingAudioActive, isBriefingAudioPlaying, currentBriefingSegment, briefingAudioExporting, briefingAudioExportStage, briefingAudioExportProgress, briefingAudioExportDone, buildNaturalBriefingScript, startBriefingAudio, toggleBriefingAudio, togglePauseBriefingAudio, prevBriefingSegment, nextBriefingSegment, stopBriefingAudio, exportBriefingAudio, cancelBriefingAudioExport
  * [POS]: Global persistent Daily Briefing audio session enabling natural podcast-style narration, cross-page continuous playback, live card highlighting, and one-click jump to the spoken article
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { computed, signal } from "nsh";
+import { sipApi } from "../api/client";
 import type { DailyBriefingPayload } from "../types";
+import { resolveActiveTtsProfile } from "../utils/ttsCatalog";
 import { sipTts, type TtsItem } from "../utils/ttsController";
+import { notify, notifyFileSaved } from "./appStore";
 
 export const BRIEFING_TTS_OWNER = "daily-briefing-audio";
 
 export interface BriefingAudioSegment extends TtsItem {
   section: "intro" | "deep" | "brief" | "outro";
   label: string;
+  tag?: string;
+  image?: string | null;
   articleId?: string;
   sourceName?: string;
   isExternal?: boolean;
@@ -71,10 +76,16 @@ export function buildNaturalBriefingScript(cur: DailyBriefingPayload): BriefingA
   const segments: BriefingAudioSegment[] = [];
   const headline = cleanSpoken(cur.headline);
   const subhead = cleanSpoken(cur.subhead);
+  const fallbackCover =
+    cur.deepReads.find((d) => d.image)?.image ??
+    cur.briefs.find((b) => b.image)?.image ??
+    null;
 
   segments.push({
     id: `intro-${cur.date}`,
     section: "intro",
+    tag: "开场",
+    image: fallbackCover,
     label: `第 ${cur.issueNumber} 期 · ${headline || "今日细品"}`,
     text: `${timeGreeting()}，欢迎收听今日细品第 ${cur.issueNumber} 期，今天是 ${cur.date} ${cur.weekday}。${
       headline ? `今天的焦点是：${headline}。` : ""
@@ -91,6 +102,8 @@ export function buildNaturalBriefingScript(cur: DailyBriefingPayload): BriefingA
     segments.push({
       id: `deep-${d.id}`,
       section: "deep",
+      tag: d.tag || "深度精读",
+      image: d.image ?? null,
       articleId: d.id,
       sourceName: d.sourceName,
       isExternal: d.isExternal,
@@ -121,6 +134,8 @@ export function buildNaturalBriefingScript(cur: DailyBriefingPayload): BriefingA
       segments.push({
         id: `brief-${b.id}`,
         section: "brief",
+        tag: b.group || "速览",
+        image: b.image ?? null,
         articleId: b.articleIds?.[0] || b.id,
         sourceName: b.sources?.[0],
         isExternal: b.isExternal,
@@ -133,6 +148,8 @@ export function buildNaturalBriefingScript(cur: DailyBriefingPayload): BriefingA
   segments.push({
     id: `outro-${cur.date}`,
     section: "outro",
+    tag: "结语",
+    image: fallbackCover,
     label: "本期播报结束",
     text: "以上就是今天今日细品的全部内容。听到感兴趣的话题，随时点一下就能跳进原文继续深读，祝你今天顺心。",
   });
@@ -192,4 +209,133 @@ export function nextBriefingSegment() {
 
 export function stopBriefingAudio() {
   sipTts.stop(BRIEFING_TTS_OWNER);
+}
+
+export const briefingAudioExporting = signal(false);
+export const briefingAudioExportStage = signal("");
+export const briefingAudioExportProgress = signal(0);
+export const briefingAudioExportDone = signal(false);
+
+let exportRunId = 0;
+let exportDoneTimer: ReturnType<typeof setTimeout> | null = null;
+
+function formatExportDuration(sec: number): string {
+  const totalSec = Math.max(1, Math.round(sec));
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  if (mins <= 0) return `${rem}秒`;
+  return rem > 0 ? `${mins}分${rem}秒` : `${mins}分钟`;
+}
+
+export function cancelBriefingAudioExport() {
+  if (!briefingAudioExporting()) return;
+  exportRunId += 1;
+  briefingAudioExporting.set(false);
+  briefingAudioExportStage.set("");
+  briefingAudioExportProgress.set(0);
+  notify("已取消下载早报音频");
+}
+
+export async function exportBriefingAudio(payload?: DailyBriefingPayload | null) {
+  if (briefingAudioExporting()) {
+    cancelBriefingAudioExport();
+    return;
+  }
+
+  const target = payload ?? activeBriefingPayload();
+  if (!target) {
+    notify("暂无可导出的早报内容", "error");
+    return;
+  }
+
+  const activeSegs = briefingAudioSegments();
+  const segments =
+    target === activeBriefingPayload() && activeSegs.length > 0
+      ? activeSegs
+      : buildNaturalBriefingScript(target);
+
+  if (segments.length === 0) {
+    notify("暂无可导出的早报音频段落", "error");
+    return;
+  }
+
+  if (exportDoneTimer) {
+    clearTimeout(exportDoneTimer);
+    exportDoneTimer = null;
+  }
+  briefingAudioExportDone.set(false);
+
+  const runId = ++exportRunId;
+  const profile = isBriefingAudioActive() ? sipTts.profile() : resolveActiveTtsProfile();
+  const isLocalEngine =
+    profile.engine === "local" || profile.engine === "macos" || profile.engine === "system";
+  const concurrency = isLocalEngine ? 1 : 2;
+  const total = segments.length;
+  const resolvedPaths: string[] = new Array(total);
+
+  briefingAudioExporting.set(true);
+  briefingAudioExportProgress.set(0);
+  briefingAudioExportStage.set(`合成语音 0/${total}`);
+
+  try {
+    let nextIdx = 0;
+    let doneCount = 0;
+
+    const worker = async () => {
+      while (true) {
+        if (runId !== exportRunId) return;
+        const i = nextIdx++;
+        if (i >= total) return;
+        const seg = segments[i];
+        const filePath = await sipTts.ensureSegmentFile(profile, seg.text);
+        if (runId !== exportRunId) return;
+        resolvedPaths[i] = filePath;
+        doneCount += 1;
+        briefingAudioExportProgress.set(doneCount / (total + 1));
+        briefingAudioExportStage.set(`合成语音 ${doneCount}/${total}`);
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(concurrency, total) }, () => worker());
+    await Promise.all(workers);
+    if (runId !== exportRunId) return;
+
+    briefingAudioExportStage.set("响度均衡与合成…");
+    briefingAudioExportProgress.set(total / (total + 1));
+
+    const res = await sipApi.exportBriefingAudio({
+      title: `今日细品 第 ${target.issueNumber} 期 · ${target.date}`,
+      date: target.date,
+      artist: "Sip · 细品",
+      album: "今日早报",
+      segments: segments.map((s, idx) => ({
+        path: resolvedPaths[idx],
+        label: s.label,
+        section: s.section,
+      })),
+    });
+    if (runId !== exportRunId) return;
+
+    briefingAudioExportProgress.set(1);
+    briefingAudioExportDone.set(true);
+    exportDoneTimer = setTimeout(() => {
+      exportDoneTimer = null;
+      briefingAudioExportDone.set(false);
+    }, 2600);
+
+    const durLabel = formatExportDuration(res.durationSec);
+    notifyFileSaved(
+      `完整早报已保存至「下载」· ${res.fileName}（${durLabel} · ${res.chaptersCount} 章）`,
+      res.path
+    );
+  } catch (e) {
+    if (runId !== exportRunId) return;
+    notify(`导出早报音频失败：${String(e instanceof Error ? e.message : e)}`, "error");
+  } finally {
+    if (runId === exportRunId) {
+      briefingAudioExporting.set(false);
+      briefingAudioExportStage.set("");
+      briefingAudioExportProgress.set(0);
+    }
+  }
 }

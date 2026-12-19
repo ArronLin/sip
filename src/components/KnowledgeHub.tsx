@@ -12,6 +12,7 @@ import {
   sipSettings,
   vocabBook,
 } from "../store/appStore";
+import { t } from "../utils/i18n";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { HighlightsView } from "./HighlightsView";
 import {
@@ -46,11 +47,11 @@ export function KnowledgeHub() {
 
   function switchTab(id: KnowledgeTabId) {
     if (id === "highlights") {
-      void selectChannel({ mode: "highlights", label: "金句与海报" });
+      void selectChannel({ mode: "highlights", label: t("nav.highlightsFull") });
     } else if (id === "vocab") {
-      void selectChannel({ mode: "vocab", label: "生词与闪卡" });
+      void selectChannel({ mode: "vocab", label: t("nav.vocabFull") });
     } else {
-      void selectChannel({ mode: "stats", label: "学习统计" });
+      void selectChannel({ mode: "stats", label: t("nav.stats") });
     }
   }
 
@@ -69,8 +70,8 @@ export function KnowledgeHub() {
             <View
               onPress={() => sidebarVisible.update((v) => !v)}
               role="button"
-              accessibilityLabel={sidebarVisible() ? "收起边栏" : "展开边栏"}
-              tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起边栏" : "展开边栏")} />}
+              accessibilityLabel={sidebarVisible() ? t("common.collapseSidebar") : t("common.expandSidebar")}
+              tooltip={<SipTooltip label={() => (sidebarVisible() ? t("common.collapseSidebar") : t("common.expandSidebar"))} />}
               style={{ cursor: "pointer" }}
               class="p-1.5 rounded-md hover:bg-accent active:opacity-75"
             >
@@ -82,7 +83,7 @@ export function KnowledgeHub() {
             </View>
             <View class="flex-row items-center gap-1.5">
               <Ico icon={BookMarked} size={15} class={SIP_ACCENT.icon} />
-              <Text class="text-[14.5px] font-semibold text-foreground">知识本</Text>
+              <Text class="text-[14.5px] font-semibold text-foreground">{t("knowledge.title")}</Text>
             </View>
 
             {/* Segmented Tab Strip (zero left vertical bars, zero hover/async layout jitter) */}
@@ -111,7 +112,7 @@ export function KnowledgeHub() {
                         : "text-[12px] text-muted-foreground"
                     }
                   >
-                    金句
+                    {t("knowledge.highlights")}
                   </Text>
                 </View>
               </If>
@@ -140,7 +141,7 @@ export function KnowledgeHub() {
                         : "text-[12px] text-muted-foreground"
                     }
                   >
-                    生词本
+                    {t("knowledge.vocab")}
                   </Text>
                   <If when={dueCount() > 0}>
                     <Text class="text-[11px] font-mono text-muted-foreground/80">
@@ -174,7 +175,7 @@ export function KnowledgeHub() {
                         : "text-[12px] text-muted-foreground"
                     }
                   >
-                    学习统计
+                    {t("knowledge.stats")}
                   </Text>
                 </View>
               </If>

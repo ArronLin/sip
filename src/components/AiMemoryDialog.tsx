@@ -445,7 +445,7 @@ export function AiMemoryDialog() {
                 value={customTopicInput()}
                 onChange={(e) => customTopicInput.set(e.value)}
                 onSubmit={addCustomTopic}
-                placeholder="输入自定义话题（多个可用逗号分隔），回车添加…"
+                placeholder="输入话题，逗号分隔，回车添加"
                 class="flex-1 h-8 rounded-lg border border-border bg-background px-3 text-[12px] text-foreground"
               />
               <SipButton
@@ -569,7 +569,7 @@ export function AiMemoryDialog() {
                 value={customAvoidInput()}
                 onChange={(e) => customAvoidInput.set(e.value)}
                 onSubmit={addCustomAvoid}
-                placeholder="补充不想看的话题或文风，回车添加…"
+                placeholder="补充不想看的内容，回车添加"
                 class="flex-1 h-8 rounded-lg border border-border bg-background px-3 text-[12px] text-foreground"
               />
               <SipButton
@@ -635,7 +635,7 @@ export function AiMemoryDialog() {
                 extraNote.set(e.value);
                 guidedDirty.set(true);
               }}
-              placeholder="例如：我是独立开发者，正在做 AI 客户端，喜欢第一性原理和真实案例"
+              placeholder="例：独立开发者，关注 AI 产品与真实案例"
               class="h-8 rounded-lg border border-border bg-background px-3 text-[12px] text-foreground"
             />
           </View>
@@ -721,7 +721,7 @@ export function AiMemoryDialog() {
               <View class="rounded-lg border border-border/75 bg-background px-3 py-2.5 gap-1.5">
                 <View class="flex-row items-center justify-between">
                   <Text class="text-[11px] font-medium text-muted-foreground">
-                    当前 MEMORY.md 预览{guidedDirty() ? "（点「AI 优化生成」或直接「保存记忆」生效）" : ""}
+                    当前 MEMORY.md 预览{guidedDirty() ? "（点击生成或保存生效）" : ""}
                   </Text>
                   <Text class="text-[11px] font-mono text-muted-foreground">
                     {draft().trim().length} 字
@@ -751,7 +751,7 @@ export function AiMemoryDialog() {
           />
           <View class="flex-row items-center justify-between">
             <Text class="text-[11px] text-muted-foreground">
-              纯文本持久化在本机设置中，留空即停用长期记忆注入；支持多端云同步。
+              纯文本保存在本机，留空停用，支持云同步。
             </Text>
             <Text class="text-[11px] font-mono text-muted-foreground">
               {draft().trim().length} 字

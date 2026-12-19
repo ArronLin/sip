@@ -18,10 +18,40 @@ OUT_DIR="$ROOT_DIR/.nsh/release-out"
 
 MODE="${1:-}"
 DRY_RUN="0"
-for arg in "$@"; do
-  if [[ "$arg" == "--dry-run" ]]; then
-    DRY_RUN="1"
-  fi
+BETA_CHANNEL="0"
+FORCE_OTA="0"
+NOTES_EN="${SIP_NOTES_EN:-}"
+NOTES_ZHTW="${SIP_NOTES_ZH_TW:-}"
+POSITIONAL=()
+
+shift || true
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN="1"
+      shift
+      ;;
+    --beta)
+      BETA_CHANNEL="1"
+      shift
+      ;;
+    --force-ota)
+      FORCE_OTA="1"
+      shift
+      ;;
+    --notes-en)
+      NOTES_EN="${2:-}"
+      shift 2
+      ;;
+    --notes-zh-tw)
+      NOTES_ZHTW="${2:-}"
+      shift 2
+      ;;
+    *)
+      POSITIONAL+=("$1")
+      shift
+      ;;
+  esac
 done
 
 usage() {
@@ -30,10 +60,17 @@ Sip · 细品 双轨增量发布脚本 (GitHub Releases: joeseesun/sip)
 
 用法:
   1. 仅更新 TSX / 界面 / 交互（秒级几百 KB 增量热更新，无需重新打包原生 App）:
-     ./scripts/release.sh ota "优化侧栏样式与修复 AI Markdown 渲染" [--dry-run]
+     ./scripts/release.sh ota "优化侧栏样式与修复 AI Markdown 渲染" [--notes-en "Polish sidebar & Markdown"] [--beta] [--dry-run]
 
   2. 更新 Rust 原生代码或 NSH Runtime（自动对比上版本生成 zstd 差分补丁 + 全量包 + OTA 包）:
-     ./scripts/release.sh app 0.2.0 "新增本地推荐引擎与原生毛玻璃升级" [--dry-run]
+     ./scripts/release.sh app 0.4.1 "新增本地推荐引擎与原生毛玻璃升级" [--notes-en "New local recommender"] [--beta] [--dry-run]
+
+可选项:
+  --beta               发布至抢先体验（Beta）频道（tag: beta，不影响稳定版 latest）
+  --notes-en <text>    附加英文更新说明（或传入文件路径），供英文界面用户自动匹配显示
+  --notes-zh-tw <text> 附加繁体中文更新说明（或传入文件路径）
+  --force-ota          强制跳过 OTA 原生改动护栏检查（仅在确认改动不影响已发布原生壳时使用）
+  --dry-run            本地演练打包与生成清单，不修改 nsh.json 也不上传 GitHub
 
 密钥目录: ~/.config/sip-release-keys/ (root.secret / release.secret / release.cert / update.secret)
 EOF
@@ -76,24 +113,66 @@ CUR_VER="$(read_json_field version)"
 CUR_BUILD="$(read_json_field build)"
 
 if [[ "$MODE" == "ota" ]]; then
-  NOTES="${2:-增量热更新}"
-  if [[ "$NOTES" == "--dry-run" ]]; then NOTES="增量热更新"; fi
+  NOTES="${POSITIONAL[0]:-增量热更新}"
   NEW_VER="$CUR_VER"
   NEW_BUILD="$((CUR_BUILD + 1))"
-  TAG="v${NEW_VER}-ota.${NEW_BUILD}"
+  if [[ "$BETA_CHANNEL" == "1" ]]; then
+    TAG="beta"
+  else
+    TAG="v${NEW_VER}-ota.${NEW_BUILD}"
+  fi
 else
-  NEW_VER="${2:-}"
-  NOTES="${3:-新版本发布}"
-  if [[ -z "$NEW_VER" || "$NEW_VER" == "--dry-run" ]]; then
-    echo "❌ app 模式必须提供新版本号，例如：./scripts/release.sh app 0.2.0 \"更新说明\"" >&2
+  NEW_VER="${POSITIONAL[0]:-}"
+  NOTES="${POSITIONAL[1]:-新版本发布}"
+  if [[ -z "$NEW_VER" ]]; then
+    echo "❌ app 模式必须提供新版本号，例如：./scripts/release.sh app 0.4.1 \"更新说明\"" >&2
     exit 1
   fi
-  if [[ "$NOTES" == "--dry-run" ]]; then NOTES="版本 v${NEW_VER} 更新"; fi
   NEW_BUILD="$((CUR_BUILD + 1))"
-  TAG="v${NEW_VER}"
+  if [[ "$BETA_CHANNEL" == "1" ]]; then
+    TAG="beta"
+  else
+    TAG="v${NEW_VER}"
+  fi
 fi
 
-echo "==> 准备发布 [$MODE]：version=$NEW_VER build=$NEW_BUILD tag=$TAG (dry_run=$DRY_RUN)"
+if [[ "$MODE" == "ota" && "$FORCE_OTA" != "1" ]]; then
+  # Guardrail: prevent accidental OTA release when native Rust, book-engine, icons, or nsh.json config changed since last app tag.
+  LAST_APP_TAG="$(git tag --list 'v*' --sort=-v:refname | grep -Ev '(-ota\.|-beta)' | head -n 1 || true)"
+  if [[ -n "$LAST_APP_TAG" ]]; then
+    NATIVE_DIFF="$(git diff --name-only "$LAST_APP_TAG"..HEAD -- ext/ book-engine/ assets/app-icon.png assets/AppIcon.icon 2>/dev/null || true)"
+    NSH_JSON_NON_VER_CHANGED="$(python3 - "$LAST_APP_TAG" <<'PY'
+import json, subprocess, sys
+tag = sys.argv[1]
+try:
+    old_raw = subprocess.check_output(["git", "show", f"{tag}:nsh.json"], text=True, stderr=subprocess.DEVNULL)
+    old = json.loads(old_raw)
+    with open("nsh.json", "r", encoding="utf-8") as f:
+        cur = json.load(f)
+    for d in (old, cur):
+        d.pop("version", None)
+        d.pop("build", None)
+    print("1" if old != cur else "0")
+except Exception:
+    print("0")
+PY
+)"
+    if [[ -n "$NATIVE_DIFF" || "$NSH_JSON_NON_VER_CHANGED" == "1" ]]; then
+      echo "❌ OTA 护栏拦截：自上次完整发版 ($LAST_APP_TAG) 以来检测到原生层或 nsh.json 配置变更：" >&2
+      if [[ -n "$NATIVE_DIFF" ]]; then
+        printf '%s\n' "$NATIVE_DIFF" | sed 's/^/   - /' >&2
+      fi
+      if [[ "$NSH_JSON_NON_VER_CHANGED" == "1" ]]; then
+        echo "   - nsh.json（非 version/build 字段已变更，如 updater/channels/window/dependencies）" >&2
+      fi
+      echo "   请改用完整应用发版：./scripts/release.sh app <新版本号> \"更新说明\"" >&2
+      echo "   （如确认上述改动完全不影响已安装原生壳，可显式加 --force-ota 跳过此检查）" >&2
+      exit 1
+    fi
+  fi
+fi
+
+echo "==> 准备发布 [$MODE]：version=$NEW_VER build=$NEW_BUILD tag=$TAG beta=$BETA_CHANNEL (dry_run=$DRY_RUN)"
 
 if [[ "$DRY_RUN" == "0" ]]; then
   if [[ "$MODE" == "app" && "$CUR_VER" == "$NEW_VER" && -n "$CUR_BUILD" ]]; then
@@ -114,8 +193,30 @@ with open("nsh.json", "w", encoding="utf-8") as f:
 PY
 fi
 
+write_notes_arg() {
+  local val="$1"
+  local dest="$2"
+  if [[ -f "$val" ]]; then
+    cp "$val" "$dest"
+  else
+    printf "%s\n" "$val" > "$dest"
+  fi
+}
+
 NOTES_FILE="$OUT_DIR/CHANGES.md"
-printf "%s\n" "$NOTES" > "$NOTES_FILE"
+write_notes_arg "$NOTES" "$NOTES_FILE"
+
+NOTES_EN_FILE=""
+if [[ -n "$NOTES_EN" ]]; then
+  NOTES_EN_FILE="$OUT_DIR/CHANGES.en.md"
+  write_notes_arg "$NOTES_EN" "$NOTES_EN_FILE"
+fi
+
+NOTES_ZHTW_FILE=""
+if [[ -n "$NOTES_ZHTW" ]]; then
+  NOTES_ZHTW_FILE="$OUT_DIR/CHANGES.zh-TW.md"
+  write_notes_arg "$NOTES_ZHTW" "$NOTES_ZHTW_FILE"
+fi
 
 SIGN_ID="${SIP_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_ID" ]]; then
@@ -157,6 +258,12 @@ MANIFEST_ARGS=(
   --base-url "$BASE_URL"
   -o "$OUT_DIR"
 )
+if [[ -n "$NOTES_EN_FILE" ]]; then
+  MANIFEST_ARGS+=(--notes "en=$NOTES_EN_FILE")
+fi
+if [[ -n "$NOTES_ZHTW_FILE" ]]; then
+  MANIFEST_ARGS+=(--notes "zh-TW=$NOTES_ZHTW_FILE")
+fi
 
 ARCHIVES=()
 if [[ "$MODE" == "app" ]]; then
@@ -356,7 +463,7 @@ UPLOAD_ASSETS=()
 UPLOAD_MANIFESTS=()
 for f in "$OUT_DIR"/*; do
   base="$(basename "$f")"
-  [[ "$base" == "CHANGES.md" || "$base" == "RELEASE_NOTES.md" || "$base" == *.nshpkg.map ]] && continue
+  [[ "$base" == CHANGES*.md || "$base" == "RELEASE_NOTES.md" || "$base" == *.nshpkg.map ]] && continue
   if [[ "$base" == "latest.json" || "$base" == "latest.json.sig" ]]; then
     UPLOAD_MANIFESTS+=("$f")
   else
@@ -364,18 +471,37 @@ for f in "$OUT_DIR"/*; do
   fi
 done
 
-if [[ -n "$(git status --porcelain nsh.json 2>/dev/null || true)" ]]; then
+if [[ "$BETA_CHANNEL" == "0" && -n "$(git status --porcelain nsh.json 2>/dev/null || true)" ]]; then
   echo "==> 提交 nsh.json 版本号更新到 Git 并推送..."
   git add nsh.json
   git commit -m "chore(release): bump version to ${NEW_VER} (build ${NEW_BUILD})"
   git push
 fi
 
-echo "==> 上传到 GitHub Release: $REPO ($TAG)..."
-gh release create "$TAG" --latest "${UPLOAD_ASSETS[@]}" \
-  --repo "$REPO" \
-  --title "Sip · 细品 ${TAG}" \
-  --notes-file "$RELEASE_BODY_FILE"
+if [[ "$BETA_CHANNEL" == "1" ]]; then
+  echo "==> 上传到 GitHub Prerelease (Beta 频道): $REPO ($TAG -> v${NEW_VER} #${NEW_BUILD})..."
+  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+    gh release edit "$TAG" \
+      --repo "$REPO" \
+      --prerelease \
+      --title "Sip · 细品 Beta (v${NEW_VER} #${NEW_BUILD})" \
+      --notes-file "$RELEASE_BODY_FILE"
+    if [[ ${#UPLOAD_ASSETS[@]} -gt 0 ]]; then
+      gh release upload "$TAG" "${UPLOAD_ASSETS[@]}" --repo "$REPO" --clobber
+    fi
+  else
+    gh release create "$TAG" --prerelease "${UPLOAD_ASSETS[@]}" \
+      --repo "$REPO" \
+      --title "Sip · 细品 Beta (v${NEW_VER} #${NEW_BUILD})" \
+      --notes-file "$RELEASE_BODY_FILE"
+  fi
+else
+  echo "==> 上传到 GitHub Release: $REPO ($TAG)..."
+  gh release create "$TAG" --latest "${UPLOAD_ASSETS[@]}" \
+    --repo "$REPO" \
+    --title "Sip · 细品 ${TAG}" \
+    --notes-file "$RELEASE_BODY_FILE"
+fi
 if [[ ${#UPLOAD_MANIFESTS[@]} -gt 0 ]]; then
   echo "==> 上传签名更新清单 (latest.json / latest.json.sig)..."
   gh release upload "$TAG" "${UPLOAD_MANIFESTS[@]}" \
@@ -383,11 +509,71 @@ if [[ ${#UPLOAD_MANIFESTS[@]} -gt 0 ]]; then
     --clobber
 fi
 
-if [[ "$REPO" == "joeseesun/sip" ]]; then
+echo "==> 执行发版后线上端到端验真 (HTTP 200 + content-length 逐字节校验)..."
+if [[ "$BETA_CHANNEL" == "1" ]]; then
+  LIVE_MANIFEST_URL="https://github.com/${REPO}/releases/download/beta/latest.json"
+  LIVE_SIG_URL="https://github.com/${REPO}/releases/download/beta/latest.json.sig"
+else
+  LIVE_MANIFEST_URL="https://github.com/${REPO}/releases/latest/download/latest.json"
+  LIVE_SIG_URL="https://github.com/${REPO}/releases/latest/download/latest.json.sig"
+fi
+python3 - "$LIVE_MANIFEST_URL" "$LIVE_SIG_URL" "$MODE" "$BETA_CHANNEL" "$REPO" <<'PY'
+import json, sys, urllib.request
+
+manifest_url, sig_url, mode, beta, repo = sys.argv[1:6]
+
+def head_check(url, expected_size=None):
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "sip-release-verify/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        code = resp.getcode()
+        cl = resp.headers.get("Content-Length")
+    if code != 200:
+        raise RuntimeError(f"HTTP {code} for {url}")
+    if expected_size is not None and cl is not None and int(cl) != int(expected_size):
+        raise RuntimeError(f"Size mismatch for {url}: live={cl} expected={expected_size}")
+    print(f"    ✓ 200 OK ({cl or '?'} B) {url}")
+
+with urllib.request.urlopen(manifest_url, timeout=30) as resp:
+    if resp.getcode() != 200:
+        raise RuntimeError(f"HTTP {resp.getcode()} for {manifest_url}")
+    manifest = json.loads(resp.read().decode("utf-8"))
+print(f"    ✓ 200 OK manifest version={manifest.get('version')} ({manifest_url})")
+head_check(sig_url)
+
+pkg = manifest.get("package")
+if isinstance(pkg, dict) and pkg.get("url"):
+    head_check(pkg["url"], pkg.get("size"))
+
+platforms = manifest.get("platforms") or {}
+for plat, entry in platforms.items():
+    if not isinstance(entry, dict):
+        continue
+    if entry.get("url"):
+        head_check(entry["url"], entry.get("size"))
+    for delta in entry.get("deltas") or []:
+        if isinstance(delta, dict) and delta.get("url"):
+            head_check(delta["url"], delta.get("size"))
+
+notes_map = manifest.get("notesUrls") or manifest.get("localizedNotes") or {}
+if isinstance(notes_map, dict):
+    for _, ninfo in notes_map.items():
+        if isinstance(ninfo, dict) and ninfo.get("url"):
+            head_check(ninfo["url"], ninfo.get("size"))
+
+if mode == "app" and beta == "0":
+    for dmg in ("Sip-macos-arm64.dmg", "Sip-macos-x86_64.dmg"):
+        head_check(f"https://github.com/{repo}/releases/latest/download/{dmg}")
+PY
+
+if [[ "$BETA_CHANNEL" == "0" && "$REPO" == "joeseesun/sip" ]]; then
   python3 scripts/sync-release.py "$TAG" || {
     echo "Release 已上传。请修复同步错误后单独运行 python3 scripts/sync-release.py $TAG" >&2
     exit 1
   }
 fi
 
-echo "🎉 发布完成！客户端将在下次启动或点击「检查增量更新」时自动拉取 ${TAG}。"
+if [[ "$BETA_CHANNEL" == "1" ]]; then
+  echo "🎉 Beta 频道发布完成！开启「抢先体验频道（Beta）」的客户端将自动拉取 v${NEW_VER} (#${NEW_BUILD})。"
+else
+  echo "🎉 发布完成！客户端将在下次启动或点击「检查更新」时自动拉取 ${TAG}。"
+fi

@@ -4,10 +4,10 @@
  * [POS]: 按工具 ID 匹配界面文案，并承载只读/读写令牌隔离与本地健康自检。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { Clipboard, locale, signal, Text, View } from "nsh";
-import { availableLocales } from "nsh/i18n";
+import { Clipboard, signal, Text, View } from "nsh";
 import { sipApi } from "../api/client";
 import { notify } from "../store/appStore";
+import { resolvedUiLocale, t } from "../utils/i18n";
 import type { DiagnosticsReport, McpStatusPayload } from "../types";
 import { Copy } from "./Icons";
 import { SipButton } from "./SipButton";
@@ -37,9 +37,8 @@ const examples:Record<string,Record<string,[string,string]>>={
   },
 };
 function copyFor(name:string){
-  const lang=locale().split(/[-_]/)[0];
-  const supported=availableLocales().some(l=>l.split(/[-_]/)[0]===lang);
-  return (supported&&examples[lang]?.[name])||examples.zh[name];
+  const lang=resolvedUiLocale().split(/[-_]/)[0];
+  return examples[lang]?.[name]||examples.zh[name];
 }
 const card="rounded-2xl border border-border bg-card p-5 gap-3";
 const heading="text-[15px] font-semibold text-foreground";
@@ -52,8 +51,8 @@ export function SettingsBrainMcpSection(){
   async function copy(value:string){
     try {
       if(await Clipboard.write({text:value})==="failed")throw new Error();
-      notify("已复制");
-    }catch{notify("复制失败，请重试","error");}
+      notify(t("common.copied"));
+    }catch{notify(t("common.copyFailed"),"error");}
   }
   function instructions(){
     const path=info()?.configFile;
@@ -88,9 +87,7 @@ export function SettingsBrainMcpSection(){
         <SipButton testID="mcp-instructions" label="复制给 Agent 安装" icon={Copy} variant="primary" onPress={instructions}
           disabled={()=>!info()?.running||!info()?.configFile}/>
       </View>
-      <Text class={hint}>复制安装说明，粘贴到这台电脑上的 AI 助手，按提示完成连接。使用时请保持 Sip 打开。</Text>
-      <Text class={hint}>适用于支持本机 MCP 的客户端，如 Claude Code、Codex 和 Antigravity。令牌已持久化且区分只读 / 读写权限。</Text>
-      <Text class={hint}>连接后，助手可检索文章与笔记，读写令牌还支持保存金句、加订阅、录生词和触发同步。请只连接你信任的助手。</Text>
+      <Text class={hint}>复制说明给本机 AI 助手（Claude Code / Codex / Antigravity）即可接入 Sip MCP，使用时保持应用打开。</Text>
       <View class="flex-row items-center gap-2">
         <SipButton testID="mcp-more" size="xs" variant="ghost" label={()=>advanced()?"收起高级设置":"高级设置"} onPress={()=>advanced.update(v=>!v)}/>
         <If when={advanced()}><SipButton label="测试 MCP" loading={testing} size="xs" onPress={test}/></If>
@@ -99,7 +96,7 @@ export function SettingsBrainMcpSection(){
       <If when={advanced()&&!!info()?.running}>
         <Text class={hint}>服务地址　{info()?.endpointUrl}</Text>
         <Text class={hint}>配置文件　{info()?.configFile}</Text>
-        <Text class={hint}>手动配置含访问密钥。仅粘贴到本机设置，请勿发到聊天或分享。</Text>
+        <Text class={hint}>含访问密钥，仅用于本机配置，请勿分享。</Text>
         <View class="flex-row flex-wrap items-center gap-2">
           <SipButton size="xs" label="复制 Claude Code 命令（读写）" onPress={()=>{
             const s=info()!;
@@ -122,7 +119,7 @@ export function SettingsBrainMcpSection(){
       <View class="flex-row items-center justify-between gap-3">
         <View class="gap-0.5">
           <Text class={heading}>Sip Doctor 健康自检</Text>
-          <Text class={hint}>检查本地数据库、内置资源 SHA-256 完整性、MCP、同步、AI 引擎与代理状态（自动脱敏）。</Text>
+          <Text class={hint}>检测数据库、内置资源、MCP、同步与网络状态（已脱敏）。</Text>
         </View>
         <View class="flex-row items-center gap-2">
           <SipButton testID="sip-doctor-run" size="xs" variant="secondary" label="运行自检" loading={diagnosing} onPress={runDoctor}/>

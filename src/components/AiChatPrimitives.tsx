@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。depends on nsh primitives (cleanup, computed, signal, Text, View), Clipboard from "nsh", Icons, SipSpinner, appStore.notify
- * [OUTPUT]: exports AiThinkingPill, AiQuestionNavRail, createChatAutoScroll, classifyRhythmStep, AiAnswerActionBar, AiSourceStack, AiComposerModeBar, AiFollowUpChips, parseImageCommand, detectImageIntent, extractAnswerSources, buildDiagramPromptFromAnswer
+ * [OUTPUT]: 视频模式从伴读输入框打开语言、联网和制作选项。exports AiThinkingPill, AiQuestionNavRail, createChatAutoScroll, classifyRhythmStep, AiAnswerActionBar, AiSourceStack, AiComposerModeBar, AiFollowUpChips, parseImageCommand, detectImageIntent, extractAnswerSources, buildDiagramPromptFromAnswer
  * [POS]: Shared Designme.dev-inspired conversational AI primitives reused across ArticleReader, MediaCompanionPanel, and BookReaderInspector
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -1308,7 +1308,7 @@ export function AiUnifiedComposer(props: {
                       : "text-[10px] text-muted-foreground"
                   }
                 >
-                  比例 / 声音 / 字幕
+                  语言 / 联网 / 画面
                 </Text>
               </View>
             </If>
@@ -1323,7 +1323,7 @@ export function AiUnifiedComposer(props: {
               props.mode() === "draw"
                 ? "描述想生成的图解、概念图或配图…"
                 : props.mode() === "video"
-                  ? "输入想做成讲解视频的主题或角度（回车即生成 MP4）…"
+                  ? "输入讲解主题，回车生成视频…"
                   : props.placeholder()
             }
             onChange={(e) => {

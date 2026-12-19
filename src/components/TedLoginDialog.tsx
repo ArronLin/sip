@@ -189,7 +189,7 @@ export function TedLoginDialog() {
         <SipDialog
           testID="ted-login-dialog"
           title="登录 TED 账号"
-          subtitle="支持 Google / Apple 授权或邮箱密码登录；凭证仅保存在本机 WebKit 存储中。"
+          subtitle="支持 Google / Apple 或邮箱登录，凭证仅存本机。"
           width={560}
           onClose={closeTedLogin}
           footerLeft={

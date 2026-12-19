@@ -152,7 +152,7 @@ export function DiscoverStarterPacks(props: {
       <View testID="discover-starter-packs" class="flex-col gap-3">
         <DiscoverSectionHeader
           title="主题订阅包"
-          subtitle="前 4 组全模态免登录即点即订，后 2 组连接对应社交平台后可用"
+          subtitle="前 4 组免登录即订，后 2 组需先连接对应平台"
         />
 
         <View class="flex-col gap-2.5">

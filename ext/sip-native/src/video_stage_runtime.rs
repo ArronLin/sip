@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on crate::video_prompt::{VideoAssetMeta, VideoDirectorPlan}, serde_json
+ * [INPUT]: video_prompt 提供分镜与素材。video_captions 提供双语分段时间窗。
  * [OUTPUT]: exports resolve_palette_tokens, wrap_stage_html_with_runtime, and build_fallback_stage_html
  * [POS]: Deterministic HTML5/SVG/Canvas runtime injector providing 6 curated editorial color palettes, SipStage cinematic primitives + chart/compare/flow components, film-grain overlay, and word-by-word kinetic bilingual subtitle HUD for ext/sip-native/src/video_gen.rs
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -122,6 +122,7 @@ pub fn wrap_stage_html_with_runtime(
     show_subtitles: bool,
     bilingual: bool,
     has_wenkai_font: bool,
+    has_audio: bool,
 ) -> String {
     let is_portrait = height > width;
     let pal = resolve_palette_tokens(plan);
@@ -131,18 +132,18 @@ pub fn wrap_stage_html_with_runtime(
         ""
     };
 
-    let sub_bottom = if is_portrait {
-        (height as f64 * 0.085) as u32
-    } else {
-        (height as f64 * 0.055) as u32
+    let sub_bottom = (height as f64 * if is_portrait {0.064} else {0.035}) as u32;
+    let safe_fraction = match (is_portrait,bilingual) {
+        (true,true)=>0.21,(true,false)=>0.16,(false,true)=>0.19,(false,false)=>0.14,
     };
+    let max_height=(height as f64*safe_fraction) as u32-sub_bottom-2;
     let primary_px = if is_portrait {
         ((width as f64) * 0.044).round().clamp(26.0, 46.0) as u32
     } else {
         ((height as f64) * 0.044).round().clamp(24.0, 44.0) as u32
     };
     let secondary_px = ((primary_px as f64) * 0.64).round().clamp(16.0, 28.0) as u32;
-    let cues_json = serde_json::to_string(&plan.scenes).unwrap_or_else(|_| "[]".to_string());
+    let cues_json = crate::video_captions::stage_cues(plan, has_audio, bilingual);
 
     let head_inject = format!(
         r#"<style id="sip-video-runtime-style">
@@ -182,9 +183,10 @@ html, body {{
   gap: 6px; text-align: center; pointer-events: none; opacity: 0;
 }}
 #sip-sub-pill {{
-  max-width: 92%;
-  padding: 13px 24px;
-  border-radius: 18px;
+  box-sizing: border-box; max-width: 96%; width: max-content;
+  overflow-wrap: anywhere; text-wrap: balance; transform-origin: center bottom;
+  padding: 0.8vmin 1.8vmin;
+  border-radius: 1.1vmin;
   background: rgba(14, 15, 20, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
@@ -196,8 +198,8 @@ html, body {{
 }}
 .sip-sw {{ display: inline; transition: none; }}
 .sip-sw-past {{ color: rgba(250, 249, 246, 0.96); }}
-.sip-sw-now {{ color: #FFF8E7; text-shadow: 0 0 14px rgba(245, 165, 71, 0.55); }}
-.sip-sw-next {{ color: rgba(250, 249, 246, 0.44); }}
+.sip-sw-now {{ color: #FFDA89; }}
+.sip-sw-next {{ color: rgba(250, 249, 246, 0.82); }}
 #sip-sub-secondary {{
   margin-top: 4px;
   font-family: 'SF Pro Display', 'Inter', 'PingFang SC', sans-serif;
@@ -618,80 +620,10 @@ html, body {{
   const CUES = {cues_json};
   const TOTAL = {total_duration:.4};
   const SHOW_SUBS = {show_subtitles};
-  const BILINGUAL = {bilingual};
+
   const userSeek = typeof window.__sipVideoSeek === 'function' ? window.__sipVideoSeek : null;
-  let lastSubText = '';
-  let subTokens = [];
-
-  function tokenizeSubtitle(text) {{
-    const out = [];
-    const re = /([A-Za-z0-9%.\-]+|[，。！？、；：,.!?;:\s]+|[\u4e00-\u9fff]{{1,2}}|.)/g;
-    let m;
-    while ((m = re.exec(text)) !== null) out.push(m[0]);
-    return out.length ? out : [text];
-  }}
-
-  function renderKineticPrimary(pEl, text, ratio) {{
-    if (!pEl) return;
-    if (text !== lastSubText) {{
-      lastSubText = text;
-      subTokens = tokenizeSubtitle(text);
-      pEl.textContent = '';
-      for (let i = 0; i < subTokens.length; i++) {{
-        const sp = document.createElement('span');
-        sp.className = 'sip-sw sip-sw-next';
-        sp.textContent = subTokens[i];
-        pEl.appendChild(sp);
-      }}
-    }}
-    const kids = pEl.childNodes;
-    const total = kids.length;
-    if (total === 0) return;
-    const activeIdx = Math.min(total - 1, Math.floor(Math.max(0, Math.min(0.999, ratio)) * total));
-    for (let i = 0; i < total; i++) {{
-      const el = kids[i];
-      if (!el || !el.className) continue;
-      if (i < activeIdx) el.className = 'sip-sw sip-sw-past';
-      else if (i === activeIdx) el.className = 'sip-sw sip-sw-now';
-      else el.className = 'sip-sw sip-sw-next';
-    }}
-  }}
-
-  function updateHud(t) {{
-    const clamped = Math.max(0, Math.min(TOTAL, Number(t) || 0));
-    const bar = document.getElementById('sip-progress-bar');
-    if (bar && TOTAL > 0) bar.style.width = ((clamped / TOTAL) * 100).toFixed(3) + '%';
-    const hud = document.getElementById('sip-sub-hud');
-    if (!hud) return;
-    if (!SHOW_SUBS || !Array.isArray(CUES) || CUES.length === 0) {{
-      hud.style.opacity = '0';
-      return;
-    }}
-    let active = null;
-    for (let i = 0; i < CUES.length; i++) {{
-      if (clamped >= CUES[i].startSec && clamped <= CUES[i].endSec + 0.05) {{ active = CUES[i]; break; }}
-    }}
-    if (!active) active = CUES[CUES.length - 1];
-    const pText = (active.subtitlePrimary || active.narration || active.headline || '').trim();
-    const sText = BILINGUAL ? (active.subtitleSecondary || '').trim() : '';
-    const pEl = document.getElementById('sip-sub-primary');
-    const sEl = document.getElementById('sip-sub-secondary');
-    const dur = Math.max(0.4, (active.endSec - active.startSec) - 0.18);
-    const local = clamped - active.startSec;
-    renderKineticPrimary(pEl, pText, Math.max(0, Math.min(1, local / dur)));
-    if (sEl) {{
-      sEl.textContent = sText;
-      sEl.style.display = sText ? 'block' : 'none';
-    }}
-    if (!pText && !sText) {{ hud.style.opacity = '0'; return; }}
-    const remain = active.endSec - clamped;
-    const fadeIn = Math.min(1, Math.max(0, local / 0.22));
-    const fadeOut = Math.min(1, Math.max(0, remain / 0.22));
-    const op = Math.min(fadeIn, fadeOut);
-    hud.style.opacity = String(op.toFixed(3));
-    hud.style.transform = 'translateY(' + ((1 - fadeIn) * 8).toFixed(1) + 'px)';
-  }}
-
+  const maxHeight = {max_height};
+  {caption_script}
   let lastAutoFitScene = -1;
   window.__sipVideoSeek = function(t) {{
     if (userSeek) {{
@@ -703,7 +635,7 @@ html, body {{
       let sceneIdx = 0;
       if (Array.isArray(CUES)) {{
         for (let i = 0; i < CUES.length; i++) {{
-          if (clamped >= CUES[i].startSec && clamped <= CUES[i].endSec + 0.05) {{ sceneIdx = i; break; }}
+          if (clamped >= CUES[i].startSec && clamped < CUES[i].endSec) {{ sceneIdx = i; break; }}
         }}
       }}
       if (sceneIdx !== lastAutoFitScene) {{
@@ -715,7 +647,8 @@ html, body {{
 
   window.__sipVideoSeek(0);
 }})();
-</script>"#
+</script>"#,
+        caption_script=include_str!("video_caption_hud.js"),
     );
 
     let mut out = raw_html.to_string();

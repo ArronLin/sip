@@ -321,6 +321,8 @@ pub struct SipSettings {
     pub theme_id: String,
     #[serde(default = "default_color_mode")]
     pub color_mode: String,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
     #[serde(default = "default_social_sidebar_view")]
     pub social_sidebar_view: String,
     #[serde(default)]
@@ -361,6 +363,10 @@ pub struct SipSettings {
 
 fn default_global_clip_shortcut() -> String {
     "alt+shift+s".to_string()
+}
+
+fn default_ui_language() -> String {
+    "system".to_string()
 }
 
 impl Default for SipSettings {
@@ -414,6 +420,7 @@ impl Default for SipSettings {
             read_rate: None,
             theme_id: default_theme_id(),
             color_mode: default_color_mode(),
+            ui_language: default_ui_language(),
             social_sidebar_view: default_social_sidebar_view(),
             social_original_only: false,
             muted_social_feed_ids: Vec::new(),
@@ -2347,6 +2354,112 @@ impl RssDb {
         Ok(items)
     }
 
+    pub fn list_article_doc_notes_as_highlights(
+        &self,
+        kind: Option<&str>,
+        query: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<HighlightItem>> {
+        let kind_filter = kind.filter(|s| !s.is_empty() && *s != "all");
+        if let Some(k) = kind_filter {
+            if !matches!(k, "article" | "obsidian" | "doc_note") {
+                return Ok(Vec::new());
+            }
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT am.article_id,
+                    COALESCE(am.doc_note, ''),
+                    COALESCE(am.labels_json, '[]'),
+                    COALESCE(am.updated_at, 0),
+                    COALESCE(a.origin, 'article'),
+                    COALESCE(a.title, ''),
+                    COALESCE(a.title_zh, ''),
+                    COALESCE(a.source_name, ''),
+                    COALESCE(a.link, '')
+             FROM article_meta am
+             LEFT JOIN articles a ON a.id = am.article_id
+             WHERE TRIM(COALESCE(am.doc_note, '')) != ''
+             ORDER BY am.updated_at DESC
+             LIMIT ?1",
+        )?;
+        let q_tokens: Vec<String> = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|q| {
+                q.split_whitespace()
+                    .map(|t| t.trim().trim_start_matches('#').to_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rows = stmt.query_map(params![limit.clamp(1, 500)], |r| {
+            let article_id: String = r.get(0)?;
+            let doc_note: String = r.get(1)?;
+            let labels_raw: String = r.get(2)?;
+            let updated_at: i64 = r.get(3)?;
+            let origin: String = r.get(4)?;
+            let title: String = r.get(5)?;
+            let title_zh: String = r.get(6)?;
+            let source_name: String = r.get(7)?;
+            let link: String = r.get(8)?;
+            let tags = serde_json::from_str::<Vec<String>>(&labels_raw).unwrap_or_default();
+            let source_kind = if origin == "obsidian" {
+                "obsidian".to_string()
+            } else {
+                "article".to_string()
+            };
+            let display_title = if !title_zh.trim().is_empty() {
+                title_zh.trim().to_string()
+            } else if !title.trim().is_empty() {
+                title.trim().to_string()
+            } else {
+                "已保存文章".to_string()
+            };
+            Ok(HighlightItem {
+                id: format!("docnote:{article_id}"),
+                source_kind,
+                source_id: article_id,
+                source_title: display_title,
+                source_author: source_name,
+                source_url: link,
+                quote_orig: String::new(),
+                quote_zh: String::new(),
+                note: doc_note.trim().to_string(),
+                time_label: String::new(),
+                timestamp_sec: None,
+                created_at: updated_at,
+                color: "amber".to_string(),
+                tags,
+                anchor_json: r#"{"kind":"doc_note"}"#.to_string(),
+                position_order: 0.0,
+                external_id: String::new(),
+            })
+        })?;
+        let mut items = Vec::new();
+        for item in rows.flatten() {
+            if let Some(k) = kind_filter {
+                if k != "doc_note" && item.source_kind != k {
+                    continue;
+                }
+            }
+            if !q_tokens.is_empty() {
+                let hay = format!(
+                    "{} {} {} {}",
+                    item.note,
+                    item.source_title,
+                    item.source_author,
+                    item.tags.join(" ")
+                )
+                .to_lowercase();
+                if !q_tokens.iter().all(|tok| hay.contains(tok)) {
+                    continue;
+                }
+            }
+            items.push(item);
+        }
+        Ok(items)
+    }
+
     pub fn count_highlights_by_kind(&self, source_kind: &str) -> Result<HashMap<String, i64>> {
         let mut stmt = self.conn.prepare(
             "SELECT source_id, COUNT(*) FROM highlights WHERE source_kind = ?1 AND deleted_at IS NULL GROUP BY source_id",
@@ -2371,6 +2484,86 @@ impl RssDb {
              ORDER BY created_at DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![cap], |r| {
+            let tags_raw: String = r.get(13)?;
+            let tags = serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default();
+            Ok(HighlightItem {
+                id: r.get(0)?,
+                source_kind: r.get(1)?,
+                source_id: r.get(2)?,
+                source_title: r.get(3)?,
+                source_author: r.get(4)?,
+                source_url: r.get(5)?,
+                quote_orig: r.get(6)?,
+                quote_zh: r.get(7)?,
+                note: r.get(8)?,
+                time_label: r.get(9)?,
+                timestamp_sec: r.get(10)?,
+                created_at: r.get(11)?,
+                color: r.get(12)?,
+                tags,
+                anchor_json: r.get(14)?,
+                position_order: r.get(15)?,
+                external_id: r.get(16)?,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn count_highlights(&self) -> Result<i64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM highlights WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count)
+    }
+
+    /// Recalls highlights matching short (2+ char) terms in primary content fields ONLY
+    /// (`quote_orig`, `quote_zh`, `note`, `tags_json`), explicitly excluding `source_title`
+    /// so book titles cannot hijack ambient recall.
+    pub fn recall_highlights_by_short_terms(
+        &self,
+        terms: &[String],
+        limit: i64,
+    ) -> Result<Vec<HighlightItem>> {
+        let mut clean_terms: Vec<String> = Vec::new();
+        for t in terms {
+            let trimmed = t.trim();
+            if trimmed.chars().count() >= 2 && !clean_terms.iter().any(|x| x == trimmed) {
+                clean_terms.push(trimmed.to_string());
+            }
+            if clean_terms.len() >= 6 {
+                break;
+            }
+        }
+        if clean_terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT id, source_kind, source_id, source_title, source_author, source_url,
+                    quote_orig, quote_zh, note, time_label, timestamp_sec, created_at,
+                    COALESCE(color, 'amber'), COALESCE(tags_json, '[]'),
+                    COALESCE(anchor_json, '{}'), COALESCE(position_order, 0), COALESCE(external_id, '')
+             FROM highlights
+             WHERE deleted_at IS NULL AND (",
+        );
+        let mut bind: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        for (idx, term) in clean_terms.iter().enumerate() {
+            if idx > 0 {
+                sql.push_str(" OR ");
+            }
+            sql.push_str("(quote_orig LIKE ? OR quote_zh LIKE ? OR note LIKE ? OR tags_json LIKE ?)");
+            let pat = format!("%{term}%");
+            for _ in 0..4 {
+                bind.push(Box::new(pat.clone()));
+            }
+        }
+        sql.push_str(") ORDER BY created_at DESC LIMIT ?");
+        let cap = limit.clamp(1, 300);
+        bind.push(Box::new(cap));
+        let params_refs: Vec<&dyn rusqlite::ToSql> = bind.iter().map(|b| b.as_ref()).collect();
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_refs.as_slice(), |r| {
             let tags_raw: String = r.get(13)?;
             let tags = serde_json::from_str::<Vec<String>>(&tags_raw).unwrap_or_default();
             Ok(HighlightItem {
@@ -3783,6 +3976,53 @@ fn migrate_legacy_t5t6_wechat_feeds_switches_to_bestblogs_and_clears_error() -> 
     // Duplicate legacy row is skipped cleanly without UNIQUE constraint error
     let cyber_old = feeds.iter().find(|f| f.id == "feed:cyberzen-old").unwrap();
     assert_eq!(cyber_old.url, "https://rss.t5t6.com/weread/MP_WXS_3934419561.xml");
+
+    let _ = std::fs::remove_file(&dir);
+    Ok(())
+}
+
+#[test]
+fn list_article_doc_notes_as_highlights_projects_non_empty_notes() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "sip-doc-notes-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let db = RssDb::open(&dir)?;
+    db.conn.execute(
+        "INSERT INTO articles(id, origin, source_id, source_name, title, title_zh, link, summary, content_html, published_ts)
+         VALUES('art-1', 'qiaomu', 'src-1', '测试源', 'Chip Kernel', '芯片算子优化', 'https://example.com/1', '', '', 100)",
+        [],
+    )?;
+    db.conn.execute(
+        "INSERT INTO articles(id, origin, source_id, source_name, title, link, summary, content_html, published_ts)
+         VALUES('art-empty', 'obsidian', 'src-2', 'Obsidian', 'Empty Note', '', '', '', 90)",
+        [],
+    )?;
+    db.upsert_article_meta(
+        "art-1",
+        None,
+        Some(&["AI".to_string(), "芯片".to_string()]),
+        Some("关键启发：roofline 优化可由模型自动完成"),
+        None,
+        None,
+        None,
+    )?;
+    db.upsert_article_meta("art-empty", None, None, Some("   "), None, None, None)?;
+
+    let all = db.list_article_doc_notes_as_highlights(None, None, 20)?;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].id, "docnote:art-1");
+    assert_eq!(all[0].source_kind, "article");
+    assert_eq!(all[0].source_title, "芯片算子优化");
+    assert_eq!(all[0].tags, vec!["AI".to_string(), "芯片".to_string()]);
+    assert!(all[0].note.contains("roofline"));
+    assert!(all[0].quote_orig.is_empty());
+
+    let media_filtered = db.list_article_doc_notes_as_highlights(Some("media"), None, 20)?;
+    assert!(media_filtered.is_empty());
+
+    let q_hit = db.list_article_doc_notes_as_highlights(None, Some("芯片"), 20)?;
+    assert_eq!(q_hit.len(), 1);
 
     let _ = std::fs::remove_file(&dir);
     Ok(())

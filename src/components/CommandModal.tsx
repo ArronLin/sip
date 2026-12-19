@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on nsh primitives (computed, effect, keymap, Scroll, signal, Text, View), Dialog/Input from "nsh/base", sipApi, appStore, bookStore, hackerBooks, discoverSearch, commandCatalog, CommandSearchCanvas, PreviewDrawer, SipArt (SipSpinner), Icons, format utilities, tokens
- * [OUTPUT]: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（按需挂载 + animation="none" 瞬时唤起 + 紧凑态固定 620×520 防首帧高度跳变；空输入/> 为紧凑命令面板；输入关键词平滑展开为 920×680 书店式全站+全网发现搜索画布，支持 ↑/↓/回车 全键盘选择并打开或预览结果，点击金句直达目标金句定位，点击预览在浮层内切入 PreviewDrawer 并可按 Esc 分层返回搜索结果，订阅原地生效不关窗）。exports CommandModal, dismissCommandStep
+ * [OUTPUT]: 形态 2 宽屏 Spotlight 搜索浮层与命令面板（按需挂载 + animation="none" 瞬时唤起 + 紧凑态固定 620×520 防首帧高度跳变；空输入/> 为紧凑命令面板且支持 keywords 隐藏词检索；输入关键词平滑展开为 920×680 书店式全站+全网发现搜索画布，支持 ↑/↓/回车 全键盘选择并打开或预览结果，点击金句直达目标金句定位，点击预览在浮层内切入 PreviewDrawer 并可按 Esc 分层返回搜索结果，订阅原地生效不关窗）。exports CommandModal, dismissCommandStep
  * [POS]: In-place wide search studio and command launcher mounted inside SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -216,7 +216,10 @@ export function CommandModal() {
     const q = raw.slice(1).trim().toLowerCase();
     if (!q) return list.slice(0, 22);
     const matched = list.filter(
-      (c) => c.label.toLowerCase().includes(q) || c.group.toLowerCase().includes(q)
+      (c) =>
+        c.label.toLowerCase().includes(q) ||
+        c.group.toLowerCase().includes(q) ||
+        (c.keywords ?? "").toLowerCase().includes(q)
     );
     const strong = matched.filter((c) => {
       const lbl = c.label.toLowerCase();
@@ -690,7 +693,7 @@ export function CommandModal() {
                   testID="command-input"
                   value={query()}
                   autoFocus
-                  placeholder="搜站内/全网，或粘贴任意链接（公众号/X/YouTube/小宇宙/博客）立即精读，> 搜命令…"
+                  placeholder="搜内容、粘贴链接，或 > 搜命令"
                   onChange={(e) => query.set(e.value)}
                   onSubmit={handleSubmit}
                   class="flex-1 text-[14px] text-foreground"
@@ -860,8 +863,8 @@ export function CommandModal() {
                   <Ico icon={CommandIcon} size={11} class="text-muted-foreground" />
                   <Text class="text-[11px] text-muted-foreground">
                     {isWideSearchMode()
-                      ? "↑↓ 选择结果 · ↵ 打开/预览 · 点订阅原地生效 · > 切换命令面板"
-                      : "↑↓ 选择命令 · ↵ 执行 · 直接输入关键词搜索全站与全网"}
+                      ? "↑↓ 选择 · ↵ 打开 · > 搜命令"
+                      : "↑↓ 选择 · ↵ 执行 · 输入关键词即搜"}
                   </Text>
                 </View>
                 <Text class="text-[11px] text-muted-foreground">ESC 关闭</Text>

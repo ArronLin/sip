@@ -1,5 +1,5 @@
 /**
- * [INPUT]: SubscriptionManagement.tsx 提供离线全模态订阅宿主。
+ * [INPUT]: 中文界面断言指定 zh-CN。SubscriptionManagement.tsx 提供离线全模态订阅宿主。
  * [OUTPUT]: 验证目录与已订阅源分离、探索发现书店式浏览/预览/Readwise榜单/返回、Cmd+K 回车直接搜索、X 书签显隐开关、设置页全类型订阅筛选/退订/恢复，以及侧栏直达订阅整理台（平台/状态筛选、反选、批量静默/标已读/确认退订与一键撤销）。
  * [POS]: 订阅管理工作流自动化 UI 回归。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,7 +7,7 @@
 import { open, test, expect } from "nsh/test";
 
 test("目录与侧栏订阅分离，探索发现和设置页支持统一管理与恢复", async () => {
-  using app = await open("./SubscriptionManagement.tsx", { platform: "macos" });
+  using app = await open("./SubscriptionManagement.tsx", { platform: "macos", locale: "zh-CN" });
   await app.setViewport(1180, 820);
   await app.waitFor("text:乔木精选");
 

@@ -15,8 +15,10 @@ playback.ts: 转发查找字幕动作。 有序字幕二分定位。乱序时顺
 study.ts: 换算字幕时间，识别漏译，核对引用（受 `showCiteStamps` 控制，`T` 快捷键切换），解析章节，输出双语字幕。持有搜索、跟读（`shadowMode` / `shadowTriggerSignal`）与队列状态。
 listening.ts: 接收原生播放进度，调度跟读（句末触发 `shadowTriggerSignal`）、循环、定时停止与续播。查词打开词卡时自动暂停，关闭后延时 300ms 防抖恢复（连续点查下一词不闪播），仅恢复因查词暂停的当前节目。
 xBookmarks.ts: 维护 X 书签状态、文件夹筛选、忽略列表与删除确认弹窗，驱动删除与恢复流程。
-activity.ts: 统一后台任务与待处理中心状态源，聚合后端异步任务（含转写/翻译停止回调）、前端追踪任务与 SQLite 持久化历史（跨重启恢复、本地产出回填、按 `targetKey`/`artifactPath` 重建跳转与 Finder 定位回调），提供运行中/失败计数、清理、扫描找回与打开产出目录操作。
+activity.ts: 统一「生成产出」与「后台任务」状态源，聚合后端异步任务（含转写/翻译停止回调）、前端追踪任务与 SQLite 持久化历史（含磁盘富化 `previewUrl`/`fileSizeBytes`/`durationSec`/`aspectRatio`/`hasKit`/`fileExists`），导出 `isDeliverableActivity`、`cleanDeliverableTitle`、`formatActivityMessage`、`dismissActivityEntry`、`clearTaskActivities` 与智能 Tab 路由 `openActivityCenter`。
 aiMemory.ts: 透明可编辑的 AI 阅读记忆（MEMORY.md）状态与持久化封装。
 featureTips.ts: 持久化语境式轻提示已关闭状态（`dismissedTips`）。
+updater.ts: 全局单例自动更新状态机（与页面卸载解耦、NSH 单并发锁、每 6 小时静默周期检查、自动后台下载与 `installOnQuit` 退出静默安装、Stable/Beta 频道切换、平滑下载速度与 ETA、跳过此版本持久化、分类错误诊断与断点续传重试）。
+briefingVideo.ts: 今日细品视频早报与实时画报状态及三级预热调度（L1 静默原图预热、L2 每日至多一次自动预制护栏、L3 非阻塞后台制片轮询与活动中心联动）。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md
