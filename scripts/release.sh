@@ -177,7 +177,8 @@ echo "==> 准备发布 [$MODE]：version=$NEW_VER build=$NEW_BUILD tag=$TAG beta
 MANIFEST_ENTRY="$ROOT_DIR"
 if [[ "$DRY_RUN" == "1" ]]; then
   MANIFEST_ENTRY="$(mktemp -d)"
-  trap 'rm -f "$MANIFEST_ENTRY/nsh.json"; rmdir "$MANIFEST_ENTRY"' EXIT
+  trap 'rm -f "$MANIFEST_ENTRY/nsh.json" "$MANIFEST_ENTRY/App.tsx"; rmdir "$MANIFEST_ENTRY"' EXIT
+  cp "$ROOT_DIR/App.tsx" "$MANIFEST_ENTRY/App.tsx"
 fi
 if [[ "$MODE" == "app" && "$CUR_VER" == "$NEW_VER" && -n "$CUR_BUILD" ]]; then
     # Allow pre-bumped nsh.json when releasing exact version from a tagged commit
