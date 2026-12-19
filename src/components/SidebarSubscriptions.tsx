@@ -34,11 +34,13 @@ import {
   markShowAllWatched,
   markSourceAllRead,
   mediaCollections,
+  mediaShowGroups,
   moveSubscriptionToFolder,
   notify,
   obsidianSources,
   openDiscoverPage,
   qiaomuSources,
+  refreshMediaCollectionsCount,
   refreshSingleSource,
   renameFeedFolder,
   reorderFeedFolders,
@@ -313,13 +315,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
     }
     for (const sh of subscribedShows()) {
       const subKey = makeSubKey("show", sh.id);
-      let curGroup = "";
-      for (const f of feedFolders()) {
-        if (groupIndex().get(f)?.shows.some((s) => s.id === sh.id)) {
-          curGroup = f;
-          break;
-        }
-      }
+      const curGroup = (mediaShowGroups()[sh.id] || "").trim();
       map.set(subKey, {
         currentGroup: curGroup,
         member: {
@@ -353,13 +349,39 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
 
   const folderStatsMap = computed(() => {
     const stats = new Map<string, { unread: number; latestTs: number }>();
+    const idx = groupIndex();
     for (const folder of feedFolders()) {
-      const members = buildFolderMembers(folder);
+      const g = idx.get(folder);
       let unread = 0;
       let latestTs = 0;
-      for (const m of members) {
-        unread += m.unread;
-        if (m.updatedAt > latestTs) latestTs = m.updatedAt;
+      if (g) {
+        for (const s of g.qiaomu) {
+          unread += Math.max(0, s.unreadCount || 0);
+          const ts = s.latestPublishedTs ?? 0;
+          if (ts > latestTs) latestTs = ts;
+        }
+        for (const f of g.feeds) {
+          unread += Math.max(0, f.unreadCount || 0);
+          const ts = f.latestPublishedTs ?? f.updatedAt ?? 0;
+          if (ts > latestTs) latestTs = ts;
+        }
+        if (sipSettings().showSocial !== false) {
+          const muted = mutedSocialSet();
+          for (const s of g.socials) {
+            if (!muted.has(s.id)) unread += Math.max(0, s.unreadCount || 0);
+            const ts = s.latestPublishedTs ?? s.updatedAt ?? 0;
+            if (ts > latestTs) latestTs = ts;
+          }
+        }
+        for (const sh of g.shows) {
+          unread += Math.max(0, sh.unplayed || 0);
+          if ((sh.updatedAt || 0) > latestTs) latestTs = sh.updatedAt || 0;
+        }
+        for (const obs of g.obsidian) {
+          unread += Math.max(0, obs.unreadCount || 0);
+          const ts = obs.lastScanAt || obs.createdAt || 0;
+          if (ts > latestTs) latestTs = ts;
+        }
       }
       stats.set(folder, { unread, latestTs });
     }
@@ -461,12 +483,16 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
     );
   }
 
-  function qiaomuDividerUnread(div: string): number {
-    let total = 0;
+  const qiaomuDividerUnreadMap = computed<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
     for (const s of subscribedQiaomuSources()) {
-      if (s.divider === div) total += Math.max(0, s.unreadCount || 0);
+      map[s.divider] = (map[s.divider] ?? 0) + Math.max(0, s.unreadCount || 0);
     }
-    return total;
+    return map;
+  });
+
+  function qiaomuDividerUnread(div: string): number {
+    return qiaomuDividerUnreadMap()[div] ?? 0;
   }
 
   const qiaomuTotalUnread = computed(() => {
@@ -917,12 +943,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
       openLinkUrl = (f.siteUrl || f.url || "").trim();
     } else if (member.kind === "show" && member.rawShow) {
       const sh = member.rawShow;
-      for (const f of folders) {
-        if (groupIndex().get(f)?.shows.some((s) => s.id === sh.id)) {
-          curGroup = f;
-          break;
-        }
-      }
+      curGroup = (mediaShowGroups()[sh.id] || "").trim();
       target = { kind: "show", id: sh.id, title: sh.title, groupName: curGroup };
       openLinkUrl = (sh.link || sh.feedUrl || "").trim();
     } else if (member.kind === "obsidian" && member.rawObsidian) {
@@ -1548,6 +1569,7 @@ export function SidebarSubscriptions(_props: SidebarSubscriptionsProps) {
                     {
                       label: "刷新列表",
                       onSelect: () => {
+                        void refreshMediaCollectionsCount();
                         if (isLinkActive()) {
                           void loadCurrentStream(false);
                         }

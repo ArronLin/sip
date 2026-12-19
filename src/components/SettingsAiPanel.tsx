@@ -208,6 +208,7 @@ export function SettingsAiPanel() {
     apiKeyInput.set("");
     editingApiKey.set(false);
     cloudTestResult.set(null);
+    oauthResult.set(null);
     const p = unifiedSettings()?.providers?.find((x) => x.id === id);
     const savedProvs = (sub().providers as Record<string, Record<string, unknown>> | undefined) ?? {};
     const saved = savedProvs[id] ?? {};
@@ -754,9 +755,6 @@ export function SettingsAiPanel() {
               </If>
             </View>
           </View>
-
-          <SettingsImageGenCard />
-          <SettingsVideoGenCard />
         </View>
       </If>
 

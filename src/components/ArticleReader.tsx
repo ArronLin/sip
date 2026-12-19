@@ -16,6 +16,7 @@ import {
   openUrl,
   Overlay,
   Scroll,
+  type ScrollRef,
   signal,
   Text,
   untracked,
@@ -52,8 +53,9 @@ import {
   clipExternalLinkToFolder,
   archiveAndAdvance,
   articleChat,
-  articleChatBusy,
+  articleChatBusyId,
   articleChatStream,
+  articleError,
   articleLoading,
   streamLoading,
   articleReadAloudTick,
@@ -66,6 +68,7 @@ import {
   fulltextErrorById,
   fulltextLoadingArticleId,
   hasAiReady,
+  hasNextStreamArticle,
   highlights,
   hydrateArticleFulltext,
   INSPECTOR_DEFAULT_WIDTH,
@@ -75,6 +78,7 @@ import {
   inspectorWidth,
   notify,
   notifyFileSaved,
+  openArticle,
   openImageLightbox,
   openPosterForQuote,
   openSettingsPage,
@@ -82,6 +86,7 @@ import {
   previewSession,
   activeChannel,
   selectChannel,
+  selectedArticleId,
   resetTypographyScope,
   returnFromPreview,
   saveArticleMeta,
@@ -256,6 +261,13 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   const inspectorAaOpenAnchor = popupAnchor();
   const inspectorAaOpen = signal(false);
   const noteComposerOpen = signal(false);
+  const exportingPdf = signal(false);
+  const savingManualHighlight = signal(false);
+  let articleScrollRef: ScrollRef | null = null;
+  const isThisArticleChatBusy = () => {
+    const id = activeArticle()?.id;
+    return Boolean(id && articleChatBusyId() === id);
+  };
   const aiQuestion = signal("");
   const quoteInput = signal("");
   const noteInput = signal("");
@@ -498,6 +510,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
       void saveArticleMeta(flushId, { docNote: flushText });
     }
     lastResetArticleId = nextId;
+    articleScrollRef?.scrollTo({ y: 0, animated: false });
     readProgress.set(0);
     selectedText.set("");
     selectionAnchor.set(null);
@@ -908,12 +921,22 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
       });
   }
 
+  let lastScrollVersion = articleVersion();
+  effect(() => {
+    const v = articleVersion();
+    if (v !== lastScrollVersion) {
+      lastScrollVersion = v;
+      articleScrollRef?.scrollTo({ y: 0, animated: false });
+    }
+  });
+
   effect(() => {
     const art = activeArticle();
     if (!art) return;
     const mode = bilingualMode();
+    void rawOriginalHtml();
     if (mode === "orig" || !isForeignBody()) return;
-    runBilingualTranslation(false);
+    untracked(() => runBilingualTranslation(false));
   });
 
   // Prepared TextViewDocument with normalized image URLs & extracted gallery
@@ -1025,7 +1048,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   effect(() => {
     const visible = inspectorVisible() && inspectorTab() === "ai";
     const count = articleChat().length;
-    const busy = articleChatBusy();
+    const busy = isThisArticleChatBusy();
     if (!visible) {
       prevArticleTurnCount = count;
       return;
@@ -1212,7 +1235,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
 
   async function submitAiQuestion(preset?: string) {
     const rawQ = (preset ?? aiQuestion()).trim();
-    if (!rawQ || articleChatBusy()) return;
+    if (!rawQ || isThisArticleChatBusy()) return;
     if (!preset) aiQuestion.set("");
     const q = expandSlashQuickPrompt(rawQ, "article") ?? rawQ;
     const vidIntent = detectVideoIntent(q);
@@ -1244,29 +1267,35 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
   }
 
   async function handleSaveArticleHighlight() {
+    if (savingManualHighlight()) return;
     const art = activeArticle();
     const q = quoteInput().trim();
     if (!art || !q) {
       notify("请先粘贴或输入要摘录的金句段落");
       return;
     }
-    const rawBody = art.contentHtml || art.summary || "";
-    const pos = Math.max(0, rawBody.indexOf(q));
-    const created = await saveHighlight({
-      sourceKind: art.origin === "obsidian" ? "obsidian" : "article",
-      sourceId: art.id,
-      sourceTitle: displayTitle(),
-      sourceAuthor: art.sourceName,
-      sourceUrl: art.link,
-      quoteOrig: q,
-      note: noteInput().trim(),
-      color: "amber",
-      positionOrder: pos,
-    });
-    if (created) {
-      quoteInput.set("");
-      noteInput.set("");
-      noteComposerOpen.set(false);
+    savingManualHighlight.set(true);
+    try {
+      const rawBody = art.contentHtml || art.summary || "";
+      const pos = Math.max(0, rawBody.indexOf(q));
+      const created = await saveHighlight({
+        sourceKind: art.origin === "obsidian" ? "obsidian" : "article",
+        sourceId: art.id,
+        sourceTitle: displayTitle(),
+        sourceAuthor: art.sourceName,
+        sourceUrl: art.link,
+        quoteOrig: q,
+        note: noteInput().trim(),
+        color: "amber",
+        positionOrder: pos,
+      });
+      if (created) {
+        quoteInput.set("");
+        noteInput.set("");
+        noteComposerOpen.set(false);
+      }
+    } finally {
+      savingManualHighlight.set(false);
     }
   }
 
@@ -1602,9 +1631,6 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                         : "flex-row items-center gap-1 rounded-md border border-transparent px-2 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:opacity-75"
                     }
                   >
-                    <If when={mode === "bilingual" && bilingualBusy()}>
-                      <SipSpinner size={10} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
-                    </If>
                     <Text
                       class={
                         active()
@@ -1643,11 +1669,11 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                 onPress={() => void toggleReadAloud()}
                 role="button"
                 tooltip={<SipTooltip label={() => (ttsPlaying() ? t("reader.stopReadAloud") : t("reader.readAloudTooltip"))} shortcut="R" />}
-                style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H }}
+                style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, minWidth: 74 }}
                 class={
                   ttsPlaying() || ttsLoading()
-                    ? "flex-row items-center gap-1.5 rounded-md bg-sip-dot/10 border border-sip-dot/30 px-2.5 active:opacity-80"
-                    : "flex-row items-center gap-1.5 rounded-md border border-transparent px-2.5 hover:bg-accent active:opacity-75"
+                    ? "flex-row items-center justify-center gap-1.5 rounded-md bg-sip-dot/10 border border-sip-dot/30 px-2.5 active:opacity-80"
+                    : "flex-row items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 hover:bg-accent active:opacity-75"
                 }
               >
                 <If
@@ -1888,7 +1914,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
               onPress={async () => {
                 moreOpen.set(false);
                 const art = activeArticle();
-                if (!art) return;
+                if (!art || exportingPdf()) return;
+                exportingPdf.set(true);
                 notify("正在生成 A4 PDF…");
                 try {
                   const zhMd =
@@ -1902,14 +1929,22 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   notifyFileSaved(`已导出 PDF：${res.path.split("/").pop() || res.path}`, res.path);
                 } catch (e) {
                   notify(`导出 PDF 失败：${String(e)}`, "error");
+                } finally {
+                  exportingPdf.set(false);
                 }
               }}
               role="button"
-              style={{ cursor: "pointer" }}
-              class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
+              style={{ cursor: exportingPdf() ? "not-allowed" : "pointer" }}
+              class={
+                exportingPdf()
+                  ? "flex-row items-center gap-2 rounded-lg px-2.5 py-2 opacity-60"
+                  : "flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
+              }
             >
-              <Ico icon={FileText} size={13} class="text-muted-foreground" />
-              <Text class="text-[12px] text-foreground">导出为 A4 PDF</Text>
+              <If when={exportingPdf()} else={<Ico icon={FileText} size={13} class="text-muted-foreground" />}>
+                <SipSpinner size={12} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
+              </If>
+              <Text class="text-[12px] text-foreground">{exportingPdf() ? "正在导出 PDF…" : "导出为 A4 PDF"}</Text>
             </View>
             <View
               onPress={async () => {
@@ -2020,7 +2055,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   if (url) void openUrl(url);
                 }}
                 role="button"
-                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 active:bg-muted"
+                style={{ cursor: "pointer" }}
+                class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent active:opacity-75"
               >
                 <Ico icon={ExternalLink} size={13} class="text-muted-foreground" />
                 <Text class="text-[12px] text-foreground">在浏览器打开原文</Text>
@@ -2121,6 +2157,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
 
       {/* Main Article Scroll Canvas */}
       <Scroll
+        ref={(r) => { articleScrollRef = r; }}
         class={
           companionPrefs().articlePaper === "paper"
             ? "flex-1 bg-[#FBF8F1] dark:bg-[#141311]"
@@ -2140,18 +2177,43 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
               <If
                 when={streamLoading() || articleLoading()}
                 else={
-                  <View class="py-24 items-center gap-2.5 max-w-[420px]">
-                    <SipPixelFriend kind="read" />
-                    <Text
-                      class="text-[18px] font-medium text-foreground"
-                      style={{ fontFamily: activeFontFamily() }}
-                    >
-                      选一篇文章开始阅读
-                    </Text>
-                    <Text class="text-[12px] text-[#706D67] dark:text-[#ADA9A2] text-center">
-                      从左侧选择，或按 ⌘ K 快速跳转
-                    </Text>
-                  </View>
+                  <If
+                    when={Boolean(articleError())}
+                    else={
+                      <View class="py-24 items-center gap-2.5 max-w-[420px]">
+                        <SipPixelFriend kind="read" />
+                        <Text
+                          class="text-[18px] font-medium text-foreground"
+                          style={{ fontFamily: activeFontFamily() }}
+                        >
+                          选一篇文章开始阅读
+                        </Text>
+                        <Text class="text-[12px] text-[#706D67] dark:text-[#ADA9A2] text-center">
+                          从左侧选择，或按 ⌘ K 快速跳转
+                        </Text>
+                      </View>
+                    }
+                  >
+                    <View class="py-24 items-center gap-3 max-w-[420px]">
+                      <SipPixelFriend kind="read" />
+                      <Text class="text-[15px] font-medium text-foreground">
+                        正文加载失败
+                      </Text>
+                      <Text class="text-[12px] text-muted-foreground text-center">
+                        {articleError()}
+                      </Text>
+                      <SipButton
+                        label="重试加载"
+                        icon={RefreshCw}
+                        variant="primary"
+                        size="sm"
+                        onPress={() => {
+                          const artId = selectedArticleId() || lastResetArticleId;
+                          if (artId) void openArticle(artId);
+                        }}
+                      />
+                    </View>
+                  </If>
                 }
               >
                 <View class="w-full" style={{ maxWidth: sipSettings().maxWidth }}>
@@ -2805,7 +2867,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                                 expandedLinkHtml.set("");
                                 return;
                               }
-                              if (isFetching()) return;
+                              if (isFetching() || fetchingLinkUrl()) return;
                               const targetId = art().id;
                               fetchingLinkUrl.set(lc().url);
                               try {
@@ -3121,7 +3183,8 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                     <View
                       onPress={() => void toggleArticleBookmark(art())}
                       role="button"
-                      class="flex-row items-center gap-1.5 rounded-xl border border-border bg-card hover:bg-accent px-3.5 py-2"
+                      style={{ cursor: "pointer" }}
+                      class="flex-row items-center gap-1.5 rounded-xl border border-border bg-card hover:bg-accent active:opacity-75 px-3.5 py-2"
                     >
                       <Ico
                         icon={Bookmark}
@@ -3132,17 +3195,33 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                         {art().isBookmarked ? "已收藏" : "收藏"}
                       </Text>
                     </View>
-                    <View
-                      onPress={() => void archiveAndAdvance()}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class="flex-row items-center gap-1.5 rounded-xl bg-primary hover:opacity-90 active:opacity-75 px-4 py-2"
+                    <If
+                      when={!isFromWalk()}
+                      else={
+                        <View
+                          onPress={() => void selectChannel({ mode: "walk", label: "随机漫步" })}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="flex-row items-center gap-1.5 rounded-xl bg-primary hover:opacity-90 active:opacity-75 px-4 py-2"
+                        >
+                          <Text class="text-[12px] font-medium text-primary-foreground">
+                            返回随机漫步
+                          </Text>
+                        </View>
+                      }
                     >
-                      <Ico icon={Archive} size={13} class="text-primary-foreground" />
-                      <Text class="text-[12px] font-medium text-primary-foreground">
-                        归档并读下一篇
-                      </Text>
-                    </View>
+                      <View
+                        onPress={() => void archiveAndAdvance()}
+                        role="button"
+                        style={{ cursor: "pointer" }}
+                        class="flex-row items-center gap-1.5 rounded-xl bg-primary hover:opacity-90 active:opacity-75 px-4 py-2"
+                      >
+                        <Ico icon={Archive} size={13} class="text-primary-foreground" />
+                        <Text class="text-[12px] font-medium text-primary-foreground">
+                          {hasNextStreamArticle() ? "归档并读下一篇" : "归档本文"}
+                        </Text>
+                      </View>
+                    </If>
                   </View>
                 </View>
               </View>
@@ -3442,7 +3521,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                       >
                         <AiChatEmptyIntro
                           kind="article"
-                          disabled={() => Boolean(articleChatBusy() || articleVideoGen.busy())}
+                          disabled={() => Boolean(isThisArticleChatBusy() || articleVideoGen.busy())}
                           onSelect={(prompt) => void submitAiQuestion(prompt)}
                           onGenerateVideo={() =>
                             void runArticleVideoGen(
@@ -3567,7 +3646,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   </If>
 
                   {/* Live Streaming Assistant Reply */}
-                  <If when={articleChatBusy()}>
+                  <If when={isThisArticleChatBusy()}>
                     <If
                       when={Boolean(
                         articleChatStream() &&
@@ -3647,7 +3726,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                     />
                   </If>
 
-                  <If when={!articleChatBusy() && articleChat().length > 0}>
+                  <If when={!isThisArticleChatBusy() && articleChat().length > 0}>
                     <AiFollowUpChips
                       suggestions={() => ["用通俗例子再讲一遍", "列出 3 个反方观点", "/视频 把本文核心洞见做成讲解短视频"]}
                       onPick={(p) => void submitAiQuestion(p)}
@@ -3682,7 +3761,7 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                   onChange={(v) => aiQuestion.set(v)}
                   onSubmit={() => articleVideoGen.submitComposer(() => void submitAiQuestion())}
                   placeholder={() => "就这篇文章提问，或让 AI 画图解…"}
-                  busy={() => articleChatBusy()}
+                  busy={() => isThisArticleChatBusy()}
                   mode={() => aiChatMode()}
                   onModeChange={(m) => { aiChatMode.set(m); if (m !== "video") articleVideoGen.popoverOpen.set(false); }}
                   ratio={() => articleImageGen.ratio()}
@@ -4399,11 +4478,18 @@ export function ArticleReader(props: { hideSidebarToggle?: boolean } = {}) {
                           <View
                             onPress={() => void handleSaveArticleHighlight()}
                             role="button"
-                            style={{ cursor: "pointer" }}
-                            class="rounded-md bg-primary px-3 py-1 hover:opacity-90"
+                            style={{ cursor: savingManualHighlight() ? "not-allowed" : "pointer" }}
+                            class={
+                              savingManualHighlight()
+                                ? "flex-row items-center gap-1 rounded-md bg-primary/70 px-3 py-1"
+                                : "flex-row items-center gap-1 rounded-md bg-primary px-3 py-1 hover:opacity-90 active:opacity-75"
+                            }
                           >
+                            <If when={savingManualHighlight()}>
+                              <SipSpinner size={10} color="#FFFFFF" trackColor="rgba(255,255,255,0.3)" />
+                            </If>
                             <Text class="text-[11px] font-medium text-primary-foreground">
-                              存入知识本
+                              {savingManualHighlight() ? "保存中…" : "存入知识本"}
                             </Text>
                           </View>
                         </View>

@@ -4,7 +4,7 @@
  * [POS]: In-place wide search studio and command launcher mounted inside SipShell
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, keymap, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
@@ -80,6 +80,8 @@ export function CommandModal() {
   const cmdNavigated = signal(false);
   const wideNavItems = signal<CommandNavItem[]>([]);
   const wideNavIdx = signal(-1);
+  const searchPending = signal(false);
+  const cmdItemRefs = new Map<string, ViewRef>();
 
   const mediaResults = computed<MediaSearchResult[]>(() => {
     const base = liveMediaResults();
@@ -123,6 +125,7 @@ export function CommandModal() {
     searchingSocial.set(false);
     searchingMedia.set(false);
     searchingRss.set(false);
+    searchPending.set(false);
     loadingMoreScope.set(null);
     deepFetchedKeys.set({});
   }
@@ -254,6 +257,7 @@ export function CommandModal() {
     }
     const seq = ++searchSeq;
     const socialOn = sipSettings().showSocial !== false;
+    searchPending.set(false);
     searchingLocal.set(true);
     searchingRss.set(true);
     searchingMedia.set(true);
@@ -448,6 +452,14 @@ export function CommandModal() {
       clearSearchResults();
       return;
     }
+    knowledgeHits.set([]);
+    knowledgeTotal.set(0);
+    liveMediaResults.set([]);
+    curatedMediaResults.set([]);
+    socialResults.set([]);
+    rssResults.set([]);
+    mediaWarning.set(null);
+    searchPending.set(true);
     localQueryTimer = setTimeout(() => {
       localCatalogQuery.set(rawQ);
     }, 80);
@@ -458,18 +470,12 @@ export function CommandModal() {
   });
 
   effect(() => {
-    if (!commandOpen()) return;
-    return keymap.bind(
-      "escape",
-      () => {
-        if (previewTarget()) {
-          previewTarget.set(null);
-          return;
-        }
-        closeModal();
-      },
-      { when: "always" }
-    );
+    if (!commandOpen() || previewTarget() || isWideSearchMode()) return;
+    const list = visibleCommands();
+    const cur = list[selectedCmdIdx()];
+    if (cur && cmdNavigated()) {
+      cmdItemRefs.get(cur.id)?.reveal({ vertical: "nearest", animated: true });
+    }
   });
 
   effect(() => {
@@ -502,6 +508,17 @@ export function CommandModal() {
         },
       },
       { when: "always", repeat: true }
+    );
+  });
+
+  effect(() => {
+    if (!commandOpen() || previewTarget()) return;
+    return keymap.bind(
+      "enter",
+      () => {
+        handleSubmit();
+      },
+      { when: "notEditing" }
     );
   });
 
@@ -665,12 +682,15 @@ export function CommandModal() {
       >
         <View
           testID="command-backdrop"
-          onPress={closeModal}
+          onPress={() => {
+            if (!linkSubscribing()) closeModal();
+          }}
           focusable={false}
           class="absolute inset-0"
         />
         <View
           onPress={() => {}}
+          focusable={false}
           class="rounded-2xl bg-card border border-border overflow-hidden flex-col shadow-2xl"
           style={
             isWideSearchMode()
@@ -678,10 +698,10 @@ export function CommandModal() {
               : { width: 620, maxWidth: "92%", height: 520, maxHeight: "82%" }
           }
         >
-        <If
-          when={previewTarget()}
-          else={
-            <>
+        <View
+          class="flex-1 flex-col min-h-0"
+          style={{ display: previewTarget() ? "none" : "flex" }}
+        >
               {/* Top Search Input Row */}
               <View class="flex-row items-center gap-2.5 px-4 py-3 border-b border-border">
                 <Ico
@@ -698,7 +718,7 @@ export function CommandModal() {
                   onSubmit={handleSubmit}
                   class="flex-1 text-[14px] text-foreground"
                 />
-                <If when={searchingLocal() || searchingDiscover()}>
+                <If when={searchPending() || searchingLocal() || searchingDiscover()}>
                   <SipSpinner size={13} color={SIP_ACCENT.mark} />
                 </If>
                 <If when={isWideSearchMode() && !isLinkMode()}>
@@ -759,6 +779,7 @@ export function CommandModal() {
                           return (
                             <View
                               testID={cmd().id}
+                              ref={(r) => cmdItemRefs.set(cmd().id, r)}
                               onPress={() => runCommand(cmd())}
                               role="button"
                               style={{ cursor: "pointer" }}
@@ -799,7 +820,7 @@ export function CommandModal() {
                 <CommandSearchCanvas
                   query={() => query()}
                   isLinkMode={() => isLinkMode()}
-                  searchingLocal={() => searchingLocal()}
+                  searchingLocal={() => searchingLocal() || searchPending()}
                   searchingDiscover={() => searchingDiscover()}
                   searchingSocial={() => searchingSocial()}
                   searchingMedia={() => searchingMedia()}
@@ -869,9 +890,8 @@ export function CommandModal() {
                 </View>
                 <Text class="text-[11px] text-muted-foreground">ESC 关闭</Text>
               </View>
-            </>
-          }
-        >
+        </View>
+        <If when={previewTarget()}>
           {(t) => (
             <PreviewDrawer
               target={t}

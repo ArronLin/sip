@@ -9,10 +9,13 @@ import { VocabDetailDialog, vocabMasteryLabel } from "./VocabDetailDialog";
 import { VocabSpellingStage } from "./VocabSpellingStage";
 import { SIP_ACCENT, SIP_LAYOUT } from "../utils/tokens";
 import { t } from "../utils/i18n";
-import { Clipboard, computed, effect, Image, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, computed, effect, Image, keymap, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
+  activeChannel,
+  commandOpen,
+  escapeDismissTick,
   loadVocabBook,
   notify,
   notifyFileSaved,
@@ -37,7 +40,9 @@ import {
   X,
 } from "./Icons";
 import { Popup, popupAnchor } from "./Popup";
+import { openSipDialogCount } from "./SipDialog";
 import { createReviewBlink } from "./SipPixelFriend";
+import { SipButton } from "./SipButton";
 import { SipEmptyState } from "./SipEmptyState";
 import { SipTooltip } from "./SipTooltip";
 
@@ -87,14 +92,25 @@ export function VocabView(props: { embedded?: boolean } = {}) {
   const currentCard = computed(() => dueList()[0] ?? null);
   const spellQueue = computed(() => (dueList().length > 0 ? dueList() : allWords()));
 
-  // Batch hydrate lightweight Word Atlas briefs (thumbnails + UK/US flags) for the word list
+  const batchWordKey = computed(() =>
+    Array.from(new Set(allWords().map((w) => w.word.trim().toLowerCase()).filter(Boolean)))
+      .sort()
+      .join("\0")
+  );
+
+  // Batch hydrate lightweight Word Atlas briefs only when viewing the All Words list
+  let lastBatchKey = "";
   effect(() => {
-    const words = allWords().map((w) => w.word);
+    if (mode() !== "all") return;
+    const key = batchWordKey();
+    if (key === lastBatchKey) return;
+    lastBatchKey = key;
     const ticket = ++batchTicket;
-    if (words.length === 0) {
+    if (!key) {
       atlasBriefs.set({});
       return;
     }
+    const words = key.split("\0");
     void sipApi
       .lookupWordAtlasBatch(words)
       .then((res) => {
@@ -102,7 +118,9 @@ export function VocabView(props: { embedded?: boolean } = {}) {
           atlasBriefs.set(res.items);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        lastBatchKey = "";
+      });
   });
 
   function briefFor(word: string): WordAtlasBrief | undefined {
@@ -111,6 +129,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
 
   effect(() => {
     const term = currentCard()?.word?.trim() ?? "";
+    const nextTerm = dueList()[1]?.word?.trim() ?? "";
     const ticket = ++cardAtlasTicket;
     cardAtlas.set(null);
     if (!term) return;
@@ -119,6 +138,57 @@ export function VocabView(props: { embedded?: boolean } = {}) {
         cardAtlas.set(meta);
       }
     });
+    if (nextTerm) {
+      void fetchWordAtlasCached(nextTerm).catch(() => {});
+    }
+  });
+
+  let lastVocabEsc = escapeDismissTick();
+  effect(() => {
+    const tick = escapeDismissTick();
+    if (tick !== lastVocabEsc) {
+      lastVocabEsc = tick;
+      lookupOpen.set(false);
+    }
+  });
+
+  effect(() => {
+    if (activeChannel().mode !== "vocab" || mode() !== "review") return;
+    const blocked = () =>
+      lookupOpen() ||
+      Boolean(detailWordId()) ||
+      commandOpen() ||
+      openSipDialogCount() > 0 ||
+      ratingBusy();
+    return keymap.bind(
+      {
+        space: () => {
+          if (blocked() || !currentCard() || revealed()) return;
+          revealed.set(true);
+        },
+        enter: () => {
+          if (blocked() || !currentCard() || revealed()) return;
+          revealed.set(true);
+        },
+        "1": () => {
+          if (blocked() || !currentCard() || !revealed()) return;
+          void handleRate(1);
+        },
+        "2": () => {
+          if (blocked() || !currentCard() || !revealed()) return;
+          void handleRate(2);
+        },
+        "3": () => {
+          if (blocked() || !currentCard() || !revealed()) return;
+          void handleRate(3);
+        },
+        "4": () => {
+          if (blocked() || !currentCard() || !revealed()) return;
+          void handleRate(4);
+        },
+      },
+      { when: "notEditing" }
+    );
   });
 
   const filteredWords = computed(() => {
@@ -344,18 +414,18 @@ export function VocabView(props: { embedded?: boolean } = {}) {
               testID="vocab-mode-spell"
               onPress={() => mode.set("spell")}
               role="button"
-              style={{ cursor: "pointer" }}
+              style={{ cursor: "pointer", height: 24 }}
               class={
                 mode() === "spell"
-                  ? "rounded-md bg-card border border-border/75 px-3 py-1 shadow-xs"
-                  : "rounded-md border border-transparent px-3 py-1 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] active:opacity-75"
+                  ? "justify-center rounded-md bg-background px-3 shadow-xs"
+                  : "justify-center rounded-md px-3 hover:bg-background/50 active:opacity-75"
               }
             >
               <Text
                 class={
                   mode() === "spell"
                     ? "text-[12px] font-medium text-foreground"
-                    : "text-[12px] text-muted-foreground"
+                    : "text-[12px] font-medium text-muted-foreground"
                 }
               >
                 {t("vocab.tabSpelling")}
@@ -365,18 +435,18 @@ export function VocabView(props: { embedded?: boolean } = {}) {
               testID="vocab-mode-all"
               onPress={() => mode.set("all")}
               role="button"
-              style={{ cursor: "pointer" }}
+              style={{ cursor: "pointer", height: 24 }}
               class={
                 mode() === "all"
-                  ? "rounded-md bg-card border border-border/75 px-3 py-1 shadow-xs"
-                  : "rounded-md border border-transparent px-3 py-1 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] active:opacity-75"
+                  ? "justify-center rounded-md bg-background px-3 shadow-xs"
+                  : "justify-center rounded-md px-3 hover:bg-background/50 active:opacity-75"
               }
             >
               <Text
                 class={
                   mode() === "all"
                     ? "text-[12px] font-medium text-foreground"
-                    : "text-[12px] text-muted-foreground"
+                    : "text-[12px] font-medium text-muted-foreground"
                 }
               >
                 {t("vocab.tabAllWords", { n: stats().total })}
@@ -625,6 +695,20 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                         }}
                         class="flex-1 text-[12px] text-foreground"
                       />
+                      <If when={wordFilter().length > 0}>
+                        <View
+                          onPress={() => {
+                            wordFilter.set("");
+                            wordLimit.set(WORDS_PAGE_SIZE);
+                          }}
+                          role="button"
+                          accessibilityLabel="清除筛选"
+                          style={{ cursor: "pointer" }}
+                          class="rounded p-0.5 hover:bg-accent active:opacity-75"
+                        >
+                          <Ico icon={X} size={11.5} class="text-muted-foreground" />
+                        </View>
+                      </If>
                     </View>
                     <View class="flex-row items-center gap-1">
                       {(
@@ -836,6 +920,20 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                     : stats().total > 0 ? `已收藏 ${stats().total} 个生词，查词可以继续添加`
                     : "在文章中选中英文，或点击字幕，查词后即可收藏。"}
                 >
+                  <If when={stats().total > 0}>
+                    <SipButton
+                      label="去拼写练习"
+                      size="sm"
+                      variant="primary"
+                      onPress={() => mode.set("spell")}
+                    />
+                    <SipButton
+                      label="查看全部生词"
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => mode.set("all")}
+                    />
+                  </If>
                   <View
                     onPress={() => void loadVocabBook()}
                     role="button"
@@ -849,21 +947,7 @@ export function VocabView(props: { embedded?: boolean } = {}) {
             >
               {(card) => (
                 <View class="w-full rounded-2xl border border-border/75 bg-card p-7 gap-5 items-center">
-                  {/* Illustrated Visual Anchor (Word Atlas) */}
-                  <If when={!!cardAtlas()?.imagePath}>
-                    <View
-                      class="rounded-2xl overflow-hidden border border-border/60 bg-muted/40"
-                      style={{ width: 152, height: 152 }}
-                    >
-                      <Image
-                        src={cardAtlas()!.imagePath!}
-                        style={{ width: 152, height: 152 }}
-                        class="object-cover"
-                      />
-                    </View>
-                  </If>
-
-                  {/* Word + Inline IPA / Pronounce Controls Row */}
+                  {/* Word + Inline IPA / Pronounce Controls Row (never jumps when atlas loads) */}
                   <View class="items-center gap-2">
                     <Text class="text-[32px] font-bold tracking-tight text-foreground text-center">
                       {card().word}
@@ -922,7 +1006,19 @@ export function VocabView(props: { embedded?: boolean } = {}) {
                     }
                   >
                     <View class="w-full gap-4 items-center">
-                      <View class="w-full border-t border-border/60 pt-4 items-center gap-2">
+                      <View class="w-full border-t border-border/60 pt-4 items-center gap-3">
+                        <If when={!!cardAtlas()?.imagePath}>
+                          <View
+                            class="rounded-2xl overflow-hidden border border-border/60 bg-muted/40"
+                            style={{ width: 140, height: 140 }}
+                          >
+                            <Image
+                              src={cardAtlas()!.imagePath!}
+                              style={{ width: 140, height: 140 }}
+                              class="object-cover"
+                            />
+                          </View>
+                        </If>
                         <Text class="text-[16px] font-medium text-foreground text-center">
                           {card().meaning}
                         </Text>

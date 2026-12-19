@@ -8,6 +8,7 @@ import { Text, View } from "nsh";
 import type { SocialContentItem } from "../types";
 import { platformBadgeMeta } from "../utils/socialMeta";
 import { BookOpen, Play, Plus } from "./Icons";
+import { SipListSkeleton } from "./SipArt";
 import { SipButton } from "./SipButton";
 
 export type DiscoverResultMode = "accounts" | "content";
@@ -95,12 +96,19 @@ export function DiscoverContentResults(props: {
       <If
         when={props.items().length > 0}
         else={
-          <If when={!props.loading() && !props.notice()}>
-            <View class="rounded-xl border border-border bg-card px-5 py-8 items-center">
-              <Text class="text-[12.5px] text-muted-foreground">
-                {`未找到与「${props.query()}」相关的实时内容，可以换个关键词或切换回「账号 / 频道」`}
-              </Text>
-            </View>
+          <If
+            when={props.loading()}
+            else={
+              <If when={!props.notice()}>
+                <View class="rounded-xl border border-border bg-card px-5 py-8 items-center">
+                  <Text class="text-[12.5px] text-muted-foreground">
+                    {`未找到与「${props.query()}」相关的实时内容，可以换个关键词或切换回「账号 / 频道」`}
+                  </Text>
+                </View>
+              </If>
+            }
+          >
+            <SipListSkeleton rows={4} />
           </If>
         }
       >

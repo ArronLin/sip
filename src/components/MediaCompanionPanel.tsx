@@ -418,6 +418,8 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
   effect(() => {
     void props.detail().episode.id;
     resetNextChat.set(false);
+    deepProgress.set(0);
+    guideProgress.set(0);
   });
 
   function AiStageProgressCard(pProps: {
@@ -1418,15 +1420,18 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   }
                 >
                   <View class="w-full items-center gap-3.5">
-                    <SipButton
-                      label="生成深度精读"
-                      loadingLabel="正在生成精读…"
-                      icon={BookOpen}
-                      size="md"
-                      variant="primary"
-                      loading={() => Boolean(activeDeepJob())}
-                      onPress={() => generateActiveDeepArticle(props.detail().episode.id, false)}
-                    />
+                    <If when={!activeDeepJob()}>
+                      <SipButton
+                        label="生成深度精读"
+                        loadingLabel="正在生成精读…"
+                        icon={BookOpen}
+                        size="md"
+                        variant="primary"
+                        safetyTimeoutMs={0}
+                        loading={() => Boolean(activeDeepJob())}
+                        onPress={() => generateActiveDeepArticle(props.detail().episode.id, false)}
+                      />
+                    </If>
                     <If when={!activeDeepJob() && Boolean(missingTranscriptHint())}>
                       <Text class="text-[11.5px] text-muted-foreground text-center max-w-[300px] leading-[18px]">
                         {missingTranscriptHint()}
@@ -1517,6 +1522,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                           icon={RefreshCw}
                           size="xs"
                           variant="ghost"
+                          safetyTimeoutMs={0}
                           loading={() => Boolean(activeDeepJob())}
                           onPress={() => generateActiveDeepArticle(ep().id, true)}
                         />
@@ -1651,15 +1657,18 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                   }
                 >
                   <View class="w-full items-center gap-3.5">
-                    <SipButton
-                      label="生成 AI 导读"
-                      loadingLabel="正在生成 AI 导读…"
-                      icon={Feather}
-                      size="md"
-                      variant="primary"
-                      loading={() => Boolean(activeGuideJob())}
-                      onPress={() => generateActiveGuide(props.detail().episode.id, false)}
-                    />
+                    <If when={!activeGuideJob()}>
+                      <SipButton
+                        label="生成 AI 导读"
+                        loadingLabel="正在生成 AI 导读…"
+                        icon={Feather}
+                        size="md"
+                        variant="primary"
+                        safetyTimeoutMs={0}
+                        loading={() => Boolean(activeGuideJob())}
+                        onPress={() => generateActiveGuide(props.detail().episode.id, false)}
+                      />
+                    </If>
                     <If when={!activeGuideJob() && Boolean(missingTranscriptHint())}>
                       <Text class="text-[11.5px] text-muted-foreground text-center max-w-[300px] leading-[18px]">
                         {missingTranscriptHint()}
@@ -1728,6 +1737,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
                         icon={RefreshCw}
                         size="xs"
                         variant="ghost"
+                        safetyTimeoutMs={0}
                         loading={() => Boolean(activeGuideJob())}
                         onPress={() => generateActiveGuide(props.detail().episode.id, true)}
                       />
@@ -1770,10 +1780,12 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
         <View class="flex-1 flex-col overflow-hidden">
           <AiQuestionNavRail
             items={() =>
-              combinedMediaChat()
-                .map((t, i) => ({ index: i, role: t.role, label: t.content }))
-                .filter((t) => t.role === "user")
-                .map(({ index, label }) => ({ index, label }))
+              resetNextChat()
+                ? []
+                : combinedMediaChat()
+                    .map((t, i) => ({ index: i, role: t.role, label: t.content }))
+                    .filter((t) => t.role === "user")
+                    .map(({ index, label }) => ({ index, label }))
             }
             activeIndex={() => jumpedChatIdx()}
             onJump={(turnIdx) => {
@@ -2027,7 +2039,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
               />
             </If>
 
-            <If when={!liveChatStream() && !liveChatPrep() && combinedMediaChat().length > 0}>
+            <If when={!resetNextChat() && !liveChatStream() && !liveChatPrep() && combinedMediaChat().length > 0}>
               <AiFollowUpChips
                 suggestions={() => ["提炼 3 条可执行建议", "这段观点有哪些局限？", "核心论点背后的依据是什么？"]}
                 onPick={(p) => submitMediaQuestion(p)}
@@ -2073,7 +2085,7 @@ export function MediaCompanionPanel(props: MediaCompanionPanelProps) {
             videoConfigOpen={() => mediaVideoGen.popoverOpen()}
             quickPrompts={() => MEDIA_PROMPTS}
             onPickPrompt={(p) => submitMediaQuestion(p)}
-            hasTurns={() => combinedMediaChat().length > 0}
+            hasTurns={() => !resetNextChat() && combinedMediaChat().length > 0}
             exportingPdf={() => exportingPdf() === "chat"}
             onExportPdf={() => {
               const d = props.detail();

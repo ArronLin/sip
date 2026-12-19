@@ -6,8 +6,15 @@
  */
 import { Text, View } from "nsh";
 import { Tooltip, type TooltipProps } from "nsh/base";
+import { platform } from "os";
 
 export function isMacPlatform(): boolean {
+  try {
+    const os = platform();
+    if (os) return os === "macos" || os === "darwin";
+  } catch {
+    // Fallback below for non-OS environments
+  }
   const nav = (globalThis as { navigator?: { userAgent?: string; platform?: string } }).navigator;
   const ua = `${nav?.platform ?? ""} ${nav?.userAgent ?? ""}`;
   if (!ua.trim()) return true;

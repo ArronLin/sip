@@ -215,6 +215,7 @@ export function SipButton(props: SipButtonProps) {
     if (isDone() && props.doneLabel) return props.doneLabel;
     return typeof props.label === "function" ? props.label() : props.label;
   };
+  const hasLabel = () => resolvedLabel().trim().length > 0;
   const resolvedA11yLabel = () => {
     if (props.accessibilityLabel) {
       return typeof props.accessibilityLabel === "function"
@@ -252,6 +253,7 @@ export function SipButton(props: SipButtonProps) {
       class={`flex-row items-center justify-center ${sz.box} ${styleSet().box}`}
       style={{
         flexShrink: 0,
+        ...(hasLabel() ? {} : { gap: 0 }),
         ...(props.fixedWidth ? { width: props.fixedWidth } : {}),
         ...(props.minWidth ? { minWidth: props.minWidth } : {}),
         cursor: isDisabled() ? "not-allowed" : "pointer",
@@ -278,12 +280,14 @@ export function SipButton(props: SipButtonProps) {
           trackColor={styleSet().spinnerTrack}
         />
       </If>
-      <Text
-        class={`${sz.text} ${styleSet().text}`}
-        style={loadingPhase() === "slow" ? { fontVariant: ["tabular-nums"] } : undefined}
-      >
-        {resolvedLabel()}
-      </Text>
+      <If when={hasLabel()}>
+        <Text
+          class={`${sz.text} ${styleSet().text}`}
+          style={loadingPhase() === "slow" ? { fontVariant: ["tabular-nums"] } : undefined}
+        >
+          {resolvedLabel()}
+        </Text>
+      </If>
     </View>
   );
 }

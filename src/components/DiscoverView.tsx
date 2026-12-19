@@ -4,12 +4,13 @@
  * [POS]: Full-width Studio view inside SipShell reachable from Sidebar「探索发现」、专栏管理或「+」icon
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-import { cleanup, Clipboard, computed, effect, Image, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, Image, Picker, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { sipApi } from "../api/client";
 import {
   activeChannel,
   activeTasks,
+  importLocalMediaViaPicker,
   mediaShows,
   notify,
   obsidianSources,
@@ -87,6 +88,7 @@ import {
   Check,
   Download,
   FileAudio,
+  FolderOpen,
   Globe,
   Headphones,
   Ico,
@@ -103,6 +105,7 @@ import {
 import { JikeFollowsDialog, WeiboFollowsDialog, ZhihuFollowsDialog } from "./JikeFollowsDialog";
 import { PreviewDrawer } from "./PreviewDrawer";
 import { showFolderDialog } from "./SettingsObsidianPanel";
+import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipTooltip } from "./SipTooltip";
 import { TranscriptionProgress } from "./TranscriptionControls";
@@ -245,7 +248,16 @@ export function DiscoverView() {
   const mediaTopic = signal<string>("全部");
   const qiaomuDivider = signal<string>("全部");
   const qiaomuLocalQuery = signal("");
-  const busyKey = signal<string | null>(null);
+  const busyKeys = signal<Record<string, boolean>>({});
+  const isBusyKey = (k: string) => Boolean(busyKeys()[k]);
+  const setBusyKey = (k: string, val: boolean) => {
+    busyKeys.update((prev) => {
+      if (val) return { ...prev, [k]: true };
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+  };
   const linkBusy = signal(false);
   const opmlOpen = signal(false);
   const opmlText = signal("");
@@ -334,6 +346,7 @@ export function DiscoverView() {
         }
       }
     } catch (e) {
+      catalogLoaded.set(false);
       notify(`加载发现目录失败：${String(e)}`, "error");
     }
   }
@@ -411,9 +424,14 @@ export function DiscoverView() {
   void loadInitialCatalogs();
 
   async function runUnifiedSearch(rawQ: string, scopeOverride?: DiscoverSearchScope) {
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
     const q = rawQ.trim();
     const scope = scopeOverride ?? searchScope();
     if (!q || looksLikeLink(q)) {
+      searchSeq++;
       mediaSearchResults.set([]);
       rssSearchResults.set([]);
       socialSearchResults.set([]);
@@ -771,11 +789,15 @@ export function DiscoverView() {
     const q = query();
     if (searchTimer) clearTimeout(searchTimer);
     if (!q.trim() || looksLikeLink(q)) {
+      searchSeq++;
       mediaSearchResults.set([]);
       rssSearchResults.set([]);
       socialSearchResults.set([]);
+      contentSearchResults.set([]);
+      contentSearchNotice.set(null);
       mediaSearchWarning.set(null);
       searching.set(false);
+      contentSearchLoading.set(false);
       return;
     }
     searchTimer = setTimeout(() => {
@@ -840,8 +862,8 @@ export function DiscoverView() {
     group?: string,
     retried = false,
   ) {
-    if (busyKey()) return;
-    busyKey.set(url);
+    if (isBusyKey(url)) return;
+    setBusyKey(url, true);
     try {
       await subscribeSmart(url, kind, group, false);
     } catch (e) {
@@ -857,7 +879,7 @@ export function DiscoverView() {
       }
       notify(`订阅「${label}」失败：${String(e)}`, "error");
     } finally {
-      busyKey.set(null);
+      setBusyKey(url, false);
     }
   }
 
@@ -924,7 +946,10 @@ export function DiscoverView() {
     try {
       const { engine, model, language, installed } = recognition(unifiedSettings(), "local");
       if (!installed) {
-        notify("请先在「设置 → 语音识别模型」下载本机模型");
+        notify("请先在「设置 → 语音与朗读」下载本机模型", "error", {
+          label: "去下载",
+          onPress: () => openSettingsPage("voice"),
+        });
         return;
       }
       const { taskId } = await sipApi.startLocalTranscribe({ filePath, engine, model, language });
@@ -969,7 +994,7 @@ export function DiscoverView() {
   function QiaomuSourceCard(p: { src: QiaomuSource }) {
     const isSub = () => p.src.subscribed !== false;
     const key = () => `qm:${p.src.id}`;
-    const isBusy = () => busyKey() === key();
+    const isBusy = () => isBusyKey(key());
     return (
       <DiscoverSourceCard
         title={p.src.name}
@@ -992,9 +1017,9 @@ export function DiscoverView() {
         }
         onSubscribe={() => {
           if (isBusy()) return;
-          busyKey.set(key());
+          setBusyKey(key(), true);
           void updateQiaomuSourceMeta(p.src.id, { subscribed: !isSub() }).finally(() => {
-            if (busyKey() === key()) busyKey.set(null);
+            setBusyKey(key(), false);
           });
         }}
       />
@@ -1003,7 +1028,7 @@ export function DiscoverView() {
 
   function RssRowCard(props: { item: DiscoveryItem; tone?: "auto" | "wechat" }) {
     const done = () => isRssSubscribed(props.item.url);
-    const busy = () => busyKey() === props.item.url;
+    const busy = () => isBusyKey(props.item.url);
     const cleaned = cleanTemplateDescription(props.item.description, props.item.subtitle);
     const openPreview = () =>
       previewTarget.set({
@@ -1043,7 +1068,7 @@ export function DiscoverView() {
   function SocialPersonCard(props: { p: SocialSearchPerson }) {
     const isBili = props.p.platform === "bilibili";
     const done = () => isSocialOrMediaSubscribed(props.p);
-    const busy = () => busyKey() === props.p.inputUrl;
+    const busy = () => isBusyKey(props.p.inputUrl);
     const badge = () => platformBadgeMeta(props.p.platform);
     const metaText = [props.p.handle, props.p.followers].filter(Boolean).join(" · ");
 
@@ -1108,7 +1133,7 @@ export function DiscoverView() {
     hasDeep?: boolean;
   }) {
     const done = () => isMediaSubscribed(props.feedUrl);
-    const busy = () => busyKey() === props.feedUrl;
+    const busy = () => isBusyKey(props.feedUrl);
     const openPreview = () =>
       previewTarget.set({
         kind: "media",
@@ -1172,12 +1197,18 @@ export function DiscoverView() {
             when={done()}
             else={
               <View
-                onPress={() => void handleQuickSubscribe(props.feedUrl, "media", props.title)}
+                onPress={() => {
+                  if (busy()) return;
+                  void handleQuickSubscribe(props.feedUrl, "media", props.title);
+                }}
                 role="button"
-                style={{ backgroundColor: "rgba(24, 23, 21, 0.84)", cursor: "pointer" }}
+                accessibilityState={{ disabled: busy() }}
+                style={{ backgroundColor: "rgba(24, 23, 21, 0.84)", cursor: busy() ? "not-allowed" : "pointer" }}
                 class="absolute bottom-2 right-2 w-7 h-7 rounded-full items-center justify-center hover:opacity-90 active:opacity-75"
               >
-                <Ico icon={Plus} size={14} class="text-white" />
+                <If when={busy()} else={<Ico icon={Plus} size={14} class="text-white" />}>
+                  <SipSpinner size={12} color="#FFFFFF" trackColor="rgba(255,255,255,0.28)" />
+                </If>
               </View>
             }
           >
@@ -1220,7 +1251,7 @@ export function DiscoverView() {
   /** Clean Horizontal Row for Live Media Search Results */
   function MediaSearchRow(props: { r: MediaSearchResult }) {
     const done = () => isMediaSubscribed(props.r.feedUrl);
-    const busy = () => busyKey() === props.r.feedUrl;
+    const busy = () => isBusyKey(props.r.feedUrl);
     const openPreview = () =>
       previewTarget.set({
         kind: "media",
@@ -2083,10 +2114,17 @@ export function DiscoverView() {
 
                     <If when={localFileOpen()}>
                       <View class="rounded-xl border border-border bg-sidebar p-3 flex-row items-center gap-2">
+                        <SipButton
+                          size="sm"
+                          variant="primary"
+                          icon={FolderOpen}
+                          label="选择文件…"
+                          onPress={() => void importLocalMediaViaPicker("managed")}
+                        />
                         <View class="flex-1 rounded-lg border border-border bg-card px-3 py-1.5">
                           <Input
                             value={localFilePath()}
-                            placeholder="粘贴本地音视频文件路径…"
+                            placeholder="或粘贴本地音视频文件路径…"
                             onChange={(e) => localFilePath.set(e.value)}
                             onSubmit={() => void handleStartLocalFile()}
                             class="w-full text-[12.5px] text-foreground"
@@ -2094,10 +2132,11 @@ export function DiscoverView() {
                         </View>
                         <SipButton
                           size="sm"
-                          variant="primary"
+                          variant="secondary"
                           label="导入并生成字幕"
                           loadingLabel="启动中…"
                           loading={localBusy}
+                          disabled={() => !localFilePath().trim()}
                           onPress={() => void handleStartLocalFile()}
                         />
                       </View>
@@ -2107,31 +2146,54 @@ export function DiscoverView() {
                       <View class="rounded-xl border border-border bg-sidebar p-3 flex-col gap-2">
                         <View class="flex-row items-center justify-between gap-2">
                           <Text class="text-[12px] text-muted-foreground">
-                            粘贴标准 OPML XML 批量导入，或一键复制当前个人订阅备份
+                            选择 OPML 文件或粘贴备份 XML 批量导入
                           </Text>
-                          <SipButton
-                            size="xs"
-                            variant="secondary"
-                            icon={Download}
-                            label="复制备份"
-                            onPress={() => void handleExportOpml()}
-                          />
+                          <View class="flex-row items-center gap-1.5">
+                            <SipButton
+                              size="xs"
+                              variant="primary"
+                              icon={FolderOpen}
+                              label="选择 OPML 文件…"
+                              loading={opmlBusy}
+                              onPress={async () => {
+                                const picked = await Picker.pickFiles({
+                                  multiple: false,
+                                  maxSize: 10 * 1024 * 1024,
+                                  filters: [{ name: "OPML 订阅文件", extensions: ["opml", "xml"] }],
+                                }).catch(() => []);
+                                const first = picked[0];
+                                if (!first || first.status !== "read" || !first.file) return;
+                                opmlText.set(await first.file.text());
+                                await handleImportOpml();
+                              }}
+                            />
+                            <SipButton
+                              size="xs"
+                              variant="secondary"
+                              icon={Download}
+                              label="复制备份"
+                              onPress={() => void handleExportOpml()}
+                            />
+                          </View>
                         </View>
-                        <View class="flex-row items-center gap-2">
+                        <View class="flex-row items-end gap-2">
                           <View class="flex-1 rounded-lg border border-border bg-card px-3 py-1.5">
                             <Input
                               value={opmlText()}
-                              placeholder="粘贴订阅备份内容…"
+                              multiline
+                              style={{ minHeight: 56 }}
+                              placeholder="或粘贴 OPML 订阅备份内容…"
                               onChange={(e) => opmlText.set(e.value)}
                               class="w-full text-[12px] text-foreground"
                             />
                           </View>
                           <SipButton
                             size="sm"
-                            variant="primary"
+                            variant="secondary"
                             label="确认导入"
                             loadingLabel="导入中…"
                             loading={opmlBusy}
+                            disabled={() => !opmlText().trim()}
                             onPress={() => void handleImportOpml()}
                           />
                         </View>

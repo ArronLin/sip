@@ -74,7 +74,7 @@ export function WeReadSettings(){
     </View>
     <If when={!st()?.configured||editing()}>
       <View class="flex-row items-center gap-2">
-        <View class="flex-1"><Input value={key()} placeholder="粘贴微信读书 API Key" onChange={e=>key.set(e.value)} onSubmit={save} class={field}/></View>
+        <View class="flex-1"><Input value={key()} masked placeholder="粘贴微信读书 API Key" onChange={e=>key.set(e.value)} onSubmit={save} class={field}/></View>
         <SipButton label="保存密钥" onPress={save} loading={saving} disabled={()=>!key().trim()}/>
       </View>
     </If>

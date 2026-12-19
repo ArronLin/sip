@@ -236,15 +236,6 @@ function DeliverableRowCard(props: { item: () => ActivityEntry }) {
                 <Ico icon={FolderOpen} size={12} class="text-muted-foreground" />
               </View>
             </If>
-            <If when={Boolean(exportedPath())}>
-              <SipButton
-                label="打开"
-                variant="ghost"
-                size="xs"
-                tooltip="在下载文件夹中定位已保存的文件"
-                onPress={() => void handleOpenExported()}
-              />
-            </If>
             <If when={Boolean(item().artifactPath)}>
               <SipButton
                 testID="deliverable-export-btn"
@@ -257,7 +248,14 @@ function DeliverableRowCard(props: { item: () => ActivityEntry }) {
                 done={() => Boolean(exportedPath())}
                 doneLabel="已保存到下载"
                 disabled={missingFile}
-                onPress={() => void handleExport()}
+                tooltip={() => (exportedPath() ? "在下载文件夹中定位已保存的文件" : "")}
+                onPress={() => {
+                  if (exportedPath()) {
+                    void handleOpenExported();
+                    return;
+                  }
+                  void handleExport();
+                }}
               />
             </If>
           </View>
@@ -465,6 +463,8 @@ export function ActivityCenterDialog() {
     <>
       <SipDialog
         open={activityCenterOpen}
+        dismissOnEscape={() => !clearConfirmOpen()}
+        dismissOnBackdrop={() => !clearConfirmOpen()}
         onClose={() => {
           if (clearConfirmOpen()) {
             clearConfirmOpen.set(false);
@@ -517,7 +517,10 @@ export function ActivityCenterDialog() {
                 const isOut = () => tab().id === "outputs";
                 const running = () => (isOut() ? outputRunning() : taskRunning());
                 const count = () => (isOut() ? outputItems().length : taskItems().length);
-                const errCount = () => (isOut() ? 0 : taskErrorCount());
+                const errCount = () =>
+                  isOut()
+                    ? outputItems().filter((it) => it.status === "error").length
+                    : taskErrorCount();
                 return (
                   <View
                     testID={`activity-tab-${tab().id}`}

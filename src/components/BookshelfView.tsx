@@ -65,6 +65,7 @@ import { SIP_BACKDROP, SIP_LAYOUT } from "../utils/tokens";
 import { SipSpinner } from "./SipArt";
 import { SipButton } from "./SipButton";
 import { SipDialog } from "./SipDialog";
+import { SipTooltip } from "./SipTooltip";
 import { WebDavSettings } from "./WebDavSettings";
 import { WeReadShelfPanel } from "./WeReadShelfPanel";
 
@@ -115,7 +116,15 @@ function ShelfContent(props: { onDiscover: () => void }) {
   let lastClose=escapeDismissTick();
   effect(()=>{
     const tick=escapeDismissTick();
-    if(tick!==lastClose){lastClose=tick;options.set(false);}
+    if(tick!==lastClose){
+      lastClose=tick;
+      options.set(false);
+      importMenuOpen.set(false);
+      pathImportOpen.set(false);
+      searchOpen.set(false);
+      editingBook.set(null);
+      confirmDeleteBook.set(null);
+    }
   });
   const width=signal(1100);
   const selectedId=signal("");
@@ -305,6 +314,8 @@ function ShelfContent(props: { onDiscover: () => void }) {
             testID="shelf-sidebar-toggle"
             onPress={() => sidebarVisible.update((v) => !v)}
             role="button"
+            accessibilityLabel={sidebarVisible() ? "收起侧栏" : "展开侧栏"}
+            tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起侧栏" : "展开侧栏")} />}
             style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
             class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
           >
@@ -379,6 +390,18 @@ function ShelfContent(props: { onDiscover: () => void }) {
               }}
               onContextMenu={() => webDavModalOpen.set(true)}
               role="button"
+              accessibilityLabel="书籍云同步"
+              tooltip={
+                <SipTooltip
+                  label={() =>
+                    webDavStatus()?.config.lastSyncError
+                      ? `云同步异常：${webDavStatus()?.config.lastSyncError}（点击打开设置）`
+                      : webDavSyncing()
+                        ? "正在同步书库…"
+                        : "点击同步书库（右键打开云同步设置）"
+                  }
+                />
+              }
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class="items-center justify-center rounded-md relative hover:bg-accent active:opacity-75"
             >
@@ -412,6 +435,8 @@ function ShelfContent(props: { onDiscover: () => void }) {
                 testID="bookshelf-search-btn"
                 onPress={() => searchOpen.set(true)}
                 role="button"
+                accessibilityLabel="搜索书架"
+                tooltip={<SipTooltip label="搜索书架" />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
               >
@@ -435,6 +460,8 @@ function ShelfContent(props: { onDiscover: () => void }) {
                   searchOpen.set(false);
                 }}
                 role="button"
+                accessibilityLabel="清除搜索"
+                tooltip={<SipTooltip label="清除搜索" />}
                 style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
                 class="items-center justify-center rounded-md hover:bg-accent active:opacity-75"
               >
@@ -472,6 +499,8 @@ function ShelfContent(props: { onDiscover: () => void }) {
               testID="bookshelf-import-more-btn"
               onPress={() => importMenuOpen.update((v) => !v)}
               role="button"
+              accessibilityLabel="更多导入选项"
+              tooltip={<SipTooltip label="更多导入与同步选项" disabled={importMenuOpen} />}
               style={{ cursor: "pointer", height: SIP_LAYOUT.TOOLBAR_BTN_H, width: SIP_LAYOUT.TOOLBAR_BTN_H }}
               class={
                 importMenuOpen()
@@ -633,6 +662,14 @@ function ShelfContent(props: { onDiscover: () => void }) {
       {/* Optional Path / Link-Mode Import Strip */}
       <If when={pathImportOpen()}>
         <View class="px-6 py-3 bg-muted/45 border-b border-border flex-row items-center gap-3">
+          <SipButton
+            label="浏览文件…"
+            icon={FolderOpen}
+            size="sm"
+            variant="secondary"
+            loading={() => importing()}
+            onPress={() => void handleImportPicker()}
+          />
           <View class="flex-1">
             <Input
               value={localPathInput()}
@@ -734,7 +771,7 @@ function ShelfContent(props: { onDiscover: () => void }) {
       <If
         when={shelfTab() === "weread" && hasWeReadShelf()}
         else={
-          <LocalShelfPanel width={width} selectedId={selectedId} query={query} formatFilter={formatFilter} viewMode={viewMode}
+          <LocalShelfPanel width={width} selectedId={selectedId} query={query} onClearQuery={() => query.set("")} formatFilter={formatFilter} viewMode={viewMode}
             onDiscover={discover} handleImportPicker={() => handleImportPicker()} openBookContextMenu={openBookContextMenu}/>
         }
       >
@@ -848,10 +885,10 @@ function ShelfContent(props: { onDiscover: () => void }) {
               </View>
             </If>
             <View class="flex-row justify-end gap-2 mt-1">
-              <SipButton label="取消" variant="secondary" onPress={() => confirmDeleteBook.set(null)} />
+              <SipButton label="取消" variant="ghost" onPress={() => confirmDeleteBook.set(null)} />
               <SipButton
                 label="确认移除"
-                variant="accent"
+                variant="danger"
                 onPress={() => {
                   const b = confirmDeleteBook();
                   if (b) void removeBookFromLibrary(b.id, deleteFileToo());

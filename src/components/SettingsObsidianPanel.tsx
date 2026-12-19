@@ -321,7 +321,7 @@ export function SettingsObsidianSection(props:{compact?:boolean}={}) {
         <View class="flex-row items-center gap-3 pb-2.5 border-b border-border">
           <View class="flex-1 min-w-0 gap-1">
             <Text class={title}>连接乔木剪藏 Chrome 扩展</Text>
-            <Text class={hint}>安装乔木剪藏扩展后会自动发现并连接本机 Sip；如使用其他浏览器或需手动配对，可复制连接码。</Text>
+            <Text class={hint}>安装扩展后自动连接本机 Sip，手动配对可复制连接码。</Text>
           </View>
           <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
             <SipButton

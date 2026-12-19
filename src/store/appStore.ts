@@ -975,7 +975,24 @@ export const isEffectiveMediaView = computed(
     (isUnifiedStreamChannel(activeChannel()) && streamModality() === "media")
 );
 export const socialPlatformFilter = signal<string>("all");
+export const hnSort = signal<"default" | "points" | "comments">("default");
 export const searchQuery = signal("");
+
+let streamSearchTimerClearer: (() => void) | null = null;
+export function registerStreamSearchTimerClearer(fn: (() => void) | null) {
+  streamSearchTimerClearer = fn;
+}
+
+export function closeStreamSearch() {
+  streamSearchTimerClearer?.();
+  searchOpen.set(false);
+  if (searchQuery().trim() !== "") {
+    searchQuery.set("");
+    if (!isEffectiveMediaView()) {
+      void loadCurrentStream(false);
+    }
+  }
+}
 
 export async function setStreamModality(next: StreamModality) {
   if (streamModality() === next) return;
@@ -993,9 +1010,11 @@ export async function setStreamModality(next: StreamModality) {
 export const selectedArticleId = signal<string | null>(null);
 export const activeArticle = signal<RssArticle | null>(null);
 export const articleLoading = signal(false);
+export const articleError = signal<string | null>(null);
 export const articleVersion = signal<"rewrite" | "translation" | "original">("rewrite");
 export const articleChat = signal<ChatTurn[]>([]);
-export const articleChatBusy = signal(false);
+export const articleChatBusyId = signal<string | null>(null);
+export const articleChatBusy = computed(() => Boolean(articleChatBusyId()));
 
 export const selectedEpisodeId = signal<string | null>(null);
 export const activeEpisodeDetail = signal<EpisodeDetail | null>(null);
@@ -1730,8 +1749,9 @@ export async function searchLibraryFromCommand(rawQuery: string) {
 }
 
 export async function openArticleFromCommand(articleId: string, sourceKind?: string) {
+  previewSession.set(null);
   const cur = activeChannel();
-  const streamModes = new Set(["qiaomu", "personal", "social", "obsidian", "x_bookmarks", "bookmarks"]);
+  const streamModes = new Set(["all", "qiaomu", "personal", "social", "obsidian", "x_bookmarks", "bookmarks"]);
   const targetChannel: ChannelSelection =
     sourceKind === "obsidian"
       ? { mode: "obsidian", label: "本地文件夹" }
@@ -1742,10 +1762,20 @@ export async function openArticleFromCommand(articleId: string, sourceKind?: str
           : sourceKind === "x_bookmark"
             ? { mode: "x_bookmarks", label: "X 书签" }
             : { mode: "qiaomu", label: "精选栏目" };
-  if (!streamModes.has(cur.mode) || (sourceKind && cur.mode !== targetChannel.mode)) {
+  if (sourceKind === "social" && sipSettings().socialViewMode === "cards") {
+    void updateSipTypography({ socialViewMode: "split" });
+  }
+  const switched = !streamModes.has(cur.mode) || (sourceKind && cur.mode !== targetChannel.mode);
+  if (switched) {
     activeChannel.set(targetChannel);
+    articles.set([]);
+    moreArticles.set(false);
+    pagingArticles.set(false);
   }
   await openArticle(articleId);
+  if (switched) {
+    void loadCurrentStream(false, articleId);
+  }
 }
 
 export function returnFromPreview() {
@@ -1777,7 +1807,8 @@ export async function openPreviewEpisode(
   activeChannel.set({ mode: "media", label });
   episodes.set(list);
   ensureBilingualTitles(list.map((e) => ({ id: e.id, text: e.title })));
-  await openEpisode(ep.id);
+  selectedEpisodeId.set(ep.id);
+  void openEpisode(ep.id);
 }
 
 /** Opens a previewed RSS / WeChat / Social article directly in ArticleReader without subscribing first. */
@@ -2070,20 +2101,26 @@ export async function selectChannel(next: ChannelSelection) {
   flushActiveReadTracker();
   pausedReadTracker = null;
   previewSession.set(null);
+  streamReqSeq++;
+  articleReqSeq++;
+  searchOpen.set(false);
+  streamSearchTimerClearer?.();
   if (next.mode !== "discover" || !pendingDiscoverPreview()) {
     pendingDiscoverReturn.set(null);
   }
   if (
     next.mode !== "settings" &&
-    (next.mode === "obsidian" ||
-      current.mode === "obsidian" ||
-      next.mode === "x_bookmarks" ||
-      current.mode === "x_bookmarks" ||
-      current.mode === "social")
+    (next.mode !== current.mode ||
+      ("feedId" in next ? next.feedId : undefined) !== ("feedId" in current ? current.feedId : undefined) ||
+      ("sourceId" in next ? next.sourceId : undefined) !== ("sourceId" in current ? current.sourceId : undefined) ||
+      ("divider" in next ? next.divider : undefined) !== ("divider" in current ? current.divider : undefined) ||
+      ("groupName" in next ? next.groupName : undefined) !== ("groupName" in current ? current.groupName : undefined) ||
+      ("platform" in next ? next.platform : undefined) !== ("platform" in current ? current.platform : undefined))
   ) {
     selectedArticleId.set(null);
     activeArticle.set(null);
     articleLoading.set(false);
+    articleError.set(null);
     articles.set([]);
     moreArticles.set(false);
     pagingArticles.set(false);
@@ -2098,13 +2135,16 @@ export async function selectChannel(next: ChannelSelection) {
   streamFilter.set("all");
   streamModality.set("all");
   socialPlatformFilter.set("all");
+  hnSort.set("default");
   searchQuery.set("");
   streamError.set(null);
   if (next.mode === "highlights") {
+    streamLoading.set(false);
     await loadHighlights();
     return;
   }
   if (next.mode === "vocab") {
+    streamLoading.set(false);
     await loadVocabBook();
     return;
   }
@@ -2116,9 +2156,11 @@ export async function selectChannel(next: ChannelSelection) {
     next.mode === "books" ||
     next.mode === "book-reader"
   ) {
+    streamLoading.set(false);
     return;
   }
   if (next.mode === "settings") {
+    streamLoading.set(false);
     if (next.section) {
       navigateSettings(next.section, next.subTab);
     }
@@ -2246,7 +2288,7 @@ export function invalidateTranslatedTitles() {
 
 let streamReqSeq = 0;
 
-export async function loadCurrentStream(remoteRefresh: boolean) {
+export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleId?: string) {
   const ch = activeChannel();
   if (ch.mode === "discover" || ch.mode === "walk") {
     return;
@@ -2344,7 +2386,14 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
           .map((a) => ({ id: a.id, text: a.title }))
       );
       if (
+        res.articles.length === 0 &&
+        !preserveArticleId
+      ) {
+        selectedArticleId.set(null);
+        activeArticle.set(null);
+      } else if (
         res.articles.length > 0 &&
+        !preserveArticleId &&
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(res.articles[0].id);
@@ -2354,7 +2403,7 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       }
     } else if (ch.mode === "qiaomu") {
       if (remoteRefresh) {
-        await syncQiaomuCurrent(true);
+        await syncQiaomuCurrent(true, reqSeq);
         return;
       }
       const artGen = ++articlePageGen;
@@ -2371,11 +2420,15 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       );
       if (res.articles.length === 0 && !searchQuery().trim() && streamFilter() === "all") {
         // Auto-sync empty Qiaomu channels (e.g. 微信公众号 optIn sources or a freshly opened source)
-        await syncQiaomuCurrent(true);
+        await syncQiaomuCurrent(true, reqSeq);
         return;
       }
-      if (
+      if (res.articles.length === 0 && !preserveArticleId) {
+        selectedArticleId.set(null);
+        activeArticle.set(null);
+      } else if (
         res.articles.length > 0 &&
+        !preserveArticleId &&
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(res.articles[0].id);
@@ -2409,8 +2462,12 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
-      if (
+      if (res.articles.length === 0 && !preserveArticleId) {
+        selectedArticleId.set(null);
+        activeArticle.set(null);
+      } else if (
         res.articles.length > 0 &&
+        !preserveArticleId &&
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(res.articles[0].id);
@@ -2510,7 +2567,10 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
-      if (!selectedArticleId() && res.articles.length > 0) {
+      if (res.articles.length === 0 && !preserveArticleId) {
+        selectedArticleId.set(null);
+        activeArticle.set(null);
+      } else if (!selectedArticleId() && res.articles.length > 0 && !preserveArticleId) {
         void openArticle(res.articles[0].id);
       }
     } else if (ch.mode === "x_bookmarks") {
@@ -2542,7 +2602,10 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
-      if (!selectedArticleId() && res.articles.length > 0) {
+      if (res.articles.length === 0 && !preserveArticleId) {
+        selectedArticleId.set(null);
+        activeArticle.set(null);
+      } else if (!preserveArticleId && res.articles.length > 0 && (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))) {
         void openArticle(res.articles[0].id);
       }
     } else if (ch.mode === "bookmarks") {
@@ -2558,6 +2621,12 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
+      if (res.articles.length === 0 && !preserveArticleId) {
+        selectedArticleId.set(null);
+        activeArticle.set(null);
+      } else if (!preserveArticleId && res.articles.length > 0 && (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))) {
+        void openArticle(res.articles[0].id);
+      }
     }
   } catch (e) {
     if (!isStale()) {
@@ -2570,9 +2639,11 @@ export async function loadCurrentStream(remoteRefresh: boolean) {
   }
 }
 
-export async function syncQiaomuCurrent(showFeedback: boolean) {
+export async function syncQiaomuCurrent(showFeedback: boolean, expectedSeq?: number) {
   const ch = activeChannel();
   if (ch.mode !== "qiaomu") return;
+  const reqSeq = expectedSeq ?? streamReqSeq;
+  const isStale = () => reqSeq !== streamReqSeq || activeChannel() !== ch;
   if (showFeedback) streamLoading.set(true);
   try {
     const res = await sipApi.syncQiaomu({
@@ -2584,12 +2655,12 @@ export async function syncQiaomuCurrent(showFeedback: boolean) {
     if (res.sources.length > 0) {
       qiaomuSources.set(res.sources);
     }
-    if (activeChannel() !== ch) return;
+    if (isStale()) return;
     const artGen = ++articlePageGen;
     moreArticles.set(false);
     pagingArticles.set(false);
     const list = (await fetchArticleListPage(ch, 0))!;
-    if (artGen !== articlePageGen || activeChannel() !== ch) return;
+    if (artGen !== articlePageGen || isStale()) return;
     moreArticles.set(Boolean(list.hasMore));
     articles.set(list.articles);
     ensureBilingualTitles(
@@ -2605,12 +2676,12 @@ export async function syncQiaomuCurrent(showFeedback: boolean) {
       notify(added > 0 ? `已更新，新增 ${added} 篇新内容` : "已是最新，暂无新内容");
     }
   } catch (e) {
-    if (showFeedback && activeChannel() === ch) {
+    if (showFeedback && !isStale()) {
       streamError.set(String(e));
       notify(`同步失败：${String(e)}`, "error");
     }
   } finally {
-    if (showFeedback && activeChannel() === ch) streamLoading.set(false);
+    if (showFeedback && !isStale()) streamLoading.set(false);
   }
 }
 
@@ -2776,17 +2847,39 @@ function getNavigableEpisodes() {
 function getNavigableArticles() {
   const list = articles();
   const ch = activeChannel();
-  if (ch.mode !== "social") return list;
-  const channelPlat = !ch.feedId ? ch.platform : undefined;
+  const isSoc = ch.mode === "social" || (isUnifiedStreamChannel(ch) && streamModality() === "social");
+  if (!isSoc) return list;
+  const channelPlat = ch.mode === "social" && !ch.feedId ? ch.platform : undefined;
   const pf = channelPlat || socialPlatformFilter();
   const originalOnly = Boolean(sipSettings().socialOriginalOnly);
-  if ((!pf || pf === "all") && !originalOnly) return list;
-  return list.filter((a) => {
-    const m = parseSocialMeta(a.socialMetaJson);
-    if (pf && pf !== "all" && m?.platform !== pf) return false;
-    if (originalOnly && m?.isRepost) return false;
-    return true;
-  });
+  let out =
+    (!pf || pf === "all") && !originalOnly
+      ? list
+      : list.filter((a) => {
+          const m = parseSocialMeta(a.socialMetaJson);
+          if (pf && pf !== "all" && m?.platform !== pf) return false;
+          if (originalOnly && m?.isRepost) return false;
+          return true;
+        });
+  const sortBy = hnSort();
+  const isHn = pf === "hn" || (ch.mode === "social" && Boolean(ch.feedId) && socialFeeds().find((p) => p.id === ch.feedId)?.platform === "hn");
+  if (isHn && sortBy !== "default") {
+    out = [...out].sort((a, b) => {
+      const ma = parseSocialMeta(a.socialMetaJson);
+      const mb = parseSocialMeta(b.socialMetaJson);
+      if (sortBy === "points") return (mb?.likes ?? 0) - (ma?.likes ?? 0);
+      return (mb?.replies ?? 0) - (ma?.replies ?? 0);
+    });
+  }
+  return out;
+}
+
+export function hasNextStreamArticle(): boolean {
+  const ch = activeChannel();
+  if (ch.mode === "walk" || ("fromWalk" in ch && ch.fromWalk) || ch.mode === "media") return false;
+  const list = getNavigableArticles();
+  const idx = list.findIndex((a) => a.id === selectedArticleId());
+  return idx >= 0 && idx < list.length - 1;
 }
 
 export function navigateStream(delta: 1 | -1) {
@@ -2815,11 +2908,21 @@ export function navigateStream(delta: 1 | -1) {
 export async function archiveAndAdvance() {
   const art = activeArticle();
   if (!art) return;
+  const ch = activeChannel();
+  const canAdvance = hasNextStreamArticle();
   if (!art.isRead) {
     await toggleArticleRead(art);
   }
-  notify("已归档，切换下一篇");
-  navigateStream(1);
+  if (ch.mode === "walk" || ("fromWalk" in ch && ch.fromWalk)) {
+    notify("已归档");
+    return;
+  }
+  if (canAdvance) {
+    notify("已归档，切换下一篇");
+    navigateStream(1);
+  } else {
+    notify("已归档（已是最后一篇）");
+  }
 }
 
 const articleChatMemory = new Map<string, ChatTurn[]>();
@@ -3101,6 +3204,7 @@ export async function openArticle(id: string) {
     flushActiveReadTracker();
   }
   selectedArticleId.set(id);
+  articleError.set(null);
   articleChat.set(articleChatMemory.get(id) ?? []);
   // Check in-memory preview articles first so unsubscribed RSS/WeChat/Social preview items open smoothly
   const previewHit = previewSession()?.articles?.find((a) => a.id === id);
@@ -3152,7 +3256,9 @@ export async function openArticle(id: string) {
     activeArticle.set(null);
   }
   articleLoading.set(!prefetched);
-  articles.update((list) => list.map((a) => (a.id === id ? { ...a, isRead: true } : a)));
+  if (wasUnread) {
+    articles.update((list) => list.map((a) => (a.id === id ? { ...a, isRead: true } : a)));
+  }
   try {
     const { article, chat } = await sipApi.getArticle(id);
     if (wasUnread && stub) adjustSourceUnread(stub.origin, stub.sourceId, -1);
@@ -3223,7 +3329,9 @@ export async function openArticle(id: string) {
       }
     }
     if (reqSeq === articleReqSeq) {
-      notify(`加载正文失败：${String(e)}`, "error");
+      const msg = String(e);
+      if (!activeArticle()) articleError.set(msg);
+      notify(`加载正文失败：${msg}`, "error");
     }
   } finally {
     if (reqSeq === articleReqSeq && selectedArticleId() === id) articleLoading.set(false);
@@ -3305,21 +3413,78 @@ export async function toggleArticleBookmark(article: RssArticle) {
 
 export async function markCurrentAllRead() {
   const ch = activeChannel();
-  if (ch.mode !== "qiaomu" && ch.mode !== "personal" && ch.mode !== "obsidian") return;
-  if (ch.mode === "obsidian" && !ch.sourceId) return;
   try {
+    if (ch.mode === "personal" && ch.groupName) {
+      const m = groupIndex().get(ch.groupName);
+      const ids = [
+        ...(m?.qiaomu.map((s) => s.id) ?? []),
+        ...(m?.feeds.map((f) => f.id) ?? []),
+        ...(m?.obsidian.map((o) => o.id) ?? []),
+        ...(m?.socials.map((s) => s.id) ?? []),
+      ];
+      if (ids.length === 0) return;
+      await batchMarkSourcesRead(ids);
+      return;
+    }
+    if (ch.mode === "qiaomu" && ch.divider && !ch.sourceId) {
+      const ids = qiaomuSources()
+        .filter((s) => s.subscribed && s.divider === ch.divider)
+        .map((s) => s.id);
+      if (ids.length === 0) return;
+      await batchMarkSourcesRead(ids);
+      return;
+    }
+    if (ch.mode === "social" && ch.platform && !ch.feedId) {
+      const ids = socialFeeds()
+        .filter((f) => f.platform?.toLowerCase() === ch.platform?.toLowerCase())
+        .map((f) => f.id);
+      if (ids.length === 0) return;
+      await batchMarkSourcesRead(ids);
+      return;
+    }
+    if (ch.mode === "obsidian" && !ch.sourceId) {
+      const ids = obsidianSources().map((o) => o.id);
+      if (ids.length === 0) return;
+      await batchMarkSourcesRead(ids);
+      return;
+    }
+    if (ch.mode === "all") {
+      const { count } = await sipApi.markAllRead({});
+      personalFeeds.update((list) => list.map((f) => ({ ...f, unreadCount: 0 })));
+      qiaomuSources.update((list) => list.map((s) => ({ ...s, unreadCount: 0 })));
+      obsidianSources.update((list) => list.map((o) => ({ ...o, unreadCount: 0 })));
+      if (activeChannel() !== ch) return;
+      const current = activeArticle();
+      if (current && articles().some((a) => a.id === current.id)) activeArticle.set({ ...current, isRead: true });
+      articles.update((list) => list.map((a) => ({ ...a, isRead: true })));
+      notify(`已将 ${count} 篇文章标记为已读`);
+      return;
+    }
+    if (ch.mode === "x_bookmarks") {
+      const { count } = await sipApi.markAllRead({ origin: "x_bookmark" });
+      if (activeChannel() !== ch) return;
+      const current = activeArticle();
+      if (current && articles().some((a) => a.id === current.id)) activeArticle.set({ ...current, isRead: true });
+      articles.update((list) => list.map((a) => ({ ...a, isRead: true })));
+      notify(`已将 ${count} 条书签标记为已读`);
+      return;
+    }
+    if (ch.mode !== "qiaomu" && ch.mode !== "personal" && ch.mode !== "obsidian" && ch.mode !== "social") return;
     const { count } = await sipApi.markAllRead({
       origin: ch.mode,
-      sourceId: ch.mode === "personal" ? ch.feedId : ch.sourceId,
+      sourceId: ch.mode === "personal" || ch.mode === "social" ? ch.feedId : ch.sourceId,
     });
     if (ch.mode === "obsidian" && ch.sourceId) updateFolderUnread(ch.sourceId, "clear");
-    if (ch.mode === "personal") {
+    if (ch.mode === "personal" || ch.mode === "social") {
       if (ch.feedId) {
         personalFeeds.update((list) =>
           list.map((f) => (f.id === ch.feedId ? { ...f, unreadCount: 0 } : f))
         );
       } else {
-        personalFeeds.update((list) => list.map((f) => ({ ...f, unreadCount: 0 })));
+        const wantSocial = ch.mode === "social";
+        personalFeeds.update((list) =>
+          list.map((f) => ((f.feedKind === "social") === wantSocial ? { ...f, unreadCount: 0 } : f))
+        );
       }
     } else if (ch.mode === "qiaomu") {
       if (ch.sourceId) {
@@ -3348,7 +3513,7 @@ export async function askActiveArticle(question: string) {
   const optimistic = [...prevHistory, { role: "user" as const, content: q }];
   articleChat.set(optimistic);
   articleChatMemory.set(art.id, optimistic);
-  articleChatBusy.set(true);
+  articleChatBusyId.set(art.id);
   const streamKey = `art-chat:${art.id}:${Date.now()}`;
   articleChatStream.set({ articleId: art.id, text: "" });
   const stopPoll = startAiStreamPoll(streamKey, (text) => {
@@ -3392,13 +3557,14 @@ export async function askActiveArticle(question: string) {
       ...optimistic,
       { role: "assistant", content: `抱歉，请求失败：${String(e)}` },
     ];
+    articleChatMemory.set(art.id, errChat);
     if (activeArticle()?.id === art.id) {
       articleChat.set(errChat);
     }
   } finally {
     stopPoll();
     articleChatStream.set(null);
-    articleChatBusy.set(false);
+    if (articleChatBusyId() === art.id) articleChatBusyId.set(null);
   }
 }
 

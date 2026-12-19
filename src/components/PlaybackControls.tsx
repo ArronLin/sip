@@ -58,37 +58,40 @@ export function VolumeMenu(p:{level:()=>number; toggle:()=>void; cinema?:boolean
   </View>;
 }
 
-export function SeekBar(p:{fraction:()=>number;seek:(fraction:number)=>void;cinema?:boolean;resize:(width:number)=>void;drag:(fraction:number|null)=>void}){
+export function SeekBar(p:{fraction:()=>number;seek:(fraction:number)=>void;cinema?:boolean;resize:(width:number)=>void;drag:(fraction:number|null)=>void;disabled?:()=>boolean}){
   const drag=signal<number|null>(null);
   let width=0, start=0;
+  const isDisabled = () => Boolean(p.disabled?.());
   const preview=(x:number|null)=>{
+    if (isDisabled()) { drag.set(null); p.drag(null); return; }
     const pos=x===null || !width ? null : Math.min(1,Math.max(0,x/width));
     drag.set(pos);
     p.drag(pos);
   };
   const pan=PanResponder.create({
-    onStartShouldSetPanResponder:()=>true,
+    onStartShouldSetPanResponder:()=>!isDisabled(),
     onPanResponderGrant:e=>{start=e.nativeEvent.locationX;preview(start);},
     onPanResponderMove:(_,g)=>preview(start+g.dx),
-    onPanResponderRelease:()=>{const pos=drag();preview(null);if(pos!==null)p.seek(pos);},
+    onPanResponderRelease:()=>{const pos=drag();preview(null);if(pos!==null && !isDisabled())p.seek(pos);},
     onPanResponderTerminate:()=>preview(null),
   });
   cleanup(()=>{if(drag()!==null)preview(null);});
   const pct = () => Math.min(100, Math.max(0, 100 * (drag() ?? p.fraction())));
-  return <View testID="media-seek" accessibilityLabel="播放进度条" style={{ cursor: "pointer" }} {...pan.panHandlers}
-    onLayout={e=>{width=e.bounds.size.width;if(width>0)p.resize(width);}} class="py-2 justify-center relative">
+  return <View testID="media-seek" accessibilityLabel="播放进度条" style={{ cursor: isDisabled() ? "default" : "pointer" }} {...pan.panHandlers}
+    onLayout={e=>{width=e.bounds.size.width;if(width>0)p.resize(width);}} class="py-2 px-1.5 justify-center relative">
     <View class={p.cinema?"h-1.5 rounded-full bg-white/20 overflow-hidden":"h-1.5 rounded-full bg-border overflow-hidden"}>
       <View class="h-full rounded-full bg-sip-dot" style={{width:`${pct()}%`}}/>
     </View>
-    <View
-      class="absolute rounded-full bg-sip-dot border-2 border-background shadow-sm"
-      style={{
-        width: drag() !== null ? 13 : 10,
-        height: drag() !== null ? 13 : 10,
-        left: `${pct()}%`,
-        marginLeft: drag() !== null ? -6.5 : -5,
-        pointerEvents: "none",
-      }}
-    />
+    <View class="absolute left-1.5 right-1.5 justify-center" style={{ pointerEvents: "none" }}>
+      <View
+        class="rounded-full bg-sip-dot border-2 border-background shadow-sm"
+        style={{
+          width: drag() !== null ? 13 : 10,
+          height: drag() !== null ? 13 : 10,
+          left: `${pct()}%`,
+          marginLeft: drag() !== null ? -6.5 : -5,
+        }}
+      />
+    </View>
   </View>;
 }

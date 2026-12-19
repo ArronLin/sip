@@ -329,7 +329,7 @@ export function SettingsReadingSection() {
             }}
           />
           <Text class="text-[11px] text-muted-foreground">
-            默认关闭以减少阅读时的跳秒干扰；关闭后后台仍会正常累计本书与跨模态阅读时长，也可在读书界面右上角「···」随时切换。
+            关闭后仍正常累计阅读时长，也可在读书页「···」切换。
           </Text>
         </View>
       </View>
@@ -813,9 +813,14 @@ export function SettingsReadingSection() {
                 label="应用"
                 size="xs"
                 variant="secondary"
-                onPress={() =>
-                  void updateSipTypography({ cardBrandText: cardBrandText().trim() })
-                }
+                onPress={async () => {
+                  try {
+                    await updateSipTypography({ cardBrandText: cardBrandText().trim() });
+                    notify("已更新品牌标识");
+                  } catch (e) {
+                    notify(`保存失败：${String(e)}`, "error");
+                  }
+                }}
               />
             </View>
           </If>
@@ -845,10 +850,10 @@ export function SettingsReadingSection() {
             <View class="flex-row items-center justify-between">
               <Text class="text-[11.5px] font-medium text-muted-foreground">海报保存目录</Text>
               <View
-                onPress={() => void sipApi.openSystemPath(folder().trim() || "~/Downloads")}
+                onPress={() => void sipApi.openSystemPath(folder().trim() || "~/Downloads").catch((e) => notify(`打开目录失败：${String(e)}`, "error"))}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-md px-1.5 py-0.5 hover:bg-accent"
+                class="rounded-md px-1.5 py-0.5 hover:bg-accent active:opacity-75"
               >
                 <Text class="text-[11px] font-medium text-sip-accent">在访达中打开</Text>
               </View>
@@ -889,11 +894,11 @@ export function SettingsReadingSection() {
               <Text class="text-[11.5px] font-medium text-muted-foreground">知识卡片导出目录</Text>
               <View
                 onPress={() =>
-                  void sipApi.openSystemPath(cardDirInput().trim() || "~/Downloads/Sip卡片")
+                  void sipApi.openSystemPath(cardDirInput().trim() || "~/Downloads/Sip卡片").catch((e) => notify(`打开目录失败：${String(e)}`, "error"))
                 }
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="rounded-md px-1.5 py-0.5 hover:bg-accent"
+                class="rounded-md px-1.5 py-0.5 hover:bg-accent active:opacity-75"
               >
                 <Text class="text-[11px] font-medium text-sip-accent">在访达中打开</Text>
               </View>

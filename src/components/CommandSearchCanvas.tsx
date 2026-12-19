@@ -927,12 +927,15 @@ export function CommandSearchCanvas(props: CommandSearchCanvasProps) {
                         void sipApi
                           .searchWechatAccounts(q, 5)
                           .then((res) => {
+                            if (trimmedQ() !== q) return;
                             wechatResults.set(res.accounts);
                             if (res.accounts.length === 0) {
                               notify(`未找到与「${q}」匹配的公众号`, "error");
                             }
                           })
-                          .catch((e) => notify(`搜索公众号失败：${String(e)}`, "error"))
+                          .catch((e) => {
+                            if (trimmedQ() === q) notify(`搜索公众号失败：${String(e)}`, "error");
+                          })
                           .finally(() => wechatSearching.set(false));
                       }}
                     />

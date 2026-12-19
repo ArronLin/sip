@@ -14,6 +14,7 @@ import { sipTts } from "../utils/ttsController";
 import {
   Clipboard,
   cleanup,
+  colorScheme,
   computed,
   effect,
   lifecycle,
@@ -267,6 +268,7 @@ export function BookReaderWorkspace() {
 
   // ── EPUB3 SMIL Media Overlays & Local Audiobook Read-Along ─────────────────
   const readAlongOpen = signal(false);
+  const requestedNavSubTab = signal<{ tab: "toc" | "bookmarks" | "search"; n: number } | null>(null);
   const smilAvailable = signal(false);
   const smilPlaying = signal(false);
   const smilRate = signal(1.0);
@@ -546,6 +548,10 @@ export function BookReaderWorkspace() {
     const t = escapeDismissTick();
     if (t !== lastEscTick) {
       lastEscTick = t;
+      if (focusMode()) {
+        focusMode.set(false);
+        hudVisible.set(true);
+      }
       aaPopoverOpen.set(false);
       timerPopoverOpen.set(false);
       overflowOpen.set(false);
@@ -1120,6 +1126,8 @@ export function BookReaderWorkspace() {
   }
 
   function startReadAloud(scope: "currentPage" | "selection" = "currentPage") {
+    if (readAlongOpen()) readAlongOpen.set(false);
+    if (smilPlaying()) smilPlaying.set(false);
     ttsOpen.set(true);
     ttsSelectionScope.set(scope === "selection");
     postToCanvas({ type: "ttsExtract", scope });
@@ -1132,9 +1140,21 @@ export function BookReaderWorkspace() {
     else if (it.page) postToCanvas({ type: "navigate", action: "gotoPage", target: it.page });
   }
 
-  const activeTheme = computed(
-    () => BOOK_THEMES.find((t) => t.id === bookAppearance().theme) ?? BOOK_THEMES[2]
-  );
+  const activeTheme = computed(() => {
+    const found = BOOK_THEMES.find((t) => t.id === bookAppearance().theme) ?? BOOK_THEMES[2];
+    if (found.id === "auto" && colorScheme() === "dark") {
+      return { ...found, bg: "#181A1B", text: "#E4E2DC", border: "#2E3236", dark: true };
+    }
+    return found;
+  });
+  const isDarkCanvas = () => Boolean(activeTheme().dark);
+  const hudFg = () => (isDarkCanvas() ? "#E4E2DC" : "#24231F");
+  const hudMuted = () => (isDarkCanvas() ? "#9CA3AF" : "#5F5B53");
+  const hudMutedClass = () => (isDarkCanvas() ? "text-[#9CA3AF]" : "text-[#5F5B53]");
+  const hudHoverClass = () =>
+    isDarkCanvas() ? "hover:bg-white/10 active:opacity-75" : "hover:bg-black/5 active:opacity-75";
+  const hudPillBg = () => (isDarkCanvas() ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.045)");
+  const hudPillActiveBg = () => (isDarkCanvas() ? "#2E3236" : "#FFFFFF");
 
   return (
     <View class="flex-1 flex-row overflow-hidden" style={{ backgroundColor: activeTheme().bg }}>
@@ -1161,21 +1181,23 @@ export function BookReaderWorkspace() {
                 }}
                 role="button"
                 style={{ cursor: "pointer" }}
-                class="flex-row items-center gap-1 rounded-lg px-2 py-1.5 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+                class={`flex-row items-center gap-1 rounded-lg px-2 py-1.5 ${hudHoverClass()}`}
               >
-                <Ico icon={ArrowLeft} size={14} class="text-muted-foreground" />
-                <Text class="text-[12.5px] font-medium text-muted-foreground">电子书架</Text>
+                <Ico icon={ArrowLeft} size={14} class={hudMutedClass()} />
+                <Text class="text-[12.5px] font-medium" style={{ color: hudMuted() }}>电子书架</Text>
               </View>
               <View
                 onPress={() => sidebarVisible.update((v) => !v)}
                 role="button"
+                accessibilityLabel={sidebarVisible() ? "收起侧栏" : "展开侧栏"}
+                tooltip={<SipTooltip label={() => (sidebarVisible() ? "收起侧栏" : "展开侧栏")} />}
                 style={{ cursor: "pointer" }}
-                class="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+                class={`p-1.5 rounded-lg ${hudHoverClass()}`}
               >
                 <Ico
                   icon={sidebarVisible() ? PanelLeftClose : PanelLeftOpen}
                   size={14}
-                  class="text-muted-foreground"
+                  class={hudMutedClass()}
                 />
               </View>
               <Text
@@ -1185,8 +1207,8 @@ export function BookReaderWorkspace() {
                 {truncateTitle(book()?.title ?? "正在加载…", 18)}
               </Text>
               <If when={Boolean(book()?.format)}>
-                <View class="rounded bg-black/5 dark:bg-white/10 px-1.5 py-0.5">
-                  <Text class="text-[10px] font-semibold uppercase text-muted-foreground">
+                <View class="rounded px-1.5 py-0.5" style={{ backgroundColor: hudPillBg() }}>
+                  <Text class="text-[10px] font-semibold uppercase" style={{ color: hudMuted() }}>
                     {book()?.format}
                   </Text>
                 </View>
@@ -1197,7 +1219,7 @@ export function BookReaderWorkspace() {
             <View class="flex-row items-center gap-1.5">
               {/* PDF 4-View Mode Switcher (Original / Split / Reflow / Translation) */}
               <If when={isPdf()}>
-                <View class="flex-row items-center rounded-lg border border-border bg-black/[0.03] dark:bg-white/[0.05] p-0.5 h-7">
+                <View class="flex-row items-center rounded-lg border p-0.5 h-7" style={{ borderColor: activeTheme().border, backgroundColor: hudPillBg() }}>
                   {(
                     [
                       { id: "original", label: "原文" },
@@ -1209,19 +1231,23 @@ export function BookReaderWorkspace() {
                     <View
                       onPress={() => switchPdfViewMode(item.id)}
                       role="button"
-                      style={{ cursor: "pointer" }}
+                      style={{
+                        cursor: "pointer",
+                        backgroundColor: pdfViewMode() === item.id ? hudPillActiveBg() : "transparent",
+                      }}
                       class={
                         pdfViewMode() === item.id
-                          ? "px-2 py-0.5 rounded-md bg-white dark:bg-[#2A2927]"
-                          : "px-2 py-0.5 rounded-md hover:bg-black/5 dark:hover:bg-white/5"
+                          ? "px-2 py-0.5 rounded-md active:opacity-75"
+                          : `px-2 py-0.5 rounded-md ${hudHoverClass()}`
                       }
                     >
                       <Text
                         class={
                           pdfViewMode() === item.id
-                            ? "text-[11px] font-semibold text-foreground"
-                            : "text-[11px] text-muted-foreground"
+                            ? "text-[11px] font-semibold"
+                            : "text-[11px]"
                         }
+                        style={{ color: pdfViewMode() === item.id ? hudFg() : hudMuted() }}
                       >
                         {item.label}
                       </Text>
@@ -1231,7 +1257,7 @@ export function BookReaderWorkspace() {
               </If>
               {/* PDF Independent Zoom Controls (50% - 300%) */}
               <If when={isPdf()}>
-                <View class="flex-row items-center rounded-lg border border-border bg-black/[0.03] dark:bg-white/[0.05] px-1 h-7">
+                <View class="flex-row items-center rounded-lg border px-1 h-7" style={{ borderColor: activeTheme().border, backgroundColor: hudPillBg() }}>
                   <View
                     onPress={() => {
                       const next = Math.max(0.5, Number((pdfZoom() - 0.25).toFixed(2)));
@@ -1239,10 +1265,12 @@ export function BookReaderWorkspace() {
                       postToCanvas({ type: "setPdfZoom", zoom: next });
                     }}
                     role="button"
+                    accessibilityLabel="缩小"
+                    tooltip={<SipTooltip label="缩小" shortcut="Mod+-" />}
                     style={{ cursor: "pointer" }}
-                    class="px-1.5 py-0.5 hover:bg-black/5 rounded"
+                    class={`px-1.5 py-0.5 rounded ${hudHoverClass()}`}
                   >
-                    <Text class="text-[13px] font-semibold text-muted-foreground">−</Text>
+                    <Text class="text-[13px] font-semibold" style={{ color: hudMuted() }}>−</Text>
                   </View>
                   <View
                     onPress={() => {
@@ -1250,10 +1278,12 @@ export function BookReaderWorkspace() {
                       postToCanvas({ type: "setPdfZoom", zoom: 1.0 });
                     }}
                     role="button"
+                    accessibilityLabel="重置缩放"
+                    tooltip={<SipTooltip label="重置缩放" shortcut="Mod+0" />}
                     style={{ cursor: "pointer" }}
-                    class="px-1.5 py-0.5"
+                    class={`px-1.5 py-0.5 rounded ${hudHoverClass()}`}
                   >
-                    <Text class="text-[11px] font-medium text-muted-foreground">
+                    <Text class="text-[11px] font-medium" style={{ color: hudMuted() }}>
                       {Math.round(pdfZoom() * 100)}%
                     </Text>
                   </View>
@@ -1264,10 +1294,12 @@ export function BookReaderWorkspace() {
                       postToCanvas({ type: "setPdfZoom", zoom: next });
                     }}
                     role="button"
+                    accessibilityLabel="放大"
+                    tooltip={<SipTooltip label="放大" shortcut="Mod+=" />}
                     style={{ cursor: "pointer" }}
-                    class="px-1.5 py-0.5 hover:bg-black/5 rounded"
+                    class={`px-1.5 py-0.5 rounded ${hudHoverClass()}`}
                   >
-                    <Text class="text-[13px] font-semibold text-muted-foreground">+</Text>
+                    <Text class="text-[13px] font-semibold" style={{ color: hudMuted() }}>+</Text>
                   </View>
                 </View>
               </If>
@@ -1297,13 +1329,16 @@ export function BookReaderWorkspace() {
               <View
                 onPress={() => {
                   inspectorTab.set("toc");
+                  requestedNavSubTab.update((prev) => ({ tab: "search", n: (prev?.n ?? 0) + 1 }));
                   inspectorVisible.set(true);
                 }}
                 role="button"
+                accessibilityLabel="全书搜索"
+                tooltip={<SipTooltip label="全书搜索" />}
                 style={{ cursor: "pointer" }}
-                class="h-7 w-7 rounded-lg items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+                class={`h-7 w-7 rounded-lg items-center justify-center ${hudHoverClass()}`}
               >
-                <Ico icon={Search} size={14} class="text-muted-foreground" />
+                <Ico icon={Search} size={14} class={hudMutedClass()} />
               </View>
 
               {/* EPUB3 SMIL / Local Audiobook Read-Along */}
@@ -1929,12 +1964,13 @@ export function BookReaderWorkspace() {
             <View
               onPress={() => postToCanvas({ type: "navigate", action: "prev" })}
               role="button"
+              accessibilityLabel="上一页"
+              tooltip={<SipTooltip label="上一页" shortcut="← / ↑ / K / ⇧Space" placement="top" />}
               style={{ cursor: "pointer" }}
-              class="flex-row items-center gap-1 rounded-lg px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+              class={`flex-row items-center gap-1 rounded-lg px-2.5 py-1 ${hudHoverClass()}`}
             >
-              <SipTooltip label="上一页" shortcut="← / ↑ / K / ⇧Space" placement="top" />
-              <Ico icon={ChevronLeft} size={14} class="text-muted-foreground" />
-              <Text class="text-[12px] text-muted-foreground">上一页</Text>
+              <Ico icon={ChevronLeft} size={14} class={hudMutedClass()} />
+              <Text class="text-[12px]" style={{ color: hudMuted() }}>上一页</Text>
             </View>
 
             <View class="flex-row items-center gap-3">
@@ -1943,14 +1979,14 @@ export function BookReaderWorkspace() {
                   onPress={returnToOrigin}
                   role="button"
                   style={{ cursor: "pointer" }}
-                  class="rounded-md bg-[#E96F1A]/10 px-2 py-0.5 hover:bg-[#E96F1A]/20"
+                  class="rounded-md bg-[#E96F1A]/10 px-2 py-0.5 hover:bg-[#E96F1A]/20 active:opacity-75"
                 >
                   <Text class="text-[11.5px] font-medium text-sip-accent">
                     ↩ 返回原阅读点（{returnPoint()?.label}）
                   </Text>
                 </View>
               </If>
-              <Text class="text-[12px] text-muted-foreground">
+              <Text class="text-[12px]" style={{ color: hudMuted() }}>
                 {currentChapter() ? `${currentChapter().slice(0, 24)} · ` : ""}
                 {totalPages() > 0 ? `第 ${currentPage()} / ${totalPages()} 页 · ` : ""}
                 {(currentFraction() * 100).toFixed(1)}%
@@ -1960,12 +1996,13 @@ export function BookReaderWorkspace() {
             <View
               onPress={() => postToCanvas({ type: "navigate", action: "next" })}
               role="button"
+              accessibilityLabel="下一页"
+              tooltip={<SipTooltip label="下一页" shortcut="→ / ↓ / J / Space" placement="top" />}
               style={{ cursor: "pointer" }}
-              class="flex-row items-center gap-1 rounded-lg px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/10 active:opacity-75"
+              class={`flex-row items-center gap-1 rounded-lg px-2.5 py-1 ${hudHoverClass()}`}
             >
-              <SipTooltip label="下一页" shortcut="→ / ↓ / J / Space" placement="top" />
-              <Text class="text-[12px] text-muted-foreground">下一页</Text>
-              <Ico icon={ChevronRight} size={14} class="text-muted-foreground" />
+              <Text class="text-[12px]" style={{ color: hudMuted() }}>下一页</Text>
+              <Ico icon={ChevronRight} size={14} class={hudMutedClass()} />
             </View>
           </View>
         </If>
@@ -1986,6 +2023,7 @@ export function BookReaderWorkspace() {
         <BookReaderInspector
           book={() => book()!}
           tab={inspectorTab}
+          requestedNavSubTab={requestedNavSubTab}
           onTabChange={(t) => inspectorTab.set(t)}
           width={() => Math.max(INSPECTOR_MIN_WIDTH, inspectorWidth())}
           toc={toc}

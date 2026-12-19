@@ -476,7 +476,7 @@ export function SettingsAppearanceSection() {
       </View>
 
       {/* Sidebar & Study Hub Modules Card */}
-      <View class="rounded-xl border border-border bg-card p-5 gap-2">
+      <View class="rounded-2xl border border-border bg-card p-5 gap-2">
         <View class="flex-row items-center gap-2 pb-1">
           <Ico icon={SlidersHorizontal} size={14} class={SIP_ACCENT.icon} />
           <Text class="text-[14px] font-semibold text-foreground">

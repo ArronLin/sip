@@ -381,6 +381,10 @@ export function SettingsView() {
                   value={searchQuery()}
                   placeholder={t("settings.searchPlaceholder")}
                   onChange={(e) => searchQuery.set(e.value)}
+                  onSubmit={() => {
+                    const first = searchHits()[0];
+                    if (first) jumpTo(first);
+                  }}
                   class="text-[12px] text-foreground"
                 />
               </View>

@@ -62,6 +62,7 @@ interface CachedCardDeck {
   images: string[];
   themeId: string;
   fontId: string;
+  aspectRatio?: string;
   currentIdx: number;
   showTitle: string;
   episodeTitle: string;
@@ -168,6 +169,7 @@ export function MediaCardDeckPanel(props: {
   let lastTargetKey: string | null = null;
   let lastEngineKey = "";
   let loadSeq = 0;
+  let renderSeq = 0;
   let lastNavN = cardDeckNavTick().n;
   let lastLightboxNavN = lightboxNavTick().n;
   let lastEscTick = escapeDismissTick();
@@ -234,6 +236,7 @@ export function MediaCardDeckPanel(props: {
       images: images(),
       themeId: activeTheme(),
       fontId: activeFont(),
+      aspectRatio: activeRatio(),
       currentIdx: currentIdx(),
       showTitle: showTitle(),
       episodeTitle: episodeTitle(),
@@ -276,6 +279,9 @@ export function MediaCardDeckPanel(props: {
     epTitle: string
   ) {
     if (list.length === 0) return;
+    const reqRender = ++renderSeq;
+    const reqTarget = targetId();
+    const reqRatio = activeRatio();
     rendering.set(true);
     try {
       const res = await sipApi.renderXhsSlides({
@@ -284,17 +290,21 @@ export function MediaCardDeckPanel(props: {
         fontId,
         showTitle: sTitle,
         episodeTitle: epTitle,
-        aspectRatio: activeRatio(),
+        aspectRatio: reqRatio,
         brandMode: activeBrandMode(),
         brandText: activeBrandText(),
       });
+      if (reqRender !== renderSeq || targetId() !== reqTarget) return;
       images.set(res.images);
       activeTheme.set(res.themeId);
+      exportedDir.set(null);
       syncMemoryCache();
     } catch (e) {
-      errorMsg.set(`渲染卡片失败：${String(e)}`);
+      if (reqRender === renderSeq && targetId() === reqTarget) {
+        errorMsg.set(`渲染卡片失败：${String(e)}`);
+      }
     } finally {
-      rendering.set(false);
+      if (reqRender === renderSeq) rendering.set(false);
     }
   }
 
@@ -425,6 +435,7 @@ export function MediaCardDeckPanel(props: {
         images.set(cached.images);
         activeTheme.set(cached.themeId);
         activeFont.set(cached.fontId);
+        if (cached.aspectRatio) ratioOverride.set(cached.aspectRatio);
         currentIdx.set(Math.min(cached.currentIdx, cached.images.length - 1));
         showTitle.set(cached.showTitle);
         episodeTitle.set(cached.episodeTitle);
@@ -563,13 +574,21 @@ export function MediaCardDeckPanel(props: {
                       const selected = () => activeTheme() === t().id;
                       return (
                         <View
-                          onPress={() => switchTheme(t().id)}
+                          onPress={() => {
+                            if (rendering()) return;
+                            switchTheme(t().id);
+                          }}
                           role="button"
-                          style={{ cursor: "pointer" }}
+                          accessibilityState={{ disabled: rendering() }}
+                          style={{ cursor: rendering() ? "not-allowed" : "pointer" }}
                           class={
-                            selected()
-                              ? "flex-row items-center gap-1.5 rounded-lg bg-primary border border-transparent px-2.5 py-1 active:opacity-75"
-                              : "flex-row items-center gap-1.5 rounded-lg border border-border bg-muted hover:bg-accent px-2.5 py-1 active:opacity-75"
+                            rendering()
+                              ? selected()
+                                ? "flex-row items-center gap-1.5 rounded-lg bg-primary/70 border border-transparent px-2.5 py-1 opacity-70"
+                                : "flex-row items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1 opacity-55"
+                              : selected()
+                                ? "flex-row items-center gap-1.5 rounded-lg bg-primary border border-transparent px-2.5 py-1 active:opacity-75"
+                                : "flex-row items-center gap-1.5 rounded-lg border border-border bg-muted hover:bg-accent px-2.5 py-1 active:opacity-75"
                           }
                         >
                           <View
@@ -618,14 +637,16 @@ export function MediaCardDeckPanel(props: {
                         <View
                           testID={`card-ratio-opt-${r}`}
                           onPress={() => {
+                            if (rendering()) return;
                             ratioOverride.set(r);
+                            exportedDir.set(null);
                             moreStylesOpen.set(false);
                             if (slides().length > 0) {
                               void renderDeck(slides(), activeTheme(), activeFont(), showTitle(), episodeTitle());
                             }
                           }}
                           role="button"
-                          style={{ cursor: "pointer" }}
+                          style={{ cursor: rendering() ? "not-allowed" : "pointer" }}
                           class={
                             active()
                               ? "rounded-md bg-primary border border-transparent px-2 py-0.5 active:opacity-75"
@@ -695,6 +716,8 @@ export function MediaCardDeckPanel(props: {
                           icon={Feather}
                           size="sm"
                           variant="primary"
+                          loading={() => !notGenerated()}
+                          loadingLabel="检查缓存中…"
                           onPress={() => void loadDeck(targetId(), false, false, false)}
                         />
                         <SipButton
@@ -754,10 +777,7 @@ export function MediaCardDeckPanel(props: {
                     </View>
 
                     <If when={rendering()}>
-                      <View
-                        class="absolute inset-0 items-center justify-center gap-2"
-                        style={{ backgroundColor: "rgba(255,255,255,0.68)" }}
-                      >
+                      <View class="absolute inset-0 items-center justify-center gap-2 bg-background/75">
                         <SipSpinner size={22} color={SIP_ACCENT.mark} trackColor="rgba(233,111,26,0.2)" />
                         <Text class="text-[11.5px] font-medium text-foreground">渲染新风格…</Text>
                       </View>

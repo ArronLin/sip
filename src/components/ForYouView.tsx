@@ -10,6 +10,7 @@ import { Menu, type MenuItem } from "nsh/desktop";
 import { sipApi } from "../api/client";
 import {
   activeChannel,
+  escapeDismissTick,
   notify,
   openArticle,
   openDiscoverPage,
@@ -70,7 +71,20 @@ export function ForYouView() {
   const data = signal<RecommendFeedPayload | null>(null);
   const dismissedIds = signal<Record<string, boolean>>({});
   const likedIds = signal<Record<string, boolean>>({});
+  const hiddenFeedCovers = signal<Record<string, boolean>>({});
   const previewTarget = signal<DiscoverPreviewTarget | null>(null);
+  let lastForYouEsc = escapeDismissTick();
+  effect(() => {
+    const tick = escapeDismissTick();
+    if (tick !== lastForYouEsc) {
+      lastForYouEsc = tick;
+      if (previewTarget()) {
+        previewTarget.set(null);
+      } else if (readingTarget()) {
+        readingTarget.set(null);
+      }
+    }
+  });
   const batchSeed = signal(0);
   const seenIdsByKind: Record<KindFilter, Set<string>> = {
     all: new Set(),
@@ -239,7 +253,7 @@ export function ForYouView() {
           deepReads: cur.deepReads.map((d) => (d.id === target.id ? { ...d, isRead: true } : d)),
         });
         void sipApi.markBriefingItemsRead([target.id], true).catch(() => {});
-      } else {
+      } else if (target.kind === "brief") {
         const hit = cur.briefs.find((b) => b.id === target.id);
         const ids = hit && hit.articleIds.length > 0 ? hit.articleIds : [target.id];
         briefing.set({
@@ -584,7 +598,7 @@ export function ForYouView() {
               icon={RefreshCw}
               variant="secondary"
               tooltip={() => t("foryou.regenerateTooltip")}
-              onPress={() => void loadBriefing(true)}
+              onPress={() => void loadBriefing(true, null)}
             />
           </If>
         </View>
@@ -794,7 +808,7 @@ export function ForYouView() {
                   </View>
 
                   {/* Optional Right Thumbnail (only for HTTP/HTTPS cover URLs) */}
-                  <If when={Boolean(item().cover && item().cover!.startsWith("http"))}>
+                  <If when={Boolean(item().cover && item().cover!.startsWith("http") && !hiddenFeedCovers()[item().cover!])}>
                     <View
                       onPress={() => void openItem(item())}
                       role="button"
@@ -803,6 +817,9 @@ export function ForYouView() {
                     >
                       <Image
                         src={item().cover!}
+                        onError={() =>
+                          hiddenFeedCovers.update((prev) => ({ ...prev, [item().cover!]: true }))
+                        }
                         style={{ width: 96, height: 72 }}
                         class="object-cover"
                       />

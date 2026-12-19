@@ -52,11 +52,11 @@ export function Popup(p:{anchor:ReturnType<typeof popupAnchor>;close:()=>void;ab
   });
   return <>
     <Overlay class="absolute inset-0">
-      <View testID="popup-dismiss" accessibilityLabel="关闭菜单" class="flex-1" role="button" onPress={p.close}/>
+      <View testID="popup-dismiss" accessibilityLabel="关闭菜单" class="flex-1" role="button" focusable={false} onPress={p.close}/>
     </Overlay>
     <Overlay anchor={p.anchor.current()} placement={p.above?"top":"bottom"} align={p.align??(p.above?"start":"end")}
       margin={10} offset={7} onCancel={p.close}>
-      <View testID="popup-content" onPress={()=>{}}>{p.children}</View>
+      <View testID="popup-content" focusable={false} onPress={()=>{}}>{p.children}</View>
     </Overlay>
   </>;
 }

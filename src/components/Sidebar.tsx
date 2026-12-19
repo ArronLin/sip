@@ -180,6 +180,7 @@ export function Sidebar() {
     shortcut?: string;
     active: () => boolean;
     onPress: () => void;
+    onContextMenu?: (e: { pagePosition: { x: number; y: number } }) => void;
     testID?: string;
   }) {
     const hovered = signal(false);
@@ -187,6 +188,7 @@ export function Sidebar() {
       <View
         testID={props.testID}
         onPress={props.onPress}
+        onContextMenu={props.onContextMenu}
         onMouseEnter={() => hovered.set(true)}
         onMouseLeave={() => hovered.set(false)}
         role="button"
@@ -235,7 +237,7 @@ export function Sidebar() {
               <View
                 onPress={() => sidebarCollapsed.set(false)}
                 role="button"
-                tooltip={<SipTooltip label="展开侧栏" placement="right" />}
+                tooltip={<SipTooltip label={() => t("common.expandSidebar")} placement="right" />}
                 style={{ cursor: "pointer" }}
                 class="active:opacity-75"
               >
@@ -244,7 +246,7 @@ export function Sidebar() {
               <RailIconBtn
                 testID="sidebar-expand-btn"
                 icon={PanelLeftOpen}
-                label="展开侧栏"
+                label={t("common.expandSidebar")}
                 active={() => false}
                 onPress={() => sidebarCollapsed.set(false)}
               />
@@ -357,6 +359,32 @@ export function Sidebar() {
               label={t("nav.toggleColorMode")}
               active={() => false}
               onPress={() => void toggleAppColorMode()}
+              onContextMenu={(e) => {
+                const items: MenuItem[] = [
+                  {
+                    label: t("appearance.lightMode"),
+                    checked: activeColorMode() === "light",
+                    onSelect: () => void setAppColorMode("light"),
+                  },
+                  {
+                    label: t("appearance.darkMode"),
+                    checked: activeColorMode() === "dark",
+                    onSelect: () => void setAppColorMode("dark"),
+                  },
+                  {
+                    label: t("appearance.followSystem"),
+                    checked: activeColorMode() === "system",
+                    onSelect: () => void setAppColorMode("system"),
+                  },
+                  { type: "separator" },
+                  ...SIP_THEMES.map((theme) => ({
+                    label: `${theme.name}${theme.isDefault ? t("common.defaultParen") : ""}`,
+                    checked: activeThemeId() === theme.id,
+                    onSelect: () => void setAppTheme(theme.id),
+                  })),
+                ];
+                void Menu.popup(items, e.pagePosition);
+              }}
             />
             <RailIconBtn
               icon={Settings}

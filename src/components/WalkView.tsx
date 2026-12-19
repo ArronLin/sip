@@ -58,17 +58,19 @@ const barStyle = () => ({
   paddingLeft: sidebarVisible() ? 16 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
 });
 
-// 固定点击区域，用同一行框居中，锁定字重防止切换微抖。
-function WalkTab(p:{id:string; label:string; selected:()=>boolean; choose:()=>void; compact?:boolean}) {
+// 固定最小点击区域并随语言自适应留白，锁定字重防止切换微抖。
+function WalkTab(p:{id:string; label:string|(()=>string); selected:()=>boolean; choose:()=>void; compact?:boolean}) {
   return (
     <View role="button" testID={"walk-"+p.id} onPress={p.choose}
-      style={{cursor:"pointer",width:p.compact?44:48,height:24}}
+      style={{cursor:"pointer",minWidth:p.compact?44:48,height:24}}
       class={p.selected()
-        ? "items-center justify-center rounded-md bg-background shadow-xs"
-        : "items-center justify-center rounded-md hover:bg-background/50 active:opacity-75"}>
+        ? "items-center justify-center rounded-md px-2.5 bg-background shadow-xs"
+        : "items-center justify-center rounded-md px-2.5 hover:bg-background/50 active:opacity-75"}>
       <Text class={p.selected()
         ? "text-center text-[12px] font-medium text-foreground"
-        : "text-center text-[12px] font-medium text-muted-foreground"}>{p.label}</Text>
+        : "text-center text-[12px] font-medium text-muted-foreground"}>
+        {typeof p.label === "function" ? p.label() : p.label}
+      </Text>
     </View>
   );
 }
@@ -505,7 +507,7 @@ export function WalkView() {
         <Text class="text-[14.5px] font-semibold flex-1 text-foreground">{t("walk.title")}</Text>
         <View class="flex-row p-0.5 rounded-lg bg-muted">
           {modes.map((mode) => (
-            <WalkTab id={mode} label={labelFor(mode)}
+            <WalkTab id={mode} label={() => labelFor(mode)}
               selected={()=>walk.filter()===mode} choose={()=>void walk.next(mode)}/>
           ))}
         </View>
@@ -517,7 +519,16 @@ export function WalkView() {
           </If>
           <If when={!walk.busy() && empty()}>
             <SipEmptyState kind="compass" title={walk.error()} hint={hintFor(walk.filter())}>
-              <If when={walk.filter() !== "all"}>
+              <If
+                when={walk.filter() !== "all"}
+                else={
+                  <SipButton
+                    label={() => t("nav.discover")}
+                    variant="primary"
+                    onPress={() => void selectChannel({ mode: "discover", label: t("nav.discover") })}
+                  />
+                }
+              >
                 <SipButton label={() => t("walk.tabAll")} variant="secondary" onPress={() => walk.next("all")} />
               </If>
             </SipEmptyState>

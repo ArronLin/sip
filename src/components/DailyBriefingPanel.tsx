@@ -79,6 +79,18 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
   const dismissedDeepIds = signal<string[]>([]);
   const markingAll = signal(false);
   const hiddenImages = signal<Record<string, boolean>>({});
+  let lastBriefingDate = "";
+  effect(() => {
+    const d = props.briefing()?.date ?? "";
+    if (d && d !== lastBriefingDate) {
+      lastBriefingDate = d;
+      expandedIds.set({});
+      mutedIds.set({});
+      promotedIds.set({});
+      dismissedDeepIds.set([]);
+      unreadOnly.set(false);
+    }
+  });
 
   const isSpeakingBriefing = isBriefingAudioPlaying;
   const isItemCurrentlySpoken = (articleId: string) =>
@@ -222,7 +234,6 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
   }
 
   async function openDeepArticle(item: BriefingDeepItem) {
-    patchDeepRead(item.id, true);
     void sipApi
       .recordBehaviorEvent({
         itemId: item.id,
@@ -233,7 +244,6 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
         metaText: `${item.title} ${item.hook.slice(0, 120)}`,
       })
       .catch(() => {});
-    void sipApi.markBriefingItemsRead([item.id], true).catch(() => {});
     props.onOpenArticleInPlace({
       kind: "deep",
       id: item.id,
@@ -270,8 +280,6 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
   }
 
   async function openBriefArticle(item: BriefingQuickItem) {
-    const ids = item.articleIds.length > 0 ? item.articleIds : [item.id];
-    patchBriefRead(item.id, true);
     promotedIds.update((m) => ({ ...m, [item.id]: true }));
     void sipApi
       .recordBehaviorEvent({
@@ -283,7 +291,6 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
         metaText: `${item.headline} ${item.summary.slice(0, 120)}`,
       })
       .catch(() => {});
-    void sipApi.markBriefingItemsRead(ids, true).catch(() => {});
     props.onOpenArticleInPlace({
       kind: "brief",
       id: item.id,
@@ -329,6 +336,7 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
     if (!cur || cur.briefs.length === 0 || markingAll()) return;
     const target = !cur.briefs.every((b) => b.isRead);
     const allIds = cur.briefs.flatMap((b) => (b.articleIds.length > 0 ? b.articleIds : [b.id]));
+    const prev = cur;
     markingAll.set(true);
     props.onBriefingChange({
       ...cur,
@@ -337,6 +345,9 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
     try {
       await sipApi.markBriefingItemsRead(allIds, target);
       notify(target ? "今日速览已全部标为已阅" : "已重置今日速览状态");
+    } catch (e) {
+      props.onBriefingChange(prev);
+      notify(`操作失败：${String(e)}`, "error");
     } finally {
       markingAll.set(false);
     }
@@ -453,7 +464,6 @@ export function DailyBriefingPanel(props: DailyBriefingPanelProps) {
                   <Text class={`text-[11px] font-medium ${SIP_ACCENT.text}`}>
                     第 {issueNo()} 期 · 头条导读
                   </Text>
-                  <Text class="text-[11px] font-mono text-muted-foreground">{item.minutes} 分钟细读</Text>
                 </View>
                 <Text
                   style={{ fontFamily: serifFamily() }}

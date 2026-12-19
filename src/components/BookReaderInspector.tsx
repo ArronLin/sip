@@ -116,6 +116,7 @@ export interface BookSearchHit {
 export interface BookReaderInspectorProps {
   book: () => BookItem;
   tab: () => "ai" | "toc" | "notes" | "cards";
+  requestedNavSubTab?: () => { tab: "toc" | "bookmarks" | "search"; n: number } | null;
   onTabChange: (t: "ai" | "toc" | "notes" | "cards") => void;
   width: () => number;
   toc: () => BookTocItem[];
@@ -350,6 +351,15 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
   const navSubTab = signal<"toc" | "bookmarks" | "search">("toc");
   const bookmarkInput = signal("");
   const searchQuery = signal("");
+  const searchExecuted = signal(false);
+  let lastReqNavN = 0;
+  effect(() => {
+    const req = props.requestedNavSubTab?.();
+    if (req && req.n !== lastReqNavN) {
+      lastReqNavN = req.n;
+      navSubTab.set(req.tab);
+    }
+  });
 
   // ── Notes Sub-state ────────────────────────────────────────────────────────
   const colorFilter = signal<string>("all");
@@ -859,7 +869,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         confirmDeleteChatId.set(s().id);
                       }}
                       role="button"
-                      class="opacity-50 hover:opacity-100"
+                      accessibilityLabel="删除对话"
+                      style={{ cursor: "pointer" }}
+                      class="p-0.5 rounded opacity-55 hover:opacity-100 hover:bg-accent active:opacity-75"
                     >
                       <Ico icon={X} size={10} class="text-muted-foreground" />
                     </View>
@@ -1392,7 +1404,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     }
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="rounded-xl border border-border bg-card p-3 flex-row items-center justify-between gap-2 hover:border-[#D6CFC3]"
+                    class="rounded-xl border border-border bg-card p-3 flex-row items-center justify-between gap-2 hover:bg-accent active:opacity-80"
                   >
                     <View class="flex-1 min-w-0 gap-0.5">
                       <Text class="line-clamp-1 text-[12.5px] font-medium text-foreground">
@@ -1407,7 +1419,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                         void handleDeleteBookmark(bm().id);
                       }}
                       role="button"
-                      class="p-1.5 rounded hover:bg-accent"
+                      accessibilityLabel="删除书签"
+                      style={{ cursor: "pointer" }}
+                      class="p-1.5 rounded hover:bg-muted active:opacity-75"
                     >
                       <Ico icon={Trash2} size={12} class="text-muted-foreground" />
                     </View>
@@ -1422,8 +1436,9 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
               <View class="flex-1">
                 <Input
                   value={searchQuery()}
-                  onChange={(e) => { const v = e.value; searchQuery.set(v) }}
-                  onSubmit={() => props.onRunSearch(searchQuery())}
+                  autoFocus
+                  onChange={(e) => { const v = e.value; searchQuery.set(v); if (!v.trim()) searchExecuted.set(false); }}
+                  onSubmit={() => { if (searchQuery().trim()) { searchExecuted.set(true); props.onRunSearch(searchQuery()); } }}
                   placeholder="搜索全书内容（支持中文单字）…"
                   class="h-8 rounded-lg border border-border bg-card px-2.5 text-[12px] text-foreground"
                 />
@@ -1433,12 +1448,16 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                 loading={() => props.searchBusy()}
                 icon={Search}
                 variant="primary"
-                onPress={() => props.onRunSearch(searchQuery())}
+                onPress={() => { if (searchQuery().trim()) { searchExecuted.set(true); props.onRunSearch(searchQuery()); } }}
               />
             </View>
             <Scroll class="flex-1" contentStyle={{ padding: 10, gap: 8 }}>
               <If when={props.searchHits().length === 0 && !props.searchBusy()}>
-                <Text class="p-3 text-[12px] text-muted-foreground">输入关键词回车搜全书，跳转后可一键返回</Text>
+                <Text class="p-3 text-[12px] text-muted-foreground">
+                  {searchExecuted() && searchQuery().trim()
+                    ? `未找到与「${searchQuery().trim()}」匹配的内容`
+                    : "输入关键词回车搜全书，跳转后可一键返回"}
+                </Text>
               </If>
               <Each of={props.searchHits()}>
                 {(hit) => (
@@ -1452,7 +1471,7 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
                     }
                     role="button"
                     style={{ cursor: "pointer" }}
-                    class="rounded-xl border border-border bg-card p-3 gap-1 hover:border-[#D6CFC3]"
+                    class="rounded-xl border border-border bg-card p-3 gap-1 hover:bg-accent active:opacity-80"
                   >
                     <Text class="text-[11px] font-medium text-sip-accent">
                       {hit().chapter || (hit().page ? `第 ${hit().page} 页` : "匹配位置")}
@@ -1598,13 +1617,23 @@ export function BookReaderInspector(props: BookReaderInspectorProps) {
 
           <Scroll class="flex-1" contentStyle={{ padding: 12, gap: 10 }}>
             <If when={bookHighlights().length === 0}>
-              <View class="rounded-xl border border-border bg-card p-4 gap-1.5">
+              <View class="rounded-xl border border-border bg-card p-4 gap-2">
                 <Text class="text-[12.5px] font-semibold text-foreground">
-                  还没有本书划线或笔记
+                  {colorFilter() !== "all" ? "该颜色下暂无划线" : "还没有本书划线或笔记"}
                 </Text>
                 <Text class="text-[12px] text-muted-foreground">
-                  在左侧书页划选任意文字，即可五色高亮、写批注、翻译收录或保存 AI 回答。
+                  {colorFilter() !== "all"
+                    ? "切换到全部颜色查看本书其他划线。"
+                    : "在左侧书页划选任意文字，即可五色高亮、写批注、翻译收录或保存 AI 回答。"}
                 </Text>
+                <If when={colorFilter() !== "all"}>
+                  <SipButton
+                    label="查看全部颜色"
+                    size="xs"
+                    variant="secondary"
+                    onPress={() => colorFilter.set("all")}
+                  />
+                </If>
               </View>
             </If>
             <Each of={bookHighlights()}>

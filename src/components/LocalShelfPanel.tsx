@@ -50,6 +50,7 @@ export function LocalShelfPanel(p: {
   width: () => number;
   selectedId: Signal<string>;
   query: () => string;
+  onClearQuery?: () => void;
   formatFilter: Signal<(typeof formats)[number][0]>;
   viewMode: Signal<"grid" | "list">;
   onDiscover: () => void;
@@ -224,30 +225,51 @@ export function LocalShelfPanel(p: {
 
         {/* Empty State */}
         <If when={filteredBooks().length === 0 && !booksLoading()}>
-          <SipEmptyState
-            kind="books"
-            title={books().length === 0 ? "书架还是空的" : "没有符合筛选的书籍"}
-            hint="拖入文件或从下方导入，支持 EPUB / PDF / MOBI / Markdown"
+          <If
+            when={books().length > 0}
+            else={
+              <SipEmptyState
+                kind="books"
+                title="书架还是空的"
+                hint="拖入文件或从下方导入，支持 EPUB / PDF / MOBI / Markdown"
+              >
+                <SipButton
+                  label="导入本地书籍"
+                  icon={Upload}
+                  variant="primary"
+                  onPress={() => void p.handleImportPicker()}
+                />
+                <SipButton
+                  label="恢复示例书"
+                  icon={RefreshCw}
+                  variant="secondary"
+                  onPress={() => void restoreStarterLibrary()}
+                />
+                <SipButton
+                  label="发现好书"
+                  icon={Compass}
+                  variant="secondary"
+                  onPress={p.onDiscover}
+                />
+              </SipEmptyState>
+            }
           >
-            <SipButton
-              label="导入本地书籍"
-              icon={Upload}
-              variant="primary"
-              onPress={() => void p.handleImportPicker()}
-            />
-            <SipButton
-              label="恢复示例书"
-              icon={RefreshCw}
-              variant="secondary"
-              onPress={() => void restoreStarterLibrary()}
-            />
-            <SipButton
-              label="发现好书"
-              icon={Compass}
-              variant="secondary"
-              onPress={p.onDiscover}
-            />
-          </SipEmptyState>
+            <SipEmptyState
+              kind="books"
+              title="没有符合筛选的书籍"
+              hint="换个关键词或清除格式筛选"
+            >
+              <SipButton
+                label="清除筛选"
+                variant="secondary"
+                onPress={() => {
+                  p.onClearQuery?.();
+                  p.formatFilter.set("all");
+                  setStatusFilter("all");
+                }}
+              />
+            </SipEmptyState>
+          </If>
         </If>
 
         <If when={p.viewMode() === "grid" && filteredBooks().length > 0}>

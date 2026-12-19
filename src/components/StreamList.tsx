@@ -8,17 +8,19 @@ import {enqueue,upNext} from "../store/study";
 import { Popup, popupAnchor } from "./Popup";
 import { SIP_ACCENT } from "../utils/tokens";
 import { t } from "../utils/i18n";
-import { cleanup, computed, effect, Image, List, openUrl, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, Image, List, type ListRef, openUrl, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { Menu, type MenuItem } from "nsh/desktop";
 import {
   activeChannel,
   articles,
+  closeStreamSearch,
   deleteMediaEpisodeById,
   episodes,
   escapeDismissTick,
   feedbackStreamArticle,
   groupIndex,
+  hnSort,
   importLocalMediaViaPicker,
   isEffectiveMediaView,
   isUnifiedStreamChannel,
@@ -33,6 +35,7 @@ import {
   openEpisode, loadOlderEpisodes, moreEpisodes, pagingArticles, pagingEpisodes,
   openSettingsPage,
   queueArticleImpressions,
+  registerStreamSearchTimerClearer,
   relocateLocalMediaViaPicker,
   renameMediaEpisodeById,
   rerankRecommendedStream,
@@ -114,8 +117,9 @@ export function StreamList() {
   const menuOpen = signal(false);
   const filterMenuAnchor = popupAnchor();
   const filterMenuOpen = signal(false);
-  const hnSort = signal<"default" | "points" | "comments">("default");
   const linkPlatformFilter = signal<"all" | "youtube" | "bilibili" | "xiaoyuzhou" | "other">("all");
+  let articleListRef: ListRef | null = null;
+  let mediaListRef: ListRef | null = null;
   const linkImportOpen = signal(false);
   const linkImportUrl = signal("");
   const linkImportBusy = signal(false);
@@ -240,18 +244,50 @@ export function StreamList() {
   let lastChannelKey = "";
   effect(() => {
     const ch = activeChannel();
-    const key = `${ch.mode}:${"feedId" in ch ? ch.feedId ?? "" : ""}:${"platform" in ch ? ch.platform ?? "" : ""}`;
+    const key = `${ch.mode}:${"feedId" in ch ? ch.feedId ?? "" : ""}:${"platform" in ch ? ch.platform ?? "" : ""}:${"collection" in ch ? ch.collection ?? "" : ""}`;
     if (key !== lastChannelKey) {
       lastChannelKey = key;
       hnSort.set("default");
+      linkPlatformFilter.set("all");
+      articleListRef?.scrollTo({ y: 0, animated: false });
+      mediaListRef?.scrollTo({ y: 0, animated: false });
     }
   });
 
   let streamSearchTimer: ReturnType<typeof setTimeout> | null = null;
-  cleanup(() => {
+  const clearStreamSearchTimer = () => {
     if (streamSearchTimer) {
       clearTimeout(streamSearchTimer);
       streamSearchTimer = null;
+    }
+  };
+  registerStreamSearchTimerClearer(clearStreamSearchTimer);
+  cleanup(() => {
+    clearStreamSearchTimer();
+    registerStreamSearchTimerClearer(null);
+  });
+
+  let lastScrolledArtId: string | null = null;
+  effect(() => {
+    const id = selectedArticleId();
+    const list = visibleArticles();
+    if (!id || id === lastScrolledArtId) return;
+    lastScrolledArtId = id;
+    const idx = list.findIndex((a) => a.id === id);
+    if (idx >= 0) {
+      articleListRef?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.3 });
+    }
+  });
+
+  let lastScrolledEpId: string | null = null;
+  effect(() => {
+    const id = selectedEpisodeId();
+    const list = filteredEpisodes();
+    if (!id || id === lastScrolledEpId) return;
+    lastScrolledEpId = id;
+    const idx = list.findIndex((ep) => ep.id === id);
+    if (idx >= 0) {
+      mediaListRef?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.3 });
     }
   });
 
@@ -571,10 +607,10 @@ export function StreamList() {
               onPress={() => {
                 menuOpen.set(false);
                 filterMenuOpen.set(false);
-                searchOpen.update((v) => !v);
-                if (!searchOpen()) {
-                  searchQuery.set("");
-                  if (!isMedia()) void loadCurrentStream(false);
+                if (searchOpen()) {
+                  closeStreamSearch();
+                } else {
+                  searchOpen.set(true);
                 }
               }}
               role="button"
@@ -637,10 +673,11 @@ export function StreamList() {
                   <View
                     onPress={() => void updateSipTypography({ listDensity: "comfortable" })}
                     role="button"
+                    style={{ cursor: "pointer" }}
                     class={
                       !isCompact()
-                        ? "rounded bg-background px-2 py-0.5"
-                        : "rounded px-2 py-0.5"
+                        ? "rounded bg-background px-2 py-0.5 active:opacity-75"
+                        : "rounded px-2 py-0.5 hover:bg-background/60 active:opacity-75"
                     }
                   >
                     <Text class="text-[11px] text-foreground">{t("stream.densityComfortable")}</Text>
@@ -648,10 +685,11 @@ export function StreamList() {
                   <View
                     onPress={() => void updateSipTypography({ listDensity: "compact" })}
                     role="button"
+                    style={{ cursor: "pointer" }}
                     class={
                       isCompact()
-                        ? "rounded bg-background px-2 py-0.5"
-                        : "rounded px-2 py-0.5"
+                        ? "rounded bg-background px-2 py-0.5 active:opacity-75"
+                        : "rounded px-2 py-0.5 hover:bg-background/60 active:opacity-75"
                     }
                   >
                     <Text class="text-[11px] text-foreground">{t("stream.densityCompact")}</Text>
@@ -665,7 +703,8 @@ export function StreamList() {
                     void updateSipTypography({ showThumbnails: !sipSettings().showThumbnails })
                   }
                   role="button"
-                  class="flex-1 flex-row items-center justify-between rounded-md border border-border px-2.5 py-1"
+                  style={{ cursor: "pointer" }}
+                  class="flex-1 flex-row items-center justify-between rounded-md border border-border px-2.5 py-1 hover:bg-accent active:opacity-75"
                 >
                   <Text class="text-[11px] text-muted-foreground">{t("stream.coverThumbnails")}</Text>
                   <If when={sipSettings().showThumbnails}>
@@ -677,7 +716,8 @@ export function StreamList() {
                     void updateSipTypography({ showSummary: !sipSettings().showSummary })
                   }
                   role="button"
-                  class="flex-1 flex-row items-center justify-between rounded-md border border-border px-2.5 py-1"
+                  style={{ cursor: "pointer" }}
+                  class="flex-1 flex-row items-center justify-between rounded-md border border-border px-2.5 py-1 hover:bg-accent active:opacity-75"
                 >
                   <Text class="text-[11px] text-muted-foreground">{t("stream.articleSummary")}</Text>
                   <If when={sipSettings().showSummary}>
@@ -690,11 +730,18 @@ export function StreamList() {
                 <If when={!isMedia() && activeChannel().mode !== "bookmarks"}>
                   <View
                     onPress={() => {
+                      if (unreadArticleCount() === 0) return;
                       menuOpen.set(false);
                       void markCurrentAllRead();
                     }}
                     role="button"
-                    class="flex-row items-center gap-2 rounded-md px-2 py-1.5 active:bg-muted"
+                    accessibilityState={{ disabled: unreadArticleCount() === 0 }}
+                    style={{ cursor: unreadArticleCount() === 0 ? "not-allowed" : "pointer" }}
+                    class={
+                      unreadArticleCount() === 0
+                        ? "flex-row items-center gap-2 rounded-md px-2 py-1.5 opacity-45"
+                        : "flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent active:opacity-75"
+                    }
                   >
                     <Ico icon={CheckCircle2} size={13} class="text-muted-foreground" />
                     <Text class="text-[12px] text-foreground">
@@ -1171,8 +1218,23 @@ export function StreamList() {
       {/* Error Strip */}
       <If when={streamError()}>
         {(err) => (
-          <View class="bg-red-50 dark:bg-red-950/50 border-b border-red-200 dark:border-red-900 px-3 py-2">
-            <Text class="text-[12px] text-red-700 dark:text-red-300">{err()}</Text>
+          <View class="bg-red-50 dark:bg-red-950/50 border-b border-red-200 dark:border-red-900 px-3 py-2 flex-col gap-2">
+            <Text class="text-[12px] text-red-700 dark:text-red-300 leading-[17px]">{err()}</Text>
+            <View class="flex-row items-center gap-1.5">
+              <SipButton
+                label="重试"
+                size="xs"
+                variant="secondary"
+                icon={RefreshCw}
+                onPress={() => void loadCurrentStream(false)}
+              />
+              <SipButton
+                label="关闭"
+                size="xs"
+                variant="ghost"
+                onPress={() => streamError.set(null)}
+              />
+            </View>
           </View>
         )}
       </If>
@@ -1186,43 +1248,76 @@ export function StreamList() {
                 <If
                   when={streamLoading()}
                   else={
-                    <SipEmptyState
-                      compact
-                      kind={activeChannel().mode === "bookmarks" ? "bookmarks" : "inbox"}
-                      title={
-                        activeChannel().mode === "x_bookmarks"
-                          ? "尚未同步 X 书签"
-                          : activeChannel().mode === "social"
-                            ? "还没有动态"
-                            : activeChannel().mode === "bookmarks"
-                              ? "收藏夹为空"
-                              : "暂无内容"
+                    <If
+                      when={
+                        streamFilter() !== "all" ||
+                        searchQuery().trim() !== "" ||
+                        (isSocial() && (socialPlatformFilter() !== "all" || Boolean(sipSettings().socialOriginalOnly)))
                       }
-                      hint={
-                        activeChannel().mode === "x_bookmarks"
-                          ? "连接乔木剪藏扩展、本机 CLI 或 X API v2 自动导入"
-                          : activeChannel().mode === "social"
-                            ? "feedId" in activeChannel() && (activeChannel() as { feedId?: string }).feedId
-                              ? "该博主暂时还没有可显示的动态"
-                              : "前往「探索发现」订阅 X / 微博 / Bluesky / 即刻"
-                            : activeChannel().mode === "bookmarks"
-                              ? "阅读时按 S 收藏好文"
-                              : "换个筛选或去「探索发现」订阅"
+                      else={
+                        <SipEmptyState
+                          compact
+                          kind={activeChannel().mode === "bookmarks" ? "bookmarks" : "inbox"}
+                          title={
+                            activeChannel().mode === "x_bookmarks"
+                              ? "尚未同步 X 书签"
+                              : activeChannel().mode === "social"
+                                ? "还没有动态"
+                                : activeChannel().mode === "bookmarks"
+                                  ? "收藏夹为空"
+                                  : "暂无内容"
+                          }
+                          hint={
+                            activeChannel().mode === "x_bookmarks"
+                              ? "连接乔木剪藏扩展、本机 CLI 或 X API v2 自动导入"
+                              : activeChannel().mode === "social"
+                                ? "feedId" in activeChannel() && (activeChannel() as { feedId?: string }).feedId
+                                  ? "该博主暂时还没有可显示的动态"
+                                  : "前往「探索发现」订阅 X / 微博 / Bluesky / 即刻"
+                                : activeChannel().mode === "bookmarks"
+                                  ? "阅读时按 S 收藏好文"
+                                  : "换个筛选或去「探索发现」订阅"
+                          }
+                        >
+                          <If when={activeChannel().mode === "x_bookmarks"}>
+                            <View
+                              onPress={() => openSettingsPage("x_bookmarks")}
+                              role="button"
+                              style={{ cursor: "pointer" }}
+                              class="rounded-lg bg-primary hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
+                            >
+                              <Text class="text-[12px] font-medium text-primary-foreground">
+                                配置 X 书签同步
+                              </Text>
+                            </View>
+                          </If>
+                        </SipEmptyState>
                       }
                     >
-                      <If when={activeChannel().mode === "x_bookmarks"}>
-                        <View
-                          onPress={() => openSettingsPage("x_bookmarks")}
-                          role="button"
-                          style={{ cursor: "pointer" }}
-                          class="rounded-lg bg-primary hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
-                        >
-                          <Text class="text-[12px] font-medium text-primary-foreground">
-                            配置 X 书签同步
-                          </Text>
-                        </View>
-                      </If>
-                    </SipEmptyState>
+                      <SipEmptyState
+                        compact
+                        kind={activeChannel().mode === "bookmarks" ? "bookmarks" : "inbox"}
+                        title="没有匹配的内容"
+                        hint="当前筛选或搜索条件下暂无结果"
+                      >
+                        <SipButton
+                          label="重置筛选"
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => {
+                            streamFilter.set("all");
+                            socialPlatformFilter.set("all");
+                            clearStreamSearchTimer();
+                            searchQuery.set("");
+                            searchOpen.set(false);
+                            if (sipSettings().socialOriginalOnly) {
+                              void updateSipTypography({ socialOriginalOnly: false });
+                            }
+                            void loadCurrentStream(false);
+                          }}
+                        />
+                      </SipEmptyState>
+                    </If>
                   }
                 >
                   <SipListSkeleton rows={6} />
@@ -1231,6 +1326,7 @@ export function StreamList() {
             }
           >
             <List
+              ref={(r) => { articleListRef = r; }}
               class="flex-1"
               testID="article-stream-list"
               contentClass="py-1.5 pb-10"
@@ -1707,55 +1803,83 @@ export function StreamList() {
               <If
                 when={streamLoading()}
                 else={
-                  <SipEmptyState
-                    compact
-                    kind="media"
-                    title={
-                      mediaCollection() === "local"
-                        ? "还没有本地音视频"
-                        : mediaCollection() === "link"
-                          ? "还没有链接导入单集"
-                          : "暂无节目单集"
+                  <If
+                    when={
+                      streamFilter() !== "all" ||
+                      searchQuery().trim() !== "" ||
+                      (mediaCollection() === "link" && linkPlatformFilter() !== "all")
                     }
-                    hint={
-                      mediaCollection() === "local"
-                        ? "导入 MP3 / M4A / WAV / MP4 / MOV，支持离线播放与字幕转写"
-                        : mediaCollection() === "link"
-                          ? "粘贴 YouTube、B站、小宇宙、TED、Vimeo、X 等单集链接即可导入"
-                          : "去「探索发现」订阅 YouTube 或播客"
+                    else={
+                      <SipEmptyState
+                        compact
+                        kind="media"
+                        title={
+                          mediaCollection() === "local"
+                            ? "还没有本地音视频"
+                            : mediaCollection() === "link"
+                              ? "还没有链接导入单集"
+                              : "暂无节目单集"
+                        }
+                        hint={
+                          mediaCollection() === "local"
+                            ? "导入 MP3 / M4A / WAV / MP4 / MOV，支持离线播放与字幕转写"
+                            : mediaCollection() === "link"
+                              ? "粘贴 YouTube、B站、小宇宙、TED、Vimeo、X 等单集链接即可导入"
+                              : "去「探索发现」订阅 YouTube 或播客"
+                        }
+                      >
+                        <View
+                          onPress={() => {
+                            if (mediaCollection() === "local") {
+                              void importLocalMediaViaPicker("managed");
+                            } else if (mediaCollection() === "link") {
+                              linkImportErr.set(null);
+                              linkImportOpen.set(true);
+                            } else {
+                              openDiscoverPage();
+                            }
+                          }}
+                          role="button"
+                          style={{ cursor: "pointer" }}
+                          class="rounded-lg bg-primary hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
+                        >
+                          <Text class="text-[12px] font-medium text-primary-foreground">
+                            {mediaCollection() === "local"
+                              ? "选择本地音视频…"
+                              : mediaCollection() === "link"
+                                ? "粘贴链接导入…"
+                                : "探索发现"}
+                          </Text>
+                        </View>
+                      </SipEmptyState>
                     }
                   >
-                    <View
-                      onPress={() => {
-                        if (mediaCollection() === "local") {
-                          void importLocalMediaViaPicker("managed");
-                        } else if (mediaCollection() === "link") {
-                          linkImportErr.set(null);
-                          linkImportOpen.set(true);
-                        } else {
-                          openDiscoverPage();
-                        }
-                      }}
-                      role="button"
-                      style={{ cursor: "pointer" }}
-                      class="rounded-lg bg-primary hover:opacity-90 active:opacity-75 px-3.5 py-1.5"
+                    <SipEmptyState
+                      compact
+                      kind="media"
+                      title="没有匹配的节目"
+                      hint="当前筛选或搜索条件下暂无单集"
                     >
-                      <Text class="text-[12px] font-medium text-primary-foreground">
-                        {mediaCollection() === "local"
-                          ? "选择本地音视频…"
-                          : mediaCollection() === "link"
-                            ? "粘贴链接导入…"
-                            : "探索发现"}
-                      </Text>
-                    </View>
-                  </SipEmptyState>
+                      <SipButton
+                        label="重置筛选"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
+                          streamFilter.set("all");
+                          linkPlatformFilter.set("all");
+                          searchQuery.set("");
+                          searchOpen.set(false);
+                        }}
+                      />
+                    </SipEmptyState>
+                  </If>
                 }
               >
                 <SipListSkeleton rows={5} />
               </If>
             }
           >
-            <List class="flex-1" each={filteredEpisodes()} keyExtractor={ep=>ep.id}
+            <List ref={(r) => { mediaListRef = r; }} class="flex-1" each={filteredEpisodes()} keyExtractor={ep=>ep.id}
               estimatedItemSize={108} onLoadMore={()=>void loadOlderEpisodes()}
               footer={<If when={moreEpisodes()}><View role="button" style={{ cursor: pagingEpisodes() ? "default" : "pointer" }} class="py-4 items-center flex-row justify-center gap-1.5 hover:opacity-85 active:opacity-75" onPress={()=>void loadOlderEpisodes()}>
                 <If when={pagingEpisodes()}><SipSpinner size={12} color={SIP_ACCENT.mark} /></If>
@@ -1951,7 +2075,15 @@ export function StreamList() {
             </List>
           </If>
           <If when={!filteredEpisodes().length && moreEpisodes()}>
-            <View onPress={()=>void loadOlderEpisodes()} class="py-4 items-center" role="button"><Text>{pagingEpisodes()?"加载中…":"查看更早的节目"}</Text></View>
+            <View
+              onPress={() => void loadOlderEpisodes()}
+              role="button"
+              style={{ cursor: pagingEpisodes() ? "default" : "pointer" }}
+              class="py-4 items-center flex-row justify-center gap-1.5 hover:opacity-85 active:opacity-75"
+            >
+              <If when={pagingEpisodes()}><SipSpinner size={12} color={SIP_ACCENT.mark} /></If>
+              <Text class="text-[12px] text-muted-foreground">{pagingEpisodes() ? "加载中…" : "查看更早的节目"}</Text>
+            </View>
           </If>
         </If>
 

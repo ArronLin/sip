@@ -22,6 +22,7 @@ import {
   cardDeckNavTick,
   closeAiArtifactModal,
   closeImageLightbox,
+  closeStreamSearch,
   commandOpen,
   dismissToast,
   escapeDismissTick,
@@ -48,6 +49,7 @@ import {
   posterDraft,
   registerDialogEpochReader,
   resumeToastTimer,
+  returnFromSettings,
   saveHighlight,
   searchOpen,
   selectChannel,
@@ -79,7 +81,7 @@ import { CalibreImportModal, KindleSendModal } from "./CalibreKindleModals";
 import { WebDavBrowserModal } from "./WebDavBrowserModal";
 import { CommandModal, dismissCommandStep } from "./CommandModal";
 import { closeTopPopup, openPopupCount } from "./Popup";
-import { dismissTopSipDialog, openSipDialogCount, sipDialogEpoch } from "./SipDialog";
+import { dismissTopSipDialog, openSipDialogCount, sipDialogEpoch, activeDialogToastSlot, SipToastLayer } from "./SipDialog";
 import { SipTooltip } from "./SipTooltip";
 import { DiscoverView } from "./DiscoverView";
 import { ForYouView } from "./ForYouView";
@@ -109,7 +111,7 @@ import { UpdateWhatsNewCard } from "./UpdateWhatsNewCard";
 import { SubscriptionActionDialog } from "./FeedGroups";
 import { FeedGroupDialog } from "./SettingsFeedsPanel";
 import { groupDialogOpen } from "./FeedGroups";
-import { LocalFolderDialog, dismissFolderDialog } from "./SettingsObsidianPanel";
+import { LocalFolderDialog } from "./SettingsObsidianPanel";
 import { PlatformIcon } from "./PlatformIcon";
 import { SelectionTranslation, closeTranslation, translatingSelection } from "./SelectionTools";
 import { SentenceAnalysisDialog, closeSentenceAnalysis, sentenceAnalysisVisible } from "./SentenceAnalysisDialog";
@@ -132,6 +134,19 @@ export function SipShell(props: PosterOptions = {}) {
   if (!booted) {
     booted = true;
     registerDialogEpochReader(() => sipDialogEpoch());
+    activeDialogToastSlot.set(() => (
+      <SipToastLayer
+        testID="sip-toast-modal"
+        toast={() => {
+          const cur = toastMessage();
+          return cur && cur.dialogEpoch >= sipDialogEpoch() ? cur : null;
+        }}
+        bottomOffset={20}
+        onDismiss={dismissToast}
+        onPause={pauseToastTimer}
+        onResume={resumeToastTimer}
+      />
+    ));
     void initSavedAppearance();
     void initSavedUiLanguage();
     void bootstrapApp();
@@ -341,8 +356,7 @@ export function SipShell(props: PosterOptions = {}) {
         return;
       }
       if (socialLoginPrompt()) { socialLoginPrompt.set(null); return; }
-      if (closeTranslation() || closeSentenceAnalysis() || closeWordCard() || dismissFolderDialog()) return;
-      if (groupDialogOpen()) { groupDialogOpen.set(false); return; }
+      if (closeTranslation() || closeSentenceAnalysis() || closeWordCard()) return;
       if (onboardingOpen()) {
         onboardingOpen.set(false);
         return;
@@ -364,11 +378,15 @@ export function SipShell(props: PosterOptions = {}) {
         return;
       }
       if (searchOpen()) {
-        searchOpen.set(false);
+        closeStreamSearch();
         return;
       }
       if (pane()) { pane.set(null); return; }
       if (finding()) { finding.set(false); return; }
+      if (activeChannel().mode === "settings") {
+        void returnFromSettings();
+        return;
+      }
       if (fromWalk() && !mediaFullscreen()) {
         void selectChannel({ mode: "walk", label: "随机漫步" });
         return;
@@ -533,13 +551,13 @@ export function SipShell(props: PosterOptions = {}) {
       },
       "]": () => {
         if (overlayBlocked()) return;
-        if (isArticleReadingView() || isEffectiveMediaView()) {
+        if (isArticleReadingView() || isEffectiveMediaView() || readingBook()) {
           inspectorVisible.update((v) => !v);
         }
       },
       "/": () => {
         if (overlayBlocked()) return;
-        if (isArticleReadingView() || isStreamNavigableView()) {
+        if (!isStudioMode()) {
           searchOpen.set(true);
         }
       },
@@ -876,78 +894,24 @@ export function SipShell(props: PosterOptions = {}) {
       <UpdateWhatsNewCard walking={walking} />
 
       {/* Theme-Adaptive Floating Toast with Smooth Spring Entrance & Accessible Dark-Mode Contrast */}
-      <If when={toastMessage()}>
-        {(toast) => {
-          const motion = createMotion({ enter: "fadeInUp", duration: 220 });
-          const isError = () => toast().tone === "error";
-          const pal = () => activeThemePalette(colorScheme());
-          const fgColor = () => (isError() ? "#FFFFFF" : pal().btnFg);
-          const dimmedBehindModal = () =>
-            openSipDialogCount() > 0 && toast().dialogEpoch < sipDialogEpoch();
-          const actionBg = () =>
-            isError()
-              ? "rgba(255, 255, 255, 0.16)"
-              : colorScheme() === "dark"
-                ? "rgba(0, 0, 0, 0.12)"
-                : "rgba(255, 255, 255, 0.16)";
-          return (
-            <View
-              testID="sip-toast"
-              onMouseEnter={() => {
-                if (toast().action && !dimmedBehindModal()) pauseToastTimer();
-              }}
-              onMouseLeave={() => {
-                if (toast().action && !dimmedBehindModal()) resumeToastTimer();
-              }}
-              class="absolute right-5 rounded-xl px-4 py-2.5 border flex-row items-center gap-2 shadow-xl"
-              style={[
-                motion.style,
-                {
-                  bottom: walking() ? 98 : 20,
-                  maxWidth: "70%",
-                  opacity: dimmedBehindModal() ? 0.42 : 1,
-                  pointerEvents: dimmedBehindModal()
-                    ? "none"
-                    : toast().action
-                      ? "auto"
-                      : "none",
-                  backgroundColor: isError() ? "#991B1B" : pal().btnBg,
-                  borderColor: isError()
-                    ? "rgba(248, 113, 113, 0.35)"
-                    : pal().border,
-                },
-              ]}
-            >
-              <Text
-                class="text-[12px] font-medium shrink leading-[18px]"
-                style={{ color: fgColor() }}
-              >
-                {toast().text}
-              </Text>
-              <If when={Boolean(toast().action)}>
-                <View
-                  testID="sip-toast-action"
-                  onPress={() => {
-                    const act = toast().action;
-                    dismissToast();
-                    act?.onPress();
-                  }}
-                  role="button"
-                  style={{ cursor: "pointer", backgroundColor: actionBg() }}
-                  class="ml-1 rounded-md px-2.5 py-1 hover:opacity-85 active:opacity-70"
-                >
-                  <Text
-                    class="text-[11.5px] font-semibold"
-                    style={{ color: fgColor() }}
-                  >
-                    {toast().action?.label}
-                  </Text>
-                </View>
-              </If>
-            </View>
-          );
+      <SipToastLayer
+        toast={() => {
+          const cur = toastMessage();
+          if (!cur) return null;
+          if (openSipDialogCount() > 0 && cur.dialogEpoch >= sipDialogEpoch()) {
+            return null;
+          }
+          return cur;
         }}
-      </If>
+        bottomOffset={walking() ? 98 : 20}
+        dimmed={() => {
+          const cur = toastMessage();
+          return Boolean(cur && openSipDialogCount() > 0 && cur.dialogEpoch < sipDialogEpoch());
+        }}
+        onDismiss={dismissToast}
+        onPause={pauseToastTimer}
+        onResume={resumeToastTimer}
+      />
     </View>
   );
 }

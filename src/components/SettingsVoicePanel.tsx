@@ -145,7 +145,6 @@ export function SettingsAsrSection() {
           testID="asr-mode-cloud"
           onPress={() => {
             viewMode.set("cloud");
-            void saveAsrMode(selectedCloudAsr());
           }}
           role="button"
           style={{ cursor: "pointer" }}

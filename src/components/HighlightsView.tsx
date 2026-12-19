@@ -13,6 +13,7 @@ import {
   activeChannel,
   activeEpisodeDetail,
   episodes,
+  escapeDismissTick,
   selectedEpisodeId,
   openArticleNotesFromKnowledge,
   deleteHighlightById,
@@ -53,6 +54,7 @@ import {
   X,
 } from "./Icons";
 import { Popup, popupAnchor } from "./Popup";
+import { SipButton } from "./SipButton";
 import { SipEmptyState } from "./SipEmptyState";
 import { SipTooltip } from "./SipTooltip";
 
@@ -110,6 +112,14 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
     focusedHighlightId.set(target.id);
   });
   const composeOpen = signal(false);
+  let lastHlEsc = escapeDismissTick();
+  effect(() => {
+    const tick = escapeDismissTick();
+    if (tick !== lastHlEsc) {
+      lastHlEsc = tick;
+      composeOpen.set(false);
+    }
+  });
   const exportMenuOpen = signal(false);
   const exportAnchor = popupAnchor();
   const newQuote = signal("");
@@ -211,9 +221,9 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
       <If when={!props.embedded}>
         <View
           desktop={{ windowDrag: true }}
-          class="flex-row items-center justify-between pr-5 border-b border-border bg-sidebar/65"
+          class="flex-row items-center justify-between pr-5 border-b border-border bg-background"
           style={{
-            height: 46,
+            height: SIP_LAYOUT.TOP_BAR_H,
             paddingLeft: sidebarVisible() ? 20 : SIP_LAYOUT.TRAFFIC_LIGHT_SAFE_LEFT,
           }}
         >
@@ -307,6 +317,21 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
                 }}
                 class="flex-1 text-[12px] text-foreground"
               />
+              <If when={query().length > 0}>
+                <View
+                  onPress={() => {
+                    query.set("");
+                    focusedHighlightId.set(null);
+                    displayLimit.set(PAGE_SIZE);
+                  }}
+                  role="button"
+                  accessibilityLabel="清除搜索"
+                  style={{ cursor: "pointer" }}
+                  class="rounded p-0.5 hover:bg-accent active:opacity-75"
+                >
+                  <Ico icon={X} size={11.5} class="text-muted-foreground" />
+                </View>
+              </If>
             </View>
 
             <View
@@ -537,20 +562,45 @@ export function HighlightsView(props: { embedded?: boolean } = {}) {
           <If
             when={visibleHighlights().length > 0}
             else={
-              <SipEmptyState
-                kind="quotes"
-                title={highlightsLoading() ? "正在加载…" : t("highlights.emptyTitle")}
-                hint={t("highlights.emptyHint")}
+              <If
+                when={query().trim().length > 0 || filterKind() !== "all" || entryFilter() !== "all" || Boolean(activeTagFilter())}
+                else={
+                  <SipEmptyState
+                    kind="quotes"
+                    title={highlightsLoading() ? "正在加载…" : t("highlights.emptyTitle")}
+                    hint={t("highlights.emptyHint")}
+                  >
+                    <View
+                      onPress={() => void loadHighlights()}
+                      role="button"
+                      style={{ cursor: "pointer" }}
+                      class="rounded-lg border border-border hover:bg-muted/60 active:opacity-75 px-3.5 py-1.5"
+                    >
+                      <Text class="text-[12px] text-muted-foreground">{t("highlights.refresh")}</Text>
+                    </View>
+                  </SipEmptyState>
+                }
               >
-                <View
-                  onPress={() => void loadHighlights()}
-                  role="button"
-                  style={{ cursor: "pointer" }}
-                  class="rounded-lg border border-border hover:bg-muted/60 active:opacity-75 px-3.5 py-1.5"
+                <SipEmptyState
+                  kind="quotes"
+                  title="没有匹配的摘录"
+                  hint="当前搜索或来源筛选下暂无金句"
                 >
-                  <Text class="text-[12px] text-muted-foreground">{t("highlights.refresh")}</Text>
-                </View>
-              </SipEmptyState>
+                  <SipButton
+                    label="清除筛选"
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      query.set("");
+                      filterKind.set("all");
+                      entryFilter.set("all");
+                      activeTagFilter.set(null);
+                      focusedHighlightId.set(null);
+                      displayLimit.set(PAGE_SIZE);
+                    }}
+                  />
+                </SipEmptyState>
+              </If>
             }
           >
             <Each of={pagedHighlights()}>
