@@ -1,12 +1,13 @@
 /**
  * [INPUT]: 作者的逐帧绘制函数。Canvas 提供实际字形边界和局部坐标变换。
- * [OUTPUT]: 当大数字与紧随的小单位压字时，在剩余空间内让单位右移。
+ * [OUTPUT]: 恢复误把宽度当字体名的字号。大数字压住相邻小单位时让单位右移。
  * [POS]: 只在同步绘制期间读取相邻文字。保留作者原稿、字号和跨帧独立性。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 draw => {
   const proto = window.CanvasRenderingContext2D?.prototype;
   if (!proto?.measureText || !proto.getTransform || !proto.fillText) return draw;
+  const widthAsFont = /^((?:(?:italic|oblique|normal|bold|[1-9]\d{0,2}|1000)\s+)*\d+(?:\.\d+)?px)\s+(\d+(?:\.\d+)?)$/i;
   const numeric = /^[+\-−]?\d+(?:[.,]\d+)*$/;
   const unit = /^(?:个|次|人|件|台|张|条|只|份|倍|倍速|亿|万|年|月|日|天|周|小时|分钟|秒|毫秒|元|米|公里|千米|克|千克|吨|%|％|‰|°|℃|ms|fps|kg|km|[KMGT]B)$/;
 
@@ -36,10 +37,23 @@ draw => {
 
   return t => {
     const fill = proto.fillText;
-    let previous;
+    const font = Object.getOwnPropertyDescriptor(proto, 'font');
+    const canSet = font?.configurable && font.set && font.get;
+    let previous, limit;
+    // 绘制函数漏掉字体参数时，末尾的最大宽度会使整条 CSS 声明失效。
+    // 仅识别裸数字。带引号的数字字体名、合法小字和其余字体不动。
+    if (canSet) Object.defineProperty(proto, 'font', {...font, set(value) {
+      limit = undefined;
+      const match = typeof value === 'string' && widthAsFont.exec(value.trim());
+      if (!match) return font.set.call(this,value);
+      font.set.call(this,match[1]+' sans-serif');
+      if (+match[2] > 0) limit = {ctx:this, font:this.font, width:+match[2]};
+    }});
     proto.fillText = function(...args) {
       const prior = previous;
       previous = undefined;
+      if (limit?.ctx === this && args.length === 3 && this.font === limit.font) args.push(limit.width);
+      limit = undefined;
       const [value,x,y,max] = args;
       if (Number.isFinite(x) && Number.isFinite(y) && (typeof value === 'string' || typeof value === 'number')
           && (this.textAlign === 'left' || (this.textAlign === 'start' && this.direction !== 'rtl'))) {
@@ -49,6 +63,9 @@ draw => {
       return fill.apply(this,args);
     };
     try { return draw(t); }
-    finally { proto.fillText = fill; }
+    finally {
+      proto.fillText = fill;
+      if (canSet) Object.defineProperty(proto, 'font', font);
+    }
   };
 }

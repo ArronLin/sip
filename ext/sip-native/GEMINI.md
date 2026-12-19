@@ -52,7 +52,7 @@ src/video_captions.rs: 按起音配对完整语句。旧稿按唯一原话或唯
 src/video_stage_runtime.rs: 在作者脚本前注入 `SipStage` 轨迹与图表。只给可见字幕预留空间。补画层记录镜号。
 src/video_stage_seek.js: 只在录制出错时试绘同镜前后时刻。两侧都成功才在一帧内重采样。
 src/video_stage_media.js: 对要求全图的本地图片校正取景和推近边界。其他镜头恢复原样。
-src/video_stage_units.js: 用 Canvas 字形边界校正同一行的大数字与小单位压字。只在本帧绘制期间生效。
+src/video_stage_text.js: 在本帧绘制时修正字号参数中的裸数字宽度。按 Canvas 字形边界让开压字的单位。
 src/video_stage_clock.js: `shot` 定位当前镜。 `time` 查询任一镜原词起音。 `track` 用保形三次插值维持跨镜速度。
 src/video_storyboard.js: 用分镜和本地插图补画指定镜头。其余镜头保持原时间轴。无可用舞台时绘制全片。
 src/video_caption_hud.js: 自由舞台按时间窗绘制字幕和进度。译文退场时保留主字幕基线。

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Node 内建测试器执行离线字幕、起音查询、单位避让和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字距、取景、字幕、跨镜轨迹、切镜与孤立故障恢复。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、字幕、跨镜轨迹与孤立故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -27,6 +27,8 @@ function typeStage() {
     textAlign = 'left'
     matrix = {a:1,b:0,c:0,d:1,e:0,f:0}
     calls = []
+    get font() { return this.currentFont ?? '10px sans-serif' }
+    set font(value) { this.currentFont = value }
     getTransform() { return { ...this.matrix } }
     measureText(text) {
       const [width, ascent] = String(text) === '256' ? [232,88] : [41,39]
@@ -36,9 +38,30 @@ function typeStage() {
     fillText(...args) { this.calls.push(args) }
   }
   const window = {CanvasRenderingContext2D:Canvas}
-  const wrap = runInNewContext(runtime('video_stage_units.js'), {window})
+  const wrap = runInNewContext(runtime('video_stage_text.js'), {window})
   return {Canvas, wrap, ctx:new Canvas()}
 }
+
+test('恢复误填最大宽度的字号，保留合法小字、引号字体名和显式宽度', () => {
+  const {Canvas,wrap,ctx} = typeStage()
+  const initial = Object.getOwnPropertyDescriptor(Canvas.prototype,'font')
+  wrap(() => {
+    ctx.font = '750 88px 815'
+    assert.equal(ctx.font,'750 88px sans-serif')
+    ctx.fillText('哪里更快？',100,434)
+    ctx.fillText('下一行',100,566)
+    ctx.font = 'bold 42px 560'
+    ctx.fillText('总计',10,50,320)
+    for (const font of ['9px sans-serif','88px "815"','italic 600 18px A, serif']) {
+      ctx.font=font
+      assert.equal(ctx.font,font)
+    }
+  })(1)
+  assert.deepEqual(ctx.calls,[['哪里更快？',100,434,815],['下一行',100,566],['总计',10,50,320]])
+  assert.deepEqual(Object.getOwnPropertyDescriptor(Canvas.prototype,'font'),initial)
+  assert.throws(()=>wrap(()=>{throw Error('异常')})(2),/异常/)
+  assert.deepEqual(Object.getOwnPropertyDescriptor(Canvas.prototype,'font'),initial)
+})
 
 test('画布只移动遮住数字的小单位，保留数字与实测压缩宽度', () => {
   const {Canvas,wrap,ctx} = typeStage()
