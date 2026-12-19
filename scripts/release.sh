@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [INPUT]: depends on nsh 0.10+, gh CLI (logged in as joeseesun), python3, signing keys in ~/.config/sip-release-keys/, and macOS codesign / notarytool profile
 # [OUTPUT]: builds signed NSH OTA hot-update packages (.nshpkg) or full notarized macOS releases (.tar.gz + zstd binary diff patches + notarized DMG installer), writes signed latest.json + latest.json.sig, and publishes to GitHub Releases (joeseesun/sip)
-# [POS]: 演练使用临时版本配置。按应用大小预留镜像空间。签名清单上传后同步官网与 README。
+# [POS]: 演练隔离版本。逐架构构建，并行公证与制镜。并发验真通过后同步官网与 README。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -euo pipefail
 
@@ -270,6 +270,73 @@ if [[ -n "$NOTES_ZHTW_FILE" ]]; then
   MANIFEST_ARGS+=(--notes "zh-TW=$NOTES_ZHTW_FILE")
 fi
 
+# NSH 共用构建目录。签名后，各架构只读写各自的应用和归档。
+finish_macos_arch() {
+  local arch="$1" TAR_FILE="$2"
+  local ARCH_OUT="$ROOT_DIR/.nsh/out-$arch"
+  local APP_BUNDLE="$ARCH_OUT/Sip.app"
+  local APP_ZIP DMG_STAGE DMG_VER_FILE DMG_LATEST_FILE STAGE_KB DMG_MB
+  if [[ "$DO_NOTARIZE" == "1" ]]; then
+    echo "    ↳ [arch=$arch] 提交 Apple 公证 Sip.app 并装订 (profile=$NOTARY_PROFILE)..."
+    APP_ZIP="$(mktemp -d)/Sip-${arch}.zip"
+    ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
+    notarize "$APP_ZIP"
+    rm -rf "$(dirname "$APP_ZIP")"
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$APP_BUNDLE"
+    spctl -a -t exec -vv "$APP_BUNDLE" 2>&1
+  fi
+
+  COPYFILE_DISABLE=1 tar -czf "$TAR_FILE" -C "$ARCH_OUT" Sip.app
+
+  if [[ "$arch" == "arm64" ]]; then
+    rm -rf "$ROOT_DIR/.nsh/out/Sip.app"
+    mkdir -p "$ROOT_DIR/.nsh/out"
+    cp -R "$APP_BUNDLE" "$ROOT_DIR/.nsh/out/Sip.app"
+  fi
+
+  DMG_STAGE="$OUT_DIR/dmg-stage-${arch}"
+  DMG_VER_FILE="$OUT_DIR/Sip-${NEW_VER}-macos-${arch}.dmg"
+  DMG_LATEST_FILE="$OUT_DIR/Sip-macos-${arch}.dmg"
+  rm -rf "$DMG_STAGE"
+  mkdir -p "$DMG_STAGE"
+  cp -R "$APP_BUNDLE" "$DMG_STAGE/Sip.app"
+  ln -s /Applications "$DMG_STAGE/Applications"
+  # APFS 自动估算在大应用上会低估镜像容量。为文件系统和签名预留空间。
+  STAGE_KB="$(du -sk "$DMG_STAGE" | awk '{print $1}')"
+  DMG_MB="$((STAGE_KB / 1024 + 128))"
+  hdiutil create -size "${DMG_MB}m" -fs HFS+ -volname "Sip" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_VER_FILE" >/dev/null
+  rm -rf "$DMG_STAGE"
+  if [[ -n "$SIGN_ID" ]]; then
+    codesign --force --sign "$SIGN_ID" --timestamp "$DMG_VER_FILE"
+  fi
+  if [[ "$DO_NOTARIZE" == "1" ]]; then
+    echo "    ↳ [arch=$arch] 提交 Apple 公证 DMG 并装订..."
+    notarize "$DMG_VER_FILE"
+    xcrun stapler staple "$DMG_VER_FILE"
+    xcrun stapler validate "$DMG_VER_FILE"
+    spctl -a -t open --context context:primary-signature -v "$DMG_VER_FILE" 2>&1
+  fi
+  cp "$DMG_VER_FILE" "$DMG_LATEST_FILE"
+}
+
+finish_macos_packages() {
+  local i failed=0
+  local -a workers=()
+  for i in "${!MAC_ARCHES[@]}"; do
+    finish_macos_arch "${MAC_ARCHES[$i]}" "${ARCHIVES[$i]}" &
+    workers+=("$!")
+  done
+  # 等所有任务退出。任一失败时不签清单、不轮换旧包、不推送。
+  for i in "${!workers[@]}"; do
+    if ! wait "${workers[$i]}"; then
+      echo "❌ [arch=${MAC_ARCHES[$i]}] 公证或打包失败" >&2
+      failed=1
+    fi
+  done
+  return "$failed"
+}
+
 ARCHIVES=()
 if [[ "$MODE" == "app" ]]; then
   echo "==> 2/3 打包 macOS 双架构原生应用与 DMG 安装镜像..."
@@ -299,15 +366,18 @@ if [[ "$MODE" == "app" ]]; then
       exit 1
     fi
   fi
+  MAC_ARCHES=()
   for arch in $SIP_MACOS_ARCHES; do
+    if [[ " ${MAC_ARCHES[*]-} " == *" $arch "* ]]; then
+      echo "重复的 macOS 架构 $arch" >&2
+      exit 1
+    fi
     case "$arch" in
       arm64)
         tar_arch="aarch64"
-        dmg_arch="arm64"
         ;;
       x86_64)
         tar_arch="x86_64"
-        dmg_arch="x86_64"
         ;;
       *)
         echo "❌ 不支持的 macOS 架构：$arch（仅支持 arm64 / x86_64）" >&2
@@ -342,51 +412,10 @@ if [[ "$MODE" == "app" ]]; then
       exit 1
     fi
 
-    if [[ "$DO_NOTARIZE" == "1" ]]; then
-      echo "    ↳ [arch=$arch] 提交 Apple 公证 Sip.app 并装订 (profile=$NOTARY_PROFILE)..."
-      APP_ZIP="$(mktemp -d)/Sip-${arch}.zip"
-      ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
-      notarize "$APP_ZIP"
-      rm -rf "$(dirname "$APP_ZIP")"
-      xcrun stapler staple "$APP_BUNDLE"
-      xcrun stapler validate "$APP_BUNDLE"
-      spctl -a -t exec -vv "$APP_BUNDLE" 2>&1
-    fi
-
-    TAR_FILE="$OUT_DIR/Sip-${NEW_VER}-macos-${tar_arch}.tar.gz"
-    COPYFILE_DISABLE=1 tar -czf "$TAR_FILE" -C "$ARCH_OUT" Sip.app
-    ARCHIVES+=("$TAR_FILE")
-
-    if [[ "$arch" == "arm64" ]]; then
-      rm -rf "$ROOT_DIR/.nsh/out/Sip.app"
-      mkdir -p "$ROOT_DIR/.nsh/out"
-      cp -R "$APP_BUNDLE" "$ROOT_DIR/.nsh/out/Sip.app"
-    fi
-
-    DMG_STAGE="$OUT_DIR/dmg-stage-${arch}"
-    DMG_VER_FILE="$OUT_DIR/Sip-${NEW_VER}-macos-${dmg_arch}.dmg"
-    DMG_LATEST_FILE="$OUT_DIR/Sip-macos-${dmg_arch}.dmg"
-    rm -rf "$DMG_STAGE"
-    mkdir -p "$DMG_STAGE"
-    cp -R "$APP_BUNDLE" "$DMG_STAGE/Sip.app"
-    ln -s /Applications "$DMG_STAGE/Applications"
-    # APFS 自动估算在大应用上会低估镜像容量。为文件系统和签名预留空间。
-    STAGE_KB="$(du -sk "$DMG_STAGE" | awk '{print $1}')"
-    DMG_MB="$((STAGE_KB / 1024 + 128))"
-    hdiutil create -size "${DMG_MB}m" -fs HFS+ -volname "Sip" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_VER_FILE" >/dev/null
-    rm -rf "$DMG_STAGE"
-    if [[ -n "$SIGN_ID" ]]; then
-      codesign --force --sign "$SIGN_ID" --timestamp "$DMG_VER_FILE"
-    fi
-    if [[ "$DO_NOTARIZE" == "1" ]]; then
-      echo "    ↳ [arch=$arch] 提交 Apple 公证 DMG 并装订..."
-      notarize "$DMG_VER_FILE"
-      xcrun stapler staple "$DMG_VER_FILE"
-      xcrun stapler validate "$DMG_VER_FILE"
-      spctl -a -t open --context context:primary-signature -v "$DMG_VER_FILE" 2>&1
-    fi
-    cp "$DMG_VER_FILE" "$DMG_LATEST_FILE"
+    MAC_ARCHES+=("$arch")
+    ARCHIVES+=("$OUT_DIR/Sip-${NEW_VER}-macos-${tar_arch}.tar.gz")
   done
+  finish_macos_packages
 
   # Attach previous archive(s) so NSH auto-generates tiny zstd binary diff patches!
   for prev in "$ARCHIVE_DIR"/Sip-*-macos-*.tar.gz "$ARCHIVE_DIR"/Sip-*-macos-*.zip; do
@@ -526,6 +555,7 @@ else
   LIVE_SIG_URL="https://github.com/${REPO}/releases/latest/download/latest.json.sig"
 fi
 python3 - "$LIVE_MANIFEST_URL" "$LIVE_SIG_URL" "$MODE" "$BETA_CHANNEL" "$REPO" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
 import json, sys, urllib.request
 
 manifest_url, sig_url, mode, beta, repo = sys.argv[1:6]
@@ -546,31 +576,36 @@ with urllib.request.urlopen(manifest_url, timeout=30) as resp:
         raise RuntimeError(f"HTTP {resp.getcode()} for {manifest_url}")
     manifest = json.loads(resp.read().decode("utf-8"))
 print(f"    ✓ 200 OK manifest version={manifest.get('version')} ({manifest_url})")
-head_check(sig_url)
+checks = [(sig_url, None)]
 
 pkg = manifest.get("package")
 if isinstance(pkg, dict) and pkg.get("url"):
-    head_check(pkg["url"], pkg.get("size"))
+    checks.append((pkg["url"], pkg.get("size")))
 
 platforms = manifest.get("platforms") or {}
 for plat, entry in platforms.items():
     if not isinstance(entry, dict):
         continue
     if entry.get("url"):
-        head_check(entry["url"], entry.get("size"))
+        checks.append((entry["url"], entry.get("size")))
     for delta in entry.get("deltas") or []:
         if isinstance(delta, dict) and delta.get("url"):
-            head_check(delta["url"], delta.get("size"))
+            checks.append((delta["url"], delta.get("size")))
 
 notes_map = manifest.get("notesUrls") or manifest.get("localizedNotes") or {}
 if isinstance(notes_map, dict):
     for _, ninfo in notes_map.items():
         if isinstance(ninfo, dict) and ninfo.get("url"):
-            head_check(ninfo["url"], ninfo.get("size"))
+            checks.append((ninfo["url"], ninfo.get("size")))
 
 if mode == "app" and beta == "0":
     for dmg in ("Sip-macos-arm64.dmg", "Sip-macos-x86_64.dmg"):
-        head_check(f"https://github.com/{repo}/releases/latest/download/{dmg}")
+        checks.append((f"https://github.com/{repo}/releases/latest/download/{dmg}", None))
+
+with ThreadPoolExecutor(max_workers=6) as pool:
+    futures = [pool.submit(head_check, url, size) for url, size in checks]
+    for task in futures:
+        task.result()
 PY
 
 if [[ "$BETA_CHANNEL" == "0" && "$REPO" == "joeseesun/sip" ]]; then

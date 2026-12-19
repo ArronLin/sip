@@ -107,11 +107,11 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test tests/Updat
 1. （仅 `ota` 模式）执行 `git diff` 护栏检查，拦截包含原生层变更的误发。
 2. 更新 `nsh.json` 的 `version` 与 `build`（`--dry-run` 不修改）。
 3. 运行 `nsh publish` 构建并签名 `.nshpkg` 增量热更新包。
-4. 依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名、**Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
+4. 依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名。随后并行处理两个架构。每个架构先做 **Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
 5. 基于已装订 `Sip.app` 制作、签名、公证并装订双架构 `.dmg`（同时输出稳定直链 `Sip-macos-arm64.dmg` / `Sip-macos-x86_64.dmg`）。
-6. 结合 `~/.config/sip-release-keys/archives/` 生成 `zstd` 差分补丁、多语言 `notes.*.md`、签名 `latest.json` 与 `latest.json.sig`。
+6. 等待所有架构通过。任一失败立即停止发布。结合 `~/.config/sip-release-keys/archives/` 生成 `zstd` 差分补丁、多语言 `notes.*.md`、签名 `latest.json` 与 `latest.json.sig`。
 7. 先提交推送 `nsh.json`（仅正式版），再按 **「先大文件/差分包/多语言说明 → 最后 `latest.json` 与 `latest.json.sig`」** 顺序上传至 GitHub Releases。
-8. **内建线上端到端自动验真**：脚本自动对线上 `latest.json`、`latest.json.sig`、所有 `.tar.gz` / `.patch` / `.nshpkg` / `notes.*.md` 及稳定版 `.dmg` 执行 `HTTP HEAD` 校验，确认全部返回 `HTTP 200` 且 `content-length` 与清单 `size` 逐字节一致；任一不通过即报错退出。
+8. **内建线上端到端自动验真**：脚本自动对线上 `latest.json`、`latest.json.sig`、所有 `.tar.gz` / `.patch` / `.nshpkg` / `notes.*.md` 及稳定版 `.dmg` 并发执行 `HTTP HEAD` 校验，确认全部返回 `HTTP 200` 且 `content-length` 与清单 `size` 逐字节一致；任一不通过即报错退出。
 9. 正式版自动运行 `scripts/sync-release.py` 同步官网与 README。
 
 > 临时本地调试如需跳过耗时数分钟的 Apple 联网公证，可设置 `SIP_SKIP_NOTARIZE=1`（仅配合 `--dry-run` 调试，正式发版严禁跳过）。
