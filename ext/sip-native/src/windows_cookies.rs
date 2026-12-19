@@ -4,7 +4,6 @@
  * [POS]: Native Windows WebView2 bridge on a dedicated STA thread providing popup-capable Google/Apple OAuth login windows, automatic Sip proxy injection, and HttpOnly cookie capture/clearing matching macos_cookies.m
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-#![cfg(target_os = "windows")]
 
 use once_cell::sync::{Lazy, OnceCell};
 use serde_json::json;
