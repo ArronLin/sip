@@ -100,16 +100,36 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test tests/Updat
 
 确认无误后提交代码并推送 `main`。
 
-### 2. 一键执行发布
+### 2. 提前准备全平台安装包
+
+在与远端 main 完全一致的干净提交上运行。示例版本号按实际情况替换。
+`--prepare` 触发两端候选构建、Mac 双架构打包和 Apple 公证。
+它不改源码版本，不推送 Git，不创建标签，也不上传 Release。
+仅测试本机时改用 `--dry-run`。该选项仍会公证新包。
+
+```sh
+./scripts/release.sh app "$VERSION" "$NOTES" --notes-en "$NOTES_EN" --prepare
+# 决定公开时，在同一工作区的 main 上用相同版本和说明运行
+SIP_WAIT_FOR_DESKTOP=1 ./scripts/release.sh app "$VERSION" "$NOTES" --notes-en "$NOTES_EN"
+```
+
+- 从准备开始计时。单独记录公开上传、线上验真和官网同步耗时。缓存重试耗时不能代表首次发版。
+- 原生 runner 保留优化级别，使用 16 个代码生成单元并关闭全量 LTO。包体会增加。Mac 可设置 `SIP_NATIVE_PROFILE=nsh` 恢复 NSH 原配置。
+- `.nsh/notarized/` 每个架构保留一组应用归档和镜像。重新签名后比对完整 CodeDirectory 摘要。复核两份文件摘要、系统签名、公证票据和镜像中的应用。
+- `.nsh/signed-manifest/` 保留上次签名清单和差分包。Node 验证清单，NSH 验证新旧热更新包。仅忽略热更新包的签名时间和签名字节。包内容、版本、说明、归档、旧版基准或公钥不符时重新生成。
+- 无 Node 时仍由 NSH 生成差分和清单。`SIP_REUSE_NOTARIZED=0` 关闭公证和清单复用。
+- Windows 和 Linux 每次核对原任务、重跑次数、有效期及下载摘要。失效时重取原任务产物。
+
+### 3. 一键执行发布
 
 `scripts/release.sh` 在 `app` 模式下默认对 macOS 双架构（`SIP_MACOS_ARCHES="arm64 x86_64"`）严格按以下顺序执行（若证书或 `notary` profile 不可用则立即失败中止，绝不静默跳过公证）：
 
 1. （仅 `ota` 模式）执行 `git diff` 护栏检查，拦截包含原生层变更的误发。
-2. 更新 `nsh.json` 的 `version` 与 `build`（`--dry-run` 不修改）。
+2. 更新 `nsh.json` 的 `version` 与 `build`（`--dry-run` 和 `--prepare` 仅写临时目录）。
 3. 运行 `nsh publish` 构建并签名 `.nshpkg` 增量热更新包。
-4. 全平台正式版先启动 Windows 和 Linux 候选任务。同时依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名。随后并行处理两个架构。每个架构先做 **Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
+4. 全平台正式版先启动 Windows 和 Linux 候选任务。同时依次对 `arm64`（Apple Silicon）与 `x86_64`（Intel）打包、剥离符号（`strip -x`）、Developer ID 签名。每个架构签名后立即独立公证。每个架构先做 **Apple 公证并装订 `Sip.app`**，**装订完成后**再用 `COPYFILE_DISABLE=1 tar -czf` 生成 `.tar.gz`。
 5. 基于已装订 `Sip.app` 制作、签名、公证并装订双架构 `.dmg`（同时输出稳定直链 `Sip-macos-arm64.dmg` / `Sip-macos-x86_64.dmg`）。
-6. 等待所有架构通过。任一失败立即停止发布。结合 `~/.config/sip-release-keys/archives/` 生成 `zstd` 差分补丁、多语言 `notes.*.md`、签名 `latest.json` 与 `latest.json.sig`。
+6. 两份应用归档落盘后，在临时目录生成差分、多语言说明和签名清单。与镜像公证和桌面验包并行。任一失败即丢弃临时清单。全部通过后才移入发布目录。
 7. 全平台发布先核验两端候选包。仅提交推送 `nsh.json`（正式版），再按 **「先安装包/差分包/多语言说明 → 最后 `latest.json` 与 `latest.json.sig`」** 顺序上传至 GitHub Releases。
 8. **内建线上端到端自动验真**：脚本自动对线上 `latest.json`、`latest.json.sig`、所有 `.tar.gz` / `.patch` / `.nshpkg` / `notes.*.md` 及稳定版 `.dmg` 并发执行 `HTTP HEAD` 校验，确认全部返回 `HTTP 200` 且 `content-length` 与清单 `size` 逐字节一致；任一不通过即报错退出。
 9. 正式版自动运行 `scripts/sync-release.py` 同步官网与 README。
@@ -146,7 +166,7 @@ NSH 在根目录的 `target` 编译依赖。Cargo 清单在 `ext/sip-native` 和
 缓存键包括原生源码、依赖、Rust 编译器和去除版本号与构建号后的配置。
 命中后先校验程序摘要。NSH 再核对当前编译选项和依赖输入。
 每次重新生成 TSX、安装包和校验文件。Linux 仍启动安装包并检查两个剪藏接口。
-Windows 打包任务命中两个程序时无需恢复 Cargo 依赖目录。
+Windows 打包任务命中两个程序时跳过依赖目录。Windows 检查任务和 Linux 的 nsh check 仍需恢复依赖。
 若摘要不符，停止打包并检查对应缓存。不要跳过摘要校验。
 只有在 main 手动运行且留空 `release_tag` 时才保存缓存。
 演练只生成 CI 产物。不会向正式版添加或替换文件。

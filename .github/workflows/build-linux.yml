@@ -47,8 +47,20 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: python3 -B scripts/desktop_release.py stage
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        id: rust
+        with:
+          key: nsh-${{ env.NSH_VERSION }}-runner16-${{ hashFiles('nsh.lock') }}
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag == '' }}
+          # 仓库根目录没有 Cargo.toml。NSH 在此处的 target 编译运行时。
+          workspaces: |
+            ext/sip-native -> target
+            ext/subcast-core -> target
+          cache-directories: target
+          cache-all-crates: true
+          cache-bin: false
       - name: Identify native inputs
-        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == ''
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag == ''
         id: identity
         run: python3 -B scripts/check-build-cache.py key package
       - name: Restore verified NSH executables
@@ -62,19 +74,6 @@ jobs:
             .nsh/rust-describe/.built
             target/describe/nsh-app-*-describe
             target/runner/nsh-app-*-linux-app
-      - uses: Swatinem/rust-cache@v2
-        if: steps.native.outputs.cache-hit != 'true'
-        id: rust
-        with:
-          key: nsh-${{ env.NSH_VERSION }}-runner16-${{ hashFiles('nsh.lock') }}
-          save-if: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == '' }}
-          # 仓库根目录没有 Cargo.toml。NSH 在此处的 target 编译运行时。
-          workspaces: |
-            ext/sip-native -> target
-            ext/subcast-core -> target
-          cache-directories: target
-          cache-all-crates: true
-          cache-bin: false
       - name: Measure restored Rust libraries
         if: inputs.release_tag == ''
         env:

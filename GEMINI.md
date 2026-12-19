@@ -18,7 +18,7 @@ scripts/ - prepare.sh 核验内嵌 subcast-core 与压缩词典并补齐示例�
 <config>
 .gitattributes - 保留离线阅读脚本内嵌数据的原始字节。
 README.md - 双语使用指南与首次构建入口。
-scripts/desktop_release.py - 复用同一提交、版本和构建号的桌面候选任务。检查两端产物后交给 release.sh。
+scripts/desktop_release.py - 按提交与构建号复用桌面候选包。release.sh 支持 --prepare。复验公证包和签名清单后再发布。
 scripts/sync-release.py - 正式发布后同步官网与 README。兼容先发 Mac 再补齐桌面包的版本。
 LICENSE - Sip 自有代码使用 AGPL-3.0-only。
 NOTICE.md - 外部组件、字体、书籍和数据来源。

@@ -62,7 +62,7 @@ jobs:
           python-version: "3.12"
 
       - name: Identify native inputs
-        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == ''
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag == ''
         id: identity
         run: python -B scripts/check-build-cache.py key package
       - name: Restore verified NSH executables
@@ -83,7 +83,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: nsh-${{ env.NSH_VERSION }}-${{ matrix.task == 'package' && 'runner16' || 'check' }}-${{ hashFiles('nsh.lock') }}
-          save-if: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == '' }}
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag == '' }}
           # Cargo 从 ext 读取依赖。NSH 另在仓库根目录编译 describe 和 runner。
           cache-directories: target
           cache-all-crates: true

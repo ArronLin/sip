@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 [INPUT]: main 上的已验证提交、候选版本与构建号、两条只读 CI 构建任务。
-[OUTPUT]: 在 .nsh 下保存任务编号。验真后将桌面安装包及校验文件交给 release.sh。
-[POS]: 在 Mac 打包期间构建 Windows 与 Linux。此模块不创建标签、不发布 Release。
+[OUTPUT]: 在 .nsh 下保存任务编号和校验通过的候选包。按任务的运行次数隔离重跑结果。
+[POS]: 在 Mac 打包期间派发、下载并验证 Windows 与 Linux。此模块不创建标签、不发布 Release。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
 import hashlib
@@ -127,10 +127,10 @@ def wait_for_builds(source, candidate):
             row = check_run(platform, source, run_id)
             if row["status"] == "completed":
                 require(row["conclusion"] == "success", f"桌面构建失败 {row['html_url']}")
-                ready[platform] = pending.pop(platform)
+                ready[platform] = (pending.pop(platform), int(row["run_attempt"]))
         if pending:
             require(time.monotonic() < deadline, f"等待构建超时 {pending}")
-            time.sleep(15)
+            time.sleep(8)
     return ready
 
 
@@ -149,11 +149,36 @@ def collect(platform, run_id, candidate, dest):
     return paths
 
 
-def run(mode, source, candidate):
+def checked_candidate(platform, source, candidate, task, dest):
+    run_id, attempt = task
+    # GitHub 的重新运行沿用任务编号。重新运行后必须下载新产物。
+    folder = receipt(source, candidate, platform).parent
+    cache = folder / f"{platform}-{run_id}-{attempt}"
+    fingerprint = cache.with_suffix(".sha256")
+    version = candidate.split("+")[0]
+    if cache.is_dir() and fingerprint.is_file():
+        try:
+            paths = verify(cache, platform, version)
+            require(paths[1].read_text().split()[0] == fingerprint.read_text(), "下载记录不符")
+            print(f"复验通过，复用 {platform} 任务 {run_id} 第 {attempt} 次的安装包", flush=True)
+            return paths
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile, tarfile.TarError):
+            print(f"{platform} 本地文件失效，从本次任务重新下载", flush=True)
+    paths = collect(platform, run_id, candidate, dest)
+    cache.mkdir(parents=True, exist_ok=True)
+    for file in paths:
+        shutil.copy2(file, cache/file.name)
+    fingerprint.write_text(paths[1].read_text().split()[0])
+    return paths
+
+
+def run(mode, source, candidate, option=None):
+    require(option in (None, "--prepare"), "未知构建选项")
+    preparing = option == "--prepare"
     if mode == "prepare":
         preflight(source, candidate, preparing=True)
         return
-    preflight(source, candidate)
+    preflight(source, candidate, preparing=preparing)
     if mode == "confirm":
         return
     if mode == "start":
@@ -165,8 +190,9 @@ def run(mode, source, candidate):
     out = ROOT / ".nsh/release-out"
     with tempfile.TemporaryDirectory(dir=ROOT / ".nsh") as tmp:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            pairs = list(pool.map(lambda key: collect(key, runs[key], candidate, Path(tmp)), WORKFLOWS))
-        preflight(source, candidate)
+            pairs = list(pool.map(lambda key: checked_candidate(
+                key, source, candidate, runs[key], Path(tmp)), WORKFLOWS))
+        preflight(source, candidate, preparing=preparing)
         # 两端均通过后才把安装包放进上传目录。
         out.mkdir(exist_ok=True)
         for pair in pairs:

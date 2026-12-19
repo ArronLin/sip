@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# [INPUT]: NSH、gh、desktop_release.py、本机签名密钥与 Apple 公证凭证。
+# [INPUT]: NSH、gh、desktop_release.py、notarized_cache.py、manifest-cache.mjs、本机签名与 Apple 公证凭证。
 # [OUTPUT]: builds signed NSH OTA hot-update packages (.nshpkg) or full notarized macOS releases (.tar.gz + zstd binary diff patches + notarized DMG installer), writes signed latest.json + latest.json.sig, and publishes to GitHub Releases (joeseesun/sip)
-# [POS]: 演练隔离版本。全平台并行编译、验包后统一发布。验真通过后同步官网和 README。
+# [POS]: 并行构建三端。预备只保存通过验证的包。正式发布复核产物后同步官网和 README。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -euo pipefail
+
+# 先解析整份脚本，再执行长时间构建。防止 Bash 在等待中途读到被更新的后半段。
+{
 
 export PATH="$HOME/.local/bin:$PATH"
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.99.1}"
@@ -18,6 +21,11 @@ OUT_DIR="$ROOT_DIR/.nsh/release-out"
 
 MODE="${1:-}"
 DRY_RUN="0"
+PREPARE="0"
+DESKTOP_OPTION=()
+DESKTOP_PID=""
+MAC_WORKERS=()
+START_TIME=$SECONDS
 BETA_CHANNEL="0"
 FORCE_OTA="0"
 DESKTOP_SOURCE=""
@@ -31,6 +39,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)
       DRY_RUN="1"
+      shift
+      ;;
+    --prepare)
+      PREPARE="1"
       shift
       ;;
     --beta)
@@ -73,8 +85,10 @@ Sip · 细品 双轨增量发布脚本 (GitHub Releases: joeseesun/sip)
   --notes-zh-tw <text> 附加繁体中文更新说明（或传入文件路径）
   --force-ota          强制跳过 OTA 原生改动护栏检查（仅在确认改动不影响已发布原生壳时使用）
   --dry-run            本地演练打包与生成清单，不修改 nsh.json 也不上传 GitHub
+  --prepare            为远端 main 的干净提交构建三端候选包并公证，不改版本、不创建标签或 Release
 
 SIP_WAIT_FOR_DESKTOP=1  正式完整发布时并行构建三端。SIP_PARALLEL_DESKTOP=0 保留先发 Mac 的流程。
+SIP_NATIVE_PROFILE=nsh 使用 NSH 原生默认编译参数。SIP_REUSE_NOTARIZED=0 强制重新公证。
 
 密钥目录: ~/.config/sip-release-keys/ (root.secret / release.secret / release.cert / update.secret)
 EOF
@@ -83,6 +97,31 @@ EOF
 if [[ "$MODE" != "ota" && "$MODE" != "app" ]]; then
   usage
   exit 1
+fi
+
+elapsed() {
+  echo "==> [累计 $((SECONDS - START_TIME)) 秒] $1"
+}
+
+if [[ "$PREPARE" == 1 ]]; then
+  if [[ "$MODE" != app || "$BETA_CHANNEL" != 0 || "$DRY_RUN" != 0 || "$REPO" != joeseesun/sip ||
+        "${SIP_SKIP_NOTARIZE:-0}" != 0 || "${SIP_PARALLEL_DESKTOP:-1}" != 1 ]]; then
+    echo "--prepare 仅用于全平台正式版候选包，不能与演练、Beta 或跳过公证混用。" >&2
+    exit 1
+  fi
+  DRY_RUN=1
+  SIP_WAIT_FOR_DESKTOP=1
+  DESKTOP_OPTION=(--prepare)
+fi
+
+if [[ "$MODE" == app ]]; then
+  case "${SIP_NATIVE_PROFILE:-parallel}" in
+    parallel)
+      export CARGO_PROFILE_RUNNER_LTO=off CARGO_PROFILE_RUNNER_CODEGEN_UNITS=16
+      ;;
+    nsh) ;;
+    *) echo "SIP_NATIVE_PROFILE 仅支持 parallel 或 nsh。" >&2; exit 1 ;;
+  esac
 fi
 
 for f in "$KEY_DIR/release.secret" "$KEY_DIR/release.cert" "$KEY_DIR/update.secret"; do
@@ -177,7 +216,7 @@ if [[ "$MODE" == "app" && "$CUR_VER" == "$NEW_VER" && -n "$CUR_BUILD" ]]; then
   NEW_BUILD="$CUR_BUILD"
 fi
 
-if [[ "$MODE" == app && "$DRY_RUN" == 0 && "$BETA_CHANNEL" == 0 &&
+if [[ "$MODE" == app && ( "$DRY_RUN" == 0 || "$PREPARE" == 1 ) && "$BETA_CHANNEL" == 0 &&
       "$REPO" == joeseesun/sip && "${SIP_WAIT_FOR_DESKTOP:-0}" == 1 &&
       "${SIP_PARALLEL_DESKTOP:-1}" == 1 ]]; then
   DESKTOP_SOURCE="$(git rev-parse HEAD)"
@@ -185,8 +224,12 @@ if [[ "$MODE" == app && "$DRY_RUN" == 0 && "$BETA_CHANNEL" == 0 &&
     echo "版本标签 $TAG 已存在。请核对现有发行版，不要重复打包。" >&2
     exit 1
   fi
-  if [[ "$(git branch --show-current)" != main ]] || ! git diff --quiet --cached; then
+  if [[ "$PREPARE" == 0 && "$(git branch --show-current)" != main ]] || ! git diff --quiet --cached; then
     echo "请在 main 上完成暂存区提交，再开始全平台发布。" >&2
+    exit 1
+  fi
+  if [[ "$PREPARE" == 1 && -n "$(git status --porcelain -- nsh.json)" ]]; then
+    echo "预备候选包要求 nsh.json 与 main 一致。" >&2
     exit 1
   fi
   python3 -B scripts/desktop_release.py prepare "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD"
@@ -198,9 +241,25 @@ mkdir -p "$OUT_DIR"
 echo "==> 准备发布 [$MODE]：version=$NEW_VER build=$NEW_BUILD tag=$TAG beta=$BETA_CHANNEL (dry_run=$DRY_RUN)"
 
 MANIFEST_ENTRY="$ROOT_DIR"
+MANIFEST_TMP="$(mktemp -d "$ROOT_DIR/.nsh/manifest.XXXXXXXX")"
+cleanup_release() {
+  local pid
+  if [[ -n "$DESKTOP_PID" ]]; then
+    kill "$DESKTOP_PID" 2>/dev/null || true
+    wait "$DESKTOP_PID" 2>/dev/null || true
+  fi
+  for pid in ${MAC_WORKERS[@]+"${MAC_WORKERS[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+  done
+  rm -rf "$MANIFEST_TMP"
+  if [[ "$MANIFEST_ENTRY" != "$ROOT_DIR" && -n "$MANIFEST_ENTRY" ]]; then
+    rm -f "$MANIFEST_ENTRY/nsh.json" "$MANIFEST_ENTRY/App.tsx"
+    rmdir "$MANIFEST_ENTRY"
+  fi
+}
+trap cleanup_release EXIT
 if [[ "$DRY_RUN" == "1" ]]; then
   MANIFEST_ENTRY="$(mktemp -d)"
-  trap 'rm -f "$MANIFEST_ENTRY/nsh.json" "$MANIFEST_ENTRY/App.tsx"; rmdir "$MANIFEST_ENTRY"' EXIT
   cp "$ROOT_DIR/App.tsx" "$MANIFEST_ENTRY/App.tsx"
 fi
 # 与 Windows、Linux 共用版本写入逻辑。演练只写临时目录。
@@ -274,7 +333,7 @@ MANIFEST_ARGS=(
   --key "$KEY_DIR/update.secret"
   --notes "$NOTES_FILE"
   --base-url "$BASE_URL"
-  -o "$OUT_DIR"
+  -o "$MANIFEST_TMP"
 )
 if [[ -n "$NOTES_EN_FILE" ]]; then
   MANIFEST_ARGS+=(--notes "en=$NOTES_EN_FILE")
@@ -288,29 +347,36 @@ finish_macos_arch() {
   local arch="$1" TAR_FILE="$2"
   local ARCH_OUT="$ROOT_DIR/.nsh/out-$arch"
   local APP_BUNDLE="$ARCH_OUT/Sip.app"
-  local APP_ZIP DMG_STAGE DMG_VER_FILE DMG_LATEST_FILE STAGE_KB DMG_MB
+  local APP_ZIP DMG_STAGE STAGE_KB DMG_MB
+  local DMG_VER_FILE="$OUT_DIR/Sip-${NEW_VER}-macos-${arch}.dmg"
+  local DMG_LATEST_FILE="$OUT_DIR/Sip-macos-${arch}.dmg"
+  local -a cache_args=("$arch" "$APP_BUNDLE" "$TAR_FILE" "$DMG_VER_FILE")
+  if [[ "$DO_NOTARIZE" == 1 && "${SIP_REUSE_NOTARIZED:-1}" == 1 ]] &&
+     python3 -B scripts/notarized_cache.py restore "${cache_args[@]}"; then
+    cp "$DMG_VER_FILE" "$DMG_LATEST_FILE"
+    elapsed "[$arch] 复验应用、镜像和公证票据通过，复用已公证产物"
+    return
+  fi
   if [[ "$DO_NOTARIZE" == "1" ]]; then
     echo "    ↳ [arch=$arch] 提交 Apple 公证 Sip.app 并装订 (profile=$NOTARY_PROFILE)..."
     APP_ZIP="$(mktemp -d)/Sip-${arch}.zip"
     ditto -c -k --keepParent "$APP_BUNDLE" "$APP_ZIP"
-    notarize "$APP_ZIP"
+    if ! notarize "$APP_ZIP"; then
+      rm -f "$APP_ZIP"
+      rmdir "$(dirname "$APP_ZIP")"
+      return 1
+    fi
     rm -rf "$(dirname "$APP_ZIP")"
     xcrun stapler staple "$APP_BUNDLE"
     xcrun stapler validate "$APP_BUNDLE"
     spctl -a -t exec -vv "$APP_BUNDLE" 2>&1
   fi
 
-  COPYFILE_DISABLE=1 tar -czf "$TAR_FILE" -C "$ARCH_OUT" Sip.app
-
-  if [[ "$arch" == "arm64" ]]; then
-    rm -rf "$ROOT_DIR/.nsh/out/Sip.app"
-    mkdir -p "$ROOT_DIR/.nsh/out"
-    cp -R "$APP_BUNDLE" "$ROOT_DIR/.nsh/out/Sip.app"
-  fi
+  COPYFILE_DISABLE=1 tar -czf "$TAR_FILE.part" -C "$ARCH_OUT" Sip.app
+  mv "$TAR_FILE.part" "$TAR_FILE"
+  elapsed "[$arch] 应用归档就绪，开始制镜"
 
   DMG_STAGE="$OUT_DIR/dmg-stage-${arch}"
-  DMG_VER_FILE="$OUT_DIR/Sip-${NEW_VER}-macos-${arch}.dmg"
-  DMG_LATEST_FILE="$OUT_DIR/Sip-macos-${arch}.dmg"
   rm -rf "$DMG_STAGE"
   mkdir -p "$DMG_STAGE"
   cp -R "$APP_BUNDLE" "$DMG_STAGE/Sip.app"
@@ -329,24 +395,27 @@ finish_macos_arch() {
     xcrun stapler staple "$DMG_VER_FILE"
     xcrun stapler validate "$DMG_VER_FILE"
     spctl -a -t open --context context:primary-signature -v "$DMG_VER_FILE" 2>&1
+    python3 -B scripts/notarized_cache.py save "${cache_args[@]}"
   fi
   cp "$DMG_VER_FILE" "$DMG_LATEST_FILE"
+  elapsed "[$arch] 制镜与验证完成"
 }
 
 finish_macos_packages() {
   local i failed=0
-  local -a workers=()
-  for i in "${!MAC_ARCHES[@]}"; do
-    finish_macos_arch "${MAC_ARCHES[$i]}" "${ARCHIVES[$i]}" &
-    workers+=("$!")
-  done
-  # 等所有任务退出。任一失败时不签清单、不轮换旧包、不推送。
-  for i in "${!workers[@]}"; do
-    if ! wait "${workers[$i]}"; then
+  # 等所有任务退出。任一失败时丢弃临时清单，不轮换旧包，不推送。
+  for i in "${!MAC_WORKERS[@]}"; do
+    if ! wait "${MAC_WORKERS[$i]}"; then
       echo "❌ [arch=${MAC_ARCHES[$i]}] 公证或打包失败" >&2
       failed=1
     fi
   done
+  MAC_WORKERS=()
+  if [[ "$failed" == 0 && " $SIP_MACOS_ARCHES " == *" arm64 "* ]]; then
+    rm -rf "$ROOT_DIR/.nsh/out/Sip.app"
+    mkdir -p "$ROOT_DIR/.nsh/out"
+    cp -R "$ROOT_DIR/.nsh/out-arm64/Sip.app" "$ROOT_DIR/.nsh/out/Sip.app"
+  fi
   return "$failed"
 }
 
@@ -373,14 +442,17 @@ if [[ "$MODE" == "app" ]]; then
     DO_NOTARIZE="1"
   fi
 
-  if [[ "$DRY_RUN" == 0 && "$REPO" == "joeseesun/sip" ]]; then
+  if [[ ( "$DRY_RUN" == 0 || "$PREPARE" == 1 ) && "$REPO" == "joeseesun/sip" ]]; then
     if [[ "$DO_NOTARIZE" != 1 || " $SIP_MACOS_ARCHES " != *" arm64 "* || " $SIP_MACOS_ARCHES " != *" x86_64 "* ]]; then
       echo "官网正式安装包需要双架构和 Apple 公证。单架构调试请使用 --dry-run。" >&2
       exit 1
     fi
   fi
   if [[ -n "$DESKTOP_SOURCE" ]]; then
-    python3 -B scripts/desktop_release.py start "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD"
+    python3 -B scripts/desktop_release.py start "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD" ${DESKTOP_OPTION[@]+"${DESKTOP_OPTION[@]}"}
+    python3 -B scripts/desktop_release.py collect "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD" ${DESKTOP_OPTION[@]+"${DESKTOP_OPTION[@]}"} &
+    DESKTOP_PID=$!
+    elapsed "已启动两端验包，与 Mac 构建并行"
   fi
   MAC_ARCHES=()
   for arch in $SIP_MACOS_ARCHES; do
@@ -430,9 +502,23 @@ if [[ "$MODE" == "app" ]]; then
 
     MAC_ARCHES+=("$arch")
     ARCHIVES+=("$OUT_DIR/Sip-${NEW_VER}-macos-${tar_arch}.tar.gz")
+    elapsed "[$arch] 打包和签名完成"
+    # 下一架构仍串行操作 NSH。已签名的架构此时即可单独公证。
+    finish_macos_arch "$arch" "$OUT_DIR/Sip-${NEW_VER}-macos-${tar_arch}.tar.gz" &
+    MAC_WORKERS+=("$!")
   done
-  finish_macos_packages
-
+  # 每个归档在应用验收后原子落盘。此时可计算差分，无须等待镜像公证。
+  for i in "${!MAC_WORKERS[@]}"; do
+    while [[ ! -s "${ARCHIVES[$i]}" ]]; do
+      if ! kill -0 "${MAC_WORKERS[$i]}" 2>/dev/null; then
+        [[ ! -s "${ARCHIVES[$i]}" ]] || break
+        echo "[${MAC_ARCHES[$i]}] 应用归档失败" >&2
+        exit 1
+      fi
+      sleep 0.5
+    done
+  done
+  elapsed "应用归档已就绪，与镜像公证和桌面验包并行生成差分"
   # Attach previous archive(s) so NSH auto-generates tiny zstd binary diff patches!
   for prev in "$ARCHIVE_DIR"/Sip-*-macos-*.tar.gz "$ARCHIVE_DIR"/Sip-*-macos-*.zip; do
     if [[ -f "$prev" && "$(basename "$prev")" != "Sip-${NEW_VER}-macos-"* ]]; then
@@ -460,11 +546,39 @@ else
 fi
 
 echo "==> 3/3 生成签名更新清单 (latest.json + latest.json.sig)..."
-nsh update-manifest ${ARCHIVES[@]+"${ARCHIVES[@]}"} "${MANIFEST_ARGS[@]}"
-
-if [[ -n "$DESKTOP_SOURCE" ]]; then
-  echo "==> 等待并验证本次提交的 Windows、Linux 安装包..."
-  python3 -B scripts/desktop_release.py collect "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD"
+MANIFEST_CACHE=0
+if [[ "$MODE" == app && "$BETA_CHANNEL" == 0 && "${DO_NOTARIZE:-0}" == 1 &&
+      "${SIP_REUSE_NOTARIZED:-1}" == 1 && ${#ARCHIVES[@]} == 2 ]] && command -v node >/dev/null; then
+  MANIFEST_CACHE=1
+fi
+manifest_cache() {
+  node scripts/manifest-cache.mjs "$1" "$MANIFEST_ENTRY/nsh.json" "$OUT_DIR" "$ARCHIVE_DIR" "$BASE_URL" "$MANIFEST_TMP"
+}
+RESTORED=0
+if [[ "$MANIFEST_CACHE" == 1 ]] && manifest_cache restore; then
+  RESTORED=1
+  elapsed "更新包、说明、归档与差分基准一致，已复验并复用签名清单"
+else
+  nsh update-manifest ${ARCHIVES[@]+"${ARCHIVES[@]}"} "${MANIFEST_ARGS[@]}"
+fi
+elapsed "签名清单已生成"
+if [[ "$MODE" == app ]]; then
+  finish_macos_packages
+  if [[ -n "$DESKTOP_PID" ]]; then
+    if ! wait "$DESKTOP_PID"; then
+      DESKTOP_PID=""
+      echo "桌面构建或验包失败，未发布。修复后可复用其他已验证产物。" >&2
+      exit 1
+    fi
+    DESKTOP_PID=""
+    elapsed "三端候选包已验证"
+  fi
+fi
+# 仅当所有平台验收成功时才允许发布目录出现清单。
+test -s "$MANIFEST_TMP/latest.json" && test -s "$MANIFEST_TMP/latest.json.sig" || exit 1
+mv "$MANIFEST_TMP"/* "$OUT_DIR/"
+if [[ "$MANIFEST_CACHE" == 1 && "$RESTORED" == 0 ]]; then
+  manifest_cache save || echo "本次未保存差分缓存，下次将由 NSH 重新生成。" >&2
 fi
 
 RELEASE_BODY_FILE="$OUT_DIR/RELEASE_NOTES.md"
@@ -485,6 +599,11 @@ fi
 echo "==> 发布产物列表："
 ls -lh "$OUT_DIR"
 
+if [[ "$PREPARE" == 1 ]]; then
+  python3 -B scripts/desktop_release.py confirm "$DESKTOP_SOURCE" "$NEW_VER+$NEW_BUILD" --prepare
+  elapsed "候选包准备完毕。未写入版本、创建标签或上传 Release。"
+  exit 0
+fi
 if [[ "$DRY_RUN" == "1" ]]; then
   echo "✅ Dry-run 完成，未上传 GitHub Release，未修改 nsh.json。"
   exit 0
@@ -571,6 +690,7 @@ if [[ "$BETA_CHANNEL" == "1" ]]; then
   fi
 else
   echo "==> 上传到 GitHub Release: $REPO ($TAG)..."
+  elapsed "开始上传正式产物"
   gh release create "$TAG" --latest ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} "${UPLOAD_ASSETS[@]}" \
     --repo "$REPO" \
     --title "Sip · 细品 ${TAG}" \
@@ -584,6 +704,7 @@ if [[ ${#UPLOAD_MANIFESTS[@]} -gt 0 ]]; then
 fi
 
 echo "==> 执行发版后线上端到端验真 (HTTP 200 + content-length 逐字节校验)..."
+elapsed "产物和签名清单已上传"
 if [[ "$BETA_CHANNEL" == "1" ]]; then
   LIVE_MANIFEST_URL="https://github.com/${REPO}/releases/download/beta/latest.json"
   LIVE_SIG_URL="https://github.com/${REPO}/releases/download/beta/latest.json.sig"
@@ -654,14 +775,18 @@ with ThreadPoolExecutor(max_workers=6) as pool:
 PY
 
 if [[ "$BETA_CHANNEL" == "0" && "$REPO" == "joeseesun/sip" ]]; then
+  elapsed "线上验包通过，开始同步官网和 README"
   python3 scripts/sync-release.py "$TAG" || {
     echo "Release 已上传。请修复同步错误后单独运行 python3 scripts/sync-release.py $TAG" >&2
     exit 1
   }
 fi
+elapsed "发版完成"
 
 if [[ "$BETA_CHANNEL" == "1" ]]; then
   echo "🎉 Beta 频道发布完成！开启「抢先体验频道（Beta）」的客户端将自动拉取 v${NEW_VER} (#${NEW_BUILD})。"
 else
   echo "🎉 发布完成！客户端将在下次启动或点击「检查更新」时自动拉取 ${TAG}。"
 fi
+exit 0
+}

@@ -1,6 +1,6 @@
 """
 [INPUT]: 独立目录、模拟的 GitHub 任务、NSH 编译记录和微型安装包。
-[OUTPUT]: 验证原生缓存失效、包版本、源码提交、跨进程续跑和上传前的检查。
+[OUTPUT]: 验证原生缓存、公证复核、包版本、源码提交、跨进程续跑和上传前的检查。
 [POS]: 与 test-sync-release.py 分别覆盖公开之前和之后的发布流程。
 [PROTOCOL]: Update this header on change, then check AGENTS.md
 """
@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import desktop_release as desktop
+import notarized_cache as notarized
 
 SOURCE = "a" * 40
 CANDIDATE = "1.2.4+13"
@@ -74,7 +75,7 @@ class NativeCacheTests(unittest.TestCase):
 
 
 def run_info(platform="win", **changes):
-    fields = dict(id=51, head_sha=SOURCE, head_branch="main", event="workflow_dispatch",
+    fields = dict(id=51, run_attempt=1, head_sha=SOURCE, head_branch="main", event="workflow_dispatch",
                   head_repository=dict(full_name=desktop.REPO), status="completed", conclusion="success",
                   path=".github/workflows/" + desktop.WORKFLOWS[platform], html_url="https://example.test/51")
     return {**fields, **changes}
@@ -222,7 +223,7 @@ class CandidateTests(unittest.TestCase):
                 raise ValueError("Linux failed")
             return desktop.verify(dest/key, key, "1.2.4")
         output = self.root/".nsh/release-out"
-        with patch.object(desktop, "wait_for_builds", return_value={"win":"51", "linux":"52"}), \
+        with patch.object(desktop, "wait_for_builds", return_value={"win":("51",1), "linux":("52",1)}), \
                 patch.object(desktop, "preflight"), patch.object(desktop, "collect", side_effect=receive):
             broken = True
             with self.assertRaises(ValueError):
@@ -231,6 +232,76 @@ class CandidateTests(unittest.TestCase):
             broken = False
             desktop.run("collect", SOURCE, CANDIDATE)
             self.assertEqual(len(list(output.iterdir())), 4)
+
+    def test_preparation_preserves_source_configuration(self):
+        self.config.write_text(json.dumps(BASE))
+        with patch.object(desktop, "git", side_effect=[SOURCE, json.dumps(BASE), "", ""]), \
+                patch.object(desktop, "github", return_value={"object": {"sha": SOURCE}}), \
+                patch.object(desktop, "start") as start:
+            desktop.run("start", SOURCE, CANDIDATE, "--prepare")
+        self.assertEqual(start.call_count, 2)
+        self.assertEqual(json.loads(self.config.read_text()), BASE)
+
+    def test_offline_copy_is_bound_to_verified_task_attempt(self):
+        def receive(platform, run_id, candidate, dest):
+            archive(dest/platform, platform)
+            return desktop.verify(dest/platform, platform, "1.2.4")
+        def get(attempt):
+            return desktop.checked_candidate("win", SOURCE, CANDIDATE, ("51", attempt), self.root)
+        with patch.object(desktop, "collect", side_effect=receive) as download:
+            get(1)
+            saved, _ = get(1)
+            self.assertEqual(download.call_count, 1)
+            saved.write_bytes(b"truncated")
+            get(1)
+            self.assertEqual(download.call_count, 2)
+            get(2)
+            self.assertEqual(download.call_count, 3)
+
+
+class NotarizedTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.app = self.root / "Sip.app"
+        self.app.mkdir()
+        self.cache = self.root / "saved"
+        self.args = (self.cache, self.app, self.root/"archive", self.root/"image")
+        for f in self.args[2:]:
+            f.write_text(f.name)
+        with patch.object(notarized, "identity", return_value="signed"):
+            notarized.save(*self.args)
+        for f in self.args[2:]:
+            f.unlink()
+
+    def test_new_code_or_changed_archive_never_reused(self):
+        with patch.object(notarized, "identity", return_value="changed"):
+            self.assertFalse(notarized.restore(*self.args))
+        (self.cache/"Sip.tar.gz").write_bytes(b"stale")
+        with patch.object(notarized, "identity", return_value="signed"), \
+                patch.object(notarized, "run") as system:
+            with self.assertRaisesRegex(ValueError, "缓存校验失败"):
+                notarized.restore(*self.args)
+        system.assert_not_called()
+        self.assertFalse(any(path.exists() for path in self.args[2:]))
+
+    def test_rejected_ticket_never_overwrites_new_bundle(self):
+        (self.app/"original").touch()
+        with patch.object(notarized, "identity", return_value="signed"), \
+                patch.object(notarized, "run"), \
+                patch.object(notarized, "verify_notarized", side_effect=ValueError("拒绝")):
+            with self.assertRaisesRegex(ValueError, "拒绝"):
+                notarized.restore(*self.args)
+        self.assertTrue((self.app/"original").is_file())
+        self.assertFalse(any(path.exists() for path in self.args[2:]))
+
+    def test_mounted_app_must_match_and_detach_on_failure(self):
+        with patch.object(notarized, "identity", side_effect=["signed", "changed"]), \
+                patch.object(notarized, "run") as system:
+            with self.assertRaisesRegex(ValueError, "镜像中的应用"):
+                notarized.verify_notarized(self.app, self.args[-1], "signed", self.root)
+        self.assertEqual(system.call_args.args[:2], ("hdiutil", "detach"))
 
 
 if __name__ == "__main__":
