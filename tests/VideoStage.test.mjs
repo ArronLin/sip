@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Node 内建测试器执行离线字幕、起音查询、居中或斜切数字的单位避让和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、长译文合排、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、长译文合排、双语停顿切换、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -514,6 +514,102 @@ test('未配对的长译文放得下就保留整句。主字幕与实测起音�
   lines=1
   changed()
   assert.deepEqual(seek(6.5),later)
+})
+
+function trainCue() {
+  return {startSec:10, endSec:18, speech:8, parts:[
+    {text:'信号、道岔……列车进站', at:0, marks:[.04,.09,.15,.21,.43,.51,.55,.6]},
+    {text:'雨停了', at:.75, marks:[.75,.78,.86]},
+  ], wholeTranslation:'Signals, switches… A train pulls in just as the rain stops.',
+  translation:[{text:'Signals, switches… A train',at:0},{text:'pulls in just as the rain stops.',at:.5}]}
+}
+
+test('窄屏整句放不下时，两种语言都在停顿后的实测起音换段，逆序定位与换字体可还原', () => {
+  const cue=trainCue(), original=JSON.stringify(cue)
+  let refresh, measures=0, fullRows=3
+  const seek=hud([cue], {maxHeight:180, rows:t=>t===cue.wholeTranslation?fullRows:2,
+    measure:()=>measures++,onFonts:fn=>refresh=fn})
+  const cut=10+.43*8, after=seek(cut), before=seek(cut-.001)
+  assert.equal(after.text,'列车进站')
+  assert.ok(after.active.startsWith('列'))
+  assert.equal(after.translation,'A train pulls in just as the rain stops.')
+  assert.equal(before.text,'信号、道岔……')
+  assert.equal(before.translation,'Signals, switches…')
+  assert.equal(seek(16).text,'雨停了')
+  assert.equal(seek(16).translation,after.translation)
+  assert.equal(measures,1)
+  fullRows=2
+  refresh()
+  assert.equal(seek(cut).translation,cue.wholeTranslation)
+  assert.equal(seek(cut).text,cue.parts[0].text)
+  fullRows=3
+  refresh()
+  assert.deepEqual(seek(cut-.001),before)
+  assert.deepEqual(seek(cut),after)
+  assert.equal(measures,3)
+  assert.equal(JSON.stringify(cue),original)
+})
+
+test('保留已有主字幕边界和闭引号。两种语言的标点可用全角、半角或重复符号', () => {
+  for (const [zh,en] of [['…」','...”'],['：',':'],['；',';'],['——','—']]) {
+    const cue=trainCue()
+    cue.parts=[{text:'开门'+zh,at:0,marks:[.1,.2]},{text:'车到站了',at:.38,marks:[.38,.43,.5,.6]}]
+    cue.wholeTranslation='Doors open'+en+' The train has reached its destination.'
+    const seek=hud([cue],{maxHeight:180,rows:t=>t===cue.wholeTranslation?3:1})
+    assert.equal(seek(13).translation,'Doors open'+en)
+    assert.equal(seek(13.04).translation,'The train has reached its destination.')
+    assert.equal(seek(13.04).text,'车到站了')
+  }
+})
+
+test('行尾隐藏的标点参与停顿计数。出现第二个冒号就不能猜测译文指向哪一个', () => {
+  const cue=trainCue()
+  cue.parts=[{text:'车站公布消息',ending:'：',at:0,marks:[.05,.1,.14,.2,.25,.29]},
+    {text:'请在终点换乘',at:.4,marks:[.4,.52,.61,.72,.81,.9]}]
+  cue.wholeTranslation='Platform announcement: please change trains at the last stop.'
+  cue.translation=[{text:'Platform announcement: please',at:0},{text:'change trains at the last stop.',at:.5}]
+  const probe=()=>hud([cue],{maxHeight:180,rows:t=>t===cue.wholeTranslation?3:1})
+  const seek=probe()
+  assert.equal(seek(10).text,'车站公布消息')
+  assert.equal(seek(10).translation,'Platform announcement:')
+  assert.equal(seek(13.2).translation,'please change trains at the last stop.')
+  cue.parts[1].text='提醒：终点换乘'
+  assert.equal(probe()(10).translation,cue.translation[0].text)
+})
+
+test('停顿不唯一、时刻、数字范围、网址、缺少起音、时间不足时保留整镜原切法', () => {
+  for (const change of [
+    c=>c.wholeTranslation=c.wholeTranslation.replace('…','—'),
+    c=>c.wholeTranslation+='… More',
+    c=>c.parts[1].text+='…',
+    c=>delete c.parts[0].marks,
+    c=>c.parts[0].marks.pop(),
+    c=>c.parts[0].marks[4]=.21,
+    c=>c.parts[1].at=.48,
+    c=>c.speech=1.7,
+    c=>c.wholeTranslation='Many letters'.repeat(9)+'… Now arriving.',
+    ...['12:30','12…30','https://example.org'].map(value=>c=>{
+      const text='开往'+value+'的列车'
+      c.parts=[{text,at:0,marks:Array.from(text.match(/[\p{L}\p{N}]/gu),(_,i)=>.05*i)}]
+      c.wholeTranslation='Train '+value+' is now arriving.'
+    }),
+  ]) {
+    const cue=trainCue()
+    change(cue)
+    const seek=hud([cue],{maxHeight:180,rows:t=>t===cue.wholeTranslation?3:1})
+    assert.equal(seek(10).translation,cue.translation[0].text)
+    assert.equal(seek(10+cue.speech*.8).translation,cue.translation[1].text)
+    assert.equal(seek(10).text,cue.parts[0].text)
+  }
+})
+
+test('停顿后最后一段合排超高时整镜保留原切法', () => {
+  const cue=trainCue()
+  const seek=hud([cue],{maxHeight:180,rows:t=>t===cue.wholeTranslation?3:1,
+    pillHeight:(zh,en)=>zh==='雨停了' && en.startsWith('A train') ? 190:150})
+  assert.equal(seek(10).translation,cue.translation[0].text)
+  assert.equal(seek(17).translation,cue.translation[1].text)
+  assert.equal(seek(14).text,cue.parts[0].text)
 })
 
 test('任一主字幕与整句合排超出安全区，整镜沿用分段，反向进入也一致', () => {

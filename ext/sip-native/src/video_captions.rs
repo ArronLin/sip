@@ -1,6 +1,6 @@
 /**
  * [INPUT]: video_prompt 提供分镜、起音秒数和停顿长度。
- * [OUTPUT]: cue 按起音配对双语字幕。stage_cues 另给无法配对的单句保留完整译文。
+ * [OUTPUT]: cue 按起音配对双语字幕。stage_cues 为未配对长单句保留完整译文和主字幕省略的句尾标点。
  * [POS]: 自由舞台和字幕文件共用切点判定。原生绘制与窄屏回退仍使用分段。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,6 +13,8 @@ pub(crate) struct Phrase {
     text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     marks: Vec<f64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    ending: String,
     #[serde(skip)]
     pub original: String,
 }
@@ -142,6 +144,7 @@ fn caption_phrases(text: &str, speech: f64, marks: &[f64]) -> Vec<Phrase> {
                 at,
                 text: clean.to_owned(),
                 marks: ticks.to_vec(),
+                ending: String::new(),
                 original: phrase,
             });
         }
@@ -313,6 +316,7 @@ fn translate(scene: &VideoScene, parts: &[Phrase], speech: f64) -> Vec<Phrase> {
         text: display(s).to_owned(),
         original: s.to_owned(),
         marks: vec![],
+        ending: String::new(),
     };
     // 优先遵守逐句译稿。没有明确分隔的旧稿先核对原话，避免碰巧同为两句却错配。
     if !summary.contains('\n')
@@ -430,6 +434,12 @@ pub(crate) fn stage_cues(plan: &VideoDirectorPlan, voiced: bool, bilingual: bool
                 && is_question(summary) == is_question(&s.narration)
             {
                 c.whole_translation = Some(display(summary).to_owned());
+                // 显示时省掉的冒号、破折号等仍是停顿。漏算会把后面的停顿误当成唯一切点。
+                for part in &mut c.parts {
+                    if let Some(ending) = part.original.trim().strip_prefix(&part.text) {
+                        part.ending = ending.to_owned();
+                    }
+                }
             }
             c
         })
@@ -580,6 +590,25 @@ mod tests {
             paired[0]["translation"][1]["at"],
             paired[0]["parts"][1]["at"]
         );
+    }
+
+    #[test]
+    fn stage_keeps_hidden_pauses_outside_the_visible_text() {
+        let mut plan = VideoDirectorPlan::default();
+        plan.scenes.push(VideoScene {
+            narration: "车站公布消息：上午十一点，提醒：到站以后要换乘公交车。".into(),
+            subtitle_secondary: "The announcement on the station platform: when the train arrives in the morning you will need to change to a bus.".into(),
+            end_sec: 10.,
+            ..Default::default()
+        });
+        let stage: Value = serde_json::from_str(&stage_cues(&plan, false, true)).unwrap();
+        let parts = &stage[0]["parts"];
+        assert_eq!(parts[0]["text"], "车站公布消息");
+        assert_eq!(parts[0]["ending"], "：");
+        assert_eq!(parts[2]["text"], "提醒：到站以后要换乘公交车");
+        let native = serde_json::to_value(cue(&plan.scenes[0], false, true, true)).unwrap();
+        assert!(native["parts"][0].get("ending").is_none());
+        assert_eq!(native["translation"], stage[0]["translation"]);
     }
 
     #[test]
