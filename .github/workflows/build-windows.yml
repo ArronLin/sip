@@ -1,4 +1,4 @@
-# [INPUT]: 正式标签、指定提交或 release.sh 的版本与构建号。使用 NSH 0.10.1。
+# [INPUT]: 正式标签、指定提交或 release.sh 的版本与构建号。使用 NSH 0.10.1 的 runner 配置。
 # [OUTPUT]: 验证后的 Windows x64 ZIP 与 SHA-256。
 # [POS]: 检查与打包并行。候选包只传到 Actions。已带桌面包的发布不重复编译。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -58,8 +58,8 @@ jobs:
         id: rust
         uses: Swatinem/rust-cache@v2
         with:
-          key: nsh-${{ env.NSH_VERSION }}-${{ matrix.task }}-${{ hashFiles('nsh.lock') }}
-          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag == '' }}
+          key: nsh-${{ env.NSH_VERSION }}-${{ matrix.task == 'package' && 'runner16' || 'check' }}-${{ hashFiles('nsh.lock') }}
+          save-if: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || (github.actor == github.repository_owner && github.ref == 'refs/heads/codex/sip-fast-native-1219')) && inputs.release_tag == '' }}
           # Cargo 从 ext 读取依赖。NSH 另在仓库根目录编译 describe 和 runner。
           cache-directories: target
           cache-all-crates: true
@@ -128,8 +128,10 @@ jobs:
         shell: pwsh
         env:
           LIBCLANG_PATH: ${{ runner.temp }}\llvm18\bin
+          CARGO_PROFILE_RUNNER_LTO: 'off'
+          CARGO_PROFILE_RUNNER_CODEGEN_UNITS: '16'
         run: |
-          nsh package --target windows
+          nsh package --target windows -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $zip = Get-ChildItem -Path ".nsh\out" -Filter "Sip-*-windows-x86_64.zip" | Select-Object -First 1
           if (-not $zip) {
