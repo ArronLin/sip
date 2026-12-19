@@ -1,6 +1,6 @@
 /**
  * [INPUT]: VideoChoices 选择制作方式、创作自由度和主副语言。SIP_ACCENT from "../utils/tokens", nsh primitives, Input from "nsh/base", sipApi, appStore (unifiedSettings, notify), videoArtifacts presets, Icons, SipButton
- * [OUTPUT]: SettingsVideoGenCard 配置制作模式、模型、画幅、时长、配音和双语字幕。默认值与伴读栏一致。
+ * [OUTPUT]: 配置制作模式、模型、画幅、时长、配音和字幕。保存与伴读栏共用的风格提示。
  * [POS]: Mounted inside SettingsAiPanel and SettingsAiScenarios right below SettingsImageGenCard
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -18,14 +18,13 @@ import {
   type ProductionMode,
   type VideoLanguage,
   VIDEO_ASPECT_RATIOS,
-  VIDEO_CREATIVE_STYLES,
   VIDEO_DURATION_PRESETS,
   type VideoAspectRatio,
   type VideoQuality,
 } from "../utils/videoArtifacts";
 import { Clapperboard, Ico, Volume2 } from "./Icons";
 import { SipButton } from "./SipButton";
-import { VideoChoice, VideoLanguages } from "./VideoChoices";
+import { VideoChoice, VideoLanguages, VideoStylePicker } from "./VideoChoices";
 
 export function SettingsVideoGenCard() {
   const sub = computed(() => (unifiedSettings()?.subcast ?? {}) as Record<string, unknown>);
@@ -389,22 +388,7 @@ export function SettingsVideoGenCard() {
         <Text class="text-[12px] font-medium text-foreground">
           默认导演提示
         </Text>
-        <View class="flex-row flex-wrap gap-1.5">
-          {VIDEO_CREATIVE_STYLES.map((st) => (
-            <View
-              role="button"
-              style={{ cursor: "pointer" }}
-              class={
-                creativeStyle() === st.id
-                  ? "px-2.5 py-1.5 rounded-lg border border-primary/50 bg-primary/10 active:opacity-75"
-                  : "px-2.5 py-1.5 rounded-lg border border-border/70 bg-secondary/30 hover:bg-secondary/60 active:opacity-75"
-              }
-              onPress={() => creativeStyle.set(st.id)}
-            >
-              <Text class="text-[12px] font-medium text-foreground">{st.label}</Text>
-            </View>
-          ))}
-        </View>
+        <VideoStylePicker above selected={creativeStyle} onSelect={(hint) => creativeStyle.set(hint)} />
       </View>
 
       <View class="flex-row items-center justify-end gap-2 pt-1">

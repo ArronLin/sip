@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 复用 VideoChoices 和 videoArtifacts 预设。原生播放器读取本地首镜。
+ * [INPUT]: VideoChoices 选择或改写风格。videoArtifacts 提供制作选项。原生播放器读取本地首镜。
  * [OUTPUT]: 导出视频配置、进度和重试面板。联网授权和检索词随本次弹层销毁。
  * [POS]: Shared frontend quick-config popover and progress bar mounted above AI chat composers in ArticleReader, MediaCompanionPanel, and BookReaderInspector
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -9,7 +9,6 @@ import { Input } from "nsh/base";
 import { SIP_ACCENT } from "../utils/tokens";
 import {
   VIDEO_ASPECT_RATIOS,
-  VIDEO_CREATIVE_STYLES,
   PRODUCTION_MODES,
   EXPLORATION_MODES,
   type VideoAction,
@@ -18,7 +17,7 @@ import {
   type VideoGenOptions,
 } from "../utils/videoArtifacts";
 import { Check, Clapperboard, Ico, Play, X } from "./Icons";
-import { VideoChoice, VideoLanguages } from "./VideoChoices";
+import { VideoChoice, VideoLanguages, VideoStylePicker } from "./VideoChoices";
 import { SipButton } from "./SipButton";
 
 export interface VideoGenPopoverProps {
@@ -130,19 +129,8 @@ export function VideoGenPopover(props: VideoGenPopoverProps) {
                 label={() => opts().enableTts ? "配音已开" : "仅画面"}
                 onPress={() => props.onChange({ enableTts: !opts().enableTts })} />
             </View>
-            <View class="flex-row flex-wrap gap-1">
-              {VIDEO_CREATIVE_STYLES.map((style) => (
-                <SipButton size="xs" label={style.label}
-                  variant={opts().creativeHint === style.id ? "primary" : "secondary"}
-                  onPress={() => props.onChange({ creativeHint: style.id })} />
-              ))}
-            </View>
-            <View class="rounded-md border border-border bg-background px-2 py-1.5">
-              <Input value={opts().creativeHint === "auto" ? "" : opts().creativeHint}
-                onChange={(e) => props.onChange({ creativeHint: e.value || "auto" })}
-                placeholder="导演提示，如火柴人、邻近色、匹配剪辑"
-                class="text-[11px] text-foreground" />
-            </View>
+            <VideoStylePicker above selected={() => opts().creativeHint}
+              onSelect={(creativeHint) => props.onChange({ creativeHint })} />
             <View role="button" class="flex-row items-center gap-2 py-1 rounded-md hover:bg-secondary/50 active:opacity-75"
               testID="video-authorize-images" style={{ cursor: "pointer" }}
               onPress={() => useSourceImages.set(!useSourceImages())}>

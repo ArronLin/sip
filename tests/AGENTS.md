@@ -40,9 +40,9 @@ Bilingual.test.ts: 验证分批边界、漏译重试、预取缓存与切文后�
 ArticleFulltext.test.ts: 验证纯图 RSS 载荷的可见文本长度判定、跨 `personal`/`newsletter_pool`/`qiaomu` 来源的自动全文补抓策略、截断摘要识别以及防正文降级保护。
 Ted.test.ts: 验证 TED 演讲/主题 URL 识别、剪贴板分类标签及官方 `auth.ted.com/session/new` 登录入口契约。
 
-VideoStudio.tsx: 以合成作品和窄栏挂载视频配置与编辑卡。隔离外部请求。
-VideoStage.test.mjs: Node 验证起音、跨镜速度、字体修复、单位避让、倒放、取景、补画、字幕和安全区。校验故障镜号与本镜重采样。
-VideoStudio.test.tsx: 验证默认自由定制和已存模式。覆盖原文、语言、隐藏字幕时跳过翻译、单次联网和配图授权、发布素材、单镜重做与画幅复用。
+VideoStudio.tsx: 窄栏挂载视频配置与作品卡。回显发往任务入口的风格和来源，隔离外部请求。
+VideoStage.test.mjs: Node 验证起音、跨镜速度、字体修复、斜切或居中数字的单位避让、倒放、取景、补画、字幕和安全区。校验故障镜号与本镜重采样。
+VideoStudio.test.tsx: 验证自由定制、风格重绘、改写与偏好隔离。覆盖原文、语言、字幕、联网、配图、发布素材、单镜重做与画幅复用。
 BriefingMiniPlayer.test.ts: 验证可拖拽悬浮播控条的持久化 JSON 解析、边界与标题栏安全区钳制、自由落点锚边记忆、缩放重钳制，以及早报口播段落封面与标签透传。
 BriefingVideo.test.ts: 验证今日细品视频早报偏好解析、L2 每日至多一次自动预制护栏、时长与制片阶段短文案格式化。
 

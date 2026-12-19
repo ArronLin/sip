@@ -29,15 +29,15 @@ src/video_gen.rs: `/ai/video-{start,status,cancel,export,reveal}` 的任务入�
 src/video_pipeline.rs: `run_video_pipeline` 为分镜与舞台传入同一创意偏好。记录阶段耗时，验收后写入成片记录。
 src/video_output.rs: 统一录制、验收和交付。按出错时刻补画一镜。局部修复失败才改用内置舞台。
 src/video_director.md: 指导原生分镜选题、取证、艺术定调和复核。由 video_editor 编译进提示词。
-src/video_direction.rs: 自由分镜用动作衔接口播。StageBrief 传递创意偏好和实测起音。换风格时移除旧配色，保留证据和取景约定。
+src/video_direction.rs: 自由分镜按媒介设计动作。StageBrief 传递完整风格与实测起音。换风格保留事实。带图或缺少独立事实时传入旧笔记。
 src/macos_video_figure.h: 用关节姿态和步态绘制原生线描人物。macos_video_studio.m 传入脚底坐标与动作。
-src/video_editor.rs: 提取正文，区分自由创作和原生分镜。校验引用、数值和素材。早报按条目绑定图片和片尾。
-src/video_prompt.rs: 定义分镜、素材、全图意图与封面时刻。`ReviewFrames` 统一抽帧时刻和原镜号。审片对照旁白和画面意图。
+src/video_editor.rs: 提取正文。自由创作分开记录事实和拍法。校验引用、数值和素材。早报按条目绑定图片和片尾。
+src/video_prompt.rs: 镜号兼容非负整数，写回字符串。screenFacts 保存可选事实。visualBeat 保存拍法。定义素材、全图意图与封面时刻。`ReviewFrames` 统一抽帧时刻和原镜号。
 src/video_inference.rs: `run_video_llm` 调用流式模型，响应取消与超时。可选视觉模型审阅镜头拼图。
 src/video_research.rs: 仅用获准公开的关键词检索维基百科、Crossref 和 Europe PMC。返回编号摘录。`research.md` 记录来源与素材许可。
 src/video_commons.rs: 按域名和许可筛选 Wikimedia Commons 素材。仅收录符合条件的公有领域或 CC0 文件。FFmpeg 离线截取无声短片。
 src/video_assets.rs: 在配音时补绘缺少画面的镜头。将原文图片、可选生成图和本地字体写入任务目录。
-src/video_review.rs: 录音前检查主副语言，纠正明显的跨文字体系混用。`reconcile` 在配音前对照原文和检索资料校正论断。保留原镜顺序与构图。
+src/video_review.rs: 录音前检查主副语言。`reconcile` 对照原文和检索资料校正论断、画面事实和冲突的拍法。保留原镜顺序。
 src/video_speech_track.rs: 同一音色最多并发合成四镜。按实测音长和停顿排镜。无声模式单独估时。
 src/video_alignment.rs: 启用且已安装强制对齐时，按镜分窗匹配原词起音。校验失败的镜头保留估时。
 src/video_audio.rs: 合成立体声转场音效与氛围声。混音时随旁白压低背景音乐。输出时按帧数固定音轨终点。
@@ -46,13 +46,13 @@ src/video_studio.rs: macOS 原生渲染最多并行编码三镜。按绘制代�
 src/macos_video_canvas.h: 计算标题与图片边界、取景和纸色渐变。提供 sRGB 绘图和字色校正。
 src/macos_video_layers.h: SipStudioPlate 的图层绘制。向量图避让文字。插图和媒体使用画布边界。
 src/macos_video_studio.m: `sip_studio_clip` 编排标题和双语时间窗。跨画幅时保护原图。合成图层后编码 H.264。单独绘制封面。
-src/video_custom.rs: `design_stage` 按 StageBrief 生成或重绘舞台。StagePreview 在原稿合并补画镜号。复检各镜和故障时刻。
+src/video_custom.rs: `design_stage` 按 StageBrief 生成或重绘舞台。作品卡只用风格短名。StagePreview 在原稿合并补画镜号，复检各镜和故障时刻。
 src/video_stage_audit.rs: 记录失败采样序号。比对可见文字与分镜。核实多帧重复的日期和计量疑点。
-src/video_captions.rs: 按起音配对完整语句。旧稿按唯一原话或唯一问句定位译文。两种渲染器与 SRT 共用切点。
+src/video_captions.rs: 按起音配对完整语句。长译文对齐双方的分句停顿。旧稿按唯一原话或唯一问句定位。两种渲染器与 SRT 共用切点。
 src/video_stage_runtime.rs: 在作者脚本前注入 `SipStage` 轨迹与图表。只给可见字幕预留空间。补画层记录镜号。
 src/video_stage_seek.js: 只在录制出错时试绘同镜前后时刻。两侧都成功才在一帧内重采样。
 src/video_stage_media.js: 对要求全图的本地图片校正取景和推近边界。其他镜头恢复原样。
-src/video_stage_text.js: 在本帧绘制时修正字号参数中的裸数字宽度。按 Canvas 字形边界让开压字的单位。
+src/video_stage_text.js: 本帧修正误填的裸数字宽度。将斜切的数字映射到单位坐标。左对齐或居中时按字形的共同高度避让。
 src/video_stage_clock.js: `shot` 定位当前镜。 `time` 查询任一镜原词起音。 `track` 用保形三次插值维持跨镜速度。
 src/video_storyboard.js: 用分镜和本地插图补画指定镜头。其余镜头保持原时间轴。无可用舞台时绘制全片。
 src/video_caption_hud.js: 自由舞台按时间窗绘制字幕和进度。译文退场时保留主字幕基线。

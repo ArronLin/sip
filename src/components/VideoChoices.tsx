@@ -1,13 +1,15 @@
 /**
- * [INPUT]: 复用 Popup 根层菜单、videoArtifacts 语言表和配对规则。
- * [OUTPUT]: VideoChoice 选择单项。VideoLanguages 联动解说与副字幕语言。
- * [POS]: 设置页和三类伴读栏共享视频选项，避免在窄栏铺开长列表。
+ * [INPUT]: Popup 根层菜单和 videoArtifacts 的风格、语言与配对规则。
+ * [OUTPUT]: VideoChoice 选择单项。VideoStylePicker 可改写风格。VideoLanguages 联动主副语言。
+ * [POS]: 设置、伴读和重绘共用同一组提示。调用方决定只用一次或保存为默认。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { Scroll, signal, Text, View } from "nsh";
-import { VIDEO_LANGUAGES, type VideoLanguage, videoLanguages } from "../utils/videoArtifacts";
+import { Input } from "nsh/base";
+import { VIDEO_CREATIVE_STYLES, VIDEO_LANGUAGES, type VideoLanguage, videoLanguages } from "../utils/videoArtifacts";
 import { Check, ChevronDown, Ico } from "./Icons";
 import { Popup, popupAnchor, SipPopoverCard } from "./Popup";
+import { SipButton } from "./SipButton";
 
 export function VideoChoice<T extends string>(props: {
   label: string;
@@ -57,6 +59,39 @@ export function VideoChoice<T extends string>(props: {
             </Scroll>
           </SipPopoverCard>
         </Popup>
+      </If>
+    </View>
+  );
+}
+
+// 预设的 id 就是传给导演的原文。改写后仍保留全文，菜单只显示短名称。
+export function VideoStylePicker(props: {
+  selected: () => string;
+  onSelect: (hint: string) => void;
+  above?: boolean;
+}) {
+  const editing = signal(false);
+  const preset = () => VIDEO_CREATIVE_STYLES.find((style) => style.id === props.selected());
+  const hint = () => props.selected() === "auto" ? "" : props.selected();
+  return (
+    <View class="gap-1.5">
+      <View class="flex-row items-center gap-2">
+        <VideoChoice label="风格" testID="video-style" above={props.above}
+          items={VIDEO_CREATIVE_STYLES} selected={() => preset()?.id ?? "自定义"}
+          onSelect={props.onSelect} />
+        <SipButton size="xs" variant="ghost" label={() => editing() ? "收起提示" : "编辑提示"}
+          onPress={() => editing.set(!editing())} />
+      </View>
+      <If when={!editing()}>
+        <Text class="text-[11px] text-muted-foreground line-clamp-2">{preset()?.desc ?? hint()}</Text>
+      </If>
+      <If when={editing()}>
+        <View class="rounded-md border border-border bg-background px-2 py-1.5">
+          <Input multiline testID="video-style-input" value={hint()}
+            onChange={(e) => props.onSelect(e.value || "auto")}
+            placeholder="描述画面和动作，留空让模型自由发挥"
+            style={{ height: 78, fontSize: 12, lineHeight: 18 }} class="text-foreground" />
+        </View>
       </If>
     </View>
   );

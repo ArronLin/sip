@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 作者的逐帧绘制函数。Canvas 提供实际字形边界和局部坐标变换。
- * [OUTPUT]: 恢复误把宽度当字体名的字号。大数字压住相邻小单位时让单位右移。
+ * [OUTPUT]: 恢复误把宽度当字体名的字号。按左对齐或居中的字形边界避让直立或斜切的相邻大数字。
  * [POS]: 只在同步绘制期间读取相邻文字。保留作者原稿、字号和跨帧独立性。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -13,7 +13,7 @@ draw => {
 
   function bounds(ctx, text, x, y, maxWidth) {
     const m = ctx.getTransform();
-    if (m.b || m.c || m.a <= 0 || m.d <= 0) return;
+    if (m.b || m.a <= 0 || m.d <= 0 || Math.abs(m.c) > .25*m.a) return;
     const g = ctx.measureText(text);
     const scale = maxWidth > 0 && maxWidth < g.width ? maxWidth / g.width : 1;
     return {
@@ -23,14 +23,19 @@ draw => {
   }
 
   function shift(a, b) {
-    if (!b || a.ctx !== b.ctx) return 0;
-    for (const key of ['a','d','e','f']) if (a.m[key] !== b.m[key]) return 0;
+    if (!b || a.ctx !== b.ctx || b.m.c || a.m.a !== b.m.a || a.m.d !== b.m.d) return 0;
+    // 手绘数字常单独平移后斜切，再恢复坐标写单位。普通平移仍按不同图层处理。
+    const dx = (a.m.e-b.m.e)/b.m.a, dy = (a.m.f-b.m.f)/b.m.d;
+    const shear = a.m.c/b.m.a;
+    if (!shear && (dx || dy)) return 0;
+    // 只看两个字形共同覆盖的高度。斜体顶端伸出的部分不会挤走基线处的单位。
+    const top = Math.max(a.top,b.top-dy), bottom = Math.min(a.bottom,b.bottom-dy);
     const height = b.bottom-b.top, width = b.right-b.left;
-    const overlap = a.right-b.left;
-    const common = Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top);
+    const rightShift = dx + Math.max(shear*top,shear*bottom);
+    const overlap = a.right+rightShift-b.left;
     // 排除主体内叠字、装饰性大字、上下标和跨栏。无法确认时保持原画。
-    if (!(height > 0 && a.bottom-a.top >= 1.3*height && common >= .65*height &&
-          b.left > a.left && overlap > 0 && overlap < .5*width)) return 0;
+    if (!(height > 0 && a.bottom-a.top >= 1.3*height && bottom-top >= .65*height &&
+          b.left > a.left+rightShift && overlap > 0 && overlap < .5*width)) return 0;
     const delta = overlap + Math.max(1, height*.18);
     return (b.right+delta)*b.m.a+b.m.e <= b.ctx.canvas.width ? delta : 0;
   }
@@ -56,7 +61,8 @@ draw => {
       limit = undefined;
       const [value,x,y,max] = args;
       if (Number.isFinite(x) && Number.isFinite(y) && (typeof value === 'string' || typeof value === 'number')
-          && (this.textAlign === 'left' || (this.textAlign === 'start' && this.direction !== 'rtl'))) {
+          && (this.textAlign === 'left' || this.textAlign === 'center' ||
+              (this.textAlign === 'start' && this.direction !== 'rtl'))) {
         if (numeric.test(value)) previous = bounds(this,value,x,y,max);
         else if (prior && unit.test(value)) args[1] += shift(prior,bounds(this,value,x,y,max));
       }

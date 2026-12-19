@@ -1,6 +1,6 @@
 /**
  * [INPUT]: video_prompt 提供分镜、起音秒数和停顿长度。
- * [OUTPUT]: cue 按完整语句配对双语字幕时间窗。stage_cues 序列化离线字幕。
+ * [OUTPUT]: cue 按完整语句配对双语字幕。长译文优先跟随口播的分句起音。stage_cues 序列化离线字幕。
  * [POS]: 原生渲染、自由舞台和字幕文件共用断句。没有对齐结果时按字数估算。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -234,6 +234,42 @@ fn summary_anchor(primary: &str, parts: &[Phrase]) -> Option<usize> {
     found
 }
 
+// 长译文两侧都有自然停顿时，沿用主字幕的实测起音。千位分隔符与小数逗号不算停顿。
+fn paired_clauses<'a>(text: &'a str, parts: &[Phrase], speech: f64) -> Option<Vec<&'a str>> {
+    let comma = |c| matches!(c, ',' | '，' | '；' | ';');
+    if parts.len() < 2
+        || !parts[..parts.len() - 1]
+            .iter()
+            .all(|p| last_mark(&p.original).is_some_and(comma))
+    {
+        return None;
+    }
+    let mut start = 0;
+    let mut clauses = vec![];
+    for (i, c) in text.match_indices(comma) {
+        let end = i + c.len();
+        if text[..i].ends_with(|ch: char| ch.is_ascii_digit())
+            && text[end..].starts_with(|ch: char| ch.is_ascii_digit())
+        {
+            continue;
+        }
+        clauses.push(text[start..end].trim());
+        start = end;
+    }
+    clauses.push(text[start..].trim());
+    if clauses.len() != parts.len() {
+        return None;
+    }
+    for (i, clause) in clauses.iter().enumerate() {
+        let until = parts.get(i + 1).map_or(1., |p| p.at);
+        let letters = clause.chars().filter(|c| c.is_alphanumeric()).count();
+        if letters < 3 || (until - parts[i].at) * speech < (letters as f64 / 22.).max(0.9) {
+            return None;
+        }
+    }
+    Some(clauses)
+}
+
 fn translate(scene: &VideoScene, parts: &[Phrase], speech: f64) -> Vec<Phrase> {
     let summary = scene.subtitle_secondary.trim();
     if summary.is_empty() || parts.is_empty() {
@@ -307,9 +343,21 @@ fn translate(scene: &VideoScene, parts: &[Phrase], speech: f64) -> Vec<Phrase> {
             .map(|(at, q)| line(at, if q { summary } else { "" }))
             .collect();
     }
-    // 无法可靠配对的旧稿，保留可读的整句摘要。长译文按自身语句切分。
+    // 无法可靠配对的旧稿，保留可读的整句摘要。
     if short(summary) {
         return vec![line(0., summary)];
+    }
+    if sentences.len() == 1
+        && lines.len() == 1
+        && sentences[0].1 == is_question(summary)
+        && let Some(clauses) = paired_clauses(summary, parts, speech)
+        && clauses.iter().all(|s| short(s))
+    {
+        return parts
+            .iter()
+            .zip(clauses)
+            .map(|(p, s)| line(p.at, s))
+            .collect();
     }
     caption_phrases(summary, speech, &[])
 }
@@ -425,6 +473,54 @@ mod tests {
         assert_eq!(reversed.translation[1].text, scene.subtitle_secondary);
         scene.narration = "客户就不用软件了吗？订单又该由谁确认呢？".into();
         assert_eq!(cue(&scene, false, false, true).translation.len(), 1);
+    }
+
+    #[test]
+    fn long_translation_keeps_place_names_and_uses_measured_clause_starts() {
+        let mut scene = VideoScene {
+            narration: "暖水从墨西哥湾出发，沿美国东海岸北上，流向北大西洋。".into(),
+            subtitle_secondary: "Warm water leaves the Gulf of Mexico, heads north along the U.S. East Coast, then flows into the North Atlantic.".into(),
+            end_sec: 7.2,
+            ..Default::default()
+        };
+        scene.spoken_at = (0..23).map(|i| 0.285 * i as f64).collect();
+        scene.spoken_at[9] = 2.72;
+        let c = cue(&scene, true, false, true);
+        assert_eq!(c.translation.len(), 3);
+        assert_eq!(
+            c.translation[1].text,
+            "heads north along the U.S. East Coast"
+        );
+        assert_eq!(c.translation[2].text, "then flows into the North Atlantic.");
+        assert!((c.translation[1].at * c.speech - 2.72).abs() < 1e-6);
+        assert_eq!(c.translation[2].at, c.parts[2].at);
+        assert_eq!(
+            c.translation
+                .iter()
+                .map(|s| s.original.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            scene.subtitle_secondary
+        );
+    }
+
+    #[test]
+    fn long_translation_does_not_split_thousands_or_flash_short_fragments() {
+        let scene = VideoScene {
+            narration: "多颗卫星从天上看，数千个浮动传感器在海里测。".into(),
+            subtitle_secondary: "Several satellites observe from above, while 3,000 floating sensors take measurements at sea.".into(),
+            end_sec: 5.8,
+            ..Default::default()
+        };
+        let c = cue(&scene, false, false, true);
+        assert_eq!(c.translation.len(), 2);
+        assert_eq!(c.translation[1].at, c.parts[1].at);
+        assert_eq!(
+            c.translation[1].text,
+            "while 3,000 floating sensors take measurements at sea."
+        );
+        assert!(paired_clauses(&scene.subtitle_secondary, &c.parts, 1.4).is_none());
+        assert!(paired_clauses("Use 3,000 sensors on the sea surface.", &c.parts, 6.).is_none());
     }
 
     #[test]

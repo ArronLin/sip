@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 真实视频面板、作品卡和合成的完成记录。
- * [OUTPUT]: 在窄栏显示视频设置与编辑结果，不启动外部模型或渲染器。
+ * [OUTPUT]: 在窄栏回显视频请求、风格与原任务编号，不启动外部模型或渲染器。
  * [POS]: 隔离搜索请求、素材打开和任务提交。供 VideoStudio.test.tsx 驱动。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -8,13 +8,14 @@ import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { AiVideoArtifactCard } from "../src/components/AiVideoArtifactCard";
 import { VideoGenPopover } from "../src/components/VideoGenPopover";
-import { type VideoAction } from "../src/utils/videoArtifacts";
+import { VIDEO_CREATIVE_STYLES, type VideoAction } from "../src/utils/videoArtifacts";
 import { useChatVideoGen } from "../src/utils/useChatVideoGen";
 import { sipApi } from "../src/api/client";
 
 const usePhotos = signal(false);
 const card = signal(false);
 const result = signal("");
+const applied = signal("");
 const clip = {
   id: "test-clip", title: "潮汐的另一面", mp4Url: "file:///video.mp4", mp4Path: "/video.mp4",
   durationSec: 45, fps: 24, width: 1080, height: 1920, aspectRatio: "9:16",
@@ -30,6 +31,8 @@ sipApi.cancelChatVideo = async (jobId) => ({ ok: true, jobId });
 sipApi.upsertActivityHistory = async () => ({ ok: true });
 sipApi.startChatVideo = async (job) => {
   usePhotos.set(Boolean(job.useSourceImages && job.images?.length));
+  const style = VIDEO_CREATIVE_STYLES.find((item) => item.id === job.creativeHint);
+  applied.set([job.productionMode, job.sourceJobId ?? "new", style?.label ?? job.creativeHint].join(" "));
   result.set([job.mode, job.primaryLang, job.secondaryLang, job.researchMode, job.researchQuery,
     job.aspectRatio, job.sceneIndex, job.refineInstruction].filter((x) => x != null).join(" "));
   return { jobId: "test" };
@@ -70,6 +73,7 @@ function Studio() {
         <Text class="text-foreground text-[11px] px-4">{usePhotos() ? "使用配图" : "不使用配图"}</Text>
       </View>
       <Text class="text-foreground text-[11px] px-4">{result()}</Text>
+      <Text class="text-foreground text-[11px] px-4">{applied()}</Text>
     </View>
   </Window>
   );

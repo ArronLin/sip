@@ -1,6 +1,6 @@
 /**
  * [INPUT]: FREE_DIRECTOR 指导自由创作。video_director.md 指导原生分镜。dom_query 和 regex 提取可见正文。video_prompt 的分镜、正文、用户语言和研究材料。
- * [OUTPUT]: 导演指引、逐句双语约定、正文和分镜校验。按早报设置绑定来源和片尾。
+ * [OUTPUT]: 导演指引、逐句双语约定、正文和分镜校验。自由分镜分开记录事实和拍法。按早报设置绑定来源和片尾。
  * [POS]: 从全文选证据，给导演保留自由构图空间。校验来源和素材后再合成。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -217,7 +217,7 @@ pub fn brief(
         (
             crate::video_prompt::FREE_DIRECTOR,
             "",
-            "shot 简记内容用途，可写 process、compare、photo、quote 等。用 visualBeat 与可选的 transitionToNext 交代实际拍法。colorScript 给出可绘制的 bg、fg、accent、second 色值。",
+            "shot 简记内容用途。每镜用 screenFacts（短字符串）单独记下换一种画法也必须成立的事实或关系，特别是旁白省略的对象、比较条件、单位和不确定性。只据原文和证据写，不写构图、颜色或比喻。它是绘制依据，无需上屏。用 visualBeat 与可选的 transitionToNext 交代实际拍法。colorScript 给出可绘制的 bg、fg、accent、second 色值。",
             "",
         )
     };
