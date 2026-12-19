@@ -5,7 +5,7 @@ Native Shell (nsh 0.10) + TSX (Solid Signals) + Embedded WKWebView Book Engine (
 .github/ - 协作模板与 Windows、Linux 发布工作流。
 docs/ - 发布与 Apple 公证手册（RELEASING.md）及 README 使用的界面截图和海报样张。
 licenses/ - 随源码分发的第三方许可。NOTICE.md 说明来源。
-tests/ - 覆盖检索过期响应、批量操作失败与文章已读范围。本地订阅、播放器、大书架、随机漫步、选文工具与核心数据可靠性（退出刷盘串行、短文零阻塞、分页与短词召回）回归测试。使用独立合成数据。
+tests/ - 覆盖长文双语、缺段重试、检索过期响应、批量操作失败与文章已读范围。本地订阅、播放器、大书架、随机漫步、选文工具与核心数据可靠性（退出刷盘串行、短文零阻塞、分页与短词召回）回归测试。使用独立合成数据。
 design-previews/ - 本地设计样机及选型记录。客户端不打包样机。
 assets/ - 像素书友图集和橙色折带 S 图标。AppIcon.icon 保存原图与系统遮罩。app-icon.png 供 NSH 打包。sip-logo.png 供应用内显示。
 book-engine/ - 构建 Joka 离线画布和海报样张。Offline esbuild bundler compiling Foliate.js, PDF.js (44 CMaps + WASM), Text-Book, and Kindle EPUB→AZW3 converter into `ext/sip-native/assets/book-engine/`
