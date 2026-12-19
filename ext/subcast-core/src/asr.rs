@@ -52,7 +52,7 @@ pub struct ModelInfo {
 pub fn models_dir(data: &Path) -> PathBuf { data.join("models") }
 
 pub fn list_models(data: &Path) -> Vec<ModelInfo> {
-    adopt_found(data);
+    spawn_adopt_found(data);
     let dir = models_dir(data);
     let mut out: Vec<ModelInfo> = MODELS.iter().map(|m| {
         let path = dir.join(m.file);
@@ -201,14 +201,26 @@ pub fn elsewhere() -> Vec<Elsewhere> { SEEN_ELSEWHERE.lock().clone() }
 pub fn rescan() { *SCANNED.lock() = None; }
 static SCANNED: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
 
-fn adopt_found(data: &Path) {
-    let last_scan = &SCANNED;
-
+fn spawn_adopt_found(data: &Path) {
     {
-        let mut last = last_scan.lock();
-        if last.is_some_and(|t| t.elapsed().as_secs() < 60) { return; }
+        let mut last = SCANNED.lock();
+        if last.is_some_and(|t| t.elapsed().as_secs() < 60) {
+            return;
+        }
         *last = Some(std::time::Instant::now());
     }
+    let data = data.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("subcast-asr-scan".into())
+        .spawn(move || {
+            if !data.exists() {
+                return;
+            }
+            adopt_found_inner(&data);
+        });
+}
+
+fn adopt_found_inner(data: &Path) {
     let dir = models_dir(data);
     let _ = std::fs::create_dir_all(&dir);
     let own = dir.canonicalize().unwrap_or(dir.clone());
