@@ -37,7 +37,7 @@ ArticleFulltext.test.ts: 验证纯图 RSS 载荷的可见文本长度判定、�
 Ted.test.ts: 验证 TED 演讲/主题 URL 识别、剪贴板分类标签及官方 `auth.ted.com/session/new` 登录入口契约。
 
 VideoStudio.tsx: 以合成作品和窄栏挂载视频配置与编辑卡。隔离外部请求。
-VideoStage.test.mjs: Node 执行离线脚本。验证逐词起音、全图取景、补画交接、切镜、跳帧、标点与安全区。
+VideoStage.test.mjs: Node 验证逐词起音、取景、补画、切镜、标点和安全区。校验故障镜号与本镜重采样。
 VideoStudio.test.tsx: 验证默认自由定制和已存模式。覆盖原文、语言、隐藏字幕时跳过翻译、单次联网和配图授权、发布素材、单镜重做与画幅复用。
 BriefingMiniPlayer.test.ts: 验证可拖拽悬浮播控条的持久化 JSON 解析、边界与标题栏安全区钳制、自由落点锚边记忆、缩放重钳制，以及早报口播段落封面与标签透传。
 BriefingVideo.test.ts: 验证今日细品视频早报偏好解析、L2 每日至多一次自动预制护栏、时长与制片阶段短文案格式化。

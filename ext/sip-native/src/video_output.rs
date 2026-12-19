@@ -1,7 +1,7 @@
 /**
  * [INPUT]: video_pipeline 确定的分镜、素材、配音、画幅和渲染模式。
  * [OUTPUT]: VideoOutput 录制成片，检查画面与音轨，再交付字幕和文案。
- * [POS]: 自由舞台脚本失败时改用本机画面。原生分镜只重绘抽检失败的镜头。
+ * [POS]: 自由舞台优先保留其他镜头。局部修复再失败才替换全片。原生分镜按镜复检。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
@@ -49,7 +49,50 @@ impl VideoOutput<'_> {
                 self.cancel.clone(),
             )
         };
-        match record().await {
+        let preview = StagePreview {
+            plan,
+            assets: self.assets,
+            dir: self.work_dir,
+            path: &stage,
+            width: s.width,
+            height: s.height,
+            duration: s.total_duration,
+            subtitles: s.show_subtitles,
+            bilingual: s.bilingual,
+            font: s.has_wenkai,
+            voiced: s.has_audio,
+            cancel: self.cancel,
+        };
+        let raw_path = self.work_dir.join("raw_stage.html");
+        let mut result = record().await;
+        // 只有带帧号的脚本错误能定位到某一镜。文件、编码或取消错误原样返回。
+        if let Err(error) = &result
+            && let Some(fault) = error.downcast_ref::<SeekFailure>()
+            && let Some(index) = plan
+                .scenes
+                .iter()
+                .position(|s| s.start_sec <= fault.time && fault.time < s.end_sec)
+            && let Ok(raw) = std::fs::read_to_string(&raw_path)
+            && let Some((repaired, _)) = preview
+                .repair_shots(&raw, &[index], Some(fault.time), None)
+                .await?
+        {
+            self.check_cancel()?;
+            let number = index + 1;
+            update_job(
+                self.job_id,
+                "rendering",
+                &format!("正在补画第 {number} 镜，保留其余画面…"),
+                0.62,
+            );
+            std::fs::write(&raw_path, repaired)?;
+            let note = format!("{error}，已单独补画第 {number} 镜，请复核抽帧");
+            result = record().await;
+            if result.is_ok() {
+                notes.push(note);
+            }
+        }
+        let adjusted = match result {
             Err(error) if error.to_string().starts_with("舞台脚本异常") => {
                 self.check_cancel()?;
                 update_job(
@@ -59,25 +102,19 @@ impl VideoOutput<'_> {
                     0.62,
                 );
                 let raw = build_fallback_stage_html(plan, self.assets, s.width, s.height);
-                let html = wrap_stage_html_with_runtime(
-                    &raw,
-                    plan,
-                    self.assets,
-                    s.width,
-                    s.height,
-                    s.total_duration,
-                    s.show_subtitles,
-                    s.bilingual,
-                    s.has_wenkai,
-                    s.has_audio,
-                );
-                std::fs::write(&stage, html)?;
-                std::fs::write(self.work_dir.join("raw_stage.html"), raw)?;
+                preview.save(&raw)?;
+                std::fs::write(raw_path, raw)?;
                 notes.push(format!("{error}，已使用内置动态舞台"));
                 record().await
             }
             result => result,
+        }?;
+        if adjusted > 0 {
+            notes.push(format!(
+                "已在同一镜头内修复 {adjusted} 帧画面，字幕与声音时间不变"
+            ));
         }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]

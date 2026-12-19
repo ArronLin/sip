@@ -1,6 +1,6 @@
 /**
  * [INPUT]: video_prompt 提供素材绑定和取景要求。video_captions 提供双语时间窗。
- * [OUTPUT]: 注入时钟、完整取景、字幕和配色。illustrate 按镜补画。
+ * [OUTPUT]: 注入时钟、完整取景、字幕和单帧恢复。illustrate 记录补画镜号。
  * [POS]: video_storyboard.js 补画指定镜头。未选中的镜头仍调用原作者时间轴。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -658,16 +658,15 @@ img[data-sip-frame] {{
   const SHOW_SUBS = {show_subtitles};
   const fitImages = ({image_script})({full_images});
 
-  const userSeek = typeof window.__sipVideoSeek === 'function' ? window.__sipVideoSeek : null;
+  const userSeek = typeof window.__sipVideoSeek === 'function' ? ({seek_script})(window.__sipVideoSeek, CUES) : null;
   window.__sipStageMissingSeek = !userSeek;
   const maxHeight = {max_height};
   {caption_script}
   let lastAutoFitScene = -1;
   if (fitImages) window.__sipRefitImages = () => fitImages(lastAutoFitScene);
-  window.__sipVideoSeek = function(t) {{
-    if (userSeek) {{
-      try {{ userSeek(t); }} catch (e) {{ window.__sipLastSeekError = String(e && e.message || e); }}
-    }}
+  window.__sipVideoSeek = function(t, fps) {{
+    let adjusted = false;
+    try {{ if (userSeek) adjusted = userSeek(t, fps); }} catch (e) {{ window.__sipLastSeekError = String(e?.message || e) || '无法绘制'; }}
     updateHud(t);
     if (window.SipStage && typeof window.SipStage.autoFit === 'function') {{
       const clamped = Math.max(0, Math.min(TOTAL, Number(t) || 0));
@@ -683,12 +682,13 @@ img[data-sip-frame] {{
         try {{ window.SipStage.autoFit(); }} catch (_) {{}}
       }}
     }}
+    return adjusted;
   }};
-
   window.__sipVideoSeek(0);
 }})();
 </script>"#,
         image_script = include_str!("video_stage_media.js"),
+        seek_script = include_str!("video_stage_seek.js"),
         caption_script = include_str!("video_caption_hud.js"),
     );
 
@@ -754,9 +754,10 @@ pub(crate) fn illustrate(
         "palette":{"bg":pal.bg,"fg":pal.fg,"accent":pal.accent,"accent2":pal.accent2,"muted":pal.muted}
     }).to_string().replace('<',r"\u003c");
     let drawing = include_str!("video_storyboard.js");
+    let shots = serde_json::json!(selected);
     let overlay = format!(
         r#"<canvas id="sip-illustration" width="{width}" height="{height}" style="position:fixed;inset:0;display:none;z-index:99970;pointer-events:none;width:{width}px;height:{height}px"></canvas>
-<script id="sip-local-illustration">({drawing})({data});</script>"#
+<script id="sip-local-illustration" data-shots="{shots}">({drawing})({data});</script>"#
     );
     let mut out = raw.to_owned();
     let pos = out

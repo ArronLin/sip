@@ -1,6 +1,6 @@
 /**
  * [INPUT]: video_stage_audit.js 提取舞台文字。video_prompt 给出原稿。
- * [OUTPUT]: StageAudit 区分脚本错误、布局问题与待核实的日期和计量标注。
+ * [OUTPUT]: StageAudit 区分无法绘制的采样、布局问题与待核实的日期和计量标注。
  * [POS]: video_custom 对疑点补采两帧。原文支持或仅一帧缺字时保留原作。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -11,6 +11,8 @@ use serde::Deserialize;
 pub(super) struct StageAudit {
     pub fatal: bool,
     pub issues: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<usize>,
     labels: Vec<Vec<String>>,
     #[serde(skip)]
     pub questions: Vec<String>,

@@ -1,13 +1,13 @@
 /**
  * [INPUT]: WebKit 提供已加载的舞台，Rust 提供镜头时刻和字幕安全区。
- * [OUTPUT]: 返回逐镜画面文字、脚本错误与布局问题。跳过播放器字幕。
+ * [OUTPUT]: 返回画面文字、无法绘制的采样序号与布局问题。跳过播放器字幕。
  * [POS]: 仅在独立预检窗口执行。录制窗口不安装绘图监听。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 ({ times, width, height, safe }) => {
-  const issues = [], labels = [];
+  const issues = [], labels = [], failed = [];
   let fatal = false;
-  const result = () => JSON.stringify({ fatal, issues: issues.slice(0, 8), labels });
+  const result = () => JSON.stringify({ fatal, issues: issues.slice(0, 8), failed, labels });
   if (window.__sipStageMissingSeek || typeof window.__sipVideoSeek !== "function") {
     fatal = true;
     issues.push("缺少时间轴函数 window.__sipVideoSeek(t)");
@@ -56,6 +56,7 @@
         if (window.__sipLastSeekError) throw new Error(window.__sipLastSeekError);
       } catch (e) {
         fatal = true;
+        failed.push(i);
         issues.push(prefix + "脚本报错 " + String(e.message || e).slice(0, 160));
         continue;
       }
@@ -95,6 +96,7 @@
       labels[i] = [...words].slice(0, 40);
       if (!visuals) {
         fatal = true;
+        failed.push(i);
         issues.push(prefix + "未渲染出可见的图文");
       }
       if (overflow) issues.push(prefix + "文字横向超出画布");

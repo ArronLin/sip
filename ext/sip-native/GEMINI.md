@@ -27,7 +27,7 @@ src/shadow_rpc.rs: 暴露 `/media/shadow/{status,start,level,clear,hear,stop,ope
 src/macos_pdf.m: macOS Objective-C 离屏 `WKWebView` + `NSPrintOperation` A4 PDF 渲染桥接（禁用脚本、44pt 页边距、主队列安全释放与 30s 超时保护）。
 src/video_gen.rs: `/ai/video-{start,status,cancel,export,reveal}` 的任务入口。按编号返回进度、预览和成片路径。
 src/video_pipeline.rs: `run_video_pipeline` 编排新建与复用任务。记录各阶段耗时，验收后写入成片记录。
-src/video_output.rs: 统一录制、验收和交付。转场脚本失败时按原稿重录。原生分镜按镜重绘并复检。
+src/video_output.rs: 统一录制、验收和交付。按出错时刻补画一镜。局部修复失败才改用内置舞台。
 src/video_director.md: 逐步指导导演选题、取证、试戏、艺术定调、分镜和复核。由 video_editor 编译进提示词。
 src/macos_video_figure.h: 用关节姿态和步态绘制原生线描人物。macos_video_studio.m 传入脚底坐标与动作。
 src/video_editor.rs: 提取正文，指导分镜，校验引用、数值和素材。早报按条目绑定图片和片尾。
@@ -45,18 +45,19 @@ src/video_studio.rs: macOS 原生渲染最多并行编码三镜。按绘制代�
 src/macos_video_canvas.h: 计算标题与图片边界、取景和纸色渐变。提供 sRGB 绘图和字色校正。
 src/macos_video_layers.h: SipStudioPlate 的图层绘制。向量图避让文字。插图和媒体使用画布边界。
 src/macos_video_studio.m: `sip_studio_clip` 编排标题和双语时间窗。跨画幅时保护原图。合成图层后编码 H.264。单独绘制封面。
-src/video_custom.rs: `design_stage` 生成自由舞台。StagePreview 补采疑点并复检修订稿。失败时保留可用原稿。
-src/video_stage_audit.rs: 比对逐镜文字、原文与分镜。检查日期和计量标注。仅返回多帧印证的镜号。
+src/video_custom.rs: `design_stage` 生成自由舞台。StagePreview 在原稿合并补画镜号。复检全片各镜和故障时刻。
+src/video_stage_audit.rs: 记录失败采样序号。比对可见文字与分镜。核实多帧重复的日期和计量疑点。
 src/video_captions.rs: 按起音配对完整语句。旧稿按唯一原话或唯一问句定位译文。两种渲染器与 SRT 共用切点。
-src/video_stage_runtime.rs: 统一色板和底部安全线。注入 `SipStage` 动效、图表和字幕。筛选本地插图。
+src/video_stage_runtime.rs: 注入 `SipStage` 动效、图表、取景和字幕。补画层记录镜号。字幕使用原始时钟。
+src/video_stage_seek.js: 只在录制出错时试绘同镜前后时刻。两侧都成功才在一帧内重采样。
 src/video_stage_media.js: 对要求全图的本地图片校正取景和推近边界。其他镜头恢复原样。
 src/video_stage_clock.js: `SipStage.shot(t)` 按绝对时间定位分镜。按原词及出现次序查询起音。
 src/video_storyboard.js: 用分镜和本地插图补画指定镜头。其余镜头保持原时间轴。无可用舞台时绘制全片。
 src/video_caption_hud.js: 自由舞台按时间窗绘制字幕和进度。译文退场时保留主字幕基线。
-src/video_stage_audit.js: 在预检窗口读取可见图文。跟踪画布文字，忽略运行时字幕和隐藏图层。
-src/video_webkit.rs: 自由舞台按硬件和脚本选择窗口数。Canvas 在同一窗口连续绘制。FFmpeg 补静音，保留片尾停顿。
+src/video_stage_audit.js: 预检逐镜读取可见图文。分别记录无法绘制的采样和排版问题。排除运行时字幕。
+src/video_webkit.rs: 多窗口录制与 FFmpeg 封装。Canvas 单窗口绘制。按实际写入帧统计重采样。传回脚本故障时刻。
 src/video_frame_pipe.rs: 后台按序写入 FFmpeg。跨窗口逐字节比对首尾帧与整秒帧。核对总帧数。
-src/macos_video_render.m: WKWebView 预检和录制等待换镜图片解码。主队列截图，后台队列回传 RGBA 帧。
+src/macos_video_render.m: WKWebView 等待换镜图片解码。回传实际故障帧号。后台提交 RGBA 帧与重采样标记。
 src/video_delivery.rs: `inspect` 解码成片，抽查镜头中点和音轨峰值。`deliver` 将单片 DESIGN.md、script.md、封面、字幕、旁白、分镜、来源、文案和检查结果写入 `kit/`。
 src/pdf_export.rs: 暴露 `/export/pdf` 串行化生成 A4 PDF 与 `/export/annotated-pdf` 保存无损增量带批注 PDF 至下载文件夹。
 src/pdf_layout_model.rs: 按需下载与 SHA-256 校验 67MB `PP-DocLayoutV3-FP16-ONNX` 本地深度版面模型（`/pdf/layout-model/{status,ensure}`）。

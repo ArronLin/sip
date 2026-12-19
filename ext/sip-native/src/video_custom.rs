@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 原文、分镜、配音时序和修订意图。WebKit 提供可见文字。
  * [OUTPUT]: design_stage 生成、检查并修复可离线渲染的 HTML。
- * [POS]: StagePreview 在本机补采疑点并复检补画。精修和重绘保留作者意图。
+ * [POS]: StagePreview 复检补画和故障时刻。已通过的镜头保留作者画面。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
@@ -68,6 +68,61 @@ impl StagePreview<'_> {
         Ok(report)
     }
 
+    // 只能在完整原稿上合并补画镜号。避免多次补画叠加画布或丢失上次修复。
+    pub async fn repair_shots(
+        &self,
+        raw: &str,
+        failed: &[usize],
+        fault_time: Option<f64>,
+        compare_to: Option<&StageAudit>,
+    ) -> Result<Option<(String, StageAudit)>> {
+        let before = self.dir.join("stage_before_local.html");
+        let count = self.plan.scenes.len();
+        let Some((indices, prior)) = merge_repairs(raw, failed, count) else {
+            return Ok(None);
+        };
+        if indices.len() == count && compare_to.is_none() {
+            return Ok(None);
+        }
+        let draw = |original: &str, shots: &[usize]| {
+            crate::video_stage_runtime::illustrate(
+                original,
+                self.plan,
+                self.assets,
+                self.width,
+                self.height,
+                Some(shots),
+            )
+        };
+        let saved;
+        let original = if prior.is_empty() {
+            raw
+        } else {
+            let Ok(original) = std::fs::read_to_string(&before) else {
+                return Ok(None);
+            };
+            if draw(&original, &prior) != raw {
+                return Ok(None);
+            }
+            saved = original;
+            &saved
+        };
+        let candidate = draw(original, &indices);
+        let mut frames = ReviewFrames::stage(self.plan);
+        frames.times.extend(fault_time);
+        if let Some(checked) = self.check(&candidate, &frames, None).await?
+            && !checked.fatal
+            && compare_to.is_none_or(|original| original.accepts(&checked, false))
+        {
+            if prior.is_empty() {
+                std::fs::write(before, original).context("保留补画前舞台失败")?;
+            }
+            return Ok(Some((candidate, checked)));
+        }
+        self.save(raw)?;
+        Ok(None)
+    }
+
     // 只在新建任务的原稿存在疑点时补采。没有新增模型调用。
     pub async fn verify_shots(
         &self,
@@ -75,7 +130,7 @@ impl StagePreview<'_> {
         audit: &mut StageAudit,
         evidence: (&str, &str, &str),
     ) -> Result<Option<String>> {
-        if audit.fatal || audit.questions.is_empty() || raw.contains("sip-local-illustration") {
+        if audit.fatal || audit.questions.is_empty() {
             return Ok(None);
         }
         let samples = ReviewFrames {
@@ -106,24 +161,9 @@ impl StagePreview<'_> {
         };
         let (text, html, prompt) = evidence;
         let selected = audit.confirmed(&probes, self.plan, &format!("{text}\n{html}\n{prompt}"));
-        if selected.is_empty() {
-            return Ok(None);
-        }
-        let candidate = crate::video_stage_runtime::illustrate(
-            raw,
-            self.plan,
-            self.assets,
-            self.width,
-            self.height,
-            Some(&selected),
-        );
-        let frames = ReviewFrames::stage(self.plan);
-        let report = self.check(&candidate, &frames, None).await?;
-        if let Some(checked) = report
-            && audit.accepts(&checked, false)
+        if let Some((candidate, checked)) =
+            self.repair_shots(raw, &selected, None, Some(audit)).await?
         {
-            std::fs::write(self.dir.join("stage_before_local.html"), &*raw)
-                .context("保留补画前舞台失败")?;
             *raw = candidate;
             *audit = checked;
             let numbers = selected
@@ -133,10 +173,30 @@ impl StagePreview<'_> {
                 .join("、");
             Ok(Some(format!("已按分镜补画第 {numbers} 镜，请复核标注")))
         } else {
-            self.save(raw)?;
             Ok(None)
         }
     }
+}
+
+// data-shots 仅属于本机绘制层。旧稿没有镜号或整片已在用内置舞台时不再叠加。
+fn merge_repairs(raw: &str, failed: &[usize], count: usize) -> Option<(Vec<usize>, Vec<usize>)> {
+    if failed.is_empty() || failed.len() > count {
+        return None;
+    }
+    let prior: Vec<usize> = if raw.contains("sip-local-illustration") {
+        let (_, attrs) = raw.split_once(r#"<script id="sip-local-illustration" data-shots=""#)?;
+        serde_json::from_str(attrs.split_once('"')?.0).ok()?
+    } else {
+        Vec::new()
+    };
+    if failed.iter().any(|i| prior.contains(i)) {
+        return None;
+    }
+    let mut all = prior.clone();
+    all.extend_from_slice(failed);
+    all.sort_unstable();
+    all.dedup();
+    all.iter().all(|&i| i < count).then_some((all, prior))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,6 +419,21 @@ pub(super) async fn design_stage(
                     notes.extend(vision.into_iter().take(1));
                 }
             }
+            if audit.fatal
+                && let Some((repaired, checked)) = preview
+                    .repair_shots(&raw, &audit.failed, None, None)
+                    .await?
+            {
+                let ids = audit
+                    .failed
+                    .iter()
+                    .map(|i| (i + 1).to_string())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                notes.push(format!("已单独补画无法显示的第 {ids} 镜，请复核抽帧"));
+                raw = repaired;
+                audit = checked;
+            }
             if !audit.fatal {
                 if mode == "create"
                     && let Some(note) = preview
@@ -401,4 +476,31 @@ pub(super) async fn design_stage(
     preview.save(&raw)?;
     std::fs::write(work_dir.join("raw_stage.html"), raw).context("保存可精修的舞台原稿失败")?;
     Ok((!notes.is_empty()).then(|| notes.join("；")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_recovery_keeps_existing_corrections_and_never_stacks_fallbacks() {
+        let raw = crate::video_stage_runtime::illustrate(
+            "<body></body>",
+            &VideoDirectorPlan::default(),
+            &[],
+            1080,
+            1920,
+            Some(&[1, 2]),
+        );
+        assert_eq!(
+            merge_repairs(&raw, &[4, 0], 6),
+            Some((vec![0, 1, 2, 4], vec![1, 2]))
+        );
+        assert_eq!(merge_repairs("clean", &[2], 3), Some((vec![2], vec![])));
+        assert!(merge_repairs(&raw, &[1], 6).is_none());
+        assert!(merge_repairs(&raw, &[6], 6).is_none());
+        assert_eq!(merge_repairs("clean", &[0], 1), Some((vec![0], vec![])));
+        assert!(merge_repairs("sip-local-illustration", &[0], 3).is_none());
+        assert!(merge_repairs("clean", &[], 3).is_none());
+    }
 }

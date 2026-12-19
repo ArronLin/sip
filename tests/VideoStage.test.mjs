@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Node 内建测试器执行离线字幕、起音查询和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验取景、跳帧、字幕切点、动效与镜头衔接。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验取景、字幕、动效、切镜与孤立故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -16,6 +16,58 @@ function runtime(file) {
 function clock(cues) {
   return runInNewContext(runtime('video_stage_clock.js'))(cues)
 }
+
+test('脚本只坏一帧时，按原帧率和本镜边界重采样，不改正常帧', () => {
+  const wrap = runInNewContext('(' + runtime('video_stage_seek.js') + ')')
+  for (const fps of [24, 25, 30, 60]) {
+    const calls = [], t = 1.5
+    const sample = wrap(time => {
+      calls.push(time)
+      if (Math.abs(time-t) < .65/fps) throw Error('单帧故障')
+      return true
+    }, [{startSec:1, endSec:2}])
+    assert.equal(sample(t-1/fps, fps), false)
+    assert.deepEqual(calls, [t-1/fps])
+    assert.equal(sample(t, fps), true)
+    assert.ok(calls.at(-1) < t && calls.at(-1) > t-1/fps)
+    assert.ok(calls.every(time => time >= t-1/fps && time < t+1/fps))
+    assert.equal(sample(t+1/fps, fps), false)
+    assert.throws(() => sample(t), /单帧故障/)
+  }
+})
+
+test('不可跨镜借用画面，连续脚本故障保留原始错误', () => {
+  const wrap = runInNewContext('(' + runtime('video_stage_seek.js') + ')')
+  const cues = [{startSec:0,endSec:1}, {startSec:1,endSec:2}]
+  for (const time of [0, .999, 1, 1.999, 2]) {
+    const calls = []
+    const run = wrap(t => { calls.push(t); if(t===time) throw Error('切点') }, cues)
+    assert.throws(() => run(time, 24), /切点/)
+    assert.deepEqual(calls, [time])
+  }
+  const run = wrap(t => { if(t>=.5) throw Error(t===.5 ? '原始故障' : '持续异常') }, cues)
+  assert.throws(() => run(.5, 24), /原始故障/)
+})
+
+test('预检按采样序号返回脚本异常，普通布局问题不触发补画', () => {
+  const script = runInNewContext(runtime('video_stage_audit.js'), {
+    window:{ __sipVideoSeek(t){ if (t===3) throw Error('出错的镜头') } },
+    document:{
+      getElementById:()=>null,
+      body:{querySelectorAll:()=>[{
+        parentElement:null, childNodes:[{nodeType:3,nodeValue:'边界文字'}],
+        closest:()=>false, localName:'p',
+        getBoundingClientRect:()=>({left:50,top:400,width:500,height:80,right:550,bottom:480})
+      }]}
+    },
+    getComputedStyle:()=>({visibility:'visible',opacity:1,display:'block',fontSize:'36px'})
+  })
+  const result = JSON.parse(script({times:[1,3,5],width:400,height:720,safe:100}))
+  assert.equal(result.fatal, true)
+  assert.deepEqual(result.failed,[1])
+  assert.equal(result.labels.length,3)
+  assert.ok(result.issues.some(msg=>msg.includes('文字横向超出')))
+})
 
 test('完整取景只保护本镜绑定的图片，复用同一节点做特写时恢复原样', () => {
   const original='file:///job/assets/cover.png'

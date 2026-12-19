@@ -1,6 +1,6 @@
 /**
  * [INPUT]: macOS AppKit (NSWindow, NSImage, NSBitmapImageRep), WebKit (WKWebView, WKSnapshotConfiguration, WKNavigationDelegate), CoreGraphics (sRGB + High interpolation), Foundation (NSProcessInfo App Nap guard)
- * [OUTPUT]: 等候换镜素材后按帧序号回传 RGBA。首尾与整秒帧供跨窗口校验。
+ * [OUTPUT]: 等候换镜素材后回传 RGBA 和重采样标记。异常携带实际帧号。
  * [POS]: 主队列只驱动 WebKit。后台队列光栅化，Rust 按顺序编码。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -33,6 +33,7 @@ static void sip_stage_eval(WKWebView *view, NSString *expression, BOOL frame, vo
 typedef int (*SipVideoFrameCallback)(
     int frame_index,
     int total_frames,
+    int adjusted,
     const unsigned char *rgba_bytes,
     size_t byte_len,
     void *user_data
@@ -293,31 +294,30 @@ typedef int (*SipVideoFrameCallback)(
 
     int idx = self.currentFrame;
     uint64_t gen = self.captureGeneration;
-    double t = (double)idx / (double)self.fps;
-    if (t > self.durationSec) t = self.durationSec;
-
     // 所有窗口按同样的顺序推进画布，只有截图分工。避免路径和字形缓存出现帧间差异。
     int from = idx;
     while (from > 0 && (from - 1) % self.lanes != self.lane && (from - 1) % self.fps != 0) from--;
     NSString *js = [NSString stringWithFormat:
         @"(function(){window.__sipLastSeekError='';"
          "if(window.__sipStageMissingSeek || typeof window.__sipVideoSeek!=='function') return '缺少时间轴函数';"
-         "for(let f=%d;f<%d;f++)window.__sipVideoSeek(Number((f/%d).toFixed(6)));"
-         "window.__sipVideoSeek(%.6f);void document.body.offsetHeight;"
-         "return String(window.__sipLastSeekError||'').slice(0,160);})()", from, idx, self.fps, t];
+         "const fps=%d;let adjusted=false;for(let f=%d;f<=%d;f++){"
+         "adjusted=window.__sipVideoSeek(Number((f/fps).toFixed(6)),fps);"
+         "if(window.__sipLastSeekError)return 'SIP_SEEK/'+f+'/'+String(window.__sipLastSeekError).slice(0,160);}"
+         "void document.body.offsetHeight;return adjusted===true?'adjusted':'';})()", self.fps, from, idx];
 
     __weak typeof(self) weakSelf = self;
     sip_stage_eval(self.webView, js, YES, ^(id _Nullable _res, NSError * _Nullable _err) {
         __strong typeof(self) s2 = weakSelf;
         if (!s2 || s2.finishing || s2.finished || s2.recovering || !s2.webView || s2.captureGeneration != gen) return;
         // 转场中间帧的脚本错误不会出现在镜头抽帧中。
-        if (_err || ![_res isKindOfClass:[NSString class]] || [(NSString *)_res length] > 0) {
+        BOOL adjusted = [_res isEqual:@"adjusted"];
+        if (_err || ![_res isKindOfClass:[NSString class]] || (!adjusted && [(NSString *)_res length])) {
             if ([_err.domain isEqualToString:WKErrorDomain] && _err.code == WKErrorWebContentProcessTerminated) {
                 [s2 recoverWebViewWithReason:@"视频渲染内核进程异常终止"];
                 return;
             }
-            [s2 finishWithError:[NSString stringWithFormat:@"舞台脚本异常（%.3f 秒）：%@", t,
-                _err.localizedDescription ?: _res ?: @"无法定位镜头"]];
+            if ([_res isKindOfClass:[NSString class]] && [_res hasPrefix:@"SIP_SEEK/"]) [s2 finishWithError:_res];
+            else [s2 finishWithError:[NSString stringWithFormat:@"舞台脚本异常（%.3f 秒）：%@", (double)idx / s2.fps, _err.localizedDescription ?: _res ?: @"无法定位镜头"]];
             return;
         }
 
@@ -362,7 +362,7 @@ typedef int (*SipVideoFrameCallback)(
                         if (![s3 rasterizeImage:img intoRGBA:s3.rgbaBuf width:s3.width height:s3.height]) {
                             [s3 abortWithError:[NSString stringWithFormat:@"第 %d 帧像素光栅化失败", idx]];
                         } else if (s3.frameCb) {
-                            int cbStatus = s3.frameCb(idx, s3.totalFrames, s3.rgbaBuf, s3.rgbaBufLen, s3.userData);
+                            int cbStatus = s3.frameCb(idx, s3.totalFrames, adjusted, s3.rgbaBuf, s3.rgbaBufLen, s3.userData);
                             if (cbStatus != 0) {
                                 [s3 abortWithError:(cbStatus == 2 ? @"已取消视频生成" : @"视频编码管道写入失败")];
                             }

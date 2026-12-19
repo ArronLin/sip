@@ -1,10 +1,45 @@
 /**
  * [INPUT]: macos_video_render.m 提供逐帧回调。video_frame_pipe 排序并校验共享帧。
- * [OUTPUT]: audit_stage_html 校验舞台。render_stage_to_mp4 按全部视频帧封装成片。
+ * [OUTPUT]: 预检舞台。录制返回重采样帧数。SeekFailure 携带实际出错时刻。
  * [POS]: Canvas 逐帧连续绘制。确定性 DOM 动画跨窗口采样，画面不一致时单窗口重录。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicUsize;
+
+#[derive(Debug)]
+pub(super) struct SeekFailure {
+    pub time: f64,
+    message: String,
+}
+
+impl std::fmt::Display for SeekFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "舞台脚本异常（{:.3} 秒）：{}", self.time, self.message)
+    }
+}
+impl std::error::Error for SeekFailure {}
+
+#[cfg(target_os = "macos")]
+fn capture_error(message: String, fps: u32, total: i32) -> anyhow::Error {
+    if let Some((id, text)) = message
+        .strip_prefix("SIP_SEEK/")
+        .and_then(|s| s.split_once('/'))
+        && let Ok(frame) = id.parse::<i32>()
+        && (0..total).contains(&frame)
+        && fps > 0
+    {
+        // 用与 WebKit 相同的微秒精度定位切点，不依赖本地化报错文本。
+        return SeekFailure {
+            time: (f64::from(frame) * 1e6 / f64::from(fps)).round() / 1e6,
+            message: text.to_owned(),
+        }
+        .into();
+    }
+    anyhow::Error::msg(message)
+}
+
 #[cfg(target_os = "macos")]
 #[path = "video_frame_pipe.rs"]
 mod frame_pipe;
@@ -12,6 +47,7 @@ mod frame_pipe;
 type SipVideoFrameCallback = extern "C" fn(
     frame_index: std::ffi::c_int,
     total_frames: std::ffi::c_int,
+    adjusted: std::ffi::c_int,
     rgba_bytes: *const u8,
     byte_len: usize,
     user_data: *mut std::ffi::c_void,
@@ -120,6 +156,7 @@ pub(super) async fn audit_stage_html(
 #[cfg(target_os = "macos")]
 struct PipeCallbackCtx {
     frames: frame_pipe::FramePipe<ChildStdin>,
+    adjusted: AtomicUsize,
     cancel: Arc<AtomicBool>,
     job_id: String,
 }
@@ -128,6 +165,7 @@ struct PipeCallbackCtx {
 extern "C" fn video_frame_pipe_cb(
     frame_index: std::ffi::c_int,
     total_frames: std::ffi::c_int,
+    adjusted: std::ffi::c_int,
     rgba_bytes: *const u8,
     byte_len: usize,
     user_data: *mut std::ffi::c_void,
@@ -145,6 +183,9 @@ extern "C" fn video_frame_pipe_cb(
         Err(()) => return 1,
         Ok(false) => return 0,
         Ok(true) => {}
+    }
+    if adjusted != 0 {
+        ctx.adjusted.fetch_add(1, Ordering::Relaxed);
     }
     if frame_index == 0 || frame_index % 6 == 0 || frame_index + 1 == total_frames {
         let ratio = (frame_index + 1) as f64 / (total_frames.max(1) as f64);
@@ -258,7 +299,7 @@ pub(super) async fn render_stage_to_mp4(
     poster_time_sec: f64,
     job_id: String,
     cancel: Arc<AtomicBool>,
-) -> Result<()> {
+) -> Result<usize> {
     use std::ffi::{CStr, CString};
 
     let _guard = RENDER_LOCK.lock().await;
@@ -266,7 +307,7 @@ pub(super) async fn render_stage_to_mp4(
     let base_c = CString::new(base_dir.to_string_lossy().as_ref())?;
     let poster_c = CString::new(poster_path.to_string_lossy().as_ref())?;
     let expected = (duration_sec * f64::from(fps)).ceil() as i32;
-    let try_encode = move |use_vt: bool, lanes: i32| -> Result<()> {
+    let try_encode = move |use_vt: bool, lanes: i32| -> Result<usize> {
         if cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("已取消视频生成"));
         }
@@ -283,6 +324,7 @@ pub(super) async fn render_stage_to_mp4(
         let stdin = child.stdin.take().context("无法连接视频编码器")?;
         let ctx = PipeCallbackCtx {
             frames: frame_pipe::FramePipe::new(stdin, lanes, fps as i32),
+            adjusted: AtomicUsize::new(0),
             cancel: Arc::clone(&cancel),
             job_id: job_id.clone(),
         };
@@ -323,7 +365,7 @@ pub(super) async fn render_stage_to_mp4(
         // 先关闭写入端，再等待 FFmpeg 完成 MP4 封装。
         let rendered = ctx.frames.finish(expected).map(drop);
         let output = child.wait_with_output().context("等待 FFmpeg 结束失败")?;
-        rendered.map_err(anyhow::Error::msg)?;
+        rendered.map_err(|e| capture_error(e, fps, expected))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(anyhow!("FFmpeg 封装失败：{}", stderr.trim()));
@@ -332,7 +374,7 @@ pub(super) async fn render_stage_to_mp4(
             std::fs::metadata(&output_mp4)?.len() >= 1024,
             "生成的 MP4 文件异常为空"
         );
-        Ok(())
+        Ok(ctx.adjusted.into_inner())
     };
 
     tokio::task::spawn_blocking(move || {
@@ -344,7 +386,7 @@ pub(super) async fn render_stage_to_mp4(
             1
         };
         let mut error = match try_encode(true, lanes) {
-            Ok(()) => return Ok(()),
+            Ok(count) => return Ok(count),
             Err(e) => e,
         };
         let retryable = |e: &anyhow::Error| {
@@ -363,7 +405,7 @@ pub(super) async fn render_stage_to_mp4(
                 || msg.contains("内核进程"))
         {
             error = match try_encode(true, 1) {
-                Ok(()) => return Ok(()),
+                Ok(count) => return Ok(count),
                 Err(e) => e,
             };
         }
@@ -402,7 +444,7 @@ pub(super) async fn render_stage_to_mp4(
     _poster_time_sec: f64,
     _job_id: String,
     _cancel: Arc<AtomicBool>,
-) -> Result<()> {
+) -> Result<usize> {
     Err(anyhow!("当前平台暂不支持原生离屏视频渲染"))
 }
 
@@ -410,6 +452,25 @@ pub(super) async fn render_stage_to_mp4(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn seek_error_tracks_the_failed_frame_even_when_workers_skip_ahead() {
+        let error = capture_error("SIP_SEEK/10/path/to/shot".into(), 24, 48);
+        assert_eq!(error.downcast_ref::<SeekFailure>().unwrap().time, 0.416667);
+        assert!(error.to_string().ends_with("path/to/shot"));
+        for msg in [
+            "SIP_SEEK/-1/e",
+            "SIP_SEEK/48/e",
+            "SIP_SEEK/e",
+            "已取消视频生成",
+        ] {
+            assert!(
+                capture_error(msg.into(), 24, 48)
+                    .downcast_ref::<SeekFailure>()
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn clock_driven_stages_keep_one_window() {
