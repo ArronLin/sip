@@ -143,6 +143,7 @@ SIP_DATA_DIR="$(mktemp -d)" SUBCAST_DATA_DIR="$(mktemp -d)" nsh test tests/Updat
 
 全平台发布时，在原发版命令前设置 `SIP_WAIT_FOR_DESKTOP=1`。
 GitHub 公开正式版后触发 Windows 和 Linux 构建。Mac 更新清单立即可用。
+Windows 在同一提交上并行检查与打包。两项都通过后，上传任务复核 ZIP 和 SHA-256。
 同步脚本每 30 秒核对两端安装包与各自的 `.sha256`。
 文件齐全后再更新官网与 README。等待期间官网保留上一版下载。
 若出现新正式版或等待超过 75 分钟，脚本停止同步。
