@@ -1,13 +1,17 @@
 /**
- * [INPUT]: 自由舞台注入分镜时间窗、可选起音、时长和底部安全区。
- * [OUTPUT]: updateHud 逐帧绘制主副字幕和进度。译文退场时保持主字幕基线。
- * [POS]: video_stage_runtime.rs 嵌入离线舞台。仅在换句和字体加载后测量高度。
+ * [INPUT]: 自由舞台注入字幕时间窗、未配对的完整单句、起音和底部安全区。
+ * [OUTPUT]: updateHud 逐帧绘制双语字幕和进度。整句放得下时避免无依据的译文切换。
+ * [POS]: video_stage_runtime.rs 嵌入离线舞台。整句按镜缓存排版结果。加载字体后重测。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', {granularity:'word'}) : null;
 const emptyPart = { text: '', at: 0 };
 let previousPrimary, previousTranslation, tokens = [], needsMeasure = true;
-document.fonts?.addEventListener('loadingdone', () => { needsMeasure = true; });
+let sentenceFits = new WeakMap();
+document.fonts?.addEventListener('loadingdone', () => {
+  needsMeasure = true;
+  sentenceFits = new WeakMap();
+});
 
 function tokenizeSubtitle(text) {
   const words = [];
@@ -71,6 +75,26 @@ function renderKineticPrimary(el, part, end, ratio) {
   });
 }
 
+function translationAt(cue, ratio, primary, secondary) {
+  const part = pickPhrase(cue.translation, ratio).part;
+  if (!cue.wholeTranslation || !primary || !secondary || !(maxHeight > 0)) return part;
+  if (sentenceFits.has(cue)) return sentenceFits.get(cue) || part;
+  const pill = document.getElementById('sip-sub-pill');
+  if (!pill) return part;
+  // 同一次绘制内试排本镜的所有主字幕，再恢复当前帧。倒放、跳播必须得到相同结果。
+  previousTranslation = undefined;
+  secondary.textContent = cue.wholeTranslation;
+  secondary.style.display = 'block';
+  const lineHeight = parseFloat(getComputedStyle(secondary).lineHeight);
+  const fits = lineHeight > 0 && cue.parts.every(p => {
+    renderKineticPrimary(primary, p, 1, p.at);
+    return secondary.scrollHeight <= Math.ceil(2 * lineHeight) && pill.scrollHeight <= maxHeight;
+  });
+  const whole = fits ? { text: cue.wholeTranslation } : null;
+  sentenceFits.set(cue, whole);
+  return whole || part;
+}
+
 function updateHud(t) {
   const clamped = Math.max(0, Math.min(TOTAL, Number(t) || 0));
   const bar = document.getElementById('sip-progress-bar');
@@ -81,12 +105,13 @@ function updateHud(t) {
   if (!active) { hud.style.opacity = '0'; return; }
   const ratio = Math.min(1, (clamped - active.startSec) / Math.max(0.1, active.speech));
   const primary = pickPhrase(active.parts, ratio);
-  const translation = pickPhrase(active.translation, ratio).part;
+  const line = document.getElementById('sip-sub-primary');
+  const secondary = document.getElementById('sip-sub-secondary');
+  const translation = translationAt(active, ratio, line, secondary);
   if (!primary.part.text && !translation.text) { hud.style.opacity = '0'; return; }
-  renderKineticPrimary(document.getElementById('sip-sub-primary'), primary.part, primary.end, ratio);
+  renderKineticPrimary(line, primary.part, primary.end, ratio);
   if (previousTranslation !== translation) {
     previousTranslation = translation;
-    const secondary = document.getElementById('sip-sub-secondary');
     if (secondary) {
       secondary.textContent = translation.text;
       secondary.style.display = translation.text ? 'block' : 'none';

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Node 内建测试器执行离线字幕、起音查询、居中或斜切数字的单位避让和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、长译文合排、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -453,7 +453,7 @@ test('局部补画只接管所选镜头，按旁白起音绘制两种不同路�
   assert.deepEqual(inherited,[0,8])
 })
 
-function hud(cues) {
+function hud(cues, {maxHeight = 90, rows = () => 1, pillHeight, onFonts, measure} = {}) {
   const nodes = new Map()
   const element = () => ({
     childNodes: [], style: {}, scrollHeight: 150,
@@ -465,11 +465,15 @@ function hud(cues) {
     if (!nodes.has(id)) nodes.set(id, element())
     return nodes.get(id)
   }
+  const secondary = get('sip-sub-secondary')
+  Object.defineProperty(secondary, 'scrollHeight', {get: () => rows(secondary.textContent) * 25})
   Object.defineProperty(get('sip-sub-pill'), 'scrollHeight', {get: () =>
-    get('sip-sub-secondary').style.display === 'none' ? 100 : 150})
+    pillHeight ? pillHeight(get('sip-sub-primary').textContent, secondary.textContent) :
+      secondary.style.display === 'none' ? 100 : 150})
   const seek = runInNewContext(runtime('video_caption_hud.js') + '\nupdateHud', {
-    CUES: cues, TOTAL: cues.at(-1).endSec, SHOW_SUBS: true, maxHeight: 90,
-    document: {getElementById: get, createElement: element}
+    CUES: cues, TOTAL: cues.at(-1).endSec, SHOW_SUBS: true, maxHeight,
+    getComputedStyle(){measure?.();return {lineHeight:'25px'}},
+    document: {getElementById: get, createElement: element, fonts:{addEventListener:(k,fn) => onFonts?.(fn)}}
   })
   const line = get('sip-sub-primary')
   return t => {
@@ -485,6 +489,48 @@ function hud(cues) {
     }
   }
 }
+
+test('未配对的长译文放得下就保留整句。主字幕与实测起音照常切换。字体变化后再量', () => {
+  const full = 'A train needs more space to stop on wet rails.'
+  const cue = {startSec:0,endSec:8,speech:8,parts:[
+    {text:'遇到降雨',at:0},{text:'轨道湿滑',at:.6,marks:[.6,.65,.8,.85]}],
+    translation:[{text:'A train needs more',at:0},{text:'space to stop on wet rails.',at:.4}],
+    wholeTranslation:full}
+  let count=0, changed, lines=2
+  const seek=hud([cue], {maxHeight:180, rows:()=>lines, measure:()=>count++, onFonts:fn=>changed=fn})
+  const later=seek(6.5)
+  assert.equal(later.translation,full)
+  assert.equal(later.text,'轨道湿滑')
+  assert.equal(later.scale,'scale(1)')
+  assert.equal(seek(1).translation,full)
+  assert.equal(seek(1).text,'遇到降雨')
+  assert.deepEqual(seek(6.5),later)
+  assert.equal(count,1)
+  lines=3
+  changed()
+  assert.equal(seek(1).translation,cue.translation[0].text)
+  assert.equal(seek(4).translation,cue.translation[1].text)
+  assert.equal(count,2)
+  lines=1
+  changed()
+  assert.deepEqual(seek(6.5),later)
+})
+
+test('任一主字幕与整句合排超出安全区，整镜沿用分段，反向进入也一致', () => {
+  const wholeTranslation='The river widens once the snow melts.'
+  const cue={startSec:0,endSec:6,speech:6,parts:[{text:'雪融化',at:0},{text:'河道渐渐变宽',at:.5}],
+    translation:[{text:'The river widens',at:0},{text:'once the snow melts.',at:.33}],wholeTranslation}
+  for (const order of [[1,4],[4,1]]) {
+    const seek=hud([cue], {maxHeight:180,
+      pillHeight:(zh,en)=>zh==='河道渐渐变宽' && en===wholeTranslation?195:150})
+    for(const at of order) {
+      const view=seek(at)
+      assert.equal(view.translation,cue.translation[at===1?0:1].text)
+      assert.equal(view.text,cue.parts[at===1?0:1].text)
+      assert.equal(view.scale,'scale(1)')
+    }
+  }
+})
 
 test('问句退场时不把英文留给答句，主字幕保留译文占位，倒放恢复原基线', () => {
   const seek=hud([{startSec:0,endSec:8,speech:8,parts:[{text:'要吗？',at:0},{text:'要。',at:.5}],

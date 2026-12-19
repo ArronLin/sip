@@ -48,14 +48,14 @@ src/macos_video_layers.h: SipStudioPlate 的图层绘制。向量图避让文字
 src/macos_video_studio.m: `sip_studio_clip` 编排标题和双语时间窗。跨画幅时保护原图。合成图层后编码 H.264。单独绘制封面。
 src/video_custom.rs: `design_stage` 按 StageBrief 生成或重绘舞台。作品卡只用风格短名。StagePreview 在原稿合并补画镜号，复检各镜和故障时刻。
 src/video_stage_audit.rs: 记录失败采样序号。比对可见文字与分镜。核实多帧重复的日期和计量疑点。
-src/video_captions.rs: 按起音配对完整语句。长译文对齐双方的分句停顿。旧稿按唯一原话或唯一问句定位。两种渲染器与 SRT 共用切点。
+src/video_captions.rs: 按起音配对完整语句与分句停顿。旧稿按唯一原话或唯一问句定位。自由舞台和 SRT 共用译文配对判定。未配对单句保留整句和分段。
 src/video_stage_runtime.rs: 在作者脚本前注入 `SipStage` 轨迹与图表。只给可见字幕预留空间。补画层记录镜号。
 src/video_stage_seek.js: 只在录制出错时试绘同镜前后时刻。两侧都成功才在一帧内重采样。
 src/video_stage_media.js: 对要求全图的本地图片校正取景和推近边界。其他镜头恢复原样。
 src/video_stage_text.js: 本帧修正误填的裸数字宽度。将斜切的数字映射到单位坐标。左对齐或居中时按字形的共同高度避让。
 src/video_stage_clock.js: `shot` 定位当前镜。 `time` 查询任一镜原词起音。 `track` 用保形三次插值维持跨镜速度。
 src/video_storyboard.js: 用分镜和本地插图补画指定镜头。其余镜头保持原时间轴。无可用舞台时绘制全片。
-src/video_caption_hud.js: 自由舞台按时间窗绘制字幕和进度。译文退场时保留主字幕基线。
+src/video_caption_hud.js: 自由舞台逐帧绘制字幕和进度。未配对单句逐镜试排。译文不超两行且全镜合排不超高时显示整句。字体加载后重测。译文退场时保留主字幕基线。
 src/video_stage_audit.js: 预检逐镜读取可见图文。记录失败采样与排版问题。跨时刻复核实际字幕遮挡与离屏纹理灰底。全片至多读 12 次贴图缩略图。
 src/video_webkit.rs: 多窗口录制与 FFmpeg 封装。Canvas 单窗口绘制。按实际写入帧统计重采样。传回脚本故障时刻。
 src/video_frame_pipe.rs: 后台按序写入 FFmpeg。跨窗口逐字节比对首尾帧与整秒帧。核对总帧数。

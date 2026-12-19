@@ -1,7 +1,7 @@
 /**
  * [INPUT]: video_prompt 提供分镜、起音秒数和停顿长度。
- * [OUTPUT]: cue 按完整语句配对双语字幕。长译文优先跟随口播的分句起音。stage_cues 序列化离线字幕。
- * [POS]: 原生渲染、自由舞台和字幕文件共用断句。没有对齐结果时按字数估算。
+ * [OUTPUT]: cue 按起音配对双语字幕。stage_cues 另给无法配对的单句保留完整译文。
+ * [POS]: 自由舞台和字幕文件共用切点判定。原生绘制与窄屏回退仍使用分段。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::video_prompt::{VideoDirectorPlan, VideoScene, resolve_scene_pause_sec};
@@ -26,6 +26,18 @@ pub(crate) struct Cue {
     pub speech: f64,
     pub parts: Vec<Phrase>,
     pub translation: Vec<Phrase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    whole_translation: Option<String>,
+}
+
+impl Cue {
+    // 整组起音都匹配才按主字幕切分。按字数估出的时间点不冒充真实停顿。
+    pub fn translation_starts(&self) -> Option<Vec<usize>> {
+        self.translation
+            .iter()
+            .map(|line| self.parts.iter().position(|part| part.at == line.at))
+            .collect()
+    }
 }
 
 fn caption_phrases(text: &str, speech: f64, marks: &[f64]) -> Vec<Phrase> {
@@ -398,6 +410,7 @@ pub(crate) fn cue(scene: &VideoScene, voiced: bool, last: bool, bilingual: bool)
         speech,
         parts,
         translation,
+        whole_translation: None,
     }
 }
 
@@ -406,7 +419,20 @@ pub(crate) fn stage_cues(plan: &VideoDirectorPlan, voiced: bool, bilingual: bool
         .scenes
         .iter()
         .enumerate()
-        .map(|(i, s)| cue(s, voiced, i + 1 == plan.scenes.len(), bilingual))
+        .map(|(i, s)| {
+            let mut c = cue(s, voiced, i + 1 == plan.scenes.len(), bilingual);
+            let summary = s.subtitle_secondary.trim();
+            // SRT 对未配对的长译文保留整镜。单句可在舞台实测排版后沿用该窗口。
+            if c.translation.len() > 1
+                && c.translation_starts().is_none()
+                && translated_sentences(summary).len() == 1
+                && translated_sentences(&s.narration).len() == 1
+                && is_question(summary) == is_question(&s.narration)
+            {
+                c.whole_translation = Some(display(summary).to_owned());
+            }
+            c
+        })
         .collect();
     serde_json::to_string(&cues)
         .unwrap_or_else(|_| "[]".into())
@@ -521,6 +547,39 @@ mod tests {
         );
         assert!(paired_clauses(&scene.subtitle_secondary, &c.parts, 1.4).is_none());
         assert!(paired_clauses("Use 3,000 sensors on the sea surface.", &c.parts, 6.).is_none());
+    }
+
+    #[test]
+    fn stage_only_offers_whole_text_for_an_unpaired_single_translation() {
+        let source = "Trains require more space to stop when heavy rain reduces friction between the rails and the wheels.";
+        let mut plan = VideoDirectorPlan::default();
+        let shot = VideoScene {
+            narration: "雨水减小了车轮与铁轨之间的摩擦，列车的刹车距离就会增加。".into(),
+            subtitle_secondary: source.into(),
+            end_sec: 7.,
+            ..Default::default()
+        };
+        plan.scenes.push(shot);
+        let read = |plan: &VideoDirectorPlan, bilingual| -> Value {
+            serde_json::from_str(&stage_cues(plan, false, bilingual)).unwrap()
+        };
+        let c = read(&plan, true);
+        assert_eq!(c[0]["wholeTranslation"], source);
+        assert!(c[0]["translation"].as_array().unwrap().len() > 1);
+        assert!(read(&plan, false)[0].get("wholeTranslation").is_none());
+        // 换行指定的译稿与独立的句子不在屏幕上合并。
+        plan.scenes[0].subtitle_secondary = source.replace(" when", "\nwhen");
+        assert!(read(&plan, true)[0].get("wholeTranslation").is_none());
+        plan.scenes[0].subtitle_secondary = source.replace(" when", ". Heavy rain falls.");
+        assert!(read(&plan, true)[0].get("wholeTranslation").is_none());
+        // 逗号与主字幕停顿相符时，优先保留已有起音。
+        plan.scenes[0].subtitle_secondary = source.replace(" when", ", when");
+        let paired = read(&plan, true);
+        assert!(paired[0].get("wholeTranslation").is_none());
+        assert_eq!(
+            paired[0]["translation"][1]["at"],
+            paired[0]["parts"][1]["at"]
+        );
     }
 
     #[test]

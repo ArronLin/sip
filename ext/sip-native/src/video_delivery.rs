@@ -1,5 +1,5 @@
 /**
- * [INPUT]: video_gen 提供成片和分镜。video_captions 提供原文和双语字幕切点。
+ * [INPUT]: video_gen 提供成片和分镜。video_captions 提供字幕原文与整组译文的配对结果。
  * [OUTPUT]: deliver 导出单片 DESIGN.md、带时间的分镜脚本和发布材料，检查音视频流。
  * [POS]: 成片落盘后统一验收与交付，覆盖两种渲染器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -115,12 +115,7 @@ fn subtitles(plan: &VideoDirectorPlan, voiced: bool, bilingual: bool) -> String 
         // 双语按整句合并主字幕。同一问句的译文只出现一次。
         // 旧稿的长译文若没有对应主语句切点，保留原镜区间。
         if !cue.translation.is_empty() {
-            let mut indices = cue
-                .translation
-                .iter()
-                .filter_map(|line| cue.parts.iter().position(|part| part.at == line.at))
-                .collect::<Vec<_>>();
-            if indices.len() != cue.translation.len() {
+            let Some(mut indices) = cue.translation_starts() else {
                 append(
                     scene.start_sec,
                     scene.end_sec,
@@ -128,7 +123,7 @@ fn subtitles(plan: &VideoDirectorPlan, voiced: bool, bilingual: bool) -> String 
                     &scene.subtitle_secondary,
                 );
                 continue;
-            }
+            };
             indices.push(cue.parts.len());
             for (range, line) in indices.windows(2).zip(&cue.translation) {
                 let text = cue.parts[range[0]..range[1]]
