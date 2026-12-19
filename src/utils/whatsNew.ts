@@ -2,7 +2,7 @@
  * [INPUT]: depends on runningPackage and shellInfo from "nsh/updater", SIP_RELEASES_URL from "./updater"
  * [OUTPUT]: exports CHANGELOG_ITEMS, ChangelogEntry, RuntimeVersionInfo, PendingUpdateCache, UpdateNoticePayload, normalizeVersion, buildReleaseKey, parseReleaseNotes, findBundledChangelog, resolveCurrentRuntimeVersion, evaluatePostUpdateNotice, and buildCurrentVersionNotice
  * [POS]: Single source of truth for bundled release highlights and post-update What's New decision logic shared by appStore, UpdateWhatsNewCard, and SettingsAboutPanel
- * [PROTOCOL]: Update this header on change, then check ../GEMINI.md
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { runningPackage, shellInfo } from "nsh/updater";
 import { SIP_RELEASES_URL } from "./updater";
@@ -14,6 +14,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG_ITEMS: readonly ChangelogEntry[] = [
+  {
+    ver: "v0.4.1",
+    date: "2026-12-19",
+    notes: [
+      "连接乔木剪藏 1.20.0（需等待 Chrome 商店审核通过并更新扩展），把网页和划线送到 Sip。配对后，点 X 书签即可同步，随时可在扩展设置中关闭。",
+      "将文章和每日简报制作成讲解视频，编辑分镜、素材与字幕，导出早报音频。",
+      "在活动中心回看任务与 AI 作品，整理阅读记忆、笔记和标签。",
+      "切换简体中文、繁体中文、英语或日语，使用新版引导和阅读工具。",
+      "在设置中管理后台下载、退出安装和抢先体验更新。",
+    ],
+  },
   {
     ver: "v0.4.0",
     date: "2026-12-18",

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [INPUT]: depends on nsh 0.10+, gh CLI (logged in as joeseesun), python3, signing keys in ~/.config/sip-release-keys/, and macOS codesign / notarytool profile
 # [OUTPUT]: builds signed NSH OTA hot-update packages (.nshpkg) or full notarized macOS releases (.tar.gz + zstd binary diff patches + notarized DMG installer), writes signed latest.json + latest.json.sig, and publishes to GitHub Releases (joeseesun/sip)
-# [POS]: 按应用大小预留磁盘镜像空间，发布完整包或热更新。签名清单上传后同步官网与 README。
+# [POS]: 演练使用临时版本配置。按应用大小预留镜像空间。签名清单上传后同步官网与 README。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 set -euo pipefail
 
@@ -174,24 +174,27 @@ fi
 
 echo "==> 准备发布 [$MODE]：version=$NEW_VER build=$NEW_BUILD tag=$TAG beta=$BETA_CHANNEL (dry_run=$DRY_RUN)"
 
-if [[ "$DRY_RUN" == "0" ]]; then
-  if [[ "$MODE" == "app" && "$CUR_VER" == "$NEW_VER" && -n "$CUR_BUILD" ]]; then
+MANIFEST_ENTRY="$ROOT_DIR"
+if [[ "$DRY_RUN" == "1" ]]; then
+  MANIFEST_ENTRY="$(mktemp -d)"
+  trap 'rm -f "$MANIFEST_ENTRY/nsh.json"; rmdir "$MANIFEST_ENTRY"' EXIT
+fi
+if [[ "$MODE" == "app" && "$CUR_VER" == "$NEW_VER" && -n "$CUR_BUILD" ]]; then
     # Allow pre-bumped nsh.json when releasing exact version from a tagged commit
     NEW_BUILD="$CUR_BUILD"
-  fi
-  # Persist bumped version/build in nsh.json
-  python3 - "$NEW_VER" "$NEW_BUILD" <<'PY'
+fi
+# 演练时让清单工具读取目标版本，保留工作区版本。
+python3 - "$NEW_VER" "$NEW_BUILD" "$MANIFEST_ENTRY/nsh.json" <<'PY'
 import json, sys
 ver, build = sys.argv[1], int(sys.argv[2])
 with open("nsh.json", "r", encoding="utf-8") as f:
     data = json.load(f)
 data["version"] = ver
 data["build"] = build
-with open("nsh.json", "w", encoding="utf-8") as f:
+with open(sys.argv[3], "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2, ensure_ascii=False)
     f.write("\n")
 PY
-fi
 
 write_notes_arg() {
   local val="$1"
@@ -252,6 +255,7 @@ nsh publish \
   -o "$PKG_FILE"
 
 MANIFEST_ARGS=(
+  --entry "$MANIFEST_ENTRY"
   --package "$PKG_FILE"
   --key "$KEY_DIR/update.secret"
   --notes "$NOTES_FILE"
