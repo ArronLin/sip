@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on open/expect/test from "nsh/test" and App.tsx / tests/Subscriptions.tsx, PixelFriends scene data, Hacker Books 完整或示例快照、相对模块定位的 EPUB、resolveFontFamily
+ * [INPUT]: 中文界面断言指定 zh-CN。depends on open/expect/test from "nsh/test" and App.tsx / tests/Subscriptions.tsx, PixelFriends scene data, Hacker Books 完整或示例快照、相对模块定位的 EPUB、resolveFontFamily
  * [OUTPUT]: 检查侧栏和阅读设置中的选文工具位置。 验证启动直达阅读、四季指南翻页、快捷键、发现入口与弹层拦截、本机字体选择弹窗与搜索。full end-to-end headless verification of Sip (细品): WeChat channel sync, Tw93 RSS discovery/subscribe, SubCast companion panel underline tabs (字幕/导读/问答), Aa in-video bilingual overlay settings, 书架内发现与返回、draggable Splitters, zero-reload Fullscreen toggle, Knowledge Studio, MCP 安装指引、自动导入与 Cmd+K
  * [POS]: Automated regression suite run via `nsh test`
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -95,7 +95,7 @@ test("Sip (细品) E2E 1: Icon-Only Sidebar Chrome, WeChat Channel & Full-Page D
 });
 
 test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay, Draggable Splitters, Fullscreen, Knowledge Studio & Cmd+K", async () => {
-  using app = await open("./tests/Subscriptions.tsx");
+  using app = await open("./tests/Subscriptions.tsx", { locale: "zh-CN" });
   await app.setViewport(1380, 860);
 
   await app.waitFor("id:sidebar-all-subs");
@@ -284,7 +284,7 @@ test("Sip (细品) E2E 2: SubCast Underline Tabs, Aa In-Video Bilingual Overlay,
 });
 
 test("Sip (细品) E2E 3: Ebook Bookshelf (6 Starter Books), BookReader HUD/Inspector/Aa, Discover Books, Highlights Book Filter, Vocab AnkiConnect & Settings Books", async () => {
-  using app = await open("./App.tsx", { platform: "macos" });
+  using app = await open("./App.tsx", { platform: "macos", locale: "zh-CN" });
   await app.setViewport(1380, 860);
 
   // 1. Open Bookshelf from Sidebar and verify 6 bundled public-domain starter EPUBs + Finder Drop Zone + Split Import Menu
