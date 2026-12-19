@@ -1,7 +1,7 @@
 /**
- * [INPUT]: 读取导演的实拍焦点、推拉幅度和移动方向。
- * [OUTPUT]: 提供 sRGB 绘制、底片光照、可读字色和镜头取景函数。
- * [POS]: macos_video_studio.m 私有的无状态绘图工具。
+ * [INPUT]: 导演提供焦点与运镜方向。原生排版提供标题右边界。
+ * [OUTPUT]: 给出 sRGB 绘制、对比度、媒体边界与渐变底色。
+ * [POS]: macos_video_layers.h 复用取景和文字避让规则。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 #pragma once
@@ -65,6 +65,17 @@ static double direction(NSString *camera,BOOL vertical){
     if(vertical)return [camera isEqual:@"tiltUp"]?-1:[camera isEqual:@"tiltDown"]?1:0;
     return [camera isEqual:@"panLeft"]?-1:[camera isEqual:@"panRight"]?1:0;
 }
+// 横屏标题与图片共用一条边界。即使原图很宽，也要留出栏间距。
+static Box studioPhotoBox(double w,double h,double aspect,double edge,BOOL cover) {
+    const BOOL wide=w>h;
+    const double left=wide && edge>0?edge+.034*w:0;
+    const double right=left>0?.947*w:w;
+    const double maxW=left>0?right-left:w*(wide?.76:.88);
+    const double maxH=h*(wide?.64:.48);
+    const double bw=MIN(maxW,maxH*aspect), bh=bw/aspect;
+    const double cy=h*(wide?(cover?.54:.455):(cover?.56:.46));
+    return CGRectMake((left+right-bw)*.5,cy-bh*.5,bw,bh);
+}
 static void drawImage(Canvas c,CGImageRef img,Box box,NSDictionary *design,NSString *camera,double progress,BOOL fit){
     if(!img)return;
     double w=CGImageGetWidth(img),h=CGImageGetHeight(img);
@@ -73,12 +84,8 @@ static void drawImage(Canvas c,CGImageRef img,Box box,NSDictionary *design,NSStr
     double baseZoom=fit?1:fmin(2.5,fmax(1,num(design[@"zoom"])));
     double zoom=baseZoom;
     double roll=0,panX=0,panY=0;
-    if(fit){
-        if(![camera isEqual:@"still"]){
-            double move=[camera isEqual:@"pull"]?(1.0-t):t;
-            zoom=1.0+0.04*move;
-        }
-    }else{
+    // 插图随外框整体缩放，避免运动时切掉边缘文字。
+    if(!fit){
         if([camera isEqual:@"crashZoom"]){
             double snap=1-pow(1-clamp(progress/.30),3.4);
             zoom=baseZoom*(1+.36*snap+.04*progress);
@@ -110,7 +117,7 @@ static void drawImage(Canvas c,CGImageRef img,Box box,NSDictionary *design,NSStr
             zoom=baseZoom*(1+.10*move+.13*(fabs(dx)+fabs(dy)));
         }
     }
-    double scale=zoom*fmax(box.size.width/w,box.size.height/h);
+    double scale=zoom*(fit?fmin(box.size.width/w,box.size.height/h):fmax(box.size.width/w,box.size.height/h));
     double fx=design[@"focusX"]?clamp(num(design[@"focusX"])):.5;
     double fy=design[@"focusY"]?clamp(num(design[@"focusY"])):.5;
     double rx=fmax(0,w*scale-box.size.width),ry=fmax(0,h*scale-box.size.height);
@@ -129,6 +136,15 @@ static CGColorSpaceRef rgb(void){
     static dispatch_once_t once;
     dispatch_once(&once,^{space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);});
     return space;
+}
+// 标题区保留导演纸色，再向插图平滑过渡。标题字色按同一纸色校正。
+static void studioTitleWash(Canvas c,Ink bg,double edge,double width){
+    CGFloat r=(bg>>16)/255.,g=((bg>>8)&255)/255.,b=(bg&255)/255.;
+    CGFloat colors[]={r,g,b,.98,r,g,b,.91,r,g,b,0};
+    CGFloat stops[]={0,edge/width,fmin(1,edge/width+.24)};
+    CGGradientRef wash=CGGradientCreateWithColorComponents(rgb(),colors,stops,3);
+    CGContextDrawLinearGradient(c,wash,CGPointZero,CGPointMake(width,0),0);
+    CGGradientRelease(wash);
 }
 // 在主体背后打柔光。亮部沿光源自然衰减，标题和字幕保留高对比度。
 static void light(Canvas c,Ink k,double alpha,double x,double y,double dx,double dy,double radius){

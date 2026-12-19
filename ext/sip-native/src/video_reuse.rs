@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 旧任务的分镜、音轨、图片与交付目录。
+ * [INPUT]: 旧任务的分镜、音轨、图片与交付目录。video_alignment 按实际配音重算时间点。
  * [OUTPUT]: reuse 在独立任务中重排画幅、重摄、重绘或应用编辑稿。
  * [POS]: 检查引用素材、补录预览失败的配音。沿用原片语言、字幕开关与画幅。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -276,6 +276,7 @@ pub(super) async fn reuse(
                 problem.unwrap_or_else(|| "无法更新旁白".into())
             })?;
             duration = secs;
+            alignment::prepare(state, job_id, &audio, &mut loaded_plan.scenes, cancel).await;
             compute_scene_sub_beats(&mut loaded_plan.scenes);
             reused_audio = Some(
                 crate::video_audio::mix_narration_with_soundbed(
@@ -292,6 +293,9 @@ pub(super) async fn reuse(
             duration = assign_silent_timings(&mut loaded_plan.scenes);
             compute_scene_sub_beats(&mut loaded_plan.scenes);
         }
+    } else if let Some(audio) = &reused_audio {
+        alignment::prepare(state, job_id, audio, &mut loaded_plan.scenes, cancel).await;
+        compute_scene_sub_beats(&mut loaded_plan.scenes);
     }
     let ratio_static: &'static str = match spec.aspect_ratio.as_str() {
         "3:4" => "3:4",

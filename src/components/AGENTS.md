@@ -96,7 +96,7 @@ AiUserMessageBubble.tsx: 窄侧边栏 AI 问答统一用户气泡与全量短标
 AsrQuickPickerPill.tsx: 音视频问答无逐字稿时的单行状态胶囊与内联语音模型切换弹层（一键切换已装本机模型/已配云端语音或直达语音设置）。
 AiImageArtifactCard.tsx: AI 问答内联生图结果卡片（支持点击放大灯箱预览、卡片底部 5 档微缩线框一键换比例重画、Finder 定位、路径复制与延续构图比例一键转讲解视频），以及后台非阻塞生图进度条 `ImageGenProgressBar` 与失败重试卡 `ImageGenErrorCard`。
 SettingsImageGenCard.tsx: 对话生图与视觉图解引擎配置卡片（带彩色品牌图标，支持火山方舟 Seedream、自定义 OpenAI 兼容/即梦 API、本机 Codex CLI、Google Gemini、OpenAI、硅基流动，支持拉取远端生图模型与默认比例配置），挂载于 `SettingsAiPanel` 与 `SettingsAiScenarios`。
-SettingsVideoGenCard.tsx: 设置视频制作、创作自由度、画幅、主副语言、配音与模型。默认精品快制和 1080p。
+SettingsVideoGenCard.tsx: 设置制作模式、画幅、语言、配音与模型。未指定时采用自由定制和 1080p。
 AiVideoArtifactCard.tsx: 展示视频、分段耗时与发布包。回传单镜重做、应用分镜稿、换画幅、预览转高清、精修和风格重绘。
 VideoChoices.tsx: 视频设置和伴读栏共用下拉菜单，联动主语言与副字幕并防止重复。
 VideoGenPopover.tsx: 三类伴读栏共享视频配置与可改写的导演提示。按次授权联网检索与使用原文配图。支持首镜预览、取消和重试。

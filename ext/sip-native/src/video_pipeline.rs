@@ -1,98 +1,11 @@
 /**
- * [INPUT]: video_gen 提供任务和设置，分镜及素材模块提供内容。
- * [OUTPUT]: run_video_pipeline 返回已验收成片、配套文件及分阶段耗时。
- * [POS]: 编排创作、复用、渲染和验收。隐藏字幕时跳过翻译。记录预览待补录状态。
+ * [INPUT]: video_gen 提供任务和设置。video_alignment 在配音完成后提供起音时间。
+ * [OUTPUT]: 调用 video_output 导出和复检。返回成片、配套文件及分阶段耗时。
+ * [POS]: 新建默认走自由舞台。显式快制与预览走原生渲染。隐藏字幕时跳过翻译。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
-pub(super) fn apply_briefing_post_rules(
-    plan: &mut VideoDirectorPlan,
-    assets: &[VideoAssetMeta],
-    briefing_meta: Option<&Value>,
-) {
-    let Some(bm) = briefing_meta else {
-        return;
-    };
-    if let Some(tag) = bm["issueTag"].as_str().filter(|s| !s.trim().is_empty()) {
-        plan.issue_tag = Some(tag.trim().to_string());
-    }
-    let show_source_badge = bm["showSourceBadge"].as_bool().unwrap_or(true);
-    let ai_override_items: std::collections::HashSet<String> = bm["aiOverrideItemIds"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    crate::video_editor::enforce_briefing_asset_binding(
-        plan,
-        assets,
-        &ai_override_items,
-        show_source_badge,
-    );
-
-    // Deterministic brand outro scene injection when enabled by user
-    if bm["brandOutro"]["enabled"].as_bool() == Some(true) {
-        let host = bm["brandOutro"]["hostName"].as_str().unwrap_or("").trim();
-        let slogan = bm["brandOutro"]["slogan"].as_str().unwrap_or("").trim();
-        let show_colophon = bm["brandOutro"]["showSipColophon"].as_bool().unwrap_or(true);
-        let issue_tag = bm["issueTag"].as_str().unwrap_or("今日细品").trim();
-        let already_injected = plan
-            .scenes
-            .iter()
-            .any(|s| s.id == "brand_outro_scene");
-        if !already_injected && (!host.is_empty() || !slogan.is_empty() || show_colophon) {
-            let mut headline_parts = Vec::new();
-            if !host.is_empty() {
-                headline_parts.push(host.to_string());
-            } else {
-                headline_parts.push(issue_tag.to_string());
-            }
-            let headline = headline_parts.join(" · ");
-            let mut narration_parts = Vec::new();
-            if !host.is_empty() {
-                narration_parts.push(format!("我是{host}"));
-            }
-            if !slogan.is_empty() {
-                narration_parts.push(slogan.to_string());
-            } else {
-                narration_parts.push("明天继续陪你细品好内容。".to_string());
-            }
-            if show_colophon {
-                narration_parts.push("本期由 Sip 细品编排。".to_string());
-            }
-            let quote = if show_colophon {
-                format!(
-                    "{}{}",
-                    if slogan.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{slogan}\n")
-                    },
-                    format!("{issue_tag} · 由 Sip 细品编排")
-                )
-            } else {
-                slogan.to_string()
-            };
-            plan.scenes.push(VideoScene {
-                id: "brand_outro_scene".into(),
-                shot: "finale".into(),
-                headline,
-                narration: narration_parts.join("，").replace("。，", "。"),
-                subtitle_primary: if !slogan.is_empty() {
-                    slogan.to_string()
-                } else {
-                    format!("{issue_tag} · 下期见")
-                },
-                chapter_label: Some("下期见".into()),
-                quote_excerpt: quote,
-                pause_after: "hold".into(),
-                est_sec: 4.5,
-                sources: vec!["S".into()],
-                ..Default::default()
-            });
-        }
-    }
-}
+use crate::video_editor::apply_briefing_post_rules;
 
 pub(super) async fn run_video_pipeline(
     state: &SipState,
@@ -108,7 +21,6 @@ pub(super) async fn run_video_pipeline(
         cursor = Instant::now();
     };
     let mut notes = Vec::<String>::new();
-    let preview = payload["productionMode"] == "preview";
 
     let sub =
         settings::load_effective(&state.subcast).unwrap_or_else(|_| settings::defaults_json());
@@ -140,45 +52,35 @@ pub(super) async fn run_video_pipeline(
             .filter(|v| !v.is_empty())
             .or_else(|| sub[key].as_str().filter(|v| !v.is_empty()))
     };
+    let enabled = |field: &str, key: &str| {
+        payload[field]
+            .as_bool()
+            .or_else(|| sub[key].as_bool())
+            .unwrap_or(true)
+    };
+    let number = |field: &str, key: &str| payload[field].as_u64().or_else(|| sub[key].as_u64());
+    let production = option("productionMode", "videoProductionMode");
+    let preview = production == Some("preview");
     let aspect_ratio_raw = option("aspectRatio", "videoAspectRatio").unwrap_or("9:16");
     let quality = option("quality", "videoQuality").unwrap_or("1080p");
     let (width, height, aspect_ratio) = map_video_dimensions(aspect_ratio_raw, quality);
 
-    let fps = payload["fps"]
-        .as_u64()
-        .or_else(|| sub["videoFps"].as_u64())
-        .unwrap_or(24)
-        .clamp(15, 30) as u32;
+    let fps = number("fps", "videoFps").unwrap_or(24).clamp(15, 30) as u32;
     let (width, height, fps) = if preview {
         let (w, h, _) = map_video_dimensions(aspect_ratio, "1080p");
         (w / 2, h / 2, 15)
     } else {
         (width, height, fps)
     };
-    let raw_target_secs = payload["durationSec"]
-        .as_u64()
-        .or_else(|| sub["videoDurationSec"].as_u64())
-        .unwrap_or(0);
+    let raw_target_secs = number("durationSec", "videoDurationSec").unwrap_or(0);
     let target_secs = if raw_target_secs == 0 {
         0
-    } else if is_briefing {
-        raw_target_secs.clamp(20, 240) as u32
     } else {
-        raw_target_secs.clamp(20, 120) as u32
+        raw_target_secs.clamp(20, if is_briefing { 240 } else { 120 }) as u32
     };
-    let enable_tts = payload["enableTts"]
-        .as_bool()
-        .or_else(|| sub["videoEnableTts"].as_bool())
-        .unwrap_or(true);
-    let show_subtitles = payload["showSubtitles"]
-        .as_bool()
-        .or_else(|| sub["videoShowSubtitles"].as_bool())
-        .unwrap_or(true);
-    let bilingual = show_subtitles
-        && payload["bilingualSubtitles"]
-            .as_bool()
-            .or_else(|| sub["videoBilingualSubtitles"].as_bool())
-            .unwrap_or(true);
+    let enable_tts = enabled("enableTts", "videoEnableTts");
+    let show_subtitles = enabled("showSubtitles", "videoShowSubtitles");
+    let bilingual = show_subtitles && enabled("bilingualSubtitles", "videoBilingualSubtitles");
     let secondary_lang = option("secondaryLang", "videoSecondaryLang").unwrap_or("English");
     let secondary_lang = crate::video_editor::language(secondary_lang);
     let secondary_lang = if secondary_lang == primary {
@@ -191,16 +93,8 @@ pub(super) async fn run_video_pipeline(
         secondary_lang
     };
     let creative_hint = option("creativeHint", "videoCreativeStyle").unwrap_or("auto");
-    let enable_key_art = !preview
-        && payload["enableKeyArt"]
-            .as_bool()
-            .or_else(|| sub["videoEnableKeyArt"].as_bool())
-            .unwrap_or(true);
-    let enable_vlm_critique = !preview
-        && payload["enableVlmCritique"]
-            .as_bool()
-            .or_else(|| sub["videoEnableVlmCritique"].as_bool())
-            .unwrap_or(true);
+    let enable_key_art = !preview && enabled("enableKeyArt", "videoEnableKeyArt");
+    let enable_vlm_critique = !preview && enabled("enableVlmCritique", "videoEnableVlmCritique");
     let mode = payload["mode"]
         .as_str()
         .unwrap_or("create")
@@ -255,7 +149,7 @@ pub(super) async fn run_video_pipeline(
     }
     let studio = cfg!(target_os = "macos")
         && (matches!(mode.as_str(), "reshoot" | "reframe" | "manuscript")
-            || (mode == "create" && payload["productionMode"] != "custom"));
+            || (mode == "create" && matches!(production, Some("studio" | "preview"))));
     let has_wenkai = !studio && prepare_local_font(&work_dir);
     let mut source_url = payload["sourceUrl"].as_str().unwrap_or("").to_owned();
     let mut languages = (primary.to_string(), secondary_lang.to_string());
@@ -387,10 +281,16 @@ pub(super) async fn run_video_pipeline(
 
         let mut plan: VideoDirectorPlan = if let Some(sections) = sections_opt {
             let p1_text = sections[0]["sourceText"].as_str().unwrap_or("").to_string();
-            let p1_label = sections[0]["label"].as_str().unwrap_or("开场与必精读").to_string();
+            let p1_label = sections[0]["label"]
+                .as_str()
+                .unwrap_or("开场与必精读")
+                .to_string();
             let p1_secs = sections[0]["durationSec"].as_u64().unwrap_or(100) as u32;
             let p2_text = sections[1]["sourceText"].as_str().unwrap_or("").to_string();
-            let p2_label = sections[1]["label"].as_str().unwrap_or("行业速览与收束").to_string();
+            let p2_label = sections[1]["label"]
+                .as_str()
+                .unwrap_or("行业速览与收束")
+                .to_string();
             let p2_secs = sections[1]["durationSec"].as_u64().unwrap_or(80) as u32;
 
             let p1_system = crate::video_editor::brief(
@@ -404,8 +304,16 @@ pub(super) async fn run_video_pipeline(
             );
             let p1_user = format!(
                 "{dir_guidance}\n\n【章节 1/2：{p1_label}】\n{}\n\n【本期标题】\n{}\n\n【本章节核心素材】\n{}\n\n【可用素材】\n{}\n\n请只负责本章节（开场钩子 + 必精读文章），输出纯 JSON 导演方案。",
-                if prompt.is_empty() { "请制作今日细品完整期刊上半场" } else { &prompt },
-                if title.is_empty() { "今日细品" } else { &title },
+                if prompt.is_empty() {
+                    "请制作今日细品完整期刊上半场"
+                } else {
+                    &prompt
+                },
+                if title.is_empty() {
+                    "今日细品"
+                } else {
+                    &title
+                },
                 p1_text,
                 assets_summary
             );
@@ -446,8 +354,7 @@ pub(super) async fn run_video_pipeline(
             });
             let p2_user = format!(
                 "{dir_guidance}\n\n【章节 2/2：{p2_label}】\n必须严格延续上半场统一的视觉系统：{style_lock}\n禁止重复开场寒暄，直接顺接上半场节奏进入速览并在结尾收束全期主题。\n\n【本章节核心素材】\n{}\n\n【可用素材】\n{}\n\n请输出纯 JSON 导演方案。",
-                p2_text,
-                assets_summary
+                p2_text, assets_summary
             );
             let raw2 = run_video_llm(
                 state,
@@ -635,7 +542,7 @@ pub(super) async fn run_video_pipeline(
                 ));
             }
             update_job(job_id, "tts", "正在并行合成配音和准备画面…", 0.30);
-            narrate(
+            let track = narrate(
                 state,
                 &work_dir,
                 &ffmpeg_bin,
@@ -645,7 +552,11 @@ pub(super) async fn run_video_pipeline(
                 tts_voice_override,
                 &cancel,
             )
-            .await
+            .await?;
+            if !preview && let Some(path) = &track.0 {
+                alignment::prepare(state, job_id, path, &mut plan.scenes, &cancel).await;
+            }
+            Ok(track)
         };
         let (art_note, sound, translations) =
             tokio::join!(art_future, sound_future, translation_future);
@@ -747,6 +658,7 @@ pub(super) async fn run_video_pipeline(
             prior_raw_html,
             &refine_instruction,
             &prompt,
+            (&source_text, &source_html),
             creative_hint,
             enable_vlm_critique,
             &cancel,
@@ -755,12 +667,14 @@ pub(super) async fn run_video_pipeline(
         .await?;
     }
     mark("stage");
-    if let Ok(plan_bytes) = serde_json::to_vec_pretty(&plan) {
-        let _ = std::fs::write(work_dir.join("director_plan.json"), plan_bytes);
-    }
-    if let Ok(assets_bytes) = serde_json::to_vec_pretty(&assets) {
-        let _ = std::fs::write(work_dir.join("assets.json"), assets_bytes);
-    }
+    std::fs::write(
+        work_dir.join("director_plan.json"),
+        serde_json::to_vec_pretty(&plan)?,
+    )?;
+    std::fs::write(
+        work_dir.join("assets.json"),
+        serde_json::to_vec_pretty(&assets)?,
+    )?;
     let spec_out = PersistedVideoSpec {
         aspect_ratio: aspect_ratio.to_string(),
         width,
@@ -786,162 +700,35 @@ pub(super) async fn run_video_pipeline(
     )
     .context("无法保存视频参数，请检查磁盘空间")?;
 
-    // 6. Offscreen WKWebView frame capture -> FFmpeg VideoToolbox hardware MP4
-    update_job(job_id, "rendering", "正在启动原生离屏渲染与硬件编码…", 0.50);
-    let mp4_path = work_dir.join("video.mp4");
-    let poster_path = work_dir.join("poster.jpg");
-    if studio {
-        #[cfg(target_os = "macos")]
-        {
-            let id = job_id.to_owned();
-            crate::video_studio::render(
-                &work_dir,
-                &ffmpeg_bin,
-                &plan,
-                &assets,
-                audio_path.as_deref(),
-                width,
-                height,
-                fps,
-                show_subtitles,
-                bilingual,
-                cancel.clone(),
-                move |p| update_job(&id, "rendering", "正在合成原生镜头…", 0.50 + 0.42 * p),
-            )
-            .await?;
-        }
-    } else {
-        let poster_time_sec = compute_hero_poster_time_sec(&plan, total_duration);
-        render_stage_to_mp4(
-            ffmpeg_bin.clone(),
-            stage_html_path.clone(),
-            work_dir.clone(),
-            poster_path.clone(),
-            audio_path.clone(),
-            mp4_path.clone(),
-            width,
-            height,
-            fps,
-            total_duration,
-            poster_time_sec,
-            job_id.to_string(),
-            Arc::clone(&cancel),
-        )
-        .await?;
-    }
-    mark("render");
-    update_job(
+    let output = output::VideoOutput {
         job_id,
-        "review",
-        "正在验收成片并整理字幕、来源和发布文案…",
-        0.94,
-    );
-    if cancel.load(Ordering::Relaxed) {
-        return Err(anyhow!("已取消视频生成"));
-    }
-    if let Some(msg) = warning.take() {
-        notes.push(msg);
-    }
-    let mut defects =
-        crate::video_delivery::inspect(&work_dir, &ffmpeg_bin, &plan, audio_path.is_some())?;
-    let sheet_path = work_dir.join("contact_sheet.jpg");
-    if studio
-        && enable_vlm_critique
+        work_dir: &work_dir,
+        ffmpeg: &ffmpeg_bin,
+        spec: &spec_out,
+        audio: audio_path.as_deref(),
+        assets: &assets,
+        studio,
+        cancel: &cancel,
+    };
+    notes.extend(warning.take());
+    output.render(&plan, &mut notes).await?;
+    mark("render");
+    let vision = enable_vlm_critique
         && resolved.provider.id != "deepseek"
-        && mode != "manuscript"
-        && mode != "reframe"
-    {
-        let concerns = critique_contact_sheet_with_vlm(
-            &resolved,
-            &sheet_path,
-            &plan,
-            width,
-            height,
-            height / 5,
-        )
-        .await;
-        for issue in concerns {
-            if let Some(idx) = issue
-                .split('#')
-                .nth(1)
-                .and_then(|v| {
-                    v.chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect::<String>()
-                        .parse::<usize>()
-                        .ok()
-                })
-                .filter(|&i| i > 0 && i <= plan.scenes.len())
-            {
-                defects.push(idx - 1);
-            } else {
-                notes.push(issue);
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if studio && !defects.is_empty() {
-        defects.sort_unstable();
-        defects.dedup();
-        update_job(job_id, "review", "正在修复有问题的镜头…", 0.96);
-        for &idx in &defects {
-            let s = &mut plan.scenes[idx];
-            s.art = Value::Null;
-            s.design = Value::Null;
-            s.shot = if s.image_refs.is_empty() {
-                s.design = json!({ "layout": "type" });
-                "opener"
-            } else {
-                "photo"
-            }
-            .into();
-        }
-        crate::video_studio::render(
-            &work_dir,
-            &ffmpeg_bin,
-            &plan,
-            &assets,
-            audio_path.as_deref(),
-            width,
-            height,
-            fps,
-            show_subtitles,
-            bilingual,
-            cancel.clone(),
-            |_| {},
+        && !matches!(mode.as_str(), "manuscript" | "reframe");
+    output
+        .review(
+            &mut plan,
+            vision.then_some(&resolved),
+            &source_url,
+            &mut notes,
         )
         .await?;
-        std::fs::write(
-            work_dir.join("director_plan.json"),
-            serde_json::to_vec_pretty(&plan)?,
-        )?;
-        notes.push(format!("已重新构图 {} 个镜头，请复核抽帧", defects.len()));
-        defects =
-            crate::video_delivery::inspect(&work_dir, &ffmpeg_bin, &plan, audio_path.is_some())?;
-    }
-    anyhow::ensure!(
-        defects.is_empty(),
-        "检测到空白画面，请重做对应分镜：{:?}",
-        defects.iter().map(|i| i + 1).collect::<Vec<_>>()
-    );
-    if cancel.load(Ordering::Relaxed) {
-        return Err(anyhow!("已取消视频生成"));
-    }
-    crate::video_delivery::deliver(
-        &work_dir,
-        &ffmpeg_bin,
-        &plan,
-        &assets,
-        &source_url,
-        audio_path.is_some(),
-        bilingual,
-        &mut notes,
-    )?;
     mark("review");
     if !notes.is_empty() {
         warning = Some(notes.join("；"));
     }
-    // Record style diversity history so next video picks a fresh structure
+    // 成片验收后记录本次构图，供下一条片选型。
     append_style_history(
         &root,
         VideoStyleRecord {
@@ -954,8 +741,8 @@ pub(super) async fn run_video_pipeline(
         },
     );
 
-    let mp4_str = mp4_path.to_string_lossy().into_owned();
-    let poster_str = poster_path.to_string_lossy().into_owned();
+    let mp4_str = work_dir.join("video.mp4").to_string_lossy().into_owned();
+    let poster_str = work_dir.join("poster.jpg").to_string_lossy().into_owned();
     let result = VideoJobResult {
         id: job_id.to_string(),
         title: plan.title.clone(),

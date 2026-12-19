@@ -1,11 +1,14 @@
 /**
- * [INPUT]: SipState 提供任务环境。video_pipeline 执行制片流程。
+ * [INPUT]: SipState 提供任务环境。video_pipeline 调用配音对齐、舞台预检与渲染。
  * [OUTPUT]: 向 router 提供启动、查询、取消、导出和定位接口。
  * [POS]: 按任务编号记录进度、预览路径、成片和阶段耗时。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 #[path = "video_review.rs"]
 mod review;
+#[path = "video_stage_audit.rs"]
+mod stage_audit;
+use stage_audit::StageAudit;
 #[path = "video_webkit.rs"]
 mod webkit;
 use webkit::*;
@@ -18,22 +21,27 @@ use assets::*;
 #[path = "video_speech_track.rs"]
 mod speech_track;
 use speech_track::*;
+#[path = "video_alignment.rs"]
+mod alignment;
 #[path = "video_custom.rs"]
 mod custom;
 use custom::*;
 #[path = "video_reuse.rs"]
 mod reuse;
 use reuse::*;
+#[path = "video_output.rs"]
+mod output;
 #[path = "video_pipeline.rs"]
 mod pipeline;
 use crate::font_assets;
 use crate::state::SipState;
 use crate::video_prompt::{
-    VideoAssetMeta, VideoDirectorPlan, VideoScene, VideoStyleRecord, build_director_guidance,
-    build_fallback_stage_html, build_stage_prompts, build_stage_refine_prompts,
-    build_stage_repair_prompts, build_stage_restyle_prompts, build_vlm_critique_prompt,
-    compute_hero_poster_time_sec, compute_scene_sub_beats, extract_html_document,
-    extract_json_object, resolve_scene_pause_sec, wrap_stage_html_with_runtime,
+    ReviewFrames, VideoAssetMeta, VideoDirectorPlan, VideoScene, VideoStyleRecord,
+    build_director_guidance, build_fallback_stage_html, build_stage_prompts,
+    build_stage_refine_prompts, build_stage_repair_prompts, build_stage_restyle_prompts,
+    build_vlm_critique_prompt, compute_hero_poster_time_sec, compute_scene_sub_beats,
+    extract_html_document, extract_json_object, resolve_scene_pause_sec,
+    wrap_stage_html_with_runtime,
 };
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
@@ -43,7 +51,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -438,7 +445,7 @@ pub(crate) fn apply_test_briefing_rules(
     assets: &[VideoAssetMeta],
     briefing_meta: Option<&Value>,
 ) {
-    pipeline::apply_briefing_post_rules(plan, assets, briefing_meta);
+    crate::video_editor::apply_briefing_post_rules(plan, assets, briefing_meta);
 }
 
 #[cfg(test)]

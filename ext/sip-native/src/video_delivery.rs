@@ -1,10 +1,10 @@
 /**
- * [INPUT]: video_gen 生成的成片、配音时序、来源和已审核的镜头。
+ * [INPUT]: video_gen 提供成片和分镜。video_captions 提供原文和双语字幕切点。
  * [OUTPUT]: deliver 导出单片 DESIGN.md、带时间的分镜脚本和发布材料，检查音视频流。
  * [POS]: 成片落盘后统一验收与交付，覆盖两种渲染器。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-use crate::video_prompt::{VideoAssetMeta, VideoDirectorPlan};
+use crate::video_prompt::{ReviewFrames, VideoAssetMeta, VideoDirectorPlan};
 use anyhow::{Result, ensure};
 use std::{fs, path::Path, process::Command};
 fn time(t: f64) -> String {
@@ -92,6 +92,78 @@ fn production_notes(plan: &VideoDirectorPlan) -> (String, String) {
     (design, board)
 }
 
+fn subtitles(plan: &VideoDirectorPlan, voiced: bool, bilingual: bool) -> String {
+    use std::fmt::Write;
+    let mut srt = String::new();
+    let mut number = 0;
+    for (i, scene) in plan.scenes.iter().enumerate() {
+        let cue = crate::video_captions::cue(scene, voiced, i + 1 == plan.scenes.len(), bilingual);
+        let mut append = |start: f64, end: f64, primary: &str, translation: &str| {
+            number += 1;
+            let _ = writeln!(
+                srt,
+                "{number}\n{} --> {}\n{}",
+                time(start),
+                time(end),
+                primary.trim()
+            );
+            if !translation.trim().is_empty() {
+                let _ = writeln!(srt, "{}", translation.trim());
+            }
+            srt.push('\n');
+        };
+        // 双语按整句合并主字幕。同一问句的译文只出现一次。
+        // 旧稿的长译文若没有对应主语句切点，保留原镜区间。
+        if !cue.translation.is_empty() {
+            let mut indices = cue
+                .translation
+                .iter()
+                .filter_map(|line| cue.parts.iter().position(|part| part.at == line.at))
+                .collect::<Vec<_>>();
+            if indices.len() != cue.translation.len() {
+                append(
+                    scene.start_sec,
+                    scene.end_sec,
+                    &scene.narration,
+                    &scene.subtitle_secondary,
+                );
+                continue;
+            }
+            indices.push(cue.parts.len());
+            for (range, line) in indices.windows(2).zip(&cue.translation) {
+                let text = cue.parts[range[0]..range[1]]
+                    .iter()
+                    .map(|p| p.original.as_str())
+                    .collect::<String>();
+                let end = cue
+                    .parts
+                    .get(range[1])
+                    .map_or(scene.end_sec, |p| scene.start_sec + p.at * cue.speech);
+                append(
+                    scene.start_sec + line.at * cue.speech,
+                    end,
+                    &text,
+                    &line.original,
+                );
+            }
+        } else {
+            for (j, part) in cue.parts.iter().enumerate() {
+                let end = cue
+                    .parts
+                    .get(j + 1)
+                    .map_or(scene.end_sec, |p| scene.start_sec + p.at * cue.speech);
+                append(
+                    scene.start_sec + part.at * cue.speech,
+                    end,
+                    &part.original,
+                    "",
+                );
+            }
+        }
+    }
+    srt
+}
+
 pub fn deliver(
     work: &Path,
     ffmpeg: &Path,
@@ -108,22 +180,10 @@ pub fn deliver(
     fs::write(kit.join("DESIGN.md"), design)?;
     fs::write(kit.join("script.md"), script)?;
     let video = work.join("video.mp4");
-    let mut srt = String::new();
+    let srt = subtitles(plan, has_audio, bilingual);
     let mut credits = format!("# {}\n\n[S] {source}\n\n", plan.title);
     let mut narration = String::new();
     for (i, s) in plan.scenes.iter().enumerate() {
-        srt.push_str(&format!(
-            "{}\n{} --> {}\n{}\n",
-            i + 1,
-            time(s.start_sec),
-            time(s.end_sec),
-            s.narration
-        ));
-        if bilingual && !s.subtitle_secondary.is_empty() {
-            srt.push_str(&s.subtitle_secondary);
-            srt.push('\n');
-        }
-        srt.push('\n');
         credits.push_str(&format!(
             "{}. {} · {} · {}\n\n",
             i + 1,
@@ -215,11 +275,10 @@ pub fn inspect(
     let cols = n.min(4);
     let rows = n.div_ceil(cols);
     let mut expr = String::new();
-    for (i, s) in plan.scenes.iter().enumerate() {
+    for (i, at) in ReviewFrames::encoded(plan).times.into_iter().enumerate() {
         if i > 0 {
             expr.push('+')
         }
-        let at = (s.start_sec + s.end_sec) / 2.;
         expr.push_str(&format!("eq(selected_n,{i})*gte(t,{at:.4})"));
     }
     let path = work.join("contact_sheet.jpg");
@@ -295,6 +354,46 @@ mod tests {
         assert!(design.contains("#abcdef") && design.contains("hand"));
         assert!(script.contains("00:00:01,250") && script.contains("看太阳。"));
     }
+    #[test]
+    fn srt_preserves_punctuation_and_respects_measured_starts() {
+        let mut plan = super::VideoDirectorPlan::default();
+        plan.scenes.push(crate::video_prompt::VideoScene {
+            narration: "先别急着说这是滤镜。火星的太阳落下时，周围真的会泛蓝。".into(),
+            spoken_at: vec![
+                0., 0.16, 0.32, 0.4, 0.48, 0.64, 0.72, 0.8, 0.96, 1.68, 1.76, 1.92, 2., 2.08, 2.24,
+                2.32, 2.48, 3.04, 3.2, 3.28, 3.36, 3.44, 3.52, 3.76,
+            ],
+            end_sec: 5.02,
+            subtitle_secondary: "A blue sunset.".into(),
+            ..Default::default()
+        });
+        let single = super::subtitles(&plan, true, false);
+        assert!(single.contains("00:00:01,680 --> 00:00:03,040\n火星的太阳落下时，"));
+        assert!(single.ends_with("00:00:05,020\n周围真的会泛蓝。\n\n"));
+        let dual = super::subtitles(&plan, true, true);
+        assert_eq!(dual.matches("-->").count(), 1);
+        assert!(dual.ends_with("周围真的会泛蓝。\nA blue sunset.\n\n"));
+    }
+
+    #[test]
+    fn srt_releases_translated_question_at_the_turn_in_narration() {
+        let mut plan = super::VideoDirectorPlan::default();
+        plan.scenes.push(crate::video_prompt::VideoScene {
+            narration: "可股票跌了，客户就不用软件了吗？这次对谈，找到了订单来了的创始人爱翔。"
+                .into(),
+            subtitle_primary: "估值跌了，客户还需要软件吗？".into(),
+            subtitle_secondary: "If valuations fall, do customers still need the software?".into(),
+            start_sec: 36.84,
+            end_sec: 44.88,
+            ..Default::default()
+        });
+        let srt = super::subtitles(&plan, false, true);
+        assert!(srt.contains("00:00:36,840 --> 00:00:40,515\n可股票跌了，客户就不用软件了吗？\nIf valuations fall, do customers still need the software?"));
+        assert!(srt.ends_with(
+            "00:00:40,515 --> 00:00:44,880\n这次对谈，找到了订单来了的创始人爱翔。\n\n"
+        ));
+    }
+
     #[test]
     fn srt_carry() {
         assert_eq!(super::time(59.9999), "00:01:00,000");

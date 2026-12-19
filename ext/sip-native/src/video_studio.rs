@@ -1,10 +1,10 @@
 /**
- * [INPUT]: video_captions 的断句、video_prompt 的定时分镜和本地素材、video_stage_runtime 的色板、macos_video_studio.m 与 FFmpeg。
+ * [INPUT]: video_captions 的双语时间窗、video_prompt 的定时分镜和本地素材、video_stage_runtime 的色板、macos_video_studio.m 与 FFmpeg。
  * [OUTPUT]: render 导出 preview.mp4、poster.jpg、video.mp4 和分镜耗时。
- * [POS]: video_gen 的原生渲染路径。按内容和精确帧数复用镜头，复用前后只合并一次音轨。
+ * [POS]: 原生分镜按完整取景意图、图层源码、字幕和帧数复用镜头。整片只混合一次音轨。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-use crate::video_captions::caption_phrases;
+use crate::video_captions::cue;
 use crate::video_prompt::{VideoAssetMeta, VideoDirectorPlan};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
@@ -194,6 +194,8 @@ fn mux(
     output: &Path,
     audio: Option<&Path>,
     preview: bool,
+    frames: usize,
+    fps: u32,
 ) -> Result<()> {
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
@@ -202,19 +204,12 @@ fn mux(
     }
     cmd.arg("-i").arg(input);
     if let Some(file) = audio {
-        cmd.arg("-i").arg(file).args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-af",
-            "apad",
-            "-shortest",
-        ]);
+        cmd.arg("-i")
+            .arg(file)
+            .args([
+                "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k", "-af",
+            ])
+            .arg(crate::video_audio::fit_audio(frames, fps));
     }
     let result = cmd
         .args(["-c:v", "copy", "-movflags", "+faststart"])
@@ -299,6 +294,7 @@ fn render_sync(
         Sha256::new()
             .chain_update(include_bytes!("macos_video_studio.m"))
             .chain_update(include_bytes!("macos_video_canvas.h"))
+            .chain_update(include_bytes!("macos_video_layers.h"))
             .chain_update(include_bytes!("macos_video_figure.h"))
             .finalize(),
     );
@@ -325,11 +321,6 @@ fn render_sync(
         );
         let frames = end - cursor;
         cursor = end;
-        let narration = if scene.narration.trim().is_empty() {
-            &scene.subtitle_primary
-        } else {
-            &scene.narration
-        };
         // 同一视频在后续分镜继续播放，镜头时长不变时可直接复用缓存。
         let mut media_start = 0.;
         if let Some(file) = media
@@ -345,27 +336,25 @@ fn render_sync(
         }
         let mut directed = scene.clone();
         directed.resolve_design(&plan.color_script);
+        let keep_whole = directed.keep_whole();
         let mut s = serde_json::to_value(directed)?;
         for key in ["startSec", "endSec", "beats"] {
             s.as_object_mut().unwrap().remove(key);
         }
-        let tail = if idx + 1 == plan.scenes.len() && audio.is_some() {
-            0.6
-        } else {
-            0.0
-        };
-        let pause = if audio.is_some() {
-            crate::video_prompt::resolve_scene_pause_sec(&scene.pause_after) + tail
-        } else {
-            0.0
-        };
+        let captions = cue(
+            scene,
+            audio.is_some(),
+            idx + 1 == plan.scenes.len(),
+            subtitles && bilingual,
+        );
+        let pause = (scene.end_sec - scene.start_sec - captions.speech).max(0.);
         let spec = json!({
             "version":renderer,"scene":s,"index":idx,"count":plan.scenes.len(),"frames":frames,
             "width":width,"height":height,"fps":fps,"pause":pause,
             "title":plan.title,"archetype":plan.archetype,"palette":palette.id,
             "colors":[palette.bg,palette.surface,palette.fg,palette.muted,palette.accent,palette.accent2],
-            "captions":if subtitles{caption_phrases(narration)}else{vec![]},
-            "translation":if subtitles && bilingual{&scene.subtitle_secondary}else{""},
+            "captions":if subtitles{captions.parts}else{vec![]},
+            "translations":captions.translation,"keepWhole":keep_whole,
             "digest":fingerprint,"caption":caption,"mediaStart":media_start,
             "issueTag":plan.issue_tag.as_deref().unwrap_or(""),
             "chapterLabel":scene.chapter_label.as_deref().unwrap_or(""),
@@ -415,7 +404,17 @@ fn render_sync(
                     }
                     if idx == 0 {
                         let preview = scratch.path().join("preview.mp4");
-                        if mux(&ffmpeg, &clip.path, &preview, audio.as_deref(), true).is_ok() {
+                        if mux(
+                            &ffmpeg,
+                            &clip.path,
+                            &preview,
+                            audio.as_deref(),
+                            true,
+                            clip.frames,
+                            fps,
+                        )
+                        .is_ok()
+                        {
                             let _ = fs::rename(preview, work.join("preview.mp4"));
                         }
                     }
@@ -430,7 +429,15 @@ fn render_sync(
     let input = scratch.path().join("playlist.txt");
     fs::write(&input, list)?;
     let output = scratch.path().join("final.mp4");
-    mux(&ffmpeg, &input, &output, audio.as_deref(), false)?;
+    mux(
+        &ffmpeg,
+        &input,
+        &output,
+        audio.as_deref(),
+        false,
+        cursor,
+        fps,
+    )?;
     ensure!(!cancel.load(Relaxed), "已取消视频生成");
     fs::rename(output, work.join("video.mp4")).context("保存视频失败")?;
     fs::write(
@@ -444,6 +451,88 @@ fn render_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "需在 macOS 上显式传入 SIP_STUDIO_FFMPEG"]
+    async fn keeps_portrait_edges_and_respects_deliberate_bleed() -> Result<()> {
+        let ffmpeg = PathBuf::from(std::env::var("SIP_STUDIO_FFMPEG")?);
+        let dir = tempfile::tempdir()?;
+        let work = dir.path().canonicalize()?.join("portrait");
+        fs::create_dir_all(work.join("assets"))?;
+        // 顶端红条、底端绿条。中间蓝色区域在横屏铺满时占据整幅。
+        let file = "assets/portrait.png";
+        image::RgbImage::from_fn(300, 480, |_, y| {
+            image::Rgb(match y {
+                0..=64 => [240, 20, 20],
+                415.. => [20, 235, 20],
+                _ => [30, 30, 235],
+            })
+        })
+        .save(work.join(file))?;
+        let assets = [VideoAssetMeta {
+            id: "p".into(),
+            rel_path: file.into(),
+            ..Default::default()
+        }];
+        let mut plan = VideoDirectorPlan::default();
+        for (i, layout) in ["quiet", "bleed"].into_iter().enumerate() {
+            plan.scenes.push(crate::video_prompt::VideoScene {
+                id: format!("shot{i}"),
+                shot: "photo".into(),
+                headline: "竖幅照片".into(),
+                design: json!({"layout":layout,"camera":"push"}),
+                image_refs: vec!["p".into()],
+                start_sec: i as f64,
+                end_sec: i as f64 + 1.,
+                ..Default::default()
+            });
+        }
+        render(
+            &work,
+            &ffmpeg,
+            &plan,
+            &assets,
+            None,
+            960,
+            540,
+            24,
+            false,
+            false,
+            Arc::default(),
+            |_| {},
+        )
+        .await?;
+        for (t, whole) in [("0.5", true), ("1.5", false)] {
+            let frame = Command::new(&ffmpeg)
+                .args(["-v", "error", "-ss", t, "-i"])
+                .arg(work.join("video.mp4"))
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .output()?;
+            assert!(frame.status.success());
+            assert_eq!(frame.stdout.len(), 960 * 540 * 3);
+            let pixels = frame.stdout.chunks_exact(3);
+            for channel in [0, 1] {
+                let count = pixels
+                    .clone()
+                    .filter(|v| v[channel] > 150 && v[1 - channel] < 80 && v[2] < 80)
+                    .count();
+                assert_eq!(
+                    count > 1200,
+                    whole,
+                    "t={t}, channel={channel}, count={count}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "需在 macOS 上显式传入 SIP_STUDIO_FFMPEG"]
     async fn caches_unchanged_shots_and_exports_preview() -> Result<()> {

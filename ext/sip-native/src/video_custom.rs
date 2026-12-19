@@ -1,10 +1,144 @@
 /**
- * [INPUT]: 导演方案、真实配音时序、可选的旧舞台和精修意图。
+ * [INPUT]: 原文、分镜、配音时序和修订意图。WebKit 提供可见文字。
  * [OUTPUT]: design_stage 生成、检查并修复可离线渲染的 HTML。
- * [POS]: 保留自由编排路径，原生快速模式跳过第二轮代码生成。
+ * [POS]: StagePreview 在本机补采疑点并复检补画。精修和重绘保留作者意图。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
+
+pub(super) struct StagePreview<'a> {
+    pub plan: &'a VideoDirectorPlan,
+    pub assets: &'a [VideoAssetMeta],
+    pub dir: &'a Path,
+    pub path: &'a Path,
+    pub width: u32,
+    pub height: u32,
+    pub duration: f64,
+    pub subtitles: bool,
+    pub bilingual: bool,
+    pub font: bool,
+    pub voiced: bool,
+    pub cancel: &'a AtomicBool,
+}
+
+impl StagePreview<'_> {
+    fn safe(&self) -> u32 {
+        crate::video_stage_runtime::bottom_safe_px(self.width, self.height, self.bilingual)
+    }
+
+    pub fn save(&self, raw: &str) -> Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("已取消视频生成"));
+        }
+        let html = wrap_stage_html_with_runtime(
+            raw,
+            self.plan,
+            self.assets,
+            self.width,
+            self.height,
+            self.duration,
+            self.subtitles,
+            self.bilingual,
+            self.font,
+            self.voiced,
+        );
+        std::fs::write(self.path, html).context("写入视频舞台 HTML 失败")
+    }
+
+    pub async fn check(
+        &self,
+        raw: &str,
+        frames: &ReviewFrames,
+        sheet: Option<PathBuf>,
+    ) -> Result<Option<StageAudit>> {
+        self.save(raw)?;
+        let mut report = audit_stage_html(
+            self.path.to_owned(),
+            self.dir.to_owned(),
+            self.width,
+            self.height,
+            frames,
+            self.safe(),
+            sheet,
+        )
+        .await;
+        if let Some(audit) = &mut report {
+            audit.compare(self.plan);
+        }
+        Ok(report)
+    }
+
+    // 只在新建任务的原稿存在疑点时补采。没有新增模型调用。
+    pub async fn verify_shots(
+        &self,
+        raw: &mut String,
+        audit: &mut StageAudit,
+        evidence: (&str, &str, &str),
+    ) -> Result<Option<String>> {
+        if audit.fatal || audit.questions.is_empty() || raw.contains("sip-local-illustration") {
+            return Ok(None);
+        }
+        let samples = ReviewFrames {
+            times: self
+                .plan
+                .scenes
+                .iter()
+                .flat_map(|s| {
+                    [0.30, 0.87].map(|phase| s.start_sec + (s.end_sec - s.start_sec) * phase)
+                })
+                .collect(),
+            indices: vec![],
+        };
+        // 上一版修订可能被否决。重新写入已选定的原稿。
+        self.save(raw)?;
+        let Some(probes) = audit_stage_html(
+            self.path.to_owned(),
+            self.dir.to_owned(),
+            self.width,
+            self.height,
+            &samples,
+            self.safe(),
+            None,
+        )
+        .await
+        else {
+            return Ok(None);
+        };
+        let (text, html, prompt) = evidence;
+        let selected = audit.confirmed(&probes, self.plan, &format!("{text}\n{html}\n{prompt}"));
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        let candidate = crate::video_stage_runtime::illustrate(
+            raw,
+            self.plan,
+            self.assets,
+            self.width,
+            self.height,
+            Some(&selected),
+        );
+        let frames = ReviewFrames::stage(self.plan);
+        let report = self.check(&candidate, &frames, None).await?;
+        if let Some(checked) = report
+            && audit.accepts(&checked, false)
+        {
+            std::fs::write(self.dir.join("stage_before_local.html"), &*raw)
+                .context("保留补画前舞台失败")?;
+            *raw = candidate;
+            *audit = checked;
+            let numbers = selected
+                .iter()
+                .map(|i| (i + 1).to_string())
+                .collect::<Vec<_>>()
+                .join("、");
+            Ok(Some(format!("已按分镜补画第 {numbers} 镜，请复核标注")))
+        } else {
+            self.save(raw)?;
+            Ok(None)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn design_stage(
     state: &SipState,
@@ -26,18 +160,14 @@ pub(super) async fn design_stage(
     prior_raw_html: Option<String>,
     refine_instruction: &str,
     prompt: &str,
+    source: (&str, &str),
     creative_hint: &str,
     enable_vlm_critique: bool,
     cancel: &Arc<AtomicBool>,
-    mut warning: Option<String>,
+    warning: Option<String>,
 ) -> Result<Option<String>> {
     // 5. Pass 2: Generate / Restyle / Refine bespoke HTML/SVG interactive motion stage
-    let is_portrait = height > width;
-    let bottom_safe_px = if is_portrait {
-        (height as f64 * (if bilingual { 0.21 } else { 0.16 })) as u32
-    } else {
-        (height as f64 * (if bilingual { 0.19 } else { 0.14 })) as u32
-    };
+    let bottom_safe_px = crate::video_stage_runtime::bottom_safe_px(width, height, bilingual);
 
     let (stage_system, stage_user, stage_label) = if mode == "refine" {
         if let Some(ref existing) = prior_raw_html {
@@ -130,7 +260,7 @@ pub(super) async fn design_stage(
     } else {
         stage_user
     };
-    let stage_raw = match run_video_llm(
+    let stage_raw = run_video_llm(
         state,
         &resolved,
         job_id,
@@ -144,134 +274,131 @@ pub(super) async fn design_stage(
         false,
         &cancel,
     )
-    .await
-    {
-        Ok(raw) => raw,
+    .await;
+
+    let mut notes: Vec<_> = warning.into_iter().collect();
+    let proposed = match stage_raw {
+        Ok(raw) => extract_html_document(&raw),
         Err(e) if !cancel.load(Ordering::Relaxed) => {
-            let note = format!("定制舞台超时/中断，已自动切用内置高清动态模板完成渲染（{e}）");
-            warning = Some(match warning {
-                Some(prev) => format!("{prev}；{note}"),
-                None => note,
-            });
-            String::new()
+            notes.push(format!("定制舞台生成中断（{e}）"));
+            None
         }
         Err(e) => return Err(e),
     };
-
-    let mut raw_html = extract_html_document(&stage_raw)
-        .or(prior_raw_html)
-        .unwrap_or_else(|| build_fallback_stage_html(&plan, &assets, width, height));
-    let mut final_html = wrap_stage_html_with_runtime(
-        &raw_html,
-        &plan,
+    let preview = StagePreview {
+        plan,
+        assets,
+        dir: work_dir,
+        path: stage_html_path,
         width,
         height,
-        total_duration,
-        show_subtitles,
+        duration: total_duration,
+        subtitles: show_subtitles,
         bilingual,
-        has_wenkai,
-        has_audio,
-    );
-
-    std::fs::write(&stage_html_path, final_html.as_bytes()).context("写入视频舞台 HTML 失败")?;
-
-    // 5.5. Preflight WebKit DOM audit + 3x3 Contact Sheet VLM visual critique + self-healing pass
-    if !stage_raw.is_empty() && !cancel.load(Ordering::Relaxed) {
-        let sample_times: Vec<f64> = plan
-            .scenes
-            .iter()
-            .map(|s| {
-                if s.end_sec > s.start_sec + 0.3 {
-                    s.start_sec + (s.end_sec - s.start_sec) * 0.52
-                } else {
-                    s.start_sec
-                }
-            })
-            .collect();
-        let contact_sheet_path = if enable_vlm_critique {
-            Some(work_dir.join("contact_sheet.jpg"))
-        } else {
-            None
-        };
-        let mut issues = audit_stage_html(
-            stage_html_path.to_path_buf(),
-            work_dir.to_path_buf(),
-            width,
-            height,
-            sample_times,
-            bottom_safe_px,
-            contact_sheet_path.clone(),
-        )
-        .await;
-
-        if enable_vlm_critique && !cancel.load(Ordering::Relaxed) {
-            if let Some(ref sheet) = contact_sheet_path {
-                if sheet.is_file() {
-                    update_job(
-                        job_id,
-                        "stage",
-                        "正在对分镜接触表进行 AI 视觉审美审稿…",
-                        0.45,
-                    );
-                    let vlm_issues = critique_contact_sheet_with_vlm(
-                        &resolved,
-                        sheet,
-                        &plan,
-                        width,
-                        height,
-                        bottom_safe_px,
-                    )
-                    .await;
-                    issues.extend(vlm_issues);
-                }
-            }
-        }
-
-        if !issues.is_empty() && !cancel.load(Ordering::Relaxed) {
-            update_job(
-                job_id,
-                "stage",
-                &format!("画面体检发现 {} 处瑕疵，正在自动热修补…", issues.len()),
-                0.47,
-            );
-            let (rep_sys, rep_user) =
-                build_stage_repair_prompts(&raw_html, &issues, width, height, bottom_safe_px);
-            if let Ok(repaired_raw) = run_video_llm(
-                state,
-                &resolved,
-                job_id,
-                "stage",
-                "正在自动热修补画面布局与视觉瑕疵",
-                (0.47, 0.50),
-                &format!("video-stage:{job_id}"),
-                &rep_sys,
-                &rep_user,
-                12000,
-                false,
-                &cancel,
-            )
-            .await
+        font: has_wenkai,
+        voiced: has_audio,
+        cancel,
+    };
+    let frames = ReviewFrames::stage(plan);
+    let mut selected = None;
+    if let Some(mut raw) = proposed {
+        let sheet = enable_vlm_critique.then(|| work_dir.join("contact_sheet.jpg"));
+        if let Some(mut audit) = preview.check(&raw, &frames, sheet.clone()).await? {
+            let mut vision = vec![];
+            if !audit.fatal
+                && !cancel.load(Ordering::Relaxed)
+                && let Some(path) = sheet.filter(|p| p.is_file())
             {
-                if let Some(repaired_doc) = extract_html_document(&repaired_raw) {
-                    raw_html = repaired_doc;
-                    final_html = wrap_stage_html_with_runtime(
-                        &raw_html,
-                        &plan,
-                        width,
-                        height,
-                        total_duration,
-                        show_subtitles,
-                        bilingual,
-                        has_wenkai,
-                        has_audio,
-                    );
-                    let _ = std::fs::write(&stage_html_path, final_html.as_bytes());
+                update_job(job_id, "stage", "正在对照旁白检查镜头画面…", 0.58);
+                vision = critique_contact_sheet_with_vlm(
+                    resolved,
+                    &path,
+                    plan,
+                    &frames,
+                    width,
+                    height,
+                    bottom_safe_px,
+                )
+                .await;
+            }
+            // 只复用已有的单次修订。单帧疑点不能单独触发额外推理。
+            if (!audit.issues.is_empty() || !vision.is_empty()) && !cancel.load(Ordering::Relaxed) {
+                let issues: Vec<_> = audit
+                    .issues
+                    .iter()
+                    .chain(&vision)
+                    .chain(&audit.questions)
+                    .cloned()
+                    .collect();
+                update_job(job_id, "stage", "正在修订舞台并复检各镜头…", 0.59);
+                let (system, user) =
+                    build_stage_repair_prompts(&raw, &issues, plan, width, height, bottom_safe_px);
+                let response = run_video_llm(
+                    state,
+                    resolved,
+                    job_id,
+                    "stage",
+                    "正在修订舞台画面",
+                    (0.59, 0.62),
+                    &format!("video-stage:{job_id}"),
+                    &system,
+                    &user,
+                    12000,
+                    false,
+                    cancel,
+                )
+                .await;
+                if let Some(candidate) = response.ok().and_then(|s| extract_html_document(&s))
+                    && let Some(review) = preview.check(&candidate, &frames, None).await?
+                    && audit.accepts(&review, !vision.is_empty())
+                {
+                    raw = candidate;
+                    audit = review;
+                } else if !audit.fatal {
+                    notes.push("舞台修订未通过复检，已保留原稿".into());
+                    notes.extend(vision.into_iter().take(1));
                 }
             }
+            if !audit.fatal {
+                if mode == "create"
+                    && let Some(note) = preview
+                        .verify_shots(&mut raw, &mut audit, (source.0, source.1, prompt))
+                        .await?
+                {
+                    notes.push(note);
+                }
+                notes.extend(audit.issues.into_iter().chain(audit.questions).take(3));
+                selected = Some(raw);
+            } else {
+                notes.push(format!("定制舞台无法播放（{}）", audit.issues.join("、")));
+            }
+        } else {
+            // 预检超时不代表原稿损坏。录制仍会逐帧检查脚本异常。
+            notes.push("未完成舞台预检".into());
+            selected = Some(raw);
         }
+    } else if notes.is_empty() {
+        notes.push("定制舞台代码不完整".into());
     }
 
-    // Persist artifacts so user can later invoke instant restyle or one-line refine
-    let _ = std::fs::write(work_dir.join("raw_stage.html"), raw_html.as_bytes());
-    Ok(warning)
+    if selected.is_none()
+        && let Some(prior) = prior_raw_html
+        && preview
+            .check(&prior, &frames, None)
+            .await?
+            .is_some_and(|audit| !audit.fatal)
+    {
+        notes.push("已保留上次可播放的舞台".into());
+        selected = Some(prior);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("已取消视频生成"));
+    }
+    let raw = selected.unwrap_or_else(|| {
+        notes.push("已改用内置动态舞台".into());
+        build_fallback_stage_html(plan, assets, width, height)
+    });
+    preview.save(&raw)?;
+    std::fs::write(work_dir.join("raw_stage.html"), raw).context("保存可精修的舞台原稿失败")?;
+    Ok((!notes.is_empty()).then(|| notes.join("；")))
 }

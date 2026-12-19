@@ -1,6 +1,6 @@
 /**
  * [INPUT]: VideoChoices 选择制作方式、创作自由度和主副语言。SIP_ACCENT from "../utils/tokens", nsh primitives, Input from "nsh/base", sipApi, appStore (unifiedSettings, notify), videoArtifacts presets, Icons, SipButton
- * [OUTPUT]: exports SettingsVideoGenCard for configuring AI explainer video generation model routing (Agent CLI / API, e.g. Astra 6.3), aspect ratio, duration, resolution/FPS, TTS voiceover & bilingual subtitles, and creative style diversity
+ * [OUTPUT]: SettingsVideoGenCard 配置制作模式、模型、画幅、时长、配音和双语字幕。默认值与伴读栏一致。
  * [POS]: Mounted inside SettingsAiPanel and SettingsAiScenarios right below SettingsImageGenCard
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -10,6 +10,7 @@ import { sipApi } from "../api/client";
 import { notify, unifiedSettings } from "../store/appStore";
 import { SIP_ACCENT } from "../utils/tokens";
 import {
+  DEFAULT_PRODUCTION_MODE,
   EXPLORATION_MODES,
   PRODUCTION_MODES,
   readVideoDefaultsFromSettings,
@@ -44,7 +45,7 @@ export function SettingsVideoGenCard() {
   const videoModel = signal("");
   const aspectRatio = signal<VideoAspectRatio>("9:16");
   const quality = signal<VideoQuality>("1080p");
-  const productionMode = signal<ProductionMode>("studio");
+  const productionMode = signal<ProductionMode>(DEFAULT_PRODUCTION_MODE);
   const exploration = signal<Exploration>("auto");
   const fps = signal<24 | 30>(24);
   const durationSec = signal(0);
