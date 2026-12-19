@@ -1,6 +1,6 @@
 /**
- * [INPUT]: FontPicker 提供全局本机字体选择器。自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。MediaLightbox 提供全局全屏图片灯箱。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
- * [OUTPUT]: 窗口前后台切换同步触发阅读心跳刷盘（`handleAppLifecycleChange`）。裸单键快捷键严格按活跃视图作用域隔离（文章阅读 / 音视频 / 电子书 / 漫步 / 灯箱 / 动态卡片），知识本（含生词拼写）、书架、发现与设置页不响应文章/媒体单字母快捷键。L 仅在媒体页快进，灯箱激活时 ←/→/H/L/Home/End 切图、=/−/0 缩放、O 打开原图、Esc 优先退出灯箱。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。漫步页支持 ←/→、J/K 与空格切换并受弹层守卫拦截。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with scoped global keyboard shortcuts and zero redundant top TitleBar
+ * [INPUT]: SipDialog 提供跨弹窗的反馈层。FontPicker 提供全局本机字体选择器。自定义选文工具时屏蔽页面快捷键。 study 区分字幕搜索和弹窗。playback 在节目页接收快捷键。MediaLightbox 提供全局全屏图片灯箱。depends on nsh primitives (keymap), appStore, useFolderScan, FeedGroupDialog, LocalFolderDialog, SelectionTools, WordCard, WalkView, walk, Sidebar, StreamList, ArticleReader, MediaWorkspace, DiscoverView, HighlightsView, VocabView, SettingsView, CommandModal, PosterModal, OnboardingOverlay
+ * [OUTPUT]: Mod+F 在文章列表内搜索，在播放页查找字幕。窗口前后台切换同步触发阅读心跳刷盘（`handleAppLifecycleChange`）。裸单键快捷键严格按活跃视图作用域隔离（文章阅读 / 音视频 / 电子书 / 漫步 / 灯箱 / 动态卡片），知识本（含生词拼写）、书架、发现与设置页不响应文章/媒体单字母快捷键。L 仅在媒体页快进，灯箱激活时 ←/→/H/L/Home/End 切图、=/−/0 缩放、O 打开原图、Esc 优先退出灯箱。Toast 用底色区分错误。T 键在阅读与动态页循环切换双语模式。漫步页支持 ←/→、J/K 与空格切换并受弹层守卫拦截。启动直接进入工作区。使用指南仅手动打开。exports SipShell borderless Readwise-style desktop workspace with scoped global keyboard shortcuts and zero redundant top TitleBar
  * [POS]: Top-level UI shell orchestrating full-height 3-pane layout, Knowledge Studio views, global keymap, and modals
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -305,7 +305,11 @@ export function SipShell(props: PosterOptions = {}) {
     return true;
   }
   // Global Readwise-style keyboard shortcuts (safely ignored while editing inputs)
-  keymap.bind("mod+f",()=>{if(!pane())media("find");},{when:"notEditing"});
+  keymap.bind("mod+f", () => {
+    if (overlayBlocked()) return;
+    if (isStreamNavigableView()) searchOpen.set(true);
+    else if (!pane()) media("find");
+  }, { when: "notEditing" });
   keymap.bind(
     "mod+v",
     () => {

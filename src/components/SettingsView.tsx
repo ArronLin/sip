@@ -1,6 +1,6 @@
 /**
  * [INPUT]: SIP_ACCENT 提供品牌橙。SipTooltip 提供侧栏按钮自定义悬停提示。depends on nsh primitives (computed, Scroll, signal, Text, View), Input from "nsh/base", appStore (navigateSettings, settingsSection, sidebarVisible), SettingsAppearanceSection, SettingsReadingSection, SettingsFeedsSection, SettingsObsidianSection, SettingsSocialPanel, SettingsBooksSection, SettingsAiPanel, SettingsVoicePanel, SettingsIntegrationsPanel, SettingsGeneralSection, SettingsAboutSection, Icons
- * [OUTPUT]: exports SettingsView full-page settings center with 4-group 10-item navigation rail, instant settings search index, and unified sub-tab routing
+ * [OUTPUT]: 搜索回车直达首项。exports SettingsView full-page settings center with 4-group 10-item navigation rail, instant settings search index, and unified sub-tab routing
  * [POS]: Full-width Studio View inside SipShell when activeChannel().mode === "settings"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: system_fonts 提供本机字体列表查询。study 提供字幕与校准操作。transcript_history 提供版本交换。reading_cache 提供书籍缓存。transcription 提供单集识别控制。depends on state::SipState, rss_db, rss_api, discovery, hackerbooks, hn, hn_discussion, media, walk_translation, quote_poster, weread_policy, weread_sync, serde_json
- * [OUTPUT]: `/rss/article` 移除短摘要个人 RSS 的同步整源重拉阻塞以实现本地亚毫秒直出；`/rss/articles` 与节目列表均支持 `offset`+`hasMore` 分页；`/rss/personal/refresh` 与 `/social/refresh` 直接返回最新 `personalFeeds` 省去前端全量 `/bootstrap`。提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）、分组拖拽排序（`/rss/folders/reorder`）与订阅桶手动排序（`/rss/subscriptions/order`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
+ * [OUTPUT]: /rss/articles/batch-read 只接收文章 ID。精选同步返回入库后的未读数。`/rss/article` 在 markRead 为 false 时只预取正文。移除短摘要个人 RSS 的同步整源重拉阻塞以实现本地亚毫秒直出；`/rss/articles` 与节目列表均支持 `offset`+`hasMore` 分页；`/rss/personal/refresh` 与 `/social/refresh` 直接返回最新 `personalFeeds` 省去前端全量 `/bootstrap`。提供精选源单体与批量更新（`/rss/qiaomu/update`、`/rss/qiaomu/batch`）、个人源批量更新/恢复/批量标已读（`/rss/personal/batch`、`/rss/personal/restore`、`/rss/sources/batch-read`）、节目自定义改名（`/media/show/update`）、本地文件夹分组（`/obsidian/source/group`）、分组拖拽排序（`/rss/folders/reorder`）与订阅桶手动排序（`/rss/subscriptions/order`）及 Hacker News 双轨接口（`/hn/stories`、`/hn/discussion`、`/hn/discussion/generate`、`/hn/comments/translate`）。 未指定转写模型时交给 media 解析。分组移动只接收名称与方向。exports dispatch(route, body) handling all JSON-RPC calls from the TSX UI
  * [POS]: Single unified IPC router bridging TSX UI requests to Rust RSS/SubCast/AI modules
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -174,18 +174,15 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             state.rt.block_on(async {
-                let sources = if sync_sources
-                    || state.rss_db.lock().list_qiaomu_sources()?.is_empty()
-                {
-                    rss_api::sync_qiaomu_sources(&state).await?
-                } else {
-                    state.rss_db.lock().list_qiaomu_sources()?
-                };
+                if sync_sources || !state.rss_read().has_qiaomu_sources()? {
+                    rss_api::sync_qiaomu_sources(&state).await?;
+                }
                 let page = if source_id.is_none() && divider.is_some_and(|d| !d.is_empty()) {
                     rss_api::sync_qiaomu_divider_entries(&state, divider.unwrap(), 10).await?
                 } else {
                     rss_api::sync_qiaomu_entries(&state, source_id, cursor, limit).await?
                 };
+                let sources = state.rss_read().list_qiaomu_sources()?;
                 Ok::<Value, anyhow::Error>(json!({
                     "sources": sources,
                     "sync": page,
@@ -250,7 +247,8 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| anyhow!("缺少文章 id"))?;
-            let cached = state.rss_read().get_article(id)?;
+            let mark_read = payload.get("markRead").and_then(Value::as_bool).unwrap_or(true);
+            let mut cached = state.rss_read().get_article(id)?;
             if cached.is_none() {
                 if let Some(preview_art) = state.get_preview_article(id) {
                     let preview_art = if crate::x_client::needs_x_article_hydration(&preview_art) {
@@ -272,6 +270,14 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                         "article": preview_art,
                         "chat": chat,
                     }))?);
+                }
+            }
+            // 在等待网络前登记本次打开。慢响应不能覆盖用户随后点的“标为未读”。
+            let opened_directly = cached.is_none();
+            if mark_read {
+                if let Some(article) = cached.as_mut() {
+                    state.rss_db.lock().set_read(id, true)?;
+                    article.is_read = true;
                 }
             }
             let needs_remote = match &cached {
@@ -302,60 +308,48 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
             let needs_x_article_hydration = cached
                 .as_ref()
                 .is_some_and(crate::x_client::needs_x_article_hydration);
-            let article = if needs_remote {
+            let mut article = if needs_remote {
                 match state
                     .rt
                     .block_on(rss_api::fetch_qiaomu_article_detail(&state, id))
                 {
                     Ok(a) => a,
-                    Err(e) => {
-                        if let Some(c) = cached {
-                            let _ = state.rss_db.lock().set_read(id, true);
-                            c
-                        } else {
-                            return Err(e);
-                        }
-                    }
+                    Err(e) => cached.ok_or(e)?,
                 }
             } else if needs_xhs_hydration {
                 let existing = cached.unwrap();
-                let hydrated = match state
+                match state
                     .rt
                     .block_on(crate::xiaohongshu::hydrate_xiaohongshu_article(&state, &existing))
                 {
                     Ok(h) => h,
                     Err(_) => existing,
-                };
-                let _ = state.rss_db.lock().set_read(id, true);
-                hydrated
+                }
             } else if needs_weibo_hydration {
                 let existing = cached.unwrap();
-                let hydrated = match state
+                match state
                     .rt
                     .block_on(crate::weibo::hydrate_weibo_article(&state, &existing, false))
                 {
                     Ok((h, _)) => h,
                     Err(_) => existing,
-                };
-                let _ = state.rss_db.lock().set_read(id, true);
-                hydrated
+                }
             } else if needs_x_article_hydration {
                 let existing = cached.unwrap();
-                let hydrated = match state
+                match state
                     .rt
                     .block_on(crate::x_client::hydrate_x_article(&state, &existing, true))
                 {
                     Ok(h) => h,
                     Err(_) => existing,
-                };
-                let _ = state.rss_db.lock().set_read(id, true);
-                hydrated
+                }
             } else {
-                let db = state.rss_db.lock();
-                db.set_read(id, true)?;
-                db.get_article(id)?
-                    .ok_or_else(|| anyhow!("文章不存在：{id}"))?
+                cached.ok_or_else(|| anyhow!("文章不存在：{id}"))?
             };
+            if mark_read && opened_directly {
+                state.rss_db.lock().set_read(id, true)?;
+                article.is_read = true;
+            }
             let chat = state.rss_read().get_article_chat(id);
             json!({ "article": article, "chat": chat })
         }
@@ -849,9 +843,10 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 "folders": folders,
             })
         }
-        "/rss/sources/batch-read" => {
-            let source_ids: Vec<String> = payload
-                .get("sourceIds")
+        "/rss/sources/batch-read" | "/rss/articles/batch-read" => {
+            let by_article = route == "/rss/articles/batch-read";
+            let ids: Vec<String> = payload
+                .get(if by_article { "articleIds" } else { "sourceIds" })
                 .and_then(Value::as_array)
                 .map(|arr| {
                     arr.iter()
@@ -860,7 +855,11 @@ pub fn dispatch(route: &str, body: &str) -> Result<String> {
                 })
                 .unwrap_or_default();
             let db = state.rss_db.lock();
-            let count = db.batch_mark_sources_read(&source_ids)?;
+            let count = if by_article {
+                db.batch_mark_articles_read(&ids)?
+            } else {
+                db.batch_mark_sources_read(&ids)?
+            };
             let personal_feeds = db.list_personal_feeds()?;
             let obsidian_sources = db.list_obsidian_sources().unwrap_or_default();
             let qiaomu_sources = db.list_qiaomu_sources().unwrap_or_default();
@@ -3146,6 +3145,63 @@ fn append_chat_turns(state: &SipState, payload: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use crate::rss_db::{PersonalFeed, RssArticle};
+
+    #[test]
+    fn article_batch_read_only_marks_requested_items() -> Result<()> {
+        let state = SipState::global()?;
+        let ids = ["local:batch-hit", "local:batch-miss"];
+        {
+            let mut db = state.rss_db.lock();
+            db.upsert_articles(&ids.map(|id| RssArticle {
+                id: id.into(),
+                source_id: "pf-batch-scope".into(),
+                origin: "personal".into(),
+                title: id.into(),
+                ..Default::default()
+            }))?;
+            for id in ids {
+                db.set_read(id, false)?;
+            }
+        }
+        let batch = |payload: Value| -> Result<Value> {
+            let raw = dispatch("/rss/articles/batch-read", &payload.to_string())?;
+            Ok(serde_json::from_str(&raw)?)
+        };
+        assert_eq!(batch(json!({ "articleIds": [] }))?["count"], 0);
+        assert_eq!(batch(json!({ "sourceIds": ["pf-batch-scope"] }))?["count"], 0);
+        let subset = json!({ "articleIds": [ids[0], ids[0], "missing"] });
+        assert_eq!(batch(subset.clone())?["count"], 1);
+        assert_eq!(batch(subset)?["count"], 0);
+        assert!(state.rss_read().get_article(ids[0])?.unwrap().is_read);
+        assert!(!state.rss_read().get_article(ids[1])?.unwrap().is_read);
+        Ok(())
+    }
+
+    #[test]
+    fn article_prefetch_preserves_read_state_until_open() -> Result<()> {
+        let state = SipState::global()?;
+        let id = "local:prefetch-read-state";
+        state.rss_db.lock().upsert_articles(&[RssArticle {
+            id: id.into(),
+            source_id: "pf-prefetch".into(),
+            origin: "personal".into(),
+            title: "预取测试".into(),
+            content_html: Some("<p>下一篇</p>".into()),
+            ..Default::default()
+        }])?;
+        state.rss_db.lock().set_read(id, false)?;
+        let read_status = |payload: Value| -> Result<bool> {
+            let raw = dispatch("/rss/article", &payload.to_string())?;
+            let parsed: Value = serde_json::from_str(&raw)?;
+            let stored = state.rss_read().get_article(id)?.unwrap().is_read;
+            assert_eq!(parsed["article"]["isRead"], stored);
+            Ok(stored)
+        };
+        assert!(!read_status(json!({ "id": id, "markRead": false }))?);
+        assert!(read_status(json!({ "id": id }))?);
+        assert!(read_status(json!({ "id": id, "markRead": false }))?);
+        Ok(())
+    }
 
     #[test]
     fn opening_short_personal_article_never_blocks_on_remote_feed_refresh() -> Result<()> {

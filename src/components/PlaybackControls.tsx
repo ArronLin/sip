@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 读取播放器时间、音量与速率。Popup 挂在窗口根层。
- * [OUTPUT]: RateMenu、VolumeMenu 和 SeekBar。拖动只在松开时定位一次。
+ * [OUTPUT]: 进度不可用时禁用定位。RateMenu、VolumeMenu 和 SeekBar。拖动只在松开时定位一次。
  * [POS]: 节目和精读共用速率菜单。调用方分别保存播放倍速和朗读语速。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

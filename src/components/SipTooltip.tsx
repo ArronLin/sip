@@ -1,6 +1,6 @@
 /**
- * [INPUT]: depends on nsh primitives (Text, View) and Tooltip / TooltipProps from "nsh/base"
- * [OUTPUT]: exports SipTooltip (with SipTooltipProps) and formatPlatformShortcut, a custom theme-aware floating tooltip pill supporting cross-platform monospaced keyboard shortcut keycaps and zero hover jitter
+ * [INPUT]: os 提供运行平台。depends on nsh primitives (Text, View) and Tooltip / TooltipProps from "nsh/base"
+ * [OUTPUT]: isMacPlatform 选择快捷键标记。exports SipTooltip (with SipTooltipProps) and formatPlatformShortcut, a custom theme-aware floating tooltip pill supporting cross-platform monospaced keyboard shortcut keycaps and zero hover jitter
  * [POS]: Shared custom tooltip primitive replacing native OS/browser tooltips across all icon-only toolbar controls, collapsed navigation rails, and compact icon buttons
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */

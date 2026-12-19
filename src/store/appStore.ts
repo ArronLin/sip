@@ -1,6 +1,6 @@
 /**
  * [INPUT]: depends on signal/computed/colorScheme/Storage from "nsh", sipApi from ../api/client, types from ../types, theme helpers from ../utils/tokens, font helpers from ../utils/fonts
- * [OUTPUT]: 新增全频道分级后台自动刷新（`startAutoFeedRefresh`/`runBackgroundFeedRefresh`：精选栏目/个人 RSS/本地文件夹每 15 分钟、社交动态/音视频每 30 分钟静默同步并在有真实新增时无感更新列表）与全通道精准新增计数提示；导出 `isProviderReadyInSettings` 并在 `syncChatModelFromSettings` 中自动越过未配置 Key 的旧服务商同步到就绪的默认引擎/本机 Agent；跨全类型频道切换与窗口前后台切换时完整刷盘文章阅读心跳（`flushActiveReadTracker`/`handleAppLifecycleChange`），阅读或切换已读态实时同步个人源/动态源/本地文件夹未读角标（`adjustSourceUnread`），文章与收藏列表支持 `offset` 分页加载与 `J` 键按可见筛选列表导航预取（`loadOlderArticles`/`moreArticles`/`pagingArticles`/`navigateStream`），单源刷新免 `/bootstrap` 直更订阅计数，并提供 `openHighlightFromCommand`/`pendingHighlightFocus` 直达深层金句定位与短摘要单次异步全文补抓。管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、按需水合文章原位回写（`applyHydratedArticle`）、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
+ * [OUTPUT]: 列表标已读使用当前筛选后的文章 ID。visibleArticles 统一列表、快捷键和后台预取的排序。首次加载去除重复同步。deleteMediaShowById 返回移除结果供批量退订计数。新增全频道分级后台自动刷新（`startAutoFeedRefresh`/`runBackgroundFeedRefresh`：精选栏目/个人 RSS/本地文件夹每 15 分钟、社交动态/音视频每 30 分钟静默同步并在有真实新增时无感更新列表）与全通道精准新增计数提示；导出 `isProviderReadyInSettings` 并在 `syncChatModelFromSettings` 中自动越过未配置 Key 的旧服务商同步到就绪的默认引擎/本机 Agent；跨全类型频道切换与窗口前后台切换时完整刷盘文章阅读心跳（`flushActiveReadTracker`/`handleAppLifecycleChange`），阅读或切换已读态实时同步个人源/动态源/本地文件夹未读角标（`adjustSourceUnread`），文章与收藏列表支持 `offset` 分页加载与 `J` 键按可见筛选列表导航预取（`loadOlderArticles`/`moreArticles`/`pagingArticles`/`navigateStream`），单源刷新免 `/bootstrap` 直更订阅计数，并提供 `openHighlightFromCommand`/`pendingHighlightFocus` 直达深层金句定位与短摘要单次异步全文补抓。管理五套界面主题与浅色/深色/跟随系统偏好（`setAppTheme`/`setAppColorMode`/`toggleAppColorMode`/`initSavedAppearance`）、常用本机字体置顶列表（`pinnedSystemFonts`/`pinSystemFont`/`unpinSystemFont`）、单篇预览会话、按需水合文章原位回写（`applyHydratedArticle`）、社交动态源与批量订阅整理（`restorePersonalFeedsBatch`/`batchMuteSocialFeeds`/`batchMarkSourcesRead`）、侧栏分组排序与订阅拖拽顺序（`subscriptionOrder`/`reorderFeedFolders`/`saveSubscriptionOrderBucket`/`saveSubscriptionOrderMap`/`setSidebarSortMode`/`setSidebarExpandedFolders`/`moveSubscriptionToFolder`）、书房合并导航记忆（`lastSavedTab`/`lastKnowledgeTab`/`openSavedHub`/`openKnowledgeHub`）、跨模态阅读心跳、Cmd+K 直达发现预览/图书搜索/音视频单集（`openDiscoverPreviewFromCommand`/`openDiscoverBookFromCommand`/`openEpisodeFromCommand`）。保存摘录时按操作显示确认。翻译期间仅同步有变化的译文。恢复字幕只刷新发起恢复的单集。停止识别保留当前播放位置。全部音视频按页追加。节目转写传递所选引擎、模型和语言。分组按名称索引订阅。exports appStore reactive signals and high-level actions for Sip (细品) including 本地文件夹订阅与别名、Readwise navigation, Knowledge Highlights, Posters, and Vocab SRS
  * [POS]: 启动直接读信息流。仅在用户请求时打开使用指南。漫步不加载普通信息流。Central client state hub coordinating RSS, SubCast Media, Knowledge Studio, Keyboard Flow, and Settings
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -73,6 +73,7 @@ import {
   shouldAcceptFulltextReplacement,
 } from "../utils/articleFulltext";
 import {
+  cancelScheduledPrefetch,
   getPrefetchedArticle,
   patchPrefetchedArticleHtml,
   scheduleNextArticlesPrefetch,
@@ -405,9 +406,10 @@ export const groupIndex = computed(() => {
 export const allLabels = signal<string[]>([]);
 export const vaultRevision = signal<number>(1);
 export const unifiedSettings = signal<UnifiedSettings | null>(null);
-export const sipSettings = computed<SipSettings>(
-  () => unifiedSettings()?.sip ?? DEFAULT_SIP_SETTINGS
-);
+export const sipSettings = computed<SipSettings>(() => {
+  const saved = unifiedSettings()?.sip;
+  return saved ? { ...DEFAULT_SIP_SETTINGS, ...saved } : DEFAULT_SIP_SETTINGS;
+});
 
 export interface CompanionTypographyPrefs {
   articleParaSpacing: number;
@@ -983,15 +985,16 @@ export function registerStreamSearchTimerClearer(fn: (() => void) | null) {
   streamSearchTimerClearer = fn;
 }
 
-export function closeStreamSearch() {
+export function clearStreamSearch() {
   streamSearchTimerClearer?.();
+  const hadQuery = Boolean(searchQuery().trim());
+  searchQuery.set("");
+  if (hadQuery && !isEffectiveMediaView()) void loadCurrentStream(false, selectedArticleId() ?? undefined);
+}
+
+export function closeStreamSearch() {
   searchOpen.set(false);
-  if (searchQuery().trim() !== "") {
-    searchQuery.set("");
-    if (!isEffectiveMediaView()) {
-      void loadCurrentStream(false);
-    }
-  }
+  clearStreamSearch();
 }
 
 export async function setStreamModality(next: StreamModality) {
@@ -1986,12 +1989,9 @@ export async function bootstrapApp() {
       inspectorWidth.set(Math.max(INSPECTOR_MIN_WIDTH, data.settings.sip.inspectorWidth || INSPECTOR_DEFAULT_WIDTH));
     }
 
-    // Wave 0: render primary stream immediately; run initial remote sync without blocking Wave 1 hydration
-    await loadCurrentStream(false);
-    const needsInitialSync = articles().length === 0 || data.qiaomuSources.length === 0;
-    if (needsInitialSync) {
-      void syncQiaomuCurrent(true);
-    }
+    // 首次打开空列表时，loadCurrentStream 自行同步。其余启动任务不等网络。
+    const initialStream = loadCurrentStream(false);
+    const initialSeq = streamReqSeq;
 
     // Wave 1 (+250ms): active fonts, knowledge counts, and background feed sync
     setTimeout(() => {
@@ -2006,9 +2006,11 @@ export async function bootstrapApp() {
       );
       void loadHighlights();
       void loadVocabBook();
-      if (!needsInitialSync) {
-        void syncQiaomuCurrent(false);
-      }
+      void initialStream.then((result) => {
+        if (initialSeq === streamReqSeq && result !== "synced" && !streamError()) {
+          void syncQiaomuCurrent(false, initialSeq);
+        }
+      });
     }, 250);
 
     // Wave 2 (+1200ms): slow system font scan, CLI agents, post-update What's New, silent OTA check, and fresh-user starter media
@@ -2033,9 +2035,9 @@ export async function bootstrapApp() {
         void runBackgroundFeedRefresh({ includeSlowChannels: false, skipQiaomu: true });
       }
     }, 4500);
+    await initialStream;
   } catch (e) {
     streamError.set(`初始化失败：${String(e)}`);
-  } finally {
     streamLoading.set(false);
   }
 }
@@ -2103,6 +2105,7 @@ export async function selectChannel(next: ChannelSelection) {
   previewSession.set(null);
   streamReqSeq++;
   articleReqSeq++;
+  cancelScheduledPrefetch();
   searchOpen.set(false);
   streamSearchTimerClearer?.();
   if (next.mode !== "discover" || !pendingDiscoverPreview()) {
@@ -2305,7 +2308,10 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
     return;
   }
   const reqSeq = ++streamReqSeq;
-  const isStale = () => reqSeq !== streamReqSeq || activeChannel() !== ch;
+  const query = searchQuery().trim();
+  const keepReader = Boolean(preserveArticleId || query);
+  const isStale = () => reqSeq !== streamReqSeq || activeChannel() !== ch ||
+    (!isEffectiveMediaView() && searchQuery().trim() !== query);
   streamLoading.set(true);
   streamError.set(null);
   try {
@@ -2387,13 +2393,13 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
       );
       if (
         res.articles.length === 0 &&
-        !preserveArticleId
+        !keepReader
       ) {
         selectedArticleId.set(null);
         activeArticle.set(null);
       } else if (
         res.articles.length > 0 &&
-        !preserveArticleId &&
+        !keepReader &&
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(res.articles[0].id);
@@ -2419,16 +2425,15 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
           .map((a) => ({ id: a.id, text: a.title }))
       );
       if (res.articles.length === 0 && !searchQuery().trim() && streamFilter() === "all") {
-        // Auto-sync empty Qiaomu channels (e.g. 微信公众号 optIn sources or a freshly opened source)
-        await syncQiaomuCurrent(true, reqSeq);
-        return;
+        await syncQiaomuCurrent("initial", reqSeq);
+        return "synced" as const;
       }
-      if (res.articles.length === 0 && !preserveArticleId) {
+      if (res.articles.length === 0 && !keepReader) {
         selectedArticleId.set(null);
         activeArticle.set(null);
       } else if (
         res.articles.length > 0 &&
-        !preserveArticleId &&
+        !keepReader &&
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(res.articles[0].id);
@@ -2462,12 +2467,12 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
-      if (res.articles.length === 0 && !preserveArticleId) {
+      if (res.articles.length === 0 && !keepReader) {
         selectedArticleId.set(null);
         activeArticle.set(null);
       } else if (
         res.articles.length > 0 &&
-        !preserveArticleId &&
+        !keepReader &&
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
         void openArticle(res.articles[0].id);
@@ -2504,7 +2509,7 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
             .map((a) => ({ id: a.id, text: a.title }))
         );
         if (
-          sipSettings().socialViewMode !== "cards" &&
+          !keepReader && sipSettings().socialViewMode !== "cards" &&
           filtered.length > 0 &&
           (!selectedArticleId() || !filtered.some((a) => a.id === selectedArticleId()))
         ) {
@@ -2543,7 +2548,7 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
             ) ?? res.articles[0]
           : res.articles[0];
       if (
-        sipSettings().socialViewMode !== "cards" &&
+        !keepReader && sipSettings().socialViewMode !== "cards" &&
         firstMatch &&
         (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))
       ) {
@@ -2567,10 +2572,10 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
       if (artGen !== articlePageGen || isStale()) return;
       moreArticles.set(Boolean(res.hasMore));
       articles.set(res.articles);
-      if (res.articles.length === 0 && !preserveArticleId) {
+      if (res.articles.length === 0 && !keepReader) {
         selectedArticleId.set(null);
         activeArticle.set(null);
-      } else if (!selectedArticleId() && res.articles.length > 0 && !preserveArticleId) {
+      } else if (!selectedArticleId() && res.articles.length > 0 && !keepReader) {
         void openArticle(res.articles[0].id);
       }
     } else if (ch.mode === "x_bookmarks") {
@@ -2602,10 +2607,10 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
-      if (res.articles.length === 0 && !preserveArticleId) {
+      if (res.articles.length === 0 && !keepReader) {
         selectedArticleId.set(null);
         activeArticle.set(null);
-      } else if (!preserveArticleId && res.articles.length > 0 && (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))) {
+      } else if (!keepReader && res.articles.length > 0 && (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))) {
         void openArticle(res.articles[0].id);
       }
     } else if (ch.mode === "bookmarks") {
@@ -2621,10 +2626,10 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
           .filter((a) => !a.titleZh)
           .map((a) => ({ id: a.id, text: a.title }))
       );
-      if (res.articles.length === 0 && !preserveArticleId) {
+      if (res.articles.length === 0 && !keepReader) {
         selectedArticleId.set(null);
         activeArticle.set(null);
-      } else if (!preserveArticleId && res.articles.length > 0 && (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))) {
+      } else if (!keepReader && res.articles.length > 0 && (!selectedArticleId() || !res.articles.some((a) => a.id === selectedArticleId()))) {
         void openArticle(res.articles[0].id);
       }
     }
@@ -2639,7 +2644,7 @@ export async function loadCurrentStream(remoteRefresh: boolean, preserveArticleI
   }
 }
 
-export async function syncQiaomuCurrent(showFeedback: boolean, expectedSeq?: number) {
+export async function syncQiaomuCurrent(showFeedback: boolean | "initial", expectedSeq?: number) {
   const ch = activeChannel();
   if (ch.mode !== "qiaomu") return;
   const reqSeq = expectedSeq ?? streamReqSeq;
@@ -2668,11 +2673,11 @@ export async function syncQiaomuCurrent(showFeedback: boolean, expectedSeq?: num
         .filter((a) => !a.titleZh)
         .map((a) => ({ id: a.id, text: a.title }))
     );
-    if (!selectedArticleId() && list.articles.length > 0) {
+    if (!selectedArticleId() && !searchQuery().trim() && list.articles.length > 0) {
       void openArticle(list.articles[0].id);
     }
     const added = typeof res.sync.added === "number" ? res.sync.added : res.sync.count;
-    if (showFeedback) {
+    if (showFeedback === true) {
       notify(added > 0 ? `已更新，新增 ${added} 篇新内容` : "已是最新，暂无新内容");
     }
   } catch (e) {
@@ -2844,7 +2849,7 @@ function getNavigableEpisodes() {
   });
 }
 
-function getNavigableArticles() {
+export const visibleArticles = computed(() => {
   const list = articles();
   const ch = activeChannel();
   const isSoc = ch.mode === "social" || (isUnifiedStreamChannel(ch) && streamModality() === "social");
@@ -2872,12 +2877,12 @@ function getNavigableArticles() {
     });
   }
   return out;
-}
+});
 
 export function hasNextStreamArticle(): boolean {
   const ch = activeChannel();
   if (ch.mode === "walk" || ("fromWalk" in ch && ch.fromWalk) || ch.mode === "media") return false;
-  const list = getNavigableArticles();
+  const list = visibleArticles();
   const idx = list.findIndex((a) => a.id === selectedArticleId());
   return idx >= 0 && idx < list.length - 1;
 }
@@ -2891,9 +2896,9 @@ export function navigateStream(delta: 1 | -1) {
     const idx = list.findIndex((e) => e.id === selectedEpisodeId());
     const nextIdx =
       idx === -1 ? 0 : Math.max(0, Math.min(list.length - 1, idx + delta));
-    void openEpisode(list[nextIdx].id);
+    if (nextIdx !== idx) void openEpisode(list[nextIdx].id);
   } else {
-    const list = getNavigableArticles();
+    const list = visibleArticles();
     if (list.length === 0) return;
     const idx = list.findIndex((a) => a.id === selectedArticleId());
     const nextIdx =
@@ -2901,7 +2906,7 @@ export function navigateStream(delta: 1 | -1) {
     if (delta > 0 && nextIdx >= list.length - 3 && moreArticles() && !pagingArticles()) {
       void loadOlderArticles();
     }
-    void openArticle(list[nextIdx].id);
+    if (nextIdx !== idx) void openArticle(list[nextIdx].id);
   }
 }
 
@@ -3199,6 +3204,7 @@ let articleReqSeq = 0;
 
 export async function openArticle(id: string) {
   const reqSeq = ++articleReqSeq;
+  cancelScheduledPrefetch();
   pausedReadTracker = null;
   if (activeReadTracker && activeReadTracker.itemId !== id) {
     flushActiveReadTracker();
@@ -3227,10 +3233,12 @@ export async function openArticle(id: string) {
     return;
   }
 
-  // 0ms Speculative Prefetch cache hit: paint full article & chat immediately without loading flicker
+  // 缓存提供正文，列表提供用户最近修改的标记。
   const prefetched = getPrefetchedArticle(id);
-  const stub = prefetched?.article ?? articles().find((a) => a.id === id);
-  const wasUnread = Boolean(articles().find((a) => a.id === id && !a.isRead));
+  const listed = articles().find((a) => a.id === id);
+  const stub = prefetched?.article ?? listed;
+  const wasUnread = listed?.isRead === false;
+  const initiallyBookmarked = listed?.isBookmarked ?? stub?.isBookmarked;
   if (stub) {
     activeReadTracker = {
       itemId: stub.id,
@@ -3240,7 +3248,7 @@ export async function openArticle(id: string) {
       modality: stub.origin === "social" ? "social" : "article",
       startedAt: Date.now(),
     };
-    activeArticle.set({ ...stub, isRead: true });
+    activeArticle.set({ ...stub, isRead: true, isBookmarked: initiallyBookmarked ?? false });
     if (prefetched) {
       rememberArticleChat(id, prefetched.chat);
       articleChat.set(prefetched.chat);
@@ -3260,9 +3268,16 @@ export async function openArticle(id: string) {
     articles.update((list) => list.map((a) => (a.id === id ? { ...a, isRead: true } : a)));
   }
   try {
-    const { article, chat } = await sipApi.getArticle(id);
+    const { article: fetched, chat } = await sipApi.getArticle(id);
     if (wasUnread && stub) adjustSourceUnread(stub.origin, stub.sourceId, -1);
     if (reqSeq !== articleReqSeq || selectedArticleId() !== id) return;
+    // 补全正文时保留等待期间手动修改的阅读、收藏标记。
+    const current = activeArticle();
+    const article = current?.id === id ? {
+      ...fetched,
+      isRead: current.isRead,
+      isBookmarked: current.isBookmarked !== initiallyBookmarked ? current.isBookmarked : fetched.isBookmarked,
+    } : fetched;
     setPrefetchedArticle(article, Array.isArray(chat) ? chat : []);
     if (!activeReadTracker || activeReadTracker.itemId !== article.id) {
       activeReadTracker = {
@@ -3300,7 +3315,8 @@ export async function openArticle(id: string) {
         a.id === id
           ? {
               ...a,
-              isRead: true,
+              isRead: article.isRead,
+              isBookmarked: article.isBookmarked,
               title: article.title,
               titleZh: article.titleZh,
               summary: article.summary,
@@ -3316,7 +3332,7 @@ export async function openArticle(id: string) {
     );
     scheduleNextArticlesPrefetch({
       currentId: id,
-      list: articles(),
+      list: visibleArticles(),
       settings: sipSettings(),
       attemptedFulltextIds,
       onFulltextPatched: (targetId, html) => patchArticleContentHtml(targetId, html),
@@ -3324,8 +3340,9 @@ export async function openArticle(id: string) {
   } catch (e) {
     if (wasUnread) {
       articles.update((list) => list.map((a) => (a.id === id ? { ...a, isRead: false } : a)));
-      if (reqSeq === articleReqSeq && stub) {
-        activeArticle.set({ ...stub, isRead: false });
+      const current = activeArticle();
+      if (reqSeq === articleReqSeq && current?.id === id) {
+        activeArticle.set({ ...current, isRead: false });
       }
     }
     if (reqSeq === articleReqSeq) {
@@ -3411,9 +3428,28 @@ export async function toggleArticleBookmark(article: RssArticle) {
   }
 }
 
-export async function markCurrentAllRead() {
+export const listedUnreadIds = computed(() => visibleArticles().filter((a) => !a.isRead).map((a) => a.id));
+
+export async function markCurrentAllRead(scope: "channel" | "listed" = "channel") {
   const ch = activeChannel();
+  if (isEffectiveMediaView()) return;
   try {
+    const filtered = searchQuery().trim() || streamFilter() !== "all" || streamModality() !== "all" ||
+      (ch.mode === "social" && (socialPlatformFilter() !== "all" || sipSettings().socialOriginalOnly));
+    if (scope === "listed" || filtered) {
+      const ids = listedUnreadIds();
+      if (!ids.length) return;
+      const res = await sipApi.batchMarkArticlesRead(ids);
+      const selected = new Set(ids);
+      articles.update((list) => list.map((a) => selected.has(a.id) ? { ...a, isRead: true } : a));
+      const current = activeArticle();
+      if (current && selected.has(current.id)) activeArticle.set({ ...current, isRead: true });
+      personalFeeds.set(res.personalFeeds);
+      if (res.obsidianSources) obsidianSources.set(res.obsidianSources);
+      if (res.qiaomuSources) qiaomuSources.set(res.qiaomuSources);
+      notify(res.count ? `已将 ${res.count} 篇文章标为已读` : "当前列表没有未读文章");
+      return;
+    }
     if (ch.mode === "personal" && ch.groupName) {
       const m = groupIndex().get(ch.groupName);
       const ids = [
@@ -4127,7 +4163,7 @@ export async function batchUpdateQiaomuSources(
     }
     return true;
   } catch (e) {
-    notify(`批量操作失败：${String(e)}`, "error");
+    if (!opts.silent) notify(`批量操作失败：${e instanceof Error ? e.message : String(e)}`, "error");
     return false;
   }
 }
@@ -4151,7 +4187,8 @@ export async function batchUpdatePersonalFeeds(
         mode: ch.mode,
         label: ch.mode === "social" ? "全部动态" : "全部个人订阅",
       });
-    } else if (ch.mode === "personal" && ch.groupName) {
+    } else if ((ch.mode === "personal" && ch.groupName) ||
+      (opts.delete && (ch.mode === "all" || ch.mode === "personal" || ch.mode === "social"))) {
       void loadCurrentStream(false);
     }
     if (!opts.silent) {
@@ -4164,7 +4201,7 @@ export async function batchUpdatePersonalFeeds(
     }
     return true;
   } catch (e) {
-    notify(`批量操作失败：${String(e)}`, "error");
+    if (!opts.silent) notify(`批量操作失败：${e instanceof Error ? e.message : String(e)}`, "error");
     return false;
   }
 }
@@ -4176,7 +4213,7 @@ export async function restorePersonalFeedsBatch(feeds: PersonalFeed[], silent = 
     personalFeeds.set(res.personalFeeds);
     feedFolders.set(res.folders);
     const ch = activeChannel();
-    if (ch.mode === "personal" || ch.mode === "social") {
+    if (ch.mode === "all" || ch.mode === "personal" || ch.mode === "social") {
       void loadCurrentStream(false);
     }
     if (!silent) {
@@ -4184,7 +4221,7 @@ export async function restorePersonalFeedsBatch(feeds: PersonalFeed[], silent = 
     }
     return true;
   } catch (e) {
-    notify(`恢复订阅失败：${String(e)}`, "error");
+    if (!silent) notify(`恢复订阅失败：${e instanceof Error ? e.message : String(e)}`, "error");
     return false;
   }
 }
@@ -4557,8 +4594,10 @@ export async function deleteMediaShowById(showId: string) {
       await selectChannel({ mode: "media", label: "全部音视频" });
     }
     notify("已移除节目订阅");
+    return true;
   } catch (e) {
     notify(`移除失败：${String(e)}`, "error");
+    return false;
   }
 }
 

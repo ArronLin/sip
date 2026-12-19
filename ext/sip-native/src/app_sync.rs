@@ -1,5 +1,5 @@
 /**
- * [INPUT]: depends on state::SipState, rss_db::{RssDb, PersonalFeed, HighlightItem, SyncedQiaomuOverride, SyncedArticleMeta}, webdav_client::SyncTransport, book_db::sha256_bytes, subcast_core::{db, model::Show, vocab}, rusqlite, serde_json, chrono
+ * [INPUT]: rss_unsubscribe 按本机源 ID 应用远端删除时间。depends on state::SipState, rss_db::{RssDb, PersonalFeed, HighlightItem, SyncedQiaomuOverride, SyncedArticleMeta}, webdav_client::SyncTransport, book_db::sha256_bytes, subcast_core::{db, model::Show, vocab}, rusqlite, serde_json, chrono
  * [OUTPUT]: exports AppSyncScopes, AppSyncReport, sync_all_domains, clear_app_sync_marks, synced_settings_changed
  * [POS]: Full-app multi-device synchronization engine in ext/sip-native syncing subscriptions, media shows, reading state/bookmarks, cross-modal highlights, FSRS vocabulary + known words, and AI reading memory (MEMORY.md) over zero-server SyncTransport (local cloud folder or WebDAV) with per-domain ETag fast-paths and conflict-free semantic merging
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -501,7 +501,7 @@ async fn sync_subscriptions(
             .max(del_ids.get(&winner.id).copied().unwrap_or(0));
         if del_ts > feed_ts {
             if let Some(lf) = l {
-                local_deletes.push(lf.id.clone());
+                local_deletes.push((lf.id.clone(), del_ts));
             }
             continue;
         }
@@ -618,8 +618,8 @@ async fn sync_subscriptions(
         let _ = db.merge_sync_tombstones("feed", &del_ids.into_iter().collect());
         let _ = db.merge_sync_tombstones("feed_url", &del_urls.into_iter().collect());
         let _ = db.merge_sync_tombstones("folder", &del_folders.into_iter().collect());
-        for fid in &local_deletes {
-            let _ = db.delete_personal_feed_raw(fid);
+        for (fid, deleted_at) in &local_deletes {
+            db.unsubscribe_synced(fid, *deleted_at)?;
         }
         for feed in &local_upserts {
             let _ = db.upsert_personal_feed_raw(feed);

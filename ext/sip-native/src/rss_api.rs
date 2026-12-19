@@ -1,8 +1,8 @@
 /**
  * [INPUT]: depends on reqwest::Client, roxmltree, sha2, regex, rss_db::{PersonalFeed, QiaomuSource, RssArticle}
- * [OUTPUT]: exports Qiaomu RSS public API fetchers, RSS/Atom XML parser, and OPML 2.0 importer/exporter
+ * [OUTPUT]: 精选目录同步仅写源信息，未读数由路由在文章入库后查询。正文接口只更新内容版本。已读写入由 router 决定。exports Qiaomu RSS public API fetchers, RSS/Atom XML parser, and OPML 2.0 importer/exporter
  * [POS]: Network and feed parsing engine for all text/RSS channels in ext/sip-native
- * [PROTOCOL]: Update this header on change, then check GEMINI.md
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use crate::rss_db::{default_qiaomu_subscribed, PersonalFeed, QiaomuSource, RssArticle, FEATURED_WECHAT_IDS};
 use crate::state::SipState;
@@ -305,7 +305,7 @@ fn parse_qiaomu_entry(v: &Value, source_names: &std::collections::HashMap<String
     })
 }
 
-pub async fn sync_qiaomu_sources(state: &SipState) -> Result<Vec<QiaomuSource>> {
+pub async fn sync_qiaomu_sources(state: &SipState) -> Result<()> {
     let origin = clean_origin(&state.rss_db.lock().get_sip_settings().rss_origin);
     let url = format!("{origin}/api/sources");
     let resp: Value = state
@@ -364,12 +364,7 @@ pub async fn sync_qiaomu_sources(state: &SipState) -> Result<Vec<QiaomuSource>> 
             });
         }
     }
-    let merged = {
-        let mut db = state.rss_db.lock();
-        db.upsert_qiaomu_sources(&sources)?;
-        db.list_qiaomu_sources()?
-    };
-    Ok(merged)
+    state.rss_db.lock().upsert_qiaomu_sources(&sources)
 }
 
 #[derive(Serialize)]
@@ -388,11 +383,7 @@ pub async fn sync_qiaomu_entries(
     limit: usize,
 ) -> Result<QiaomuSyncResult> {
     let origin = clean_origin(&state.rss_db.lock().get_sip_settings().rss_origin);
-    let existing_sources = state.rss_db.lock().list_qiaomu_sources().unwrap_or_default();
-    let source_names: std::collections::HashMap<String, String> = existing_sources
-        .into_iter()
-        .map(|s| (s.id, s.name))
-        .collect();
+    let source_names = state.rss_read().qiaomu_source_names()?;
 
     let base_path = match source_id.filter(|s| !s.is_empty()) {
         Some(sid) => format!("{origin}/api/sources/{}/entries", urlencoding::encode(sid)),
@@ -625,7 +616,6 @@ pub async fn fetch_qiaomu_article_detail(state: &SipState, article_id: &str) -> 
             rewrite_body.as_deref(),
             translation_md.as_deref(),
         )?;
-        db.set_read(article_id, true)?;
         db.get_article(article_id)?
             .ok_or_else(|| anyhow!("文章不存在：{article_id}"))
     }

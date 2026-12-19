@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 首次打开从书籍详情读取金句位置。Popup 承载阅读和朗读菜单。FontPicker 提供内置、已导入与本机字体选择并通过 resolveBookWebFont 注入 WKWebView。SelectionBar 复用金句、查词与翻译。传入书页位置和朗读动作。SIP_ACCENT 提供品牌橙。depends on nsh primitives (AudioPlayer, Clipboard, WebView, WebViewRef, cleanup, computed, effect, lifecycle, signal, Text, View), Input from "nsh/base", sipApi, appStore, bookStore, BookReaderInspector, Splitter, SipButton, SipArt, textHighlights, Icons
- * [OUTPUT]: 视频单独按书籍 ID、请求 ID 读取 EPUB 当前章，不覆盖问答与选文。仅在前台激活态累计阅读秒数，顶栏阅读计时器默认隐藏（可通过 `bookAppearance.showReadingTimer` 在更多菜单或阅读设置中开关，关闭后后台仍静默累计），并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
+ * [OUTPUT]: 流式电子书按章和百分比显示进度。固定版式使用原始页码。视频单独按书籍 ID、请求 ID 读取 EPUB 当前章，不覆盖问答与选文。仅在前台激活态累计阅读秒数，顶栏阅读计时器默认隐藏（可通过 `bookAppearance.showReadingTimer` 在更多菜单或阅读设置中开关，关闭后后台仍静默累计），并在切书、窗口失活与退出阅读器时强制刷盘未落库的翻页位置与末尾阅读时长后再触发 WebDAV 同步。exports BookReaderWorkspace immersive native-shell ebook reader with embedded WKWebView book canvas (Foliate/PDF.js/TextBook), Quiet HUD, 12 themes + typography popover, anchored SelectionBar, viewport-decoupled Read-Aloud TTS pill with sentence-level CFI/PDF highlight sync, and 4-tab AI/TOC/Notes/Cards Inspector
  * [POS]: Dedicated reading workspace mounted inside SipShell when activeChannel().mode === "book-reader"
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -242,6 +242,7 @@ export function BookReaderWorkspace() {
     }
   });
   const isPdf = signal(false);
+  const fixedPages = signal(false);
   const pdfZoom = signal(1.0);
   const toc = signal<BookTocItem[]>([]);
   const bookmarks = signal<BookBookmark[]>([]);
@@ -439,6 +440,7 @@ export function BookReaderWorkspace() {
     chats.set(d.chats);
     currentCfi.set(d.book.lastCfi || "");
     currentPage.set(d.book.lastPage || 1);
+    fixedPages.set(d.book.format === "pdf");
     totalPages.set(d.book.totalPages || 0);
     currentFraction.set(d.book.progressFraction || 0);
     currentChapter.set(d.book.currentChapter || "");
@@ -648,8 +650,10 @@ export function BookReaderWorkspace() {
       bookAudioState.set(activeBookDetail()?.audioState ?? null);
       isPdf.set(Boolean(msg.isPdf));
       toc.set(Array.isArray(msg.toc) ? (msg.toc as BookTocItem[]) : []);
+      // Foliate 在加载事件中提供章节数，只有固定版式才可把它用作总页数。
+      fixedPages.set(Boolean(msg.isPdf || msg.isFixedLayout));
       const pc = Number(msg.pageCount || 0);
-      if (pc > 0) totalPages.set(pc);
+      if (fixedPages() && pc > 0) totalPages.set(pc);
       const b = book();
       const meta = (msg.metadata || {}) as { title?: string; author?: string; language?: string };
       if (b) {
@@ -1988,7 +1992,7 @@ export function BookReaderWorkspace() {
               </If>
               <Text class="text-[12px]" style={{ color: hudMuted() }}>
                 {currentChapter() ? `${currentChapter().slice(0, 24)} · ` : ""}
-                {totalPages() > 0 ? `第 ${currentPage()} / ${totalPages()} 页 · ` : ""}
+                {fixedPages() && totalPages() > 0 ? `第 ${currentPage()} / ${totalPages()} 页 · ` : ""}
                 {(currentFraction() * 100).toFixed(1)}%
               </Text>
             </View>
