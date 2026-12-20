@@ -1,5 +1,5 @@
 /**
- * [INPUT]: video_prompt 提供素材绑定和取景要求。video_captions 提供双语时间窗。
+ * [INPUT]: video_prompt 提供素材绑定和取景要求。video_captions 提供双语时间窗。预检给出本稿角标配色。
  * [OUTPUT]: 注入跨镜轨迹、配音时钟、完整取景、画布文字校正、字幕和单帧恢复。illustrate 记录补画镜号。
  * [POS]: video_storyboard.js 补画指定镜头。未选中的镜头仍调用原作者时间轴。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -135,6 +135,7 @@ pub fn wrap_stage_html_with_runtime(
     bilingual: bool,
     has_wenkai_font: bool,
     has_audio: bool,
+    label_inks: &[serde_json::Value],
 ) -> String {
     let is_portrait = height > width;
     let pal = resolve_palette_tokens(plan);
@@ -169,9 +170,9 @@ pub fn wrap_stage_html_with_runtime(
             (!paths.is_empty()).then_some((i, paths))
         })
         .collect();
-    let full_images = serde_json::json!(full_images)
-        .to_string()
-        .replace('<', r"\u003c");
+    let script_data = |v: serde_json::Value| v.to_string().replace('<', r"\u003c");
+    let full_images = script_data(serde_json::json!(full_images));
+    let label_inks = script_data(serde_json::json!(label_inks));
     let head_inject = format!(
         r#"<style id="sip-video-runtime-style">
 {font_face}
@@ -658,9 +659,8 @@ img[data-sip-frame] {{
   const TOTAL = {total_duration:.4};
   const SHOW_SUBS = {show_subtitles};
   const fitImages = ({image_script})({full_images});
-
   const fitText = ({text_script});
-  const userSeek = typeof window.__sipVideoSeek === 'function' ? ({seek_script})(fitText(window.__sipVideoSeek), CUES) : null;
+  const userSeek = typeof window.__sipVideoSeek === 'function' ? ({seek_script})(fitText(window.__sipVideoSeek, CUES, {label_inks}), CUES) : null;
   window.__sipStageMissingSeek = !userSeek;
   const maxHeight = {max_height};
   {caption_script}

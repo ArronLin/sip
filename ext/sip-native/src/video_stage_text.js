@@ -1,10 +1,10 @@
 /**
- * [INPUT]: 作者的逐帧绘制函数。Canvas 提供实际字形边界和局部坐标变换。
- * [OUTPUT]: 恢复误把宽度当字体名的字号。按左对齐或居中的字形边界避让直立或斜切的相邻大数字。
- * [POS]: 只在同步绘制期间读取相邻文字。保留作者原稿、字号和跨帧独立性。
+ * [INPUT]: 作者的绘制函数、分镜时间窗和预检确认的角标配色。Canvas 提供字形和坐标变换。
+ * [OUTPUT]: 恢复误填宽度的字号。单位避让相邻大数字。仅在本镜同一位置替换已确认的字色。
+ * [POS]: 同步绘制时忽略预检坐标的浮点舍入误差。录制不读取像素。跳帧保持配色。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
-draw => {
+(draw, cues = [], inks = []) => {
   const proto = window.CanvasRenderingContext2D?.prototype;
   if (!proto?.measureText || !proto.getTransform || !proto.fillText) return draw;
   const widthAsFont = /^((?:(?:italic|oblique|normal|bold|[1-9]\d{0,2}|1000)\s+)*\d+(?:\.\d+)?px)\s+(\d+(?:\.\d+)?)$/i;
@@ -40,7 +40,22 @@ draw => {
     return (b.right+delta)*b.m.a+b.m.e <= b.ctx.canvas.width ? delta : 0;
   }
 
+  // 百分比坐标经过 WebKit、Rust、WebKit 两次 JSON 转换后，末位会有舍入差异。
+  const sameCoordinate = (a,b) => Math.abs(a-b) <= 4 * Number.EPSILON * Math.max(1,Math.abs(a),Math.abs(b));
+  function matches(ctx, slot, x, y) {
+    if (!ctx.canvas.isConnected || ctx.canvas.width !== slot.width || ctx.canvas.height !== slot.height ||
+        ctx.font !== slot.font || ctx.textAlign !== slot.align || ctx.textBaseline !== slot.baseline ||
+        ctx.globalAlpha !== 1 || ctx.globalCompositeOperation !== 'source-over' ||
+        (ctx.filter && ctx.filter !== 'none') || (ctx.shadowColor && ctx.shadowColor !== 'rgba(0, 0, 0, 0)')) return false;
+    const m = ctx.getTransform();
+    return !m.b && !m.c && sameCoordinate(m.a,slot.sx) && sameCoordinate(m.d,slot.sy) &&
+      sameCoordinate(x*m.a + m.e,slot.x) && sameCoordinate(y*m.d + m.f,slot.y);
+  }
   return t => {
+    // 预检页在取色完成后才拍拼图。录制页始终用所选稿随页携带的配色。
+    const rules = inks.length ? inks : window.__sipVideoSeek?.previewInks;
+    const shot = Array.isArray(rules) && rules.length ? cues.findIndex(c => c.startSec <= t && t < c.endSec) : -1;
+    const colors = shot < 0 ? [] : rules.filter(c => c?.shot === shot && c.slot && /^#[\da-f]{6}$/i.test(c.to));
     const fill = proto.fillText;
     const font = Object.getOwnPropertyDescriptor(proto, 'font');
     const canSet = font?.configurable && font.set && font.get;
@@ -65,6 +80,14 @@ draw => {
               (this.textAlign === 'start' && this.direction !== 'rtl'))) {
         if (numeric.test(value)) previous = bounds(this,value,x,y,max);
         else if (prior && unit.test(value)) args[1] += shift(prior,bounds(this,value,x,y,max));
+      }
+      if (colors.length && args.length === 3) {
+        const rule = colors.find(c => c.text === value && c.from === this.fillStyle && matches(this,c.slot,x,y));
+        if (rule) {
+          this.fillStyle = rule.to;
+          try { return fill.apply(this,args); }
+          finally { this.fillStyle = rule.from; }
+        }
       }
       return fill.apply(this,args);
     };

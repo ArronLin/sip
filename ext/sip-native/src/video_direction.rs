@@ -521,7 +521,10 @@ mod tests {
             false,
             false,
             false,
+            &[serde_json::json!({"text": "</script><script>label()"})],
         );
+        assert!(html.contains(r"\u003c/script>\u003cscript>label()"));
+        assert!(!html.contains("</script><script>label()"));
         let clock = html.find("window.SipStage =").unwrap();
         assert!(html.find("<meta charset").unwrap() < clock);
         assert!(clock < html.find("const first=SipStage.time").unwrap());

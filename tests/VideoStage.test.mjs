@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Node 内建测试器执行离线字幕、起音查询、居中或斜切数字的单位避让和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验字体、字距、取景、长译文合排、双语停顿切换、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验角标配色、字体、字距、取景、长译文合排、双语停顿切换、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -41,7 +41,7 @@ function typeStage() {
   }
   const window = {CanvasRenderingContext2D:Canvas}
   const wrap = runInNewContext(runtime('video_stage_text.js'), {window})
-  return {Canvas, wrap, ctx:new Canvas()}
+  return {Canvas, wrap, ctx:new Canvas(), window}
 }
 
 test('恢复误填最大宽度的字号，保留合法小字、引号字体名和显式宽度', () => {
@@ -245,7 +245,7 @@ test('预检按采样序号返回脚本异常，普通布局问题不触发补�
 })
 
 // 内部画布为两倍分辨率。字幕框在视口坐标，不能拿画布坐标直接比较。
-function auditCaption(draw, {times = [1, 3], safe = 76, subtitle = '这一句', read} = {}) {
+function auditCaption(draw, {times = [1, 3], safe = 76, subtitle = '这一句', read, cues} = {}) {
   const canvas = {
     localName:'canvas',isConnected:true,childNodes:[],closest:()=>false,
     width:1920,height:1080,
@@ -264,23 +264,140 @@ function auditCaption(draw, {times = [1, 3], safe = 76, subtitle = '这一句', 
     measureText(){return {width:80,actualBoundingBoxLeft:0,actualBoundingBoxRight:80,
       actualBoundingBoxAscent:15,actualBoundingBoxDescent:5}}
     fillText(){}
+    strokeText(){}
     drawImage(){}
     clearRect(){}
   }
   const original=Context.prototype.fillText
+  const window={CanvasRenderingContext2D:Context,__sipVideoSeek(t){draw(new Context(), t, pill)}}
   const audit=runInNewContext(runtime('video_stage_audit.js'), {
-    window:{CanvasRenderingContext2D:Context,__sipVideoSeek(t){draw(new Context(), t, pill)}},
+    window,
     document:{
-      getElementById:id=>id==='sip-sub-pill'?pill:null,body:{querySelectorAll:()=>[canvas]},
+      getElementById:id=>id==='sip-sub-pill'?pill:id==='sip-video-cues' && cues?{textContent:JSON.stringify(cues)}:null,
+      body:{querySelectorAll:()=>[canvas]},
       createElement:()=>({getContext:()=>({getImageData:read})}),
     },
     getComputedStyle:()=>({visibility:'visible',opacity:1,display:'block'})
   })
   const result=JSON.parse(audit({times,width:960,height:540,safe}))
   assert.equal(Context.prototype.fillText,original)
+  assert.equal(JSON.stringify(window.__sipVideoSeek.previewInks ?? []),JSON.stringify(result.inks))
   assert.equal(result.fatal,false)
   return result
 }
+
+// 模拟横屏插画的双倍分辨率画布。两镜使用相同的角标字体、坐标和不同的字色。
+const shots = [{startSec:0,endSec:2},{startSec:2,endSec:4}]
+function corner(ctx, t) {
+  ctx.font='bold 20px serif'
+  ctx.textAlign='left'
+  ctx.textBaseline='middle'
+  ctx.fillStyle=t<2?'#f8f6ef':'#1c3045'
+  ctx.getImageData=(_,__,w,h)=>({data:new Uint8ClampedArray(w*h*4).fill(0xff)})
+}
+
+test('固定角标三帧均偏浅才借用本片同位置的深色。不开字幕也检查，录制不读像素', () => {
+  const times=[]
+  const {inks,issues,labels}=auditCaption((c,t)=>{
+    times.push(t)
+    corner(c,t)
+    c.fillText(t<2?'Route A':'Route B',24,28)
+  },{cues:shots,safe:0})
+  assert.deepEqual(issues,[])
+  assert.deepEqual(labels,[['Route A'],['Route B']])
+  assert.deepEqual(times,[1,3,.36,1.76])
+  assert.equal(inks.length,1)
+  assert.equal(inks[0].to,'#1c3045')
+  const {Canvas,ctx,wrap,window}=typeStage()
+  Object.assign(ctx,{canvas:{isConnected:true,width:1920,height:1080},globalAlpha:1,
+    globalCompositeOperation:'source-over',matrix:{a:2,b:0,c:0,d:2,e:40,f:20}})
+  const painted=[]
+  Canvas.prototype.fillText=function() {painted.push(this.fillStyle); if(painted.length===16) throw Error('原稿出错')}
+  const draw=wrap(t=>{
+    corner(ctx,0)
+    ctx.getImageData=()=>assert.fail('录制不能读回')
+    ctx.fillText('Route A',24,28)
+    assert.equal(ctx.fillStyle,'#f8f6ef')
+    ctx.fillText('Route A',24,29)
+    ctx.fillText('Route B',24,28)
+    ctx.globalAlpha=.5
+    ctx.fillText('Route A',24,28)
+    ctx.globalAlpha=1
+    ctx.fillText('Route A',24,28,100)
+  },shots,inks)
+  for (const t of [1.99,2,0]) draw(t)
+  const original='#f8f6ef', fixed='#1c3045'
+  assert.deepEqual(painted,[fixed,...Array(9).fill(original),fixed,...Array(4).fill(original)])
+  assert.throws(()=>draw(.5),/原稿出错/)
+  assert.equal(ctx.fillStyle,original)
+  // 预检后才拍拼图。同一绘制器在取色前后使用不同规则，录制不依赖该页状态。
+  window.__sipVideoSeek=wrap(()=>ctx.fillText('Route A',24,28),shots)
+  window.__sipVideoSeek(1)
+  window.__sipVideoSeek.previewInks=inks
+  window.__sipVideoSeek(1)
+  assert.deepEqual(painted.slice(-2),[original,fixed])
+})
+
+test('百分比坐标经 JSON 往返的末位差异不影响配色，实际移位仍不改色', () => {
+  const {Canvas,ctx,wrap}=typeStage()
+  Object.assign(ctx,{canvas:{isConnected:true,width:1080,height:1920},globalAlpha:1,
+    globalCompositeOperation:'source-over',matrix:{a:1,b:0,c:0,d:1,e:0,f:0}})
+  corner(ctx,0)
+  const slot={width:1080,height:1920,x:1004.4,y:73.44,sx:1,sy:1,
+    font:ctx.font,align:ctx.textAlign,baseline:ctx.textBaseline}
+  const inks=[{shot:0,slot,text:'Line C',from:ctx.fillStyle,to:'#1c3045'}]
+  const painted=[]
+  Canvas.prototype.fillText=function(){ painted.push(this.fillStyle) }
+  const x=1080*.93
+  assert.notEqual(x,slot.x)
+  wrap(()=>{ctx.fillText('Line C',x,1080*.068);ctx.fillText('Line C',x+.001,1080*.068)},shots,inks)(1)
+  assert.deepEqual(painted,['#1c3045','#f8f6ef'])
+})
+
+test('保护描边、运动、非实色、渐隐、转场、混色和无法取色的角标，复核失败不改变正常镜号', () => {
+  for (const reason of ['stroke','move','alpha','gradient','shadow','center','accent','fade','mixed',
+                         'taint','fault','lost','palette','clear','transparent','rotate']) {
+    const result=auditCaption((c,t)=>{
+      corner(c,t)
+      if (reason==='stroke') c.strokeText('路线',24,28)
+      if (reason==='alpha') c.globalAlpha=.8
+      if (reason==='gradient') c.fillStyle={}
+      if (reason==='shadow') c.shadowColor='#000000'
+      if (reason==='accent') c.fillStyle='#ffa100'
+      if (reason==='palette') c.fillStyle='#f8f6ef'
+      if (reason==='rotate') c.getTransform=()=>({a:2,b:.1,c:0,d:2,e:40,f:20})
+      if (reason==='taint') c.getImageData=()=>{throw Error('不可读')}
+      if (reason==='transparent' || reason==='mixed' || (reason==='fade' && t<1)) {
+        c.getImageData=(_,__,w,h)=>{
+          const data=new Uint8ClampedArray(w*h*4).fill(255)
+          const end=data.length*(reason==='mixed' ? .4 : 1)
+          for(let i=0;i<end;i+=4) data.fill(0,i,i+(reason==='transparent'?4:3))
+          return {data}
+        }
+      }
+      if (reason==='fault' && t<1) throw Error('补采失败')
+      if (reason==='lost' && t===1.76) return
+      c.fillText('路线',reason==='center'?400:reason==='move' && t<1?25:24,28)
+      if (reason==='clear') c.clearRect(0,0,1920,1080)
+    },{cues:shots})
+    assert.deepEqual(result.inks,[],reason)
+    assert.deepEqual(result.failed,[],reason)
+    assert.deepEqual(result.issues,[],reason)
+  }
+})
+
+test('角标取色每片最多 64 次，跳过的采样仍保留文字', () => {
+  let reads=0
+  const cues=Array.from({length:75},(_,i)=>({startSec:i,endSec:i+1}))
+  const result=auditCaption((c,t)=>{
+    corner(c,t)
+    c.getImageData=()=>{reads++;throw Error('拒绝读回')}
+    c.fillText('文章出处',24,28)
+  },{cues,times:cues.map(c=>c.startSec+.5)})
+  assert.equal(reads,64)
+  assert.deepEqual(result.inks,[])
+  assert.deepEqual(result.labels.at(-1),['文章出处'])
+})
 
 test('画布实字在两个时刻被实际字幕挡住才修订，保留原有文字记录', () => {
   const draw=c=>c.fillText('河岸',400,490)

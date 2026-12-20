@@ -1,7 +1,7 @@
 /**
  * [INPUT]: StageBrief 绑定画幅、配音、字幕和创意偏好。WebKit 提供可见文字。
  * [OUTPUT]: design_stage 生成、检查并修复离线 HTML。重绘只给成片写入本次风格名。
- * [POS]: StagePreview 复检补画和故障时刻。已通过的镜头保留作者画面。
+ * [POS]: StagePreview 复检补画和故障时刻。只将所选稿的角标配色写入录制页。原稿保持可编辑。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 use super::*;
@@ -32,6 +32,10 @@ impl StagePreview<'_> {
     }
 
     pub fn save(&self, raw: &str) -> Result<()> {
+        self.save_with_inks(raw, &[])
+    }
+
+    pub fn save_with_inks(&self, raw: &str, inks: &[Value]) -> Result<()> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(anyhow!("已取消视频生成"));
         }
@@ -46,6 +50,7 @@ impl StagePreview<'_> {
             self.bilingual,
             self.font,
             self.voiced,
+            inks,
         );
         std::fs::write(self.path, html).context("写入视频舞台 HTML 失败")
     }
@@ -121,6 +126,10 @@ impl StagePreview<'_> {
         {
             if prior.is_empty() {
                 std::fs::write(before, original).context("保留补画前舞台失败")?;
+            }
+            // 录制中途补画通过后，下一步会直接重录当前页面。
+            if fault_time.is_some() && !checked.inks.is_empty() {
+                self.save_with_inks(&candidate, &checked.inks)?;
             }
             return Ok(Some((candidate, checked)));
         }
@@ -388,14 +397,14 @@ pub(super) async fn design_stage(
                     notes.push(note);
                 }
                 notes.extend(audit.issues.into_iter().chain(audit.questions).take(3));
-                selected = Some(raw);
+                selected = Some((raw, audit.inks));
             } else {
                 notes.push(format!("定制舞台无法播放（{}）", audit.issues.join("、")));
             }
         } else {
             // 预检超时不代表原稿损坏。录制仍会逐帧检查脚本异常。
             notes.push("未完成舞台预检".into());
-            selected = Some(raw);
+            selected = Some((raw, vec![]));
         }
     } else if notes.is_empty() {
         notes.push("定制舞台代码不完整".into());
@@ -403,22 +412,23 @@ pub(super) async fn design_stage(
 
     if selected.is_none()
         && let Some(prior) = prior_raw_html
-        && preview
-            .check(&prior, &frames, None)
-            .await?
-            .is_some_and(|audit| !audit.fatal)
+        && let Some(audit) = preview.check(&prior, &frames, None).await?
+        && !audit.fatal
     {
         notes.push("已保留上次可播放的舞台".into());
-        selected = Some(prior);
+        selected = Some((prior, audit.inks));
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(anyhow!("已取消视频生成"));
     }
-    let raw = selected.unwrap_or_else(|| {
+    let (raw, inks) = selected.unwrap_or_else(|| {
         notes.push("已改用内置动态舞台".into());
-        build_fallback_stage_html(plan, assets, width, height)
+        (
+            build_fallback_stage_html(plan, assets, width, height),
+            vec![],
+        )
     });
-    preview.save(&raw)?;
+    preview.save_with_inks(&raw, &inks)?;
     std::fs::write(work_dir.join("raw_stage.html"), raw).context("保存可精修的舞台原稿失败")?;
     Ok((!notes.is_empty()).then(|| notes.join("；")))
 }

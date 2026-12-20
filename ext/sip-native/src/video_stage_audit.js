@@ -1,18 +1,19 @@
 /**
  * [INPUT]: WebKit 提供画布字形、离屏贴图和实际字幕位置。Rust 提供采样时刻与字幕安全区。
- * [OUTPUT]: 返回文字、失败采样和布局问题。复核重复出现的字幕遮挡和纹理灰底。
- * [POS]: 仅在独立预检窗口收集画面文字。单位避让按录制时的方式执行。
+ * [OUTPUT]: 返回文字、失败采样和布局问题。复核字幕遮挡和纹理灰底。三次采样确认固定角标的配色。
+ * [POS]: 只在独立预检窗口读取底色。角标只借用同一位置在其他镜头中清晰可读的字色。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 ({ times, width, height, safe }) => {
-  const issues = [], labels = [], failed = [];
+  const issues = [], labels = [], failed = [], inks = [];
   let fatal = false;
-  const result = () => JSON.stringify({ fatal, issues: issues.slice(0, 8), failed, labels });
+  const result = () => JSON.stringify({ fatal, issues: issues.slice(0, 8), failed, labels, inks });
   if (window.__sipStageMissingSeek || typeof window.__sipVideoSeek !== "function") {
     fatal = true;
     issues.push("缺少时间轴函数 window.__sipVideoSeek(t)");
     return result();
   }
+  delete window.__sipVideoSeek.previewInks;
 
   // 有些舞台先画入离屏画布，再把整帧拷贝到主画布。只传递实际合成的文字。
   const proto = window.CanvasRenderingContext2D?.prototype;
@@ -72,10 +73,55 @@
     if (tiles.get(dst).size < maxReads) tiles.get(dst).add(src);
   }
 
+  // ---- 固定角标 ----
+  // 确认镜号与预检采样一一对应。故障复查会在末尾追加一个时刻。
+  let cues = [];
+  try {
+    const list = JSON.parse(document.getElementById("sip-video-cues")?.textContent || "[]");
+    if (Array.isArray(list) && list.length > 1 && list.length + 1 >= times.length &&
+        list.every((c, i) => c.startSec <= times[i] && times[i] < c.endSec)) cues = list;
+  } catch {}
+  const corners = [], maxSamples = 64;
+  let samples = 0, strokes;
+  // 线性亮度加常数，商即为对比度。只读字形矩形，不把整张画布拷到 CPU。
+  const linear = x => x <= 10 ? x / 3294.6 : ((x / 255 + .055) / 1.055) ** 2.4;
+  const light = (r,g,b) => .05 + .2126 * linear(r) + .7152 * linear(g) + .0722 * linear(b);
+  const ratio = (a,b) => Math.max(a/b, b/a);
+  function sampleCorner(ctx, args, m, box) {
+    const {width, height} = ctx.canvas;
+    const {w, h, x, y} = box;
+    const side = Math.min(width, height);
+    const from = ctx.fillStyle;
+    if (samples >= maxSamples || args.length !== 3 || args[0] !== box.text ||
+        box.text.length > 48 || !/\p{L}.*\p{L}/u.test(box.text) || m.b || m.c ||
+        ctx.globalAlpha !== 1 || !/^#[\da-f]{6}$/i.test(from) ||
+        (ctx.filter && ctx.filter !== "none") || (ctx.shadowColor && ctx.shadowColor !== "rgba(0, 0, 0, 0)") ||
+        h < .014 * side || h > .045 * side || w > .38 * width || y + h/2 > .12 * height ||
+        (x - w/2 > .15 * width && x + w/2 < .85 * width)) return;
+    const rgb = from.slice(1).match(/../g).map(v => parseInt(v,16));
+    const fg = light(...rgb);
+    // 保留强调色与中间调，只接受接近纸色或墨色的两端。
+    if (Math.max(...rgb) - Math.min(...rgb) > 64 || (fg > .15 && fg < .75)) return;
+    const l = Math.floor(x - w/2), t = Math.floor(y - h/2);
+    const dx = Math.ceil(x + w/2) - l, dy = Math.ceil(y + h/2) - t;
+    if (l < 0 || t < 0 || l+dx > width || t+dy > height || dx*dy > 65536) return;
+    samples++;
+    const data = ctx.getImageData(l, t, dx, dy).data;
+    const bg = [];
+    for (let j = 0; j < 6; j++) for (let i = 0; i < 20; i++) {
+      const k = 4 * (Math.floor((j+.5)*dy/6)*dx + Math.floor((i+.5)*dx/20));
+      if (data[k+3] !== 255) return;
+      bg.push(light(data[k],data[k+1],data[k+2]));
+    }
+    const slot = {width, height, x:args[1]*m.a+m.e, y:args[2]*m.d+m.f, sx:m.a, sy:m.d,
+      font:ctx.font, align:ctx.textAlign, baseline:ctx.textBaseline};
+    return {slot, key:JSON.stringify(slot), text:box.text, from, fg, bg};
+  }
+
   // 只量直绘的实字。离屏贴图经过裁切，不能沿用原坐标。
   function measure(ctx, args, text) {
     const canvas = ctx.canvas;
-    if (!safe || !canvas.isConnected || !text || !ctx.getTransform || !ctx.measureText ||
+    if ((!safe && !cues.length) || !canvas.isConnected || !text || !ctx.getTransform || !ctx.measureText ||
         boxes.get(canvas)?.length >= 64 || ctx.globalCompositeOperation !== "source-over") return;
     const color = ctx.fillStyle;
     if (typeof color !== "string") return;
@@ -93,10 +139,14 @@
     const cx = Number(x) - glyph.actualBoundingBoxLeft * scale + w / 2;
     const cy = Number(y) - glyph.actualBoundingBoxAscent + h / 2;
     if (!boxes.has(canvas)) boxes.set(canvas, []);
-    boxes.get(canvas).push({
+    const box = {
       text, x: m.a * cx + m.c * cy + m.e, y: m.b * cx + m.d * cy + m.f,
       w: m.a * w, h: m.d * h,
-    });
+    };
+    boxes.get(canvas).push(box);
+    if (cues.length) {
+      try { box.corner = sampleCorner(ctx, args, m, box); } catch {}
+    }
   }
 
   // 字形中心须落在当前字幕内。同一帧的描边和重影只算一次。
@@ -112,6 +162,56 @@
       else if (times[hit.first] !== times[index]) hit.repeated = true;
     }
   }
+
+  function startFrame() {
+    ink = new WeakMap();
+    boxes = new WeakMap();
+    tiles = new WeakMap();
+    strokes = new WeakMap();
+    window.__sipLastSeekError = "";
+  }
+  function fixedLabels(canvas) {
+    if (!canvas.isConnected) return [];
+    const list = (boxes.get(canvas) || []).flatMap(b => b.corner ? [b.corner] : []);
+    return list.filter(a => !strokes.get(canvas)?.has(a.text) &&
+      !list.some(b => b !== a && b.key === a.key));
+  }
+  // 底色混杂时不改。要求大部分区域明显获益，同时保护较难读的四分之一。
+  function improves(a, next) {
+    let low = 0, clear = 0, better = 0;
+    for (const y of a.bg) {
+      const before = ratio(y,a.fg), after = ratio(y,next);
+      if (before < 2.7) low++;
+      if (after >= 4.2) clear++;
+      if (after >= 3 && after > before) better++;
+    }
+    return low > a.bg.length/2 && clear > a.bg.length/2 && better >= a.bg.length*.75;
+  }
+  function confirmInks() {
+    for (const [shot, cue] of cues.entries()) {
+      if (samples >= maxSamples) break;
+      let pending = [];
+      for (const a of corners.filter(c => c.shot === shot)) {
+        const other = corners.find(b => b.shot !== shot && b.canvas === a.canvas && b.key === a.key && b.from !== a.from &&
+          b.bg.filter(y => ratio(y,b.fg) >= 4.2).length > b.bg.length/2 && improves(a, b.fg));
+        if (other) pending.push({a, other});
+      }
+      // 只给候选镜头补采首尾。移动、描边、变色或脚本异常都保留原作。
+      for (const phase of [.18,.88]) {
+        if (!pending.length) break;
+        startFrame();
+        const t = cue.startSec + phase * (cue.endSec - cue.startSec);
+        try { window.__sipVideoSeek(t); } catch { pending = []; break; }
+        if (window.__sipLastSeekError) { pending = []; break; }
+        pending = pending.filter(({a,other}) => fixedLabels(a.canvas).some(b =>
+          b.key === a.key && b.text === a.text && b.from === a.from && improves(b,other.fg)));
+      }
+      for (const {a,other} of pending) {
+        inks.push({shot, text:a.text, from:a.from, to:other.from, slot:a.slot});
+      }
+    }
+    window.__sipLastSeekError = "";
+  }
   try {
     if (proto) {
       for (const name of ["fillText", "strokeText", "drawImage", "clearRect"]) {
@@ -119,6 +219,10 @@
         if (typeof original !== "function") continue;
         originals.set(name, original);
         proto[name] = function (...args) {
+          // 填字之前采样，避免把字色当成底色。
+          if (name === "fillText" && this.globalAlpha >= .35) {
+            measure(this, args, String(args[0]).trim().slice(0, 160));
+          }
           const value = original.apply(this, args);
           const dst = this.canvas;
           if (!ink.has(dst)) ink.set(dst, new Set());
@@ -128,6 +232,7 @@
               texts.clear();
               boxes.delete(dst);
               tiles.delete(dst);
+              strokes.delete(dst);
             }
           } else if (this.globalAlpha >= 0.35) {
             if (name === "drawImage") {
@@ -139,7 +244,10 @@
             } else if (texts.size < 40) {
               const text = String(args[0]).trim().slice(0, 160);
               texts.add(text);
-              if (name === "fillText") measure(this, args, text);
+              if (name === "strokeText") {
+                if (!strokes.has(dst)) strokes.set(dst, new Set());
+                strokes.get(dst).add(text);
+              }
             }
           }
           return value;
@@ -150,10 +258,7 @@
       const prefix = "第 " + (i + 1) + " 镜 (" + t.toFixed(1) + "s) ";
       const words = new Set();
       labels.push([]);
-      ink = new WeakMap();
-      boxes = new WeakMap();
-      tiles = new WeakMap();
-      window.__sipLastSeekError = "";
+      startFrame();
       try {
         window.__sipVideoSeek(t);
         if (window.__sipLastSeekError) throw new Error(window.__sipLastSeekError);
@@ -192,6 +297,10 @@
         if (tag === "canvas") {
           for (const text of ink.get(el) || []) if (text) words.add(text);
           if (subtitle && visible(el) >= 0.55) checkLabels(el, r, subtitle, i);
+          if (i < cues.length && visible(el) === 1 && Math.abs(r.left) <= 1 && Math.abs(r.top) <= 1 &&
+              Math.abs(r.width-width) <= 1 && Math.abs(r.height-height) <= 1) {
+            for (const a of fixedLabels(el)) corners.push({...a, canvas:el, shot:i});
+          }
           for (const src of tiles.get(el) || []) {
             if (matteAt !== undefined || reads >= maxReads || visible(el) < 0.55) break;
             if (sightings.get(src) === false || sightings.get(src) === t) continue;
@@ -218,6 +327,8 @@
       if (overflow) issues.push(prefix + "文字横向超出画布");
       if (overlap) issues.push(prefix + "文字侵入底部 " + safe + "px 字幕安全区");
     }
+    if (!fatal && corners.length) confirmInks();
+    if (inks.length) window.__sipVideoSeek.previewInks = inks;
   } finally {
     for (const [name, original] of originals) proto[name] = original;
   }
