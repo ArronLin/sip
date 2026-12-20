@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 作者的绘制函数、分镜时间窗和预检确认的角标配色。Canvas 提供字形和坐标变换。
- * [OUTPUT]: 恢复误填宽度的字号。单位避让相邻大数字。仅在本镜同一位置替换已确认的字色。
+ * [OUTPUT]: 恢复误填宽度的字号。单位避让相邻大数字。仅在复核过的时间窗和位置替换角标色。
  * [POS]: 同步绘制时忽略预检坐标的浮点舍入误差。录制不读取像素。跳帧保持配色。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -54,8 +54,10 @@
   return t => {
     // 预检页在取色完成后才拍拼图。录制页始终用所选稿随页携带的配色。
     const rules = inks.length ? inks : window.__sipVideoSeek?.previewInks;
-    const shot = Array.isArray(rules) && rules.length ? cues.findIndex(c => c.startSec <= t && t < c.endSec) : -1;
-    const colors = shot < 0 ? [] : rules.filter(c => c?.shot === shot && c.slot && /^#[\da-f]{6}$/i.test(c.to));
+    const colors = !Array.isArray(rules) ? [] : rules.filter(c => {
+      const cue = cues[c?.shot];
+      return cue && t >= (c.startSec ?? cue.startSec) && t < cue.endSec && c.slot && /^#[\da-f]{6}$/i.test(c.to);
+    });
     const fill = proto.fillText;
     const font = Object.getOwnPropertyDescriptor(proto, 'font');
     const canSet = font?.configurable && font.set && font.get;

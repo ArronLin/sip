@@ -1,6 +1,6 @@
 /**
  * [INPUT]: WebKit 提供画布字形、离屏贴图和实际字幕位置。Rust 提供采样时刻与字幕安全区。
- * [OUTPUT]: 返回文字、失败采样和布局问题。复核字幕遮挡和纹理灰底。三次采样确认固定角标的配色。
+ * [OUTPUT]: 返回文字、失败采样和布局问题。复核字幕遮挡和纹理灰底。三次采样确认角标配色。相邻镜头使用同一角标时复查转场。
  * [POS]: 只在独立预检窗口读取底色。角标只借用同一位置在其他镜头中清晰可读的字色。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
@@ -187,27 +187,48 @@
     }
     return low > a.bg.length/2 && clear > a.bg.length/2 && better >= a.bg.length*.75;
   }
+  function probeLabels(pending, t) {
+    if (!pending.length || samples >= maxSamples) return [];
+    startFrame();
+    try { window.__sipVideoSeek(t); } catch { return []; }
+    if (window.__sipLastSeekError) return [];
+    return pending.filter(({a,other}) => fixedLabels(a.canvas).some(b =>
+      b.key === a.key && b.text === a.text && b.from === a.from && improves(b,other.fg)));
+  }
+  const clearInk = a => a.bg.filter(y => ratio(y,a.fg) >= 4.2).length > a.bg.length/2;
   function confirmInks() {
+    const joins = new Map();
     for (const [shot, cue] of cues.entries()) {
       if (samples >= maxSamples) break;
       let pending = [];
       for (const a of corners.filter(c => c.shot === shot)) {
-        const other = corners.find(b => b.shot !== shot && b.canvas === a.canvas && b.key === a.key && b.from !== a.from &&
-          b.bg.filter(y => ratio(y,b.fg) >= 4.2).length > b.bg.length/2 && improves(a, b.fg));
+        const other = corners.find(b => b.shot !== shot && b.canvas === a.canvas && b.key === a.key &&
+          b.from !== a.from && clearInk(b) && improves(a,b.fg));
         if (other) pending.push({a, other});
       }
       // 只给候选镜头补采首尾。移动、描边、变色或脚本异常都保留原作。
       for (const phase of [.18,.88]) {
-        if (!pending.length) break;
-        startFrame();
-        const t = cue.startSec + phase * (cue.endSec - cue.startSec);
-        try { window.__sipVideoSeek(t); } catch { pending = []; break; }
-        if (window.__sipLastSeekError) { pending = []; break; }
-        pending = pending.filter(({a,other}) => fixedLabels(a.canvas).some(b =>
-          b.key === a.key && b.text === a.text && b.from === a.from && improves(b,other.fg)));
+        pending = probeLabels(pending, cue.startSec + phase * (cue.endSec - cue.startSec));
       }
       for (const {a,other} of pending) {
-        inks.push({shot, text:a.text, from:a.from, to:other.from, slot:a.slot});
+        const rule = {shot, text:a.text, from:a.from, to:other.from, slot:a.slot};
+        inks.push(rule);
+        if (shot > 0 && Math.abs(cues[shot-1].endSec - cue.startSec) < .001 &&
+            corners.some(b => b.shot === shot-1 && b.canvas === a.canvas && b.key === a.key &&
+              b.text === a.text && b.from === a.from && clearInk(b))) {
+          if (!joins.has(shot)) joins.set(shot, []);
+          joins.get(shot).push({a,other,rule});
+        }
+      }
+    }
+    // 背景先于旁白切换时，用剩余预算回看上一镜。三次采样跨过半秒，均获益才提前换色。
+    for (const [shot, labels] of joins) {
+      let pending = labels;
+      for (let i = 0; i < 5 && pending.length; i++) {
+        const t = cues[shot].startSec - (.1 + i*.2);
+        if (t <= times[shot-1] || t >= cues[shot-1].endSec) break;
+        pending = probeLabels(pending,t);
+        if (i >= 2) for (const {rule} of pending) rule.startSec = t;
       }
     }
     window.__sipLastSeekError = "";

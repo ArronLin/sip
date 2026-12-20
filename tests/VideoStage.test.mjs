@@ -1,17 +1,13 @@
 /**
- * [INPUT]: Node 内建测试器执行离线字幕、起音查询、居中或斜切数字的单位避让和补画脚本。
- * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验角标配色、字体、字距、取景、长译文合排、双语停顿切换、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
+ * [INPUT]: videoStageFixture 提供画布。Node 验证实测起音、数字的单位避让与补画。
+ * [OUTPUT]: node --test tests/VideoStage.test.mjs 校验转场角标配色、字体、字距、取景、长译文合排、双语停顿切换、字幕遮挡、贴图灰底、跨镜轨迹与故障恢复。
  * [POS]: 用内存节点校验台词和绘制顺序。WebKit 负责最终排版。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { runtime, typeStage, auditCaption } from './videoStageFixture.mjs'
 import { runInNewContext } from 'node:vm'
-
-function runtime(file) {
-  return readFileSync(new URL('../ext/sip-native/src/' + file, import.meta.url), 'utf8')
-}
 
 function motion(cues) {
   return runInNewContext(runtime('video_stage_clock.js'))(cues)
@@ -19,29 +15,6 @@ function motion(cues) {
 
 function clock(cues) {
   return motion(cues).shot
-}
-
-function typeStage() {
-  class Canvas {
-    canvas = {width: 1920}
-    textAlign = 'left'
-    matrix = {a:1,b:0,c:0,d:1,e:0,f:0}
-    calls = []
-    get font() { return this.currentFont ?? '10px sans-serif' }
-    set font(value) { this.currentFont = value }
-    getTransform() { return { ...this.matrix } }
-    measureText(text) {
-      const [width, ascent] = String(text) === '256' ? [232,88] :
-        text === '28' ? [184,110] : text === '小时' ? [102,51] : [41,39]
-      const left = this.textAlign === 'center' ? width/2 : 0
-      return {width,actualBoundingBoxLeft:left,actualBoundingBoxRight:width-left,
-        actualBoundingBoxAscent:ascent,actualBoundingBoxDescent:0}
-    }
-    fillText(...args) { this.calls.push(args) }
-  }
-  const window = {CanvasRenderingContext2D:Canvas}
-  const wrap = runInNewContext(runtime('video_stage_text.js'), {window})
-  return {Canvas, wrap, ctx:new Canvas(), window}
 }
 
 test('恢复误填最大宽度的字号，保留合法小字、引号字体名和显式宽度', () => {
@@ -244,48 +217,6 @@ test('预检按采样序号返回脚本异常，普通布局问题不触发补�
   assert.ok(result.issues.some(msg=>msg.includes('文字横向超出')))
 })
 
-// 内部画布为两倍分辨率。字幕框在视口坐标，不能拿画布坐标直接比较。
-function auditCaption(draw, {times = [1, 3], safe = 76, subtitle = '这一句', read, cues} = {}) {
-  const canvas = {
-    localName:'canvas',isConnected:true,childNodes:[],closest:()=>false,
-    width:1920,height:1080,
-    getBoundingClientRect:()=>({left:0,top:0,right:960,bottom:540,width:960,height:540})
-  }
-  const pill = {
-    textContent:subtitle,
-    getBoundingClientRect:()=>({left:330,top:474,right:630,bottom:520,width:300,height:46})
-  }
-  class Context {
-    canvas=canvas
-    fillStyle='#123456'
-    globalCompositeOperation='source-over'
-    globalAlpha=1
-    getTransform(){return {a:2,b:0,c:0,d:2,e:40,f:20}}
-    measureText(){return {width:80,actualBoundingBoxLeft:0,actualBoundingBoxRight:80,
-      actualBoundingBoxAscent:15,actualBoundingBoxDescent:5}}
-    fillText(){}
-    strokeText(){}
-    drawImage(){}
-    clearRect(){}
-  }
-  const original=Context.prototype.fillText
-  const window={CanvasRenderingContext2D:Context,__sipVideoSeek(t){draw(new Context(), t, pill)}}
-  const audit=runInNewContext(runtime('video_stage_audit.js'), {
-    window,
-    document:{
-      getElementById:id=>id==='sip-sub-pill'?pill:id==='sip-video-cues' && cues?{textContent:JSON.stringify(cues)}:null,
-      body:{querySelectorAll:()=>[canvas]},
-      createElement:()=>({getContext:()=>({getImageData:read})}),
-    },
-    getComputedStyle:()=>({visibility:'visible',opacity:1,display:'block'})
-  })
-  const result=JSON.parse(audit({times,width:960,height:540,safe}))
-  assert.equal(Context.prototype.fillText,original)
-  assert.equal(JSON.stringify(window.__sipVideoSeek.previewInks ?? []),JSON.stringify(result.inks))
-  assert.equal(result.fatal,false)
-  return result
-}
-
 // 模拟横屏插画的双倍分辨率画布。两镜使用相同的角标字体、坐标和不同的字色。
 const shots = [{startSec:0,endSec:2},{startSec:2,endSec:4}]
 function corner(ctx, t) {
@@ -352,6 +283,37 @@ test('百分比坐标经 JSON 往返的末位差异不影响配色，实际移�
   assert.notEqual(x,slot.x)
   wrap(()=>{ctx.fillText('Line C',x,1080*.068);ctx.fillText('Line C',x+.001,1080*.068)},shots,inks)(1)
   assert.deepEqual(painted,['#1c3045','#f8f6ef'])
+})
+
+test('同一角标跨镜保留时跟随底色切换，短暂掠过、断镜和不同文字不提前换色', () => {
+  const inspect = (cut, {text='路线', gap=0}={}) => {
+    const cues=[...shots,{startSec:4+gap,endSec:6}]
+    const {inks}=auditCaption((c,t)=>{
+      corner(c,t<2 ? 2 : 0)
+      if (t>=2 && t<cut) c.getImageData=(_,__,w,h)=>{
+        const data=new Uint8ClampedArray(w*h*4)
+        for(let i=3;i<data.length;i+=4) data[i]=255
+        return {data}
+      }
+      c.fillText(t<4?text:'路线',24,28)
+    },{cues,times:[1,3,5]})
+    assert.deepEqual(inks.map(i=>i.shot),[2])
+    return {inks,cues}
+  }
+  const {inks,cues}=inspect(3.2)
+  assert.equal(inks[0].startSec,3.3)
+  assert.equal(inspect(3.6).inks[0].startSec,undefined)
+  assert.equal(inspect(3.2,{text:'图例'}).inks[0].startSec,undefined)
+  assert.equal(inspect(3.2,{gap:.05}).inks[0].startSec,undefined)
+
+  const {Canvas,ctx,wrap}=typeStage()
+  Object.assign(ctx,{canvas:{isConnected:true,width:1920,height:1080},globalAlpha:1,
+    globalCompositeOperation:'source-over',matrix:{a:2,b:0,c:0,d:2,e:40,f:20}})
+  const painted=[]
+  Canvas.prototype.fillText=function(){painted.push(this.fillStyle)}
+  const draw=wrap(()=>{corner(ctx,0);ctx.fillText('路线',24,28)},cues,inks)
+  for(const t of [4.5,3.29,3.3,6,3.9])draw(t)
+  assert.deepEqual(painted,['#1c3045','#f8f6ef','#1c3045','#f8f6ef','#1c3045'])
 })
 
 test('保护描边、运动、非实色、渐隐、转场、混色和无法取色的角标，复核失败不改变正常镜号', () => {
